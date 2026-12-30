@@ -40,42 +40,38 @@ def get_initializer_jobs() -> BackgroundJobs[PyRITInitializer, PyRITInitializer]
 
 
 @contextmanager
-def hold_last_initializers() -> Generator[Callable[[], Awaitable[None]], None, None]:
+def hold_last_initializers() -> Generator[Sequence[Callable[[], Awaitable[None]]], None, None]:
     """
-    Hold the initializers that a setup inside this block runs after the others, until the yielded function is called.
+    Hold the initializers that a setup inside this block runs after the others, so the caller can run them later.
 
     Those are the ones with ``runs_last`` or ``background`` set. The backend uses this to restore its saved entries
     first, so they see those too.
 
     Yields:
-        Callable[[], Awaitable[None]]: Runs the held initializers, and waits for those that aren't in the
-            background. If it's never called, they don't run.
+        Sequence[Callable[[], Awaitable[None]]]: What the setup held, to run in order. Running it all waits for the
+            initializers that aren't in the background and starts the others. What the caller skips never runs.
     """
     held: list[Callable[[], Awaitable[None]]] = []
-
-    async def run_held_async() -> None:
-        for run_async in held:
-            await run_async()
-
     token = _held.set(held)
     try:
-        yield run_held_async
+        yield held
     finally:
         _held.reset(token)
 
 
-async def run_last_async(run_async: Callable[[], Awaitable[None]]) -> None:
+async def run_last_async(steps: Sequence[Callable[[], Awaitable[None]]]) -> None:
     """
     Run what a setup does after its other initializers, or hold it for ``hold_last_initializers``.
 
     Args:
-        run_async (Callable[[], Awaitable[None]]): Runs the setup's last initializers.
+        steps (Sequence[Callable[[], Awaitable[None]]]): What to run, in order.
     """
     held = _held.get()
     if held is None:
-        await run_async()
+        for run_async in steps:
+            await run_async()
     else:
-        held.append(run_async)
+        held.extend(steps)
 
 
 async def stop_background_initializers_async() -> None:

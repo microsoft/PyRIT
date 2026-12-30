@@ -169,14 +169,15 @@ async def test_an_initializer_that_runs_last_fails_setup_unless_errors_are_skipp
     failing = _FailInBackground()
     failing.background, failing.runs_last = False, True
 
-    with hold_last_initializers() as run_last_async:
+    with hold_last_initializers() as held:
         await initialize_pyrit_async(
             memory_db_type=IN_MEMORY,
             initializers=[failing, _RecordLast(ran=ran, name="last")],
             raise_on_initializer_error=raises,
         )
         with pytest.raises(PermissionError) if raises else nullcontext():
-            await run_last_async()
+            for run_async in held:
+                await run_async()
 
     assert ran == ([] if raises else ["last"])
     assert "Error executing initializer _FailInBackground" in caplog.text
@@ -202,12 +203,14 @@ async def test_background_failure_is_logged_with_its_traceback_but_not_its_secre
 async def test_held_initializers_run_only_when_started_async(starts: bool) -> None:
     ran: list[str] = []
 
-    with hold_last_initializers() as run_last_async:
+    with hold_last_initializers() as held:
         await _initialize_async(_RecordInBackground(ran=ran, name="held"), _RecordLast(ran=ran, name="last"))
         await asyncio.sleep(0)
         assert ran == []
         if starts:
-            await run_last_async()
+            for run_async in held:
+                assert not get_initializer_jobs().has_active_work()
+                await run_async()
             assert ran == ["last"]
     await _finish_async()
 
@@ -264,6 +267,26 @@ async def test_initializing_again_stops_capability_detection_async() -> None:
         await _initialize_async()
 
     stop.assert_awaited_once()
+
+
+async def test_detection_stops_after_the_initializers_even_when_stopping_them_fails_async() -> None:
+    stopped: list[str] = []
+
+    async def fail_async() -> None:
+        stopped.append("initializers")
+        raise RuntimeError("stop failed")
+
+    async def stop_detection_async(_: TargetRegistry) -> None:
+        stopped.append("detection")
+
+    with (
+        patch.object(background_initializers, "stop_background_initializers_async", fail_async),
+        patch.object(TargetRegistry, "stop_capability_detection_async", stop_detection_async),
+        pytest.raises(RuntimeError, match="stop failed"),
+    ):
+        await background_initializers.stop_background_work_async()
+
+    assert stopped == ["initializers", "detection"]
 
 
 def test_configuration_can_make_startup_wait() -> None:

@@ -1,9 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { scenarioSuitesApi } from '@/services/api'
-import { capabilities } from '@/test-utils/promptGenerationFixtures'
-import { makeTarget } from '@/test-utils/targetFixtures'
-import type { ScenarioReadiness, ScenarioSuiteReadinessRequest, TargetInstance } from '@/types'
+import type { ScenarioReadiness, ScenarioSuiteReadinessRequest } from '@/types'
 
 import { useSuiteReadiness } from './useSuiteReadiness'
 
@@ -26,7 +24,7 @@ describe('useSuiteReadiness', () => {
       .mockResolvedValueOnce(READY)
       .mockReturnValueOnce(new Promise((resolve) => { answerSecond = resolve }))
     const { result, rerender } = renderHook(
-      ({ request }: { request: ScenarioSuiteReadinessRequest }) => useSuiteReadiness('nightly', request, [], true),
+      ({ request }: { request: ScenarioSuiteReadinessRequest }) => useSuiteReadiness('nightly', request, true),
       { initialProps: { request: FIRST } },
     )
     await waitFor(() => expect(result.current.readiness).toEqual({ state: 'ready', readiness: READY }))
@@ -38,39 +36,16 @@ describe('useSuiteReadiness', () => {
     expect(getReadiness).toHaveBeenLastCalledWith('nightly', SECOND, expect.any(AbortSignal))
   })
 
-  it.each([
-    ['the objective target', 'objective-target', SECOND],
-    ['the server default adversarial target', 'adversarial_chat', SECOND],
-    ['the server default scoring target', 'objective_scorer_chat', SECOND],
-    ['the selected adversarial target', 'adversary', { ...SECOND, adversarial_target_name: 'adversary' }],
-    ['the selected scoring target', 'judge', { ...SECOND, scoring_target_name: 'judge' }],
-  ])('checks again when what %s supports changes, but not for other targets', async (_role, used, request) => {
-    getReadiness.mockResolvedValue(READY)
-    const target = (name: string, multiTurn: boolean) => makeTarget({
-      target_registry_name: name, capabilities: capabilities({ supports_multi_turn: multiTurn }),
-    })
-    const { rerender } = renderHook(
-      ({ targets }: { targets: TargetInstance[] }) => useSuiteReadiness('nightly', request, targets, true),
-      { initialProps: { targets: [target(used, true), target('other', true)] } },
-    )
-    await waitFor(() => expect(getReadiness).toHaveBeenCalledTimes(1))
-
-    rerender({ targets: [target(used, true), target('other', false)] })
-    expect(getReadiness).toHaveBeenCalledTimes(1)
-    rerender({ targets: [target(used, false), target('other', false)] })
-    await waitFor(() => expect(getReadiness).toHaveBeenCalledTimes(2))
-  })
-
   it('reports the HTTP status of a failed check so callers can tell a changed suite apart', async () => {
     getReadiness.mockRejectedValue({ isAxiosError: true, response: { status: 409, data: { detail: 'Suite changed.' } } })
 
-    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, [], true))
+    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, true))
 
     await waitFor(() => expect(result.current.readiness).toEqual({ state: 'error', detail: 'Suite changed.', status: 409 }))
   })
 
   it('does not check while disabled', () => {
-    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, [], false))
+    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, false))
 
     expect(result.current.readiness).toEqual({ state: 'loading' })
     expect(getReadiness).not.toHaveBeenCalled()
@@ -81,7 +56,7 @@ describe('useSuiteReadiness', () => {
     getReadiness
       .mockRejectedValueOnce(SERVER_ERROR)
       .mockReturnValueOnce(new Promise((resolve) => { answerRetry = resolve }))
-    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, [], true))
+    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, true))
     await waitFor(() => expect(result.current.readiness).toEqual({ state: 'error', detail: 'Try again later.', status: 503 }))
 
     act(() => result.current.retry())
@@ -98,7 +73,7 @@ describe('useSuiteReadiness', () => {
     getReadiness
       .mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve }))
       .mockReturnValueOnce(new Promise(() => undefined))
-    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, [], true))
+    const { result } = renderHook(() => useSuiteReadiness('nightly', FIRST, true))
     const firstSignal = getReadiness.mock.calls[0]?.[2]
 
     act(() => result.current.retry())

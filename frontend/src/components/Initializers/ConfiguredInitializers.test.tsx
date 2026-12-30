@@ -40,7 +40,7 @@ describe('ConfiguredInitializers', () => {
 
   it('renders each configured row with description, env vars, order, and parameters', () => {
     const items: ConfiguredInitializerSetting[] = [
-      { initializer_name: 'target', parameters: { tags: ['default'] }, order_index: 0 },
+      { initializer_name: 'target', parameters: { tags: ['default'] }, background: false, order_index: 0 },
     ]
 
     render(
@@ -58,10 +58,9 @@ describe('ConfiguredInitializers', () => {
     expect(within(row).getByText(/AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_KEY/)).toBeInTheDocument()
     expect(within(row).getByText('Order: 0')).toBeInTheDocument()
     expect(within(row).getByText(/"tags"/)).toBeInTheDocument()
-    expect(within(row).queryByText(/Runs in the background/)).not.toBeInTheDocument()
   })
 
-  it.each([[true, 'Yes'], [false, 'No']])('says when the configuration sets background to %s', (background, shown) => {
+  it.each([[true, 'Yes'], [false, 'No']])('says whether an initializer runs in the background: %s', (background, shown) => {
     render(
       <TestWrapper>
         <ConfiguredInitializers
@@ -76,7 +75,7 @@ describe('ConfiguredInitializers', () => {
 
   it('falls back to a placeholder for a name that is no longer registered', () => {
     const items: ConfiguredInitializerSetting[] = [
-      { initializer_name: 'ghost', parameters: null, order_index: 1 },
+      { initializer_name: 'ghost', parameters: null, background: false, order_index: 1 },
     ]
 
     render(
@@ -95,7 +94,7 @@ describe('ConfiguredInitializers', () => {
 
   it('reports catalog metadata as unavailable instead of unregistered while the catalog is in error', () => {
     const items: ConfiguredInitializerSetting[] = [
-      { initializer_name: 'ghost', parameters: null, order_index: 1 },
+      { initializer_name: 'ghost', parameters: null, background: false, order_index: 1 },
     ]
 
     render(

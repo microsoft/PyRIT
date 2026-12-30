@@ -681,13 +681,19 @@ jest.mock("./components/Registry/ScenarioPresetRegistry", () => {
 });
 
 jest.mock("./components/ScenarioPresets/ScenarioPresetEditor", () => {
+  const { useContext } = jest.requireActual<typeof import("react")>("react");
   const { useParams } = jest.requireActual("react-router");
+  const { RegisteredTargetsContext } = jest.requireActual<typeof import("./hooks/useReadinessCheck")>("./hooks/useReadinessCheck");
   const MockScenarioPresetEditor = () => {
     const { presetName } = useParams();
+    const [target] = useContext(RegisteredTargetsContext);
     return (
-      <div data-testid="scenario-preset-editor">
-        {presetName ?? ""}
-      </div>
+      <>
+        <div data-testid="scenario-preset-editor">
+          {presetName ?? ""}
+        </div>
+        <output aria-label="Registered target multi-turn">{String(target?.capabilities?.supports_multi_turn)}</output>
+      </>
     );
   };
   MockScenarioPresetEditor.displayName = "MockScenarioPresetEditor";
@@ -867,7 +873,10 @@ describe("App", () => {
     expect(screen.getByText(/The saved default adversarial target doesn't support multi-turn/)).toBeInTheDocument();
   });
 
-  it("uses what startup detected in a chat that was open before it finished", async () => {
+  it.each([
+    ["a chat", "/attack/chat", "Active target multi-turn"],
+    ["a preset's form", "/registry/scenario-presets/nightly/edit", "Registered target multi-turn"],
+  ])("uses what startup detected in %s that was open before it finished", async (_page, path, multiTurn) => {
     const target = makeTarget({
       target_registry_name: "test_target",
       capabilities: {
@@ -885,8 +894,8 @@ describe("App", () => {
         objective: { registryName: "test_target", identifierHash: target.identifier.hash }, adversarial: null,
       },
     });
-    renderApp("/attack/chat");
-    expect(await screen.findByLabelText("Active target multi-turn")).toHaveTextContent("true");
+    renderApp(path);
+    expect(await screen.findByLabelText(multiTurn)).toHaveTextContent("true");
 
     await act(async () => listed.resolve({
       items: [{
@@ -895,7 +904,7 @@ describe("App", () => {
       pagination: { limit: 200, has_more: false },
     }));
 
-    expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false");
+    expect(screen.getByLabelText(multiTurn)).toHaveTextContent("false");
     expect(targetsApi.detectCapabilities).not.toHaveBeenCalled();
   });
 

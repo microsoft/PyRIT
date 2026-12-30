@@ -765,8 +765,8 @@ export interface RegisteredInitializer {
 export interface ConfiguredInitializerSetting {
   initializer_name: string
   parameters?: Record<string, unknown> | null
-  /** Whether the configuration runs it in the background; empty when the configuration doesn't say. */
-  background?: boolean | null
+  /** Whether it runs in the background: the configuration's setting, or else the initializer's own. */
+  background: boolean
   /** Position in the configuration file. Background initializers start after the others. */
   order_index: number
 }

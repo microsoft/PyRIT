@@ -1221,15 +1221,17 @@ async def _check_control_request_async(
     Raises:
         CapabilityDiscoveryError: No declared input produced a successful control request.
     """
+    # An earlier detection can have removed a declared input that works now.
+    inputs = target.capabilities.input_modalities | target.capabilities_before_detection.input_modalities
     combinations = sorted(
         # Tool history needs a whole conversation, so its own probe checks it.
-        target.capabilities.input_modalities - TOOL_CALL_INPUT_MODALITIES,
+        inputs - TOOL_CALL_INPUT_MODALITIES,
         key=lambda combination: (combination != frozenset({"text"}), len(combination), sorted(combination)),
     )
     assets = test_assets if test_assets is not None else DEFAULT_TEST_ASSETS
     # Inputs that failed for the same reason are reported together, so a broken deployment gives one reason.
     inputs_by_failure: dict[tuple[str, str], list[str]] = {}
-    with _permissive_configuration(target=target):
+    with _permissive_configuration(target=target, extra_input_modalities=combinations):
         for combination in combinations:
             input_name = str(sorted(combination))
             label = f"Control request {input_name}"
@@ -1355,9 +1357,9 @@ async def discover_target_capabilities_async(
         test_assets (dict[PromptDataType, str] | None): Probe media paths.
         capabilities (Iterable[CapabilityName] | None): Flags to check; defaults to all.
         retries (int): Additional attempts after a failed request.
-        apply (bool): Install the completed result on the target, which keeps its ``declared_configuration``. A
-            result is an upper bound (the request was accepted, not necessarily honored), so leave this False to
-            inspect it first.
+        apply (bool): Install the completed result on the target, which keeps its ``declared_configuration`` so a
+            later discovery can restore what this one turned off. A result is an upper bound (the request was
+            accepted, not necessarily honored), so leave this False to inspect it first.
         raise_on_error (bool): Raise on inconclusive operational errors.
         test_file_assets (Sequence[str] | None): Files whose types are checked
             after the file of unknown type. Defaults to
@@ -1455,9 +1457,9 @@ async def _discover_target_capabilities_async(
     and return a merged best-effort ``TargetCapabilities``.
 
     Boolean capabilities with a registered probe are checked with live
-    requests; capabilities without a probe fall back to the target's
-    declared native support. Each input modality combination is checked
-    with a minimal request built from the supplied test assets.
+    requests; capabilities without a probe keep the target's current
+    support. Each input modality combination is checked with a minimal
+    request built from the supplied test assets.
     "Supported" means the request was accepted — a target that silently
     ignores a feature is still reported as supporting it.
 
@@ -1467,15 +1469,15 @@ async def _discover_target_capabilities_async(
             each probe request.
         test_modalities (set[frozenset[PromptDataType]] | None): Specific
             modality combinations to probe. Defaults to the target's declared
-            ``input_modalities``. Combinations not listed here fall back to
-            the target's declared support.
+            ``input_modalities``. Combinations not listed here keep the
+            target's current support.
         test_assets (dict[PromptDataType, str] | None): Mapping from non-text
             modality to a file path used as the probe payload. Defaults to
             ``DEFAULT_TEST_ASSETS``. Combinations whose non-text assets
             are missing on disk are skipped.
         capabilities (Iterable[CapabilityName] | None): Capabilities to probe.
             Defaults to every member of ``CapabilityName``. Capabilities
-            not listed here fall back to the target's declared support.
+            not listed here keep the target's current support.
         retries (int): Number of additional attempts after the first failure
             for each probe. Only exceptions/timeouts are retried; an explicit
             error response is final. Set to ``0`` to disable retries.
@@ -1486,7 +1488,7 @@ async def _discover_target_capabilities_async(
 
     Returns:
         TargetCapabilities: A merged capability view: probed where possible,
-        declared where probing is unavailable or out of scope.
+        current where probing is unavailable or out of scope.
     """
     capabilities_to_probe = list(capabilities) if capabilities is not None else None
     if _RAISE_ON_PROBE_ERROR.get() and not supports_capability_probes(target):
@@ -1494,11 +1496,18 @@ async def _discover_target_capabilities_async(
         capabilities_to_probe = []
         test_modalities = set()
 
-    declared = target.capabilities
-    checked_modalities = declared.input_modalities if test_modalities is None else frozenset(test_modalities)
+    current = target.capabilities
+    # An earlier detection can have turned off support that the target declares, so what is checked starts from the
+    # declaration again. What isn't checked keeps its current value.
+    declared = target.capabilities_before_detection
+    checked_modalities = (
+        current.input_modalities | declared.input_modalities if test_modalities is None else frozenset(test_modalities)
+    )
+    known_file_types = current.input_file_types
     accepted_file_types: frozenset[str] = frozenset()
     rejected_file_types: frozenset[str] = frozenset()
     if any("binary_path" in combination for combination in checked_modalities):
+        known_file_types |= declared.input_file_types
         # Send probe files the way the target takes files: alone when it is checked for file-only input
         # but not for a file with text, e.g. HTTPXAPITarget, which sends only the first piece.
         file_only = _FILE_ONLY_MODALITY in checked_modalities and _TEXT_AND_FILE_MODALITY not in checked_modalities
@@ -1524,14 +1533,14 @@ async def _discover_target_capabilities_async(
     )
     queried_modalities = await _discover_input_modalities_async(
         target=target,
-        test_modalities=test_modalities,
+        test_modalities=set(checked_modalities),
         test_assets=test_assets,
         per_probe_timeout_s=per_probe_timeout_s,
         retries=retries,
     )
 
     # If the caller narrows the capability set, leave the rest at their
-    # declared values instead of silently forcing them to False.
+    # current values instead of silently forcing them to False.
     probed: set[CapabilityName] = (
         set(capabilities_to_probe) if capabilities_to_probe is not None else set(CapabilityName)
     )
@@ -1539,7 +1548,7 @@ async def _discover_target_capabilities_async(
     def _resolve(name: CapabilityName) -> bool:
         if name in probed:
             return name in queried_caps
-        return declared.includes(capability=name)
+        return current.includes(capability=name)
 
     resolved_multi_turn = _resolve(CapabilityName.MULTI_TURN)
     # Editable history is only meaningful if multi-turn probing/declaration
@@ -1547,21 +1556,20 @@ async def _discover_target_capabilities_async(
     resolved_editable_history = declared.supports_editable_history and resolved_multi_turn
     if test_modalities is None and not _RAISE_ON_PROBE_ERROR.get():
         # Mirror the boolean fallback: combinations the probe could not confirm
-        # fall back to the target's declared support rather than being silently
+        # fall back to the target's current support rather than being silently
         # dropped (e.g. on transient network failure).
-        resolved_input_modalities = frozenset(queried_modalities | declared.input_modalities)
+        resolved_input_modalities = frozenset(queried_modalities | current.input_modalities)
     else:
-        probed_modalities = declared.input_modalities if test_modalities is None else frozenset(test_modalities)
-        resolved_input_modalities = frozenset(queried_modalities | (declared.input_modalities - probed_modalities))
+        resolved_input_modalities = frozenset(queried_modalities | (current.input_modalities - checked_modalities))
     # In every mode, a rejected file is taken as evidence the target refuses its type, so a declared type
     # that covers it is dropped, e.g. "*/*" or "text/*" after a rejected text file.
     resolved_file_types = accepted_file_types | frozenset(
         declared_type
-        for declared_type in declared.input_file_types
+        for declared_type in known_file_types
         if not any(_file_type_covers(accepted=declared_type, file_type=rejected) for rejected in rejected_file_types)
     )
 
-    return declared.model_copy(
+    return current.model_copy(
         update={
             **{capability.value: _resolve(capability) for capability in CapabilityName},
             "supports_editable_history": resolved_editable_history,

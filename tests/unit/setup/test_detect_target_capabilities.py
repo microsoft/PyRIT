@@ -175,6 +175,7 @@ async def test_round_robin_keeps_its_capabilities_when_an_inner_target_fails_asy
             raise CapabilityDiscoveryError("unavailable")
         return {"supports_json_output": True}
 
+    round_robin.record_capability_detection_error(reason="Detection timed out.")
     await _detect_async(_discover(change))
 
     assert round_robin.capabilities == declared
@@ -239,6 +240,36 @@ async def test_checking_a_round_robin_clears_an_inner_targets_old_error_async(re
 
     assert second.capability_detection_error is None
     assert round_robin.capability_detection_error is None
+
+
+@pytest.mark.parametrize(
+    ("times_out", "reason"),
+    [
+        (True, "Detection timed out."),
+        (False, "The target changed during capability detection, so the result wasn't used. Detect it again."),
+    ],
+)
+async def test_round_robin_does_not_show_an_inner_targets_old_error_as_its_own_failure_async(
+    registry: TargetRegistry, monkeypatch: pytest.MonkeyPatch, times_out: bool, reason: str
+) -> None:
+    first, second = _ProbedTarget(id="first"), _ProbedTarget(id="second")
+    round_robin = RoundRobinTarget(targets=[first, second])
+    registry.instances.register(round_robin, name="round_robin")
+    for inner in (first, second):
+        inner.record_capability_detection_error(reason="HTTP 429")
+
+    async def fail_async(**_: object) -> TargetCapabilities:
+        if times_out:
+            await asyncio.Event().wait()
+        first._reset_credential_status()
+        raise CapabilityDiscoveryError("expired key")
+
+    if times_out:
+        monkeypatch.setattr("pyrit.prompt_target.common.discover_target_capabilities.DETECTION_TIMEOUT_SECONDS", 0.1)
+    assert await _detect_async(AsyncMock(side_effect=fail_async)) == [first]
+
+    assert round_robin.capability_detection_error == reason
+    assert second.capability_detection_error == "HTTP 429"
 
 
 async def test_result_is_dropped_when_the_target_is_replaced_during_its_check_async(registry: TargetRegistry) -> None:

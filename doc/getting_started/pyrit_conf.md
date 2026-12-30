@@ -163,7 +163,7 @@ initializers:
 
 `detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. It runs [in the background](#background-initializers), sending each target small test requests, one target at a time, and applies what the target supports. The Targets table shows which targets are waiting or being checked. Wherever you list it, and even with `background: false`, it runs after the other initializers and, on `pyrit_backend`, after saved targets are restored, so it checks those too.
 
-The requests can incur provider charges each time PyRIT starts. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets.
+The requests can incur provider charges each time PyRIT starts or is reinitialized. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets.
 
 #### Optional Dataset Preload
 
@@ -196,7 +196,7 @@ A `load_datasets` entry loads one dataset at a time, so that only one is in memo
 
 `load_datasets` runs [in the background](#background-initializers), so a failed load is logged and PyRIT keeps running. Set `background: false` when the datasets must be there before PyRIT is ready, for example before a script that runs a scenario.
 
-`load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0.
+`load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0. It waits for the load. To keep that behavior when you rename it to `load_datasets`, set `background: false`.
 
 #### Optional Scenario Suites
 

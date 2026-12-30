@@ -69,9 +69,9 @@ class ConfiguredInitializerSetting(BaseModel):
 
     initializer_name: str = Field(..., description="Registry name of the initializer this entry configures.")
     parameters: dict[str, Any] | None = Field(default=None, description="Parameters from the active config.")
-    background: bool | None = Field(
-        default=None,
-        description="Whether the configuration runs it in the background. Null when the configuration doesn't say.",
+    background: bool = Field(
+        ...,
+        description="Whether it runs in the background: the configuration's setting, or else the initializer's own.",
     )
     order_index: int = Field(..., ge=0, description="Zero-based position in the configuration file.")
 

@@ -15,6 +15,7 @@ import {
   targetsApi,
   techniquesApi,
 } from '@/services/api'
+import { RegisteredTargetsContext } from '@/hooks/useReadinessCheck'
 import { useRuntime } from '@/hooks/useRuntime'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import type {
@@ -285,6 +286,7 @@ function renderDetail(
   const merged = { ...defaultProps, ...props }
   const renderPage = (pageProps: React.ComponentProps<typeof ScenarioDetail>): React.ReactElement => (
     <FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="local">
+      <RegisteredTargetsContext.Provider value={pageProps.targets}>
       {dataRouter ? <RouterProvider router={createMemoryRouter([{
         path: '/scanner/launch/:scenarioName', element: <ScenarioDetail {...pageProps} />,
       }], { initialEntries: [path] })} /> : <MemoryRouter initialEntries={[path]}>
@@ -295,6 +297,7 @@ function renderDetail(
           />
         </Routes>
       </MemoryRouter>}
+      </RegisteredTargetsContext.Provider>
     </UserPreferencesProvider></FluentProvider>
   )
   const view = render(renderPage(merged))

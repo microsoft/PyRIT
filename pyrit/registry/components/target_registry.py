@@ -80,12 +80,14 @@ class _CapabilityDetection:
         queued_first: The detections that a round robin's inner targets already have ahead of this one.
         before: What the target looked like when its checks started, to tell whether it changed since.
         error: Why detection failed.
+        failed_inner: The inner target whose check failed, if that is what stopped a round robin's detection.
     """
 
     name: str
     queued_first: Mapping[PromptTarget, _CapabilityDetection]
     before: tuple[object, ...] | None = None
     error: Exception | None = None
+    failed_inner: PromptTarget | None = None
 
 
 class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
@@ -340,7 +342,11 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         async def check_async(checked: PromptTarget) -> TargetCapabilities:
             if checked is target:
                 return await self._discover_async(target)
-            return await self._check_inner_target_async(inner=checked, detection=detection)
+            try:
+                return await self._check_inner_target_async(inner=checked, detection=detection)
+            except Exception:
+                detection.failed_inner = checked
+                raise
 
         async with asyncio.timeout(DETECTION_TIMEOUT_SECONDS):
             return await target.discover_capabilities_async(check_async=check_async)
@@ -420,7 +426,10 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         else:
             target.apply_detected_capabilities(capabilities=cast("TargetCapabilities", result.value))
             return
-        target.record_capability_detection_error(reason=reason)
+        inner = detection.failed_inner
+        # A round robin shows what its inner target recorded, so it's gone once that target works again.
+        shown = inner is not None and inner.capability_detection_error is not None
+        target.record_capability_detection_error(reason=None if shown else reason)
         logger.warning(
             f"Kept the capabilities of target '{detection.name}': {target.capability_detection_error or reason}"
         )

@@ -4,6 +4,7 @@ import { FluentProvider, tokens, webLightTheme } from '@fluentui/react-component
 import { MemoryRouter } from 'react-router'
 
 import { scenarioSuitesApi } from '@/services/api'
+import { RegisteredTargetsContext } from '@/hooks/useReadinessCheck'
 import { useRuntime } from '@/hooks/useRuntime'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { readUserPreferences } from '@/utils/userPreferences'
@@ -184,12 +185,15 @@ describe('LaunchSuiteDialog', () => {
   })
 
   function dialog(options: RenderOptions) {
+    const targets = options.targets ?? [OBJECTIVE_TARGET, ADVERSARIAL_TARGET]
     return <FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="local"><MemoryRouter>
-      <LaunchSuiteDialog suite={makeSuite()} members={membersOf(makeSuite())} targets={options.targets ?? [OBJECTIVE_TARGET, ADVERSARIAL_TARGET]}
-        defaultObjectiveTarget={options.defaultObjectiveTarget ?? null}
-        defaultAdversarialTarget={options.defaultAdversarialTarget ?? null}
-        labels={{}} operationId={null} defaultsReady={options.defaultsReady ?? true}
-        onDismiss={onDismiss} onSuiteChanged={onSuiteChanged} />
+      <RegisteredTargetsContext.Provider value={targets}>
+        <LaunchSuiteDialog suite={makeSuite()} members={membersOf(makeSuite())} targets={targets}
+          defaultObjectiveTarget={options.defaultObjectiveTarget ?? null}
+          defaultAdversarialTarget={options.defaultAdversarialTarget ?? null}
+          labels={{}} operationId={null} defaultsReady={options.defaultsReady ?? true}
+          onDismiss={onDismiss} onSuiteChanged={onSuiteChanged} />
+      </RegisteredTargetsContext.Provider>
     </MemoryRouter></UserPreferencesProvider></FluentProvider>
   }
 

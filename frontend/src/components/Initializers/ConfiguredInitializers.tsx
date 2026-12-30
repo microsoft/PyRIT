@@ -62,11 +62,9 @@ export default function ConfiguredInitializers({
                     </Text>
                   )}
                   <Text size={200} className={styles.metadataText}>Order: {item.order_index}</Text>
-                  {typeof item.background === 'boolean' && (
-                    <Text size={200} className={styles.metadataText}>
-                      Runs in the background: {item.background ? 'Yes' : 'No'}
-                    </Text>
-                  )}
+                  <Text size={200} className={styles.metadataText}>
+                    Runs in the background: {item.background ? 'Yes' : 'No'}
+                  </Text>
                 </div>
                 <div>
                   <Text weight="semibold" size={300}>Parameters</Text>

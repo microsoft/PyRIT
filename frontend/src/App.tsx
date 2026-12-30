@@ -31,6 +31,7 @@ import FeedbackDialogLoading from './components/Feedback/FeedbackDialogLoading'
 import { useAttackTargetResolution } from './hooks/useAttackTargetResolution'
 import { useAuthConfig } from './auth/AuthConfigContext'
 import { useTargetPreferences } from './hooks/useTargetPreferences'
+import { RegisteredTargetsContext } from './hooks/useReadinessCheck'
 import { useTargetRegistry } from './hooks/useTargetRegistry'
 import { useTargetCapabilityDetection } from './hooks/useTargetCapabilityDetection'
 import { useOperationSelection } from './hooks/useOperationSelection'
@@ -1192,6 +1193,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 currentView lags behind the URL (the tour reads it to decide where to go).
                 The boundary keeps a failed screen inside the shell, so navigation still works. */}
             <ScreenLoadingProvider track={initialScreenShown ? null : trackScreenLoading}>
+            <RegisteredTargetsContext.Provider value={registry.targets}>
             <ErrorBoundary variant="section" resetKeys={[screenKey(location.pathname)]}>
             <Suspense key={screenKey(location.pathname)} fallback={<ScreenLoading />}>
             <Routes>
@@ -1364,6 +1366,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             <ScreenCommitted onCommit={markScreenCommitted} />
             </Suspense>
             </ErrorBoundary>
+            </RegisteredTargetsContext.Provider>
             </ScreenLoadingProvider>
           </MainLayout>
           {feedbackOpen && (

@@ -4,7 +4,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2412,6 +2412,114 @@ class TestVerifyTargetAsync:
         # Result reflects probe; target capabilities remain at declared values.
         assert result.supports_multi_turn is True
         assert target.capabilities.supports_multi_turn is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestRepeatedDiscovery:
+    """A discovery that was applied must not limit what a later one finds."""
+
+    @staticmethod
+    def _target() -> MockPromptTarget:
+        return MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_editable_history=True,
+                    input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "image_path"}), _FILE_INPUT}),
+                    input_file_types=frozenset({"text/*"}),
+                )
+            )
+        )
+
+    @staticmethod
+    def _accept_text_files(conversation: list[Message]) -> bool:
+        return set(_file_suffixes(conversation[-1])) <= {".txt", ".md", ".csv", ".html"}
+
+    @staticmethod
+    def _accept_one_message_of_text_or_txt_file(conversation: list[Message]) -> bool:
+        types = {piece.converted_value_data_type for piece in conversation[-1].message_pieces}
+        return (
+            len(conversation) == 1 and "image_path" not in types and set(_file_suffixes(conversation[-1])) <= {".txt"}
+        )
+
+    @staticmethod
+    async def _discover_async(
+        *,
+        target: PromptTarget,
+        accept: Callable[[list[Message]], bool],
+        capabilities: Iterable[CapabilityName] | None = None,
+        test_modalities: set[frozenset[PromptDataType]] | None = None,
+        raise_on_error: bool = True,
+    ) -> TargetCapabilities:
+        """Discover and apply what a deployment supports that rejects every other conversation."""
+
+        async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            if not accept(normalized_conversation):
+                raise _openai_status_error(openai.BadRequestError, 400, "not supported")
+            return _ok_response()
+
+        with (
+            patch.object(target, "_send_prompt_to_target_async", send_async),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
+        ):
+            return await discover_target_capabilities_async(
+                target=target,
+                capabilities=capabilities,
+                test_modalities=test_modalities,
+                raise_on_error=raise_on_error,
+                retries=0,
+                apply=True,
+            )
+
+    async def test_restores_what_an_earlier_one_turned_off_async(self) -> None:
+        target = self._target()
+        narrowed = await self._discover_async(target=target, accept=self._accept_one_message_of_text_or_txt_file)
+        assert not narrowed.supports_multi_turn
+        assert not narrowed.supports_editable_history
+        assert narrowed.input_modalities == frozenset({frozenset({"text"}), _FILE_INPUT})
+        assert narrowed.input_file_types == frozenset({"text/plain"})
+
+        restored = await self._discover_async(target=target, accept=self._accept_text_files)
+
+        assert restored == await self._discover_async(target=self._target(), accept=self._accept_text_files)
+
+    async def test_best_effort_does_not_restore_an_input_that_is_still_rejected_async(self) -> None:
+        target, accept = self._target(), self._accept_one_message_of_text_or_txt_file
+        narrowed = await self._discover_async(target=target, accept=accept)
+
+        assert await self._discover_async(target=target, accept=accept, raise_on_error=False) == narrowed
+
+    async def test_keeps_what_an_earlier_one_found_where_it_does_not_check_async(self) -> None:
+        target = self._target()
+        narrowed = await self._discover_async(target=target, accept=self._accept_one_message_of_text_or_txt_file)
+
+        result = await self._discover_async(
+            target=target,
+            accept=self._accept_text_files,
+            capabilities=[CapabilityName.SYSTEM_PROMPT],
+            test_modalities=set(),
+        )
+
+        assert result == narrowed.model_copy(update={"supports_system_prompt": True})
+
+    async def test_control_request_tries_an_input_that_an_earlier_one_turned_off_async(self) -> None:
+        text, text_and_image = frozenset({"text"}), frozenset({"text", "image_path"})
+        target = _RealValidationTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(input_modalities=frozenset({text, text_and_image}))
+            )
+        )
+
+        for accepted in (text, text_and_image):
+            result = await self._discover_async(
+                target=target,
+                accept=lambda conversation, accepted=accepted: (
+                    {piece.converted_value_data_type for piece in conversation[-1].message_pieces} == accepted
+                ),
+            )
+            assert result.input_modalities == frozenset({accepted})
 
 
 @pytest.mark.usefixtures("patch_central_database")

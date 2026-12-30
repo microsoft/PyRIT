@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import uuid
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -138,9 +139,13 @@ class RuntimeLifecycle:
         await asyncio.to_thread(suite_registry.scan_stored_suites)
 
     def _publish(self, config: ConfigurationLoader) -> None:
+        registry = InitializerRegistry.get_registry_singleton()
         self.app.state.configured_initializers = [
             ConfiguredInitializerSetting(
-                initializer_name=item.name, parameters=item.args, background=item.background, order_index=index
+                initializer_name=item.name,
+                parameters=item.args,
+                background=registry.get_class(item.name).background if item.background is None else item.background,
+                order_index=index,
             )
             for index, item in enumerate(config.initializer_configs)
         ]
@@ -198,6 +203,20 @@ class RuntimeLifecycle:
         logger.error("PyRIT isn't ready: %s", self.message)
         return False
 
+    async def _run_last_initializers_async(self, held: Sequence[Callable[[], Awaitable[None]]]) -> None:
+        """
+        Run the initializers that setup held until the saved entries were restored.
+
+        Args:
+            held (Sequence[Callable[[], Awaitable[None]]]): What ``hold_last_initializers`` yielded.
+        """
+        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+            for run_async in held:
+                # A shutdown waits for an apply, so don't start checking every target for it.
+                if self.is_stopping:
+                    return
+                await run_async()
+
     async def startup_async(self) -> None:
         """Keep management alive even when parsing or initialization fails."""
         self.app.state.allow_custom_initializers = False
@@ -217,14 +236,13 @@ class RuntimeLifecycle:
                 await asyncio.to_thread(registry.register_stored_initializers, strict=True)
             # Entries the startup scripts register are marked as configuration, so they can be told apart
             # from entries that are gone after a restart, such as ones a scan's launch scripts register.
-            with hold_last_initializers() as run_last_initializers_async:
+            with hold_last_initializers() as held:
                 with registration_origin(RegistryEntryOrigin.CONFIGURATION):
                     await config.initialize_pyrit_async(raise_on_initializer_error=True)
                 await get_scenario_run_service().reconcile_interrupted_runs_async()
                 _, self.version = await self.source.read_with_version_async()
                 if await self._restore_saved_entries_async(config):
-                    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
-                        await run_last_initializers_async()
+                    await self._run_last_initializers_async(held)
                     self._publish(config)
         except Exception:
             self.state, self.outcome = "restart-required", "initialization-failed"
@@ -309,16 +327,13 @@ class RuntimeLifecycle:
                 # The restore report describes the runtime being replaced.
                 self.restore_failures, self.restore_ignored = [], []
                 await close_services_async()
-                with hold_last_initializers() as run_last_initializers_async:
+                with hold_last_initializers() as held:
                     with registration_origin(RegistryEntryOrigin.CONFIGURATION):
                         await config.apply_prepared_reinitialization_async(prepared=prepared)
                     await self._management_async(config)
                     self.version = current_version
                     if await self._restore_saved_entries_async(config):
-                        # A shutdown waits for this apply, so don't start checking every target for it.
-                        if not self.is_stopping:
-                            with registration_origin(RegistryEntryOrigin.CONFIGURATION):
-                                await run_last_initializers_async()
+                        await self._run_last_initializers_async(held)
                         self._publish(config)
             except (Exception, asyncio.CancelledError, BaseExceptionGroup) as error:
                 logger.exception(

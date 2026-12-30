@@ -1181,12 +1181,12 @@ async def test_closing_services_stops_background_initializers_async() -> None:
     assert not background_initializers.get_initializer_jobs().has_active_work()
 
 
-async def _detect_target_capabilities_async(*, background: bool) -> None:
-    """Run the detection initializer as setup does, listed first."""
+async def _detect_target_capabilities_async(*others: PyRITInitializer, background: bool) -> None:
+    """Run the detection initializer as setup does, listed after ``others``."""
     # Setup gets initializers from the registry, which loads their files as separate modules.
     initializer = InitializerRegistry.get_registry_singleton().create_instance("detect_target_capabilities")
     initializer.background = background
-    await _execute_initializers_async(initializers=[initializer], raise_on_initializer_error=True)
+    await _execute_initializers_async(initializers=[*others, initializer], raise_on_initializer_error=True)
 
 
 @pytest.fixture
@@ -1316,20 +1316,38 @@ async def test_shutdown_stops_the_detection_that_an_apply_waits_for_async(
             await settle_tasks_async(runtime.apply_task, shutdown)
 
     assert runtime.outcome == "success"
+    # A detection that nothing stopped runs into its time limit and records that.
+    assert startup_chat.capability_detection_error is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("attribute", "background"),
+    [(None, True), (None, False), ("runs_last", True), ("runs_last", False), ("background", True)],
+)
 async def test_apply_starts_no_detection_once_shutdown_has_begun_async(
-    runtime: RuntimeLifecycle, startup_chat: OpenAIChatTarget
+    runtime: RuntimeLifecycle, startup_chat: OpenAIChatTarget, attribute: str | None, background: bool
 ) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
 
+    class SlowInitializer(PyRITInitializer):
+        """Is still running, or checking its settings, when the shutdown begins."""
+
+        async def initialize_async(self) -> None:
+            entered.set()
+            await release.wait()
+
+        async def check_configuration_async(self) -> None:
+            await self.initialize_async()
+
+    slow = SlowInitializer()
+    if attribute is not None:
+        setattr(slow, attribute, True)
+
     async def reinitialize_async(**_: object) -> None:
         reset_setup_registries()
-        await _detect_target_capabilities_async(background=False)
         TargetRegistry.get_registry_singleton().instances.register(startup_chat, name="startup_chat")
-        entered.set()
-        await release.wait()
+        await _detect_target_capabilities_async(slow, background=background)
 
     config = await runtime._load_async()
     config.apply_prepared_reinitialization_async.side_effect = reinitialize_async
@@ -1378,11 +1396,13 @@ async def test_targets_registered_by_an_initializer_that_runs_last_come_from_the
 
 
 def test_configured_initializers_say_whether_they_run_in_the_background(runtime: RuntimeLifecycle) -> None:
-    runtime._publish(ConfigurationLoader(initializers=["target", {"name": "load_datasets", "background": False}]))
+    waits = {"name": "load_datasets", "background": False}
+    runtime._publish(ConfigurationLoader(initializers=["target", "detect_target_capabilities", waits]))
 
     configured = runtime.app.state.configured_initializers
     assert [(item.initializer_name, item.background) for item in configured] == [
-        ("target", None),
+        ("target", False),
+        ("detect_target_capabilities", True),
         ("load_datasets", False),
     ]
 

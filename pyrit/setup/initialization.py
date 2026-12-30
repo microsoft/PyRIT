@@ -6,6 +6,7 @@ import os
 import pathlib
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pyrit.common import Singleton, reset_default_values
@@ -153,20 +154,28 @@ async def _execute_initializers_async(
             else:
                 await run_async(initializer)
 
-    async def run_remaining_async() -> None:
-        for initializer in last:
-            if not initializer.background:
-                with handle_error(initializer):
-                    await run_async(initializer)
-        checked: list[PyRITInitializer] = []
-        for initializer in last:
-            if initializer.background:
-                with handle_error(initializer):
-                    await initializer.check_configuration_async()
-                    checked.append(initializer)
+    checked: list[PyRITInitializer] = []
+
+    async def run_foreground_async(initializer: PyRITInitializer) -> None:
+        with handle_error(initializer):
+            await run_async(initializer)
+
+    async def check_background_async(initializer: PyRITInitializer) -> None:
+        with handle_error(initializer):
+            await initializer.check_configuration_async()
+            checked.append(initializer)
+
+    async def start_background_async() -> None:
         start_background_initializers(checked)
 
-    await run_last_async(run_remaining_async)
+    # These are separate steps so that a backend that is stopping can skip the rest.
+    await run_last_async(
+        [
+            *(partial(run_foreground_async, initializer) for initializer in last if not initializer.background),
+            *(partial(check_background_async, initializer) for initializer in last if initializer.background),
+            start_background_async,
+        ]
+    )
 
 
 async def initialize_pyrit_async(

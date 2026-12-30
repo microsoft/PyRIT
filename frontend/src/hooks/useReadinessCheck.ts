@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
-import type {
-  ScenarioReadiness, ScenarioRunSizeEstimateRequest, SeedGroupSelectionProblem, TargetCapabilities, TargetInstance,
-} from '@/types'
+import type { ScenarioReadiness, SeedGroupSelectionProblem, TargetInstance } from '@/types'
 
 /** The library's answer to whether a launch request can launch, without launching it. */
 export type Readiness =
@@ -56,6 +54,9 @@ interface Answer {
 const IDLE: Readiness = { state: 'idle' }
 const LOADING: Readiness = { state: 'loading' }
 
+/** The registered targets, which the app keeps current while detection changes what they support. */
+export const RegisteredTargetsContext = createContext<TargetInstance[]>([])
+
 /** Whether checking again could succeed: a server or network failure may pass, a rejected request (4xx) would not. */
 export function readinessRetryable(readiness: Readiness): boolean {
   return readiness.state === 'error' && (readiness.status === null || readiness.status >= 500)
@@ -70,22 +71,6 @@ export function readinessFailure(err: unknown): ReadinessFailure {
   }
 }
 
-/** What the request's targets support, for its key: readiness reads it, and detection can change it at any time. */
-export function requestedTargetCapabilities(
-  request: Pick<ScenarioRunSizeEstimateRequest, 'target_name' | 'adversarial_target_name' | 'scoring_target_name'>,
-  targets: TargetInstance[],
-): (TargetCapabilities | null | undefined)[] {
-  // The server uses these registered targets for the roles that the request leaves out.
-  const names = [
-    request.target_name,
-    request.adversarial_target_name ?? 'adversarial_chat',
-    request.scoring_target_name ?? 'objective_scorer_chat',
-  ]
-  return targets
-    .filter(({ target_registry_name: name }) => names.includes(name))
-    .map(({ capabilities }) => capabilities)
-}
-
 /**
  * How a failed check reads on every surface. A request the server rejects is why it can't launch; a server or network
  * failure only means the check didn't run, since another try may pass.
@@ -95,19 +80,25 @@ export function readinessErrorMessage(failure: ReadinessFailure, subject: string
 }
 
 /**
- * Ask the server whether the current request can launch. An answer for an earlier request or attempt is stale, so
- * it reads as loading until the current one arrives.
+ * Ask the server whether the current request can launch. An answer for an earlier request or attempt, or from before
+ * a registered target's capabilities changed, is stale, so it reads as loading until the current one arrives.
  *
  * One check runs at a time. The server finishes a check even when the form moves on, so a change while one runs
  * waits for it, then checks the latest request.
  */
 export function useReadinessCheck<Request>({
   request,
-  requestKey,
+  requestKey: formKey,
   check,
   enabled,
   delayMs = 0,
 }: UseReadinessCheckInput<Request>): ReadinessCheck {
+  const targets = useContext(RegisteredTargetsContext)
+  // A request doesn't name every target it uses: presets, techniques, and the server's defaults add their own.
+  const requestKey = useMemo(
+    () => formKey === null ? null : JSON.stringify([formKey, targets.map(({ capabilities }) => capabilities)]),
+    [formKey, targets],
+  )
   const [attempt, setAttempt] = useState(0)
   const [answer, setAnswer] = useState<Answer | null>(null)
   const [lastAnswer, setLastAnswer] = useState<ScenarioReadiness | null>(null)

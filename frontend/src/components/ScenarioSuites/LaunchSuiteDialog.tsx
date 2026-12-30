@@ -200,7 +200,7 @@ export default function LaunchSuiteDialog({
     ...(scorerOverride ? { objective_scorer: scorerOverride } : {}),
   }), [suite.version, members, targetName, adversarialTargetName, scorerOverride])
   const { readiness, shown: shownReadiness, retry: retryReadiness } = useSuiteReadiness(
-    suite.suite.name, readinessRequest, targets, !staleSelection && runtime.ready,
+    suite.suite.name, readinessRequest, !staleSelection && runtime.ready,
   )
   // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
   const suiteChanged = readiness.state === 'error' && readiness.status === 409

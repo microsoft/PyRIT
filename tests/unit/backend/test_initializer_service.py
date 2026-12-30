@@ -370,6 +370,7 @@ class TestInitializerRoutes:
             ConfiguredInitializerSetting(
                 initializer_name="custom_example",
                 parameters={"api_key": "FAKE-SECRET-123"},
+                background=False,
                 order_index=0,
             )
         ]

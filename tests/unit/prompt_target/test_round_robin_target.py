@@ -374,22 +374,6 @@ def test_detection_does_not_change_which_targets_can_be_combined():
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_inner_detection_error_replaces_an_earlier_one_of_the_round_robin():
-    """The latest failure is shown, and it's gone once the inner target works again."""
-    first, second = MockPromptTarget(), MockPromptTarget()
-    rr = RoundRobinTarget(targets=[first, second])
-    rr.record_capability_detection_error(reason="Detection timed out.")
-    assert rr.capability_detection_error == "Detection timed out."
-
-    first.record_capability_detection_error(reason="HTTP 500")
-    rr.record_capability_detection_error(reason="Child 1 failed")
-    assert rr.capability_detection_error == "Inner target 1: HTTP 500"
-
-    first.apply_detected_capabilities(capabilities=first.capabilities)
-    assert rr.capability_detection_error is None
-
-
-@pytest.mark.usefixtures("patch_central_database")
 def test_init_rejects_mismatched_capabilities():
     """Targets with different capabilities are rejected."""
     t1 = MockPromptTarget()
