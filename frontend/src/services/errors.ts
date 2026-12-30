@@ -169,6 +169,14 @@ export function isEntryChangedError(error: ApiError): boolean {
   return error.status === 409 && error.type === ENTRY_CHANGED_ERROR_TYPE
 }
 
+/** Problem type the backend gives an edit that would change the identity of the target it was asked to keep. */
+const IDENTITY_CHANGE_ERROR_TYPE = '/errors/identity-change'
+
+/** Whether the backend refused an edit because it would change the target's identity, which chats are tied to. */
+export function isIdentityChangeError(error: ApiError): boolean {
+  return error.status === 409 && error.type === IDENTITY_CHANGE_ERROR_TYPE
+}
+
 /** Why the backend refused to save an entry, without its note that the entry can still be created unsaved. */
 export function notSaveableReason(error: ApiError): string | null {
   if (!isNotSaveableError(error) || !isAxiosError(error.raw)) return null

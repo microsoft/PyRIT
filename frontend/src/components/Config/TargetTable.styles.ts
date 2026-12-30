@@ -84,8 +84,9 @@ export const useTargetTableStyles = makeStyles({
     width: '90px',
     textAlign: 'center',
   },
+  // Four icons to a line, so with the three actions the table still fits a 1600-pixel window.
   inputsModalityCell: {
-    width: '160px',
+    width: '128px',
     textAlign: 'center',
   },
   accountColumn: {
@@ -157,9 +158,10 @@ export const useTargetTableStyles = makeStyles({
     textAlign: 'center',
     color: tokens.colorNeutralForeground3,
   },
-  // Narrow, since it sticks over the scrolling columns: just Hide and Delete side by side, wider for touch targets.
+  // Narrow, since it sticks over the scrolling columns: just Edit, Hide, and Delete side by side, wider for touch
+  // targets.
   actionCell: {
-    width: '4rem',
+    width: '6rem',
     paddingLeft: tokens.spacingHorizontalXXS,
     paddingRight: tokens.spacingHorizontalXXS,
     position: 'sticky',
@@ -180,7 +182,7 @@ export const useTargetTableStyles = makeStyles({
       pointerEvents: 'none',
     },
     [TOUCH_INPUT_QUERY]: {
-      width: '7rem',
+      width: '10.25rem',
     },
   },
   rowActions: {

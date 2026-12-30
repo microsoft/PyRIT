@@ -1272,11 +1272,12 @@ function ScenarioLaunchForm({
                     className={styles.resetTechnique} appearance="outline" size="small" type="button"
                     disabled={submitting || previewOpen} onClick={techniqueEditor.reset}
                   >Edited - click to reset</Button>}
-                  {techniqueEditor.original && <TechniqueEditor key={techniqueEditor.formKey}
-                    original={techniqueEditor.original} initial={techniqueEditor.configuration}
-                    autoApply onPending={techniqueEditor.markPending} onInvalid={techniqueEditor.markInvalid}
-                    onApplied={techniqueEditor.apply}
-                    disabled={!runtime.ready || staleSelection || submitting || previewOpen || conversationBusy} />}
+                  {techniqueEditor.original && <TechniqueEditor key={techniqueEditor.formKey} job={{
+                    kind: 'run', original: techniqueEditor.original, initial: techniqueEditor.configuration,
+                    autoApply: true, onPending: techniqueEditor.markPending, onInvalid: techniqueEditor.markInvalid,
+                    onApplied: techniqueEditor.apply,
+                    disabled: !runtime.ready || staleSelection || submitting || previewOpen || conversationBusy,
+                  }} />}
                 </>}
                 {supportsPrependedConversation ? historyParameters.map(renderScenarioParameter)
                   : historyParameters.length > 0 && <>

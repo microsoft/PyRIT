@@ -292,16 +292,25 @@ saved entry that couldn't be restored keeps PyRIT from becoming ready; an
 administrator can delete its file from the list on the **Configuration** page,
 then select **Reinitialize PyRIT** or restart the backend.
 
-The edit icon on a saved converter's row changes its settings, but not its name
-or type. On other rows it's grayed out and says why, and a temporary converter
-also has a **Temporary** badge by its name. Chats and runs that use the converter
-from then on get the new settings; work already running, and other entries that
-use it, keep the old ones until PyRIT is reinitialized or the backend restarts. A
-cleared number, list, or choice goes back to its default; cleared text stays
-empty. A list the dialog can't show as comma-separated text, such as one with a
-comma in an entry, stays as saved. If the converter changed since the dialog read
-it, **Look again** puts your changes on top of its latest settings. It names each
-setting that someone else changed too, since saving replaces their value.
+The edit icon on a saved target's, converter's, or technique's row changes its
+settings, but not its name or type. On other rows it's grayed out and says why, and a
+temporary converter also has a **Temporary** badge by its name. Chats and runs that
+use the entry from then on get the new settings; work already running, and other
+entries that use it, keep the old ones until PyRIT is reinitialized or the backend
+restarts. A cleared number, list, or choice goes back to its default. Cleared text
+stays empty in a converter, and goes back to its default in a target or technique, as
+it does when you create one. A list the dialog can't show as comma-separated text,
+such as one with a comma in an entry, stays as saved. If the entry changed since the
+dialog read it, **Look again** puts your changes on top of its latest settings. It
+names each setting that someone else changed too, since saving replaces their value.
+
+A changed target is checked like a new one before it's saved. Settings such as its
+endpoint, model, and temperature are part of a target's identity, so the dialog asks
+before it changes that: existing chats that use the target then need a new attack,
+past scans that used it can't be run again with their saved settings, and anyone who
+made it their default adversarial target has to select it again. A scan that changed a
+technique's settings for one run can't be resumed or run again as it was once that
+technique changes.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.

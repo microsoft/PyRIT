@@ -6,6 +6,6 @@ interface CreateTechniqueDialogProps {
 }
 
 /** Registry creation uses the shared form, but retains its global admission path. */
-export default function CreateTechniqueDialog(props: CreateTechniqueDialogProps) {
-  return <TechniqueEditor {...props} />
+export default function CreateTechniqueDialog({ onClose, onCreated }: CreateTechniqueDialogProps) {
+  return <TechniqueEditor job={{ kind: 'create', onCreated }} onClose={onClose} />
 }

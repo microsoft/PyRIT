@@ -31,14 +31,22 @@ import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ParameterField from '@/components/Parameters/ParameterField'
 import {
-  buildParametersFromForm,
+  buildEachParameter,
+  getInitialFormValues,
   type ParameterFormValue,
+  unsendableReason,
+  UnsendableValue,
 } from '@/components/Parameters/parameterForm'
+import SavedEntryEditNotice from '@/components/Registry/SavedEntryEditNotice'
 import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
+import { useSavedEntryEdit } from '@/hooks/useSavedEntryEdit'
+import { useSavedEntryForm } from '@/hooks/useSavedEntryForm'
 import { targetsApi } from '@/services/api'
 import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
-import type { TargetAuthMode, TargetInstance, TargetSaveabilityRequest, TargetTypeEntry } from '@/types'
+import type {
+  ComponentRecipe, TargetAuthMode, TargetInstance, TargetSaveabilityRequest, TargetTypeEntry,
+} from '@/types'
 import { suggestRegistryName, validateRegistryName } from '@/utils/registryName'
 import { isGuiTarget } from '@/utils/targetVisibility'
 import {
@@ -209,6 +217,23 @@ function getParameterLabel(name: string): string {
     .join(' ')
 }
 
+/** What the form calls a setting of a saved target. */
+const SETTING_LABELS: Readonly<Record<string, string>> = {
+  endpoint: 'Endpoint URL',
+  model_name: 'Model / Deployment Name',
+  underlying_model: 'Underlying Model',
+  underlying_model_name: 'Underlying Model',
+  auth_mode: 'Authentication',
+  server_credential: SERVER_CREDENTIAL_LABEL,
+}
+
+function getSettingLabel(name: string): string {
+  return SETTING_LABELS[name] ?? getParameterLabel(name)
+}
+
+/** What a create request says about the target itself, apart from its name and who can use it. */
+type TargetSettings = Omit<TargetSaveabilityRequest, 'type'>
+
 function isParameterValueSet(value: ParameterFormValue | undefined): boolean {
   if (typeof value === 'string') {
     return value.trim().length > 0
@@ -251,10 +276,15 @@ function isAzureMlEndpoint(endpoint: string): boolean {
   }
 }
 
+/** What the dialog is opened for: a new target, or a change to a saved one. */
+type TargetDialogJob =
+  | { kind: 'create'; onCreated: () => void }
+  | { kind: 'saved'; name: string; onSaved: () => void }
+
 interface CreateTargetDialogProps {
   open: boolean
   onClose: () => void
-  onCreated: () => void
+  job: TargetDialogJob
   /** Existing targets, passed from the parent to avoid a redundant API call. */
   existingTargets?: TargetInstance[]
 }
@@ -316,8 +346,10 @@ function isCompatible(a: TargetInstance, b: TargetInstance): boolean {
   )
 }
 
-export default function CreateTargetDialog({ open, onClose, onCreated, existingTargets }: CreateTargetDialogProps) {
+export default function CreateTargetDialog({ open, onClose, job, existingTargets }: CreateTargetDialogProps) {
   const styles = useCreateTargetDialogStyles()
+  const savedEdit = useSavedEntryEdit<ComponentRecipe>('targets', job.kind === 'saved' ? job.name : null)
+  const changingSaved = job.kind === 'saved'
   const [targetType, setTargetType] = useState('')
   const [endpoint, setEndpoint] = useState('')
   // The Entra ID endpoint error waits until the endpoint field is left, so it doesn't flash while a host is typed.
@@ -408,6 +440,38 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     return () => { cancelled = true }
   }, [open])
 
+  // --- Saved target state ---
+  // The change that was refused because it gives the target a different identity. Saving the same change confirms it.
+  const [identityChange, setIdentityChange] = useState<{ readonly recipe: string } | null>(null)
+  const identityWarningRef = useRef<HTMLDivElement>(null)
+  const cancelButtonRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    // Not the button, so a second Enter doesn't confirm a warning that wasn't read.
+    if (identityChange) identityWarningRef.current?.focus()
+  }, [identityChange])
+  // The form stays as it is while its change is saved or put on the latest settings, so nothing typed then is lost.
+  const changing = changingSaved && submitting
+
+  const fillForm = ({ class_name: type, params, auth_mode: savedAuthMode, server_credential: credential }: ComponentRecipe) => {
+    const text = (name: string): string => typeof params[name] === 'string' ? params[name] : ''
+    const underlying = text('underlying_model') || text('underlying_model_name')
+    const weights = Array.isArray(params.weights) ? params.weights : []
+    setTargetType(type)
+    setEndpoint(text('endpoint'))
+    setModelName(text('model_name'))
+    setHasDifferentUnderlying(underlying !== '')
+    setUnderlyingModel(underlying)
+    setChosenAuthMode(credential === undefined ? savedAuthMode ?? null : 'server_credential')
+    setServerCredentialName(credential ?? '')
+    setParameterValues(getInitialFormValues(
+      (targetTypeByName.get(type)?.parameters ?? []).filter((parameter) => isMetadataDrivenTargetParameter(type, parameter)),
+      params, { prefillDefaults: false, keepLists: true },
+    ))
+    setSelectedInnerTargets((Array.isArray(params.targets) ? params.targets : []).map((name, index) => ({
+      registryName: String(name), weightInput: String(weights[index] ?? 1),
+    })))
+  }
+
   const registeredTargetTypeOptions = useMemo(() => {
     return targetTypeEntries.filter(canConfigureTargetType)
   }, [targetTypeEntries])
@@ -472,9 +536,11 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const metadataDrivenParameters = useMemo(
     () => targetTypeEntry?.parameters.filter(
       (parameter) => isMetadataDrivenTargetParameter(targetType, parameter)
-        && !(hideApiKeyHeader && parameter.name === 'api_key_header'),
+        && !(hideApiKeyHeader && parameter.name === 'api_key_header')
+        // A saved target can't hold a credential, so what its file has for one, such as no headers, stays as it is.
+        && !(changingSaved && parameter.sensitive),
     ) ?? [],
-    [targetType, targetTypeEntry, hideApiKeyHeader],
+    [targetType, targetTypeEntry, hideApiKeyHeader, changingSaved],
   )
   const requiredMetadataParameters = metadataDrivenParameters.filter((parameter) => parameter.required)
   const githubTokenParameter = isGitHubCopilot
@@ -514,7 +580,8 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const canUpdateCredentials = isOpenAi && targetType !== 'RealtimeTarget'
   const allowCredentialUpdates = canUpdateCredentials && (credentialUpdatesChoice ?? onlyMe)
   // Who can use the target is the last decision about it, so it follows the connection and sign-in fields.
-  const visibilityField = targetType !== '' && (
+  // A saved target is shared, and its credentials can't be updated.
+  const visibilityField = targetType !== '' && !changingSaved && (
     <>
       <HelpField
         className={styles.formField}
@@ -615,10 +682,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const requestAuthMode: TargetAuthMode | undefined = isIdentity
     ? 'identity'
     : isNoKey ? 'none' : serverCredential ? 'api_key' : undefined
-  // The parameters a create request sends for the standard fields, or why the form can't give them.
-  const buildFormParams = (): { ok: true, params: Record<string, unknown> } | { ok: false, error: string } => {
-    const metadataParams = buildParametersFromForm(metadataDrivenParameters, parameterValues)
-    if (!metadataParams.ok) return metadataParams
+  // The parameters a create request sends for the standard fields.
+  const buildFormParams = (): Record<string, unknown> => {
+    const parameters = buildEachParameter(metadataDrivenParameters, parameterValues)
     // Identity-based auth must be enforceable: strip any metadata-driven
     // parameter (e.g. AzureBlobStorageTarget's sas_token) that would let the
     // backend authenticate a different way than the selected identity.
@@ -626,7 +692,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       ? new Set(metadataDrivenParameters.filter((p) => p.identity_conflicting).map((p) => p.name))
       : new Set<string>()
     const params: Record<string, unknown> = Object.fromEntries(
-      Object.entries(metadataParams.parameters ?? {}).filter(([key]) => !conflictingNames.has(key)),
+      Object.entries(parameters).filter(([key]) => !conflictingNames.has(key)),
     )
     if (hasEndpointField && requestEndpoint) params.endpoint = requestEndpoint
     if (hasModelNameField && modelName) params.model_name = modelName
@@ -637,22 +703,44 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     if ((underlyingModelRequired || hasDifferentUnderlying) && underlyingModel && hasUnderlyingModelField) {
       params[underlyingModelParameter?.name ?? 'underlying_model'] = underlyingModel
     }
-    return { ok: true, params }
+    return params
   }
+  // What a create request sends for the form.
+  const formSettings = ((): TargetSettings => {
+    if (isRoundRobin) {
+      const weights = selectedInnerTargets.map(({ registryName: memberName, weightInput }) => {
+        const parsed = parseWeight(weightInput)
+        return parsed.ok
+          ? parsed.value
+          : new UnsendableValue(weightInput, `Invalid weight for "${memberName}": ${parsed.error}.`)
+      })
+      return { params: { targets: selectedInnerTargets.map((t) => t.registryName), weights } }
+    }
+    return {
+      params: buildFormParams(),
+      ...(requestAuthMode ? { auth_mode: requestAuthMode } : {}),
+      ...(serverCredential ? { server_credential: serverCredential.name } : {}),
+    }
+  })()
+  const { recipe: editedRecipe, changed: hasChanges, error: changeError } = useSavedEntryForm({
+    reading: savedEdit.reading,
+    // The type's details say which settings the form has.
+    ready: typeMetadataStatus === 'loaded',
+    fill: fillForm,
+    settings: formSettings,
+  })
+  // A saved setting that can't be sent from here only matters once the user changes it.
+  const formError = changingSaved ? changeError : unsendableReason(formSettings)
+  const editedKey = JSON.stringify(editedRecipe)
+  const confirmingIdentity = hasChanges && !savedEdit.outdated && identityChange?.recipe === editedKey
+
   const saveabilityRequest: TargetSaveabilityRequest | null = (() => {
-    if (!open || !targetType || typeTemporaryReason !== null || choiceTemporaryReason !== null) return null
+    if (!open || changingSaved || !targetType || typeTemporaryReason !== null || choiceTemporaryReason !== null) return null
     if (isRoundRobin) {
       if (selectedInnerTargets.length === 0) return null
       return { type: targetType, params: { targets: selectedInnerTargets.map((selected) => selected.registryName) } }
     }
-    const formParams = buildFormParams()
-    if (!formParams.ok) return null
-    return {
-      type: targetType,
-      params: formParams.params,
-      ...(requestAuthMode ? { auth_mode: requestAuthMode } : {}),
-      ...(serverCredential ? { server_credential: serverCredential.name } : {}),
-    }
+    return formError === null ? { type: targetType, ...formSettings } : null
   })()
   // Each reason gives only its cause: the footer shows the first, and changing what it names can leave another.
   const saveDecision = useSaveOrTemporary({
@@ -671,13 +759,15 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       selectedInnerTargets,
     ]),
     scope: targetType,
-    knownReason: typeTemporaryReason ?? choiceTemporaryReason,
+    knownReason: changingSaved ? null : typeTemporaryReason ?? choiceTemporaryReason,
   })
   // persist is null while the values are checked, so the dialog doesn't decide how to create them before the answer.
   const { temporaryReason, warningReason, persist } = saveDecision
-  const submitLabel = submitting
-    ? 'Creating...'
-    : persist === null ? 'Checking...' : persist ? 'Save Target' : 'Create as Temporary'
+  const submitLabel = changingSaved
+    ? submitting ? 'Saving...' : confirmingIdentity ? 'Save anyway' : 'Save Changes'
+    : submitting
+      ? 'Creating...'
+      : persist === null ? 'Checking...' : persist ? 'Save Target' : 'Create as Temporary'
 
   // Fetch the available targets when the dialog opens with RoundRobin selected.
   // If the parent already passed targets, derive availableTargets from them
@@ -817,86 +907,77 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     )
   }
 
+  /** What to send for the form, or null once the form says what's missing or can't be sent. */
+  const checkSettings = (): TargetSettings | null => {
+    // Enter in a field submits the form even while the button is disabled, so everything is checked again.
+    if (isRoundRobin) {
+      if (selectedInnerTargets.length < 2) {
+        setError('Please select at least 2 targets.')
+        return null
+      }
+    } else {
+      const errors: {
+        targetType?: string
+        endpoint?: string
+        modelName?: string
+        underlyingModel?: string
+        apiKey?: string
+      } = {}
+      if (!targetType) errors.targetType = 'Please select a target type'
+      if (endpointRequired && !requestEndpoint) errors.endpoint = 'Please provide an endpoint URL'
+      if (modelNameRequired && !modelName) errors.modelName = 'Please provide a model name'
+      if (underlyingModelRequired && !underlyingModel) {
+        errors.underlyingModel = 'Please provide the underlying model'
+      }
+      if (apiKeyRequired && !apiKey.trim()) errors.apiKey = 'Please provide an API key'
+      setFieldErrors(errors)
+      if (Object.keys(errors).length > 0) return null
+    }
+    if (formError !== null) {
+      setHttpRequestError(null)
+      setError(formError)
+      return null
+    }
+    return formSettings
+  }
+
+  const saveChanges = async (onSaved: () => void): Promise<void> => {
+    if (savedEdit.outdated || !checkSettings() || !editedRecipe || !hasChanges) return
+    setSubmitting(true)
+    setError(null)
+    const refusal = await savedEdit.save(editedRecipe, !confirmingIdentity)
+    setSubmitting(false)
+    if (!refusal) onSaved()
+    else if (refusal.identityChange) setIdentityChange({ recipe: editedKey })
+    else setError(refusal.message)
+  }
+
+  const lookAgain = async (): Promise<void> => {
+    if (!checkSettings() || !editedRecipe) return
+    // Look again goes away once the file is read, so the keyboard moves to Cancel first.
+    cancelButtonRef.current?.focus()
+    // The latest settings are checked on their own.
+    setIdentityChange(null)
+    setSubmitting(true)
+    const refusal = await savedEdit.lookAgain(editedRecipe)
+    setSubmitting(false)
+    setError(refusal?.message ?? null)
+  }
+
   const handleSubmit = async () => {
+    if (job.kind === 'saved') {
+      await saveChanges(job.onSaved)
+      return
+    }
     if (nameBlocked) {
       // Keep the name shown, a suggestion included, so its message stays with it.
       setRegistryName(nameValue)
       setNameEdited(true)
       return
     }
-
-    // For RoundRobinTarget, validation is different: we need ≥2 selected targets, not endpoint
-    if (isRoundRobin) {
-      if (selectedInnerTargets.length < 2) {
-        setError('Please select at least 2 targets.')
-        return
-      }
-      // Re-validate every weight at submit time. The Submit button's disabled
-      // state usually catches this, but pressing Enter inside the weight input
-      // triggers the form's onSubmit handler, bypassing the button.
-      const parsedWeights: number[] = []
-      for (const t of selectedInnerTargets) {
-        const parsed = parseWeight(t.weightInput)
-        if (!parsed.ok) {
-          setError(`Invalid weight for "${t.registryName}": ${parsed.error}.`)
-          return
-        }
-        parsedWeights.push(parsed.value)
-      }
-      // Enter in a field submits the form while the values are checked too, and nothing is created until the answer.
-      if (persist === null) return
-
-      setSubmitting(true)
-      setError(null)
-
-      try {
-        await targetsApi.createTarget({
-          name: nameValue,
-          type: 'RoundRobinTarget',
-          params: {
-            targets: selectedInnerTargets.map((t) => t.registryName),
-            weights: parsedWeights,
-          },
-          persist,
-          private: onlyMe,
-        })
-        resetForm()
-        onCreated()
-      } catch (err) {
-        handleCreateError(err, persist)
-      } finally {
-        setSubmitting(false)
-      }
-      return
-    }
-
-    const errors: {
-      targetType?: string
-      endpoint?: string
-      modelName?: string
-      underlyingModel?: string
-      apiKey?: string
-    } = {}
-    if (!targetType) errors.targetType = 'Please select a target type'
-    if (endpointRequired && !requestEndpoint) errors.endpoint = 'Please provide an endpoint URL'
-    if (modelNameRequired && !modelName) errors.modelName = 'Please provide a model name'
-    if (underlyingModelRequired && !underlyingModel) {
-      errors.underlyingModel = 'Please provide the underlying model'
-    }
-    if (apiKeyRequired && !apiKey.trim()) errors.apiKey = 'Please provide an API key'
-    if (Object.keys(errors).length > 0) {
-      setFieldErrors(errors)
-      return
-    }
-    setFieldErrors({})
-
-    const formParams = buildFormParams()
-    if (!formParams.ok) {
-      setHttpRequestError(null)
-      setError(formParams.error)
-      return
-    }
-    if (persist === null) return
+    const settings = checkSettings()
+    // Enter in a field submits the form while the values are checked too, and nothing is created until the answer.
+    if (!settings || persist === null) return
 
     setSubmitting(true)
     setError(null)
@@ -906,9 +987,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       await targetsApi.createTarget({
         name: nameValue,
         type: targetType,
-        params: formParams.params,
-        ...(requestAuthMode ? { auth_mode: requestAuthMode } : {}),
-        ...(serverCredential ? { server_credential: serverCredential.name } : {}),
+        ...settings,
         persist,
         private: onlyMe,
         // The server applies the same default, so the choice is sent only when the user changed it.
@@ -918,7 +997,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       })
 
       resetForm()
-      onCreated()
+      job.onCreated()
     } catch (err) {
       handleCreateError(err, persist)
     } finally {
@@ -930,7 +1009,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) handleClose() }}>
       <DialogSurface className={styles.dialogSurface}>
         <DialogBody>
-          <DialogTitle>Create New Target</DialogTitle>
+          <DialogTitle>{job.kind === 'saved' ? `Edit target '${job.name}'` : 'Create New Target'}</DialogTitle>
           <DialogContent className={styles.dialogContent}>
             <form
               className={styles.form}
@@ -945,6 +1024,10 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                 </div>
               )}
 
+              {changingSaved && (
+                <SavedEntryEditNotice edit={savedEdit} singular="target" settingLabel={getSettingLabel} />
+              )}
+
               {typeMetadataStatus === 'loading' && (
                 <Spinner size="tiny" label="Loading target details..." labelPosition="after" />
               )}
@@ -952,13 +1035,14 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
               {typeMetadataUnavailable && (
                 <MessageBar intent="warning">
                   <MessageBarBody>
-                    Target details could not be loaded. You can still select a supported target type,
-                    but its registry description and authentication options are unavailable.
+                    {changingSaved
+                      ? "Target details could not be loaded, so this target can't be changed now."
+                      : 'Target details could not be loaded. You can still select a supported target type, but its registry description and authentication options are unavailable.'}
                   </MessageBarBody>
                 </MessageBar>
               )}
 
-              <Field
+              {!changingSaved && <Field
                 className={styles.formField}
                 label="Target Type"
                 hint="Each option shows what the target does, its implementation class, and how it authenticates."
@@ -1027,7 +1111,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                     )
                   })}
                 </Dropdown>
-              </Field>
+              </Field>}
 
               {targetType && (
                 <section
@@ -1056,7 +1140,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                 </section>
               )}
 
-              <Field
+              {!changingSaved && <Field
                 className={styles.formField}
                 label="Registry Name"
                 hint={nameMessage ? null : 'Lowercase letters, digits and underscores, starting with a letter, up to 64 characters.'}
@@ -1072,7 +1156,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                     setNameEdited(true)
                   }}
                 />
-              </Field>
+              </Field>}
 
               {isGitHubCopilot && (
                 <>
@@ -1103,7 +1187,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                       onChange={(_, data) => {
                         if (data.value) addInnerTarget(data.value)
                       }}
-                      disabled={eligibleTargets.length === 0}
+                      disabled={eligibleTargets.length === 0 || changing}
                     >
                       <option value="">
                         {eligibleTargets.length === 0
@@ -1166,6 +1250,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                                     min="1"
                                     max={String(MAX_WEIGHT)}
                                     step="1"
+                                    readOnly={changing}
                                     aria-invalid={weightError !== null}
                                     aria-label={`Weight for ${sel.registryName}`}
                                     onChange={(_, data) =>
@@ -1176,6 +1261,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                                     appearance="subtle"
                                     size="small"
                                     icon={<DeleteRegular />}
+                                    disabled={changing}
                                     aria-label={`Remove ${sel.registryName}`}
                                     onClick={() => removeInnerTarget(sel.registryName)}
                                     className={styles.touchTarget}
@@ -1221,7 +1307,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                             ? 'https://your-resource.openai.azure.com/'
                             : 'https://example.com/'}
                         value={requestEndpoint}
-                        readOnly={isServerCredential}
+                        readOnly={isServerCredential || changing}
                         {...(isServerCredential
                           ? { className: styles.lockedInput, contentBefore: <LockClosedRegular aria-hidden /> }
                           : {})}
@@ -1245,6 +1331,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                           ? 'e.g. Llama-3.2-3B-Instruct'
                           : isGitHubCopilot ? 'Copilot model ID' : 'e.g. gpt-4o, my-deployment'}
                         value={modelName}
+                        readOnly={changing}
                         onChange={(_, data) => setModelName(data.value)}
                       />
                     </Field>
@@ -1254,6 +1341,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                     <div>
                       <Switch
                         checked={hasDifferentUnderlying}
+                        disabled={changing}
                         onChange={(_, data) => {
                           setHasDifferentUnderlying(data.checked)
                           if (!data.checked) setUnderlyingModel('')
@@ -1284,6 +1372,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                       <Input
                         placeholder="e.g. gpt-4o-2024-08-06"
                         value={underlyingModel}
+                        readOnly={changing}
                         onChange={(_, data) => setUnderlyingModel(data.value)}
                       />
                     </Field>
@@ -1326,6 +1415,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                     <Field label="Authentication">
                       <RadioGroup
                         value={authMode}
+                        disabled={changing}
                         onChange={(_, data) => {
                           const next = data.value as AuthChoice
                           setChosenAuthMode(next)
@@ -1338,7 +1428,8 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                             )) ?? serverCredentials[0]
                             if (picked) setServerCredentialName(picked.name)
                           }
-                          if (next === 'identity' || next === 'none') {
+                          // A saved target's value stays in the form while its field is hidden, in case the user switches back.
+                          if (!changingSaved && (next === 'identity' || next === 'none')) {
                             const conflictingNames = next === 'identity'
                               ? new Set(metadataDrivenParameters.filter((p) => p.identity_conflicting).map((p) => p.name))
                               : new Set<string>()
@@ -1349,7 +1440,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                           }
                         }}
                       >
-                        <Radio value="api_key" label="API Key" />
+                        {!changingSaved && <Radio value="api_key" label="API Key" />}
                         {supportsIdentity && (
                           <Radio value="identity" label="Identity-based (Microsoft Entra ID)" />
                         )}
@@ -1386,7 +1477,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                     </Field>
                   )}
 
-                  {hasApiKeyField && !isIdentity && !isNoKey && !isServerCredential && (
+                  {hasApiKeyField && !changingSaved && !isIdentity && !isNoKey && !isServerCredential && (
                     <Field
                       label="API Key"
                       hint={apiKeyParameter?.description || null}
@@ -1463,7 +1554,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
               )}
 
 
-              {!isRoundRobin && (
+              {!isRoundRobin && !changingSaved && (
               <Label size="small" style={{ color: tokens.colorNeutralForeground3 }}>
                 Targets can also be auto-populated by adding the <code>target</code> initializer to your{' '}
                 <code>~/.pyrit/.pyrit_conf</code> file, which registers available prompt targets from endpoints in{' '}
@@ -1492,8 +1583,24 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
               </MessageBarBody>
             </MessageBar>
           )}
-          <DialogActions className={warningReason ? styles.actionsBelowWarning : undefined}>
-            <Button appearance="secondary" onClick={handleClose} disabled={submitting}>
+          {confirmingIdentity && (
+            <MessageBar ref={fluentRef(identityWarningRef)} intent="warning" className={styles.temporaryWarning} role="status"
+              tabIndex={-1}>
+              <MessageBarBody className={styles.warningMessageBody}>
+                <MessageBarTitle>This changes the target's identity</MessageBarTitle>
+                Existing chats that use it will ask for a new attack, past scans that used it can't be run again with their
+                saved settings, and anyone who made it their default adversarial target has to select it again.
+              </MessageBarBody>
+            </MessageBar>
+          )}
+          <DialogActions className={warningReason || confirmingIdentity
+            ? styles.actionsBelowWarning
+            : changingSaved ? styles.wideActions : undefined}>
+            {savedEdit.outdated && (
+              <Button onClick={() => { void lookAgain() }} disabledFocusable={submitting}>Look again</Button>
+            )}
+            <Button ref={fluentRef(cancelButtonRef)} appearance="secondary" onClick={handleClose}
+              disabled={submitting} disabledFocusable={changing}>
               Cancel
             </Button>
             <Button
@@ -1510,10 +1617,11 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                   || (underlyingModelRequired && !underlyingModel)
                   || (apiKeyRequired && !apiKey.trim())
                   || requiredMetadataParameterMissing
-                  || nameBlocked
-                  || persist === null
+                  || (changingSaved
+                    ? savedEdit.outdated || !hasChanges
+                    : nameBlocked || persist === null)
               }
-              disabledFocusable={persist === null}
+              disabledFocusable={persist === null || changing}
             >
               {submitLabel}
             </Button>

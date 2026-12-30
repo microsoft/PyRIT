@@ -46,7 +46,7 @@ function configuration(): TechniqueConfiguration {
 
 function tree(original = configuration(), onApplied = jest.fn(), initial?: TechniqueConfiguration, onClose = jest.fn()) {
   return <FluentProvider theme={webLightTheme}><UserPreferencesProvider>
-    <TechniqueEditor original={original} initial={initial} onApplied={onApplied} onClose={onClose} />
+    <TechniqueEditor job={{ kind: 'run', original, initial, onApplied }} onClose={onClose} />
   </UserPreferencesProvider></FluentProvider>
 }
 
@@ -178,7 +178,7 @@ describe('TechniqueEditor', () => {
     const onApplied = jest.fn()
     const onInvalid = jest.fn()
     render(<FluentProvider theme={webLightTheme}>
-      <TechniqueEditor original={original} autoApply onApplied={onApplied} onInvalid={onInvalid} />
+      <TechniqueEditor job={{ kind: 'run', original, autoApply: true, onApplied, onInvalid }} />
     </FluentProvider>)
     const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
     await user.clear(field)
@@ -249,7 +249,7 @@ describe('TechniqueEditor', () => {
       .mockRejectedValueOnce(rejection({ detail: 'Source technique configuration changed.' }))
     const onApplied = jest.fn()
     render(<FluentProvider theme={webLightTheme}>
-      <TechniqueEditor original={promptConfiguration()} autoApply onApplied={onApplied} />
+      <TechniqueEditor job={{ kind: 'run', original: promptConfiguration(), autoApply: true, onApplied }} />
     </FluentProvider>)
     const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
     await user.clear(field)
@@ -300,7 +300,7 @@ describe('TechniqueEditor', () => {
     }
     techniques.validateEdit.mockImplementationOnce(() => new Promise((resolve) => { finishEarlier = resolve }))
     render(<FluentProvider theme={webLightTheme}>
-      <TechniqueEditor original={original} autoApply onApplied={onApplied} />
+      <TechniqueEditor job={{ kind: 'run', original, autoApply: true, onApplied }} />
     </FluentProvider>)
     const field = await screen.findByRole('textbox', { name: 'Adversarial system prompt' })
     await user.clear(field)
@@ -327,7 +327,7 @@ describe('TechniqueEditor', () => {
       adversarial_prompt_fields: [], parameters: [{ name: 'count', type_name: 'int | None', required: true }],
     }] })
     render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider>
-      <TechniqueEditor />
+      <TechniqueEditor job={{ kind: 'create', onCreated: jest.fn() }} />
     </UserPreferencesProvider></FluentProvider>)
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Attack type' }), 'nullable_attack')
     expect(screen.getByRole('spinbutton', { name: 'count' })).toBeEnabled()
@@ -345,7 +345,7 @@ describe('TechniqueEditor', () => {
     }] })
     techniques.createTechnique.mockRejectedValueOnce(promptRejection(message, 'body'))
     render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider>
-      <TechniqueEditor />
+      <TechniqueEditor job={{ kind: 'create', onCreated: jest.fn() }} />
     </UserPreferencesProvider></FluentProvider>)
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'custom_prompt')
@@ -523,7 +523,7 @@ describe('TechniqueEditor', () => {
       const saved = { converter_id: 'saved_base64', identifier: { class_name: 'Base64Converter', hash: 'b64' } }
       jest.mocked(convertersApi.createConverter).mockResolvedValue(saved)
       render(<FluentProvider theme={webLightTheme}>
-        <TechniqueEditor original={original} initial={initial} autoApply onApplied={onApplied} />
+        <TechniqueEditor job={{ kind: 'run', original, initial, autoApply: true, onApplied }} />
       </FluentProvider>)
       const label = chain === 'request_converters' ? 'Request converters' : 'Response converters'
       await user.click(await screen.findByRole('button', { name: `Settings for converter base64, ${label} stage 2` }))
@@ -703,7 +703,7 @@ describe('TechniqueEditor', () => {
     }
     techniques.validateEdit.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
     render(<FluentProvider theme={webLightTheme}>
-      <TechniqueEditor original={original} autoApply onApplied={onApplied} onPending={onPending} />
+      <TechniqueEditor job={{ kind: 'run', original, autoApply: true, onApplied, onPending }} />
     </FluentProvider>)
     const turns = await screen.findByRole('spinbutton', { name: 'Turn count' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -736,7 +736,7 @@ describe('TechniqueEditor', () => {
     }
     techniques.validateEdit.mockImplementationOnce(() => new Promise((resolve) => { resolveEdit = resolve }))
     const view = render(<FluentProvider theme={webLightTheme}>
-      <TechniqueEditor original={original} autoApply onApplied={onApplied} />
+      <TechniqueEditor job={{ kind: 'run', original, autoApply: true, onApplied }} />
     </FluentProvider>)
     await user.type(await screen.findByRole('textbox', { name: 'Simulated user system prompt' }), ' changed')
     await waitFor(() => expect(techniques.validateEdit).toHaveBeenCalledTimes(1))

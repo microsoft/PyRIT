@@ -17,6 +17,8 @@ export const useTechniqueEditorStyles = makeStyles({
   temporaryWarning: { gridRowStart: 3, gridRowEnd: 3, gridColumnStart: 1, gridColumnEnd: 4 },
   // The whole row, so Create as Temporary stays on one line and the dialog keeps its size while a check runs.
   actionsBelowWarning: { gridRowStart: 4, gridRowEnd: 4, gridColumnStart: 1, gridColumnEnd: -1, justifySelf: 'end' },
+  // Keeps Look again, Cancel, and Save changes on one line.
+  wideActions: { gridColumnStart: 1, gridColumnEnd: -1, justifySelf: 'end' },
   form: {
     display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0,
     maxWidth: '100%', gap: tokens.spacingVerticalL,

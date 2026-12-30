@@ -915,6 +915,9 @@ export interface CreateTechniqueRequest {
   adversarial_prompt_template?: string
 }
 
+/** A saved technique's settings: its create request without the name. */
+export type TechniqueRecipe = Omit<CreateTechniqueRequest, 'name' | 'persist'>
+
 /** A technique to check before saving it, as a create request would give it. */
 export interface TechniqueSaveabilityRequest {
   type: string
@@ -3223,6 +3226,10 @@ export interface ComponentRecipe {
   class_module: string
   class_name: string
   params: Record<string, unknown>
+  /** How a saved target signs in. */
+  auth_mode?: TargetAuthMode
+  /** The server credential a saved target uses; its key stays on the server. */
+  server_credential?: string
 }
 
 /** A saved entry's file. */

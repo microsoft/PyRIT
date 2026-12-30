@@ -124,7 +124,7 @@ describe('CreateConverterDialog changing a saved converter', () => {
     await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
     expect(mockedRecipesApi.replace).toHaveBeenCalledWith('converters', 'saved_text', 'v1', {
       ...SAVED, params: { ...SAVED.params, offset: 7, converter_target: 'other_chat' },
-    })
+    }, undefined)
     // The save is the check, and a saved converter isn't offered as Temporary.
     expect(mockedConvertersApi.checkSaveability).not.toHaveBeenCalled()
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
@@ -353,7 +353,7 @@ describe('CreateConverterDialog changing a saved converter', () => {
     await waitFor(() => { expect(onSaved).toHaveBeenCalledTimes(1) })
     expect(mockedRecipesApi.replace).toHaveBeenLastCalledWith('converters', 'saved_text', 'v2', {
       ...newer, params: { ...newer.params, offset: 7 },
-    })
+    }, undefined)
   })
 
   it('says that nothing is left to save when the newer settings already have the changes', async () => {

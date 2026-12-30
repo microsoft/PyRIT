@@ -175,6 +175,37 @@ test("saves a technique from the New technique dialog and still lists it as save
   await expect(await openIdentity(page, name)).toContainText("saved_technique");
 });
 
+test("changes a saved technique from its row and keeps the change after a reload @seeded", async ({ page, request }) => {
+  const headers = compatibilityHeaders();
+  const name = `changed_send_${Date.now()}`;
+  const created = await request.post("/api/techniques", {
+    headers,
+    data: { name, type: "PromptSendingAttack", tags: ["first"], params: { max_attempts_on_failure: 1 }, persist: true },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+
+  await page.goto("/registry/techniques");
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  const edit = page.getByRole("button", { name: `Edit technique ${name}` });
+  await edit.click();
+  const dialog = page.getByRole("dialog");
+  const attempts = dialog.getByRole("spinbutton", { name: "max_attempts_on_failure" });
+  await expect(attempts).toHaveValue("1");
+  await attempts.fill("2");
+  await dialog.getByRole("textbox", { name: "Description" }).fill("Changed from the browser");
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(edit).toBeFocused();
+
+  await page.reload();
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  await expect(page.getByRole("row", { name: new RegExp(name) })).toContainText("Changed from the browser");
+  await edit.click();
+  await expect(attempts).toHaveValue("2");
+  const after = await request.get(`/api/techniques/${name}/recipe`, { headers });
+  expect((await after.json()).recipe).toMatchObject({ tags: ["first"], params: { max_attempts_on_failure: 2 } });
+});
+
 test("saves a converter from the New Converter dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_caesar_${Date.now()}`;
   await page.goto("/registry/converters");
@@ -268,6 +299,43 @@ test("saves a target from the New Target dialog and still lists it as saved afte
 
   await page.reload();
   await expect(await openIdentity(page, name)).toContainText("saved_target");
+});
+
+test("changes a saved target from its row after confirming its new identity, and keeps the change after a reload @seeded", async ({ page, request }) => {
+  const headers = compatibilityHeaders();
+  const name = `changed_chat_${Date.now()}`;
+  const created = await request.post("/api/targets", {
+    headers,
+    data: {
+      name,
+      type: "OpenAIChatTarget",
+      params: { endpoint: "http://127.0.0.1:9/v1", model_name: "local-test" },
+      auth_mode: "none",
+      persist: true,
+    },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+
+  await page.goto("/registry/targets");
+  const edit = page.getByRole("button", { name: `Edit target ${name}` });
+  await edit.click();
+  const dialog = page.getByRole("dialog");
+  const model = dialog.getByRole("textbox", { name: "Model / Deployment Name" });
+  await expect(model).toHaveValue("local-test");
+  await model.fill("local-test-2");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  // Existing chats are tied to the target's identity, so nothing is saved until the user confirms.
+  await expect(dialog.getByText("This changes the target's identity")).toBeVisible();
+  const unchanged = await request.get(`/api/targets/${name}/recipe`, { headers });
+  expect((await unchanged.json()).recipe.params.model_name).toBe("local-test");
+  await dialog.getByRole("button", { name: "Save anyway" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(edit).toBeFocused();
+
+  await page.reload();
+  await edit.click();
+  await expect(model).toHaveValue("local-test-2");
+  await expect(dialog.getByRole("radio", { name: /^No key/ })).toBeChecked();
 });
 
 test("deletes a saved target from the Targets table so it doesn't come back @seeded", async ({ page, request }) => {

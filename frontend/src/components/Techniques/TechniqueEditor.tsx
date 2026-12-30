@@ -9,11 +9,15 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ParameterField from '@/components/Parameters/ParameterField'
+import SavedEntryEditNotice from '@/components/Registry/SavedEntryEditNotice'
 import ConverterChainField from '@/components/Converters/ConverterChainField'
 import ReferenceField from '@/components/Parameters/ReferenceField'
 import {
-  buildParametersFromForm, getInitialFormValues, nonNullableTypeName, type ParameterFormValue,
+  buildEachParameter, buildParametersFromForm, getInitialFormValues, nonNullableTypeName, type ParameterFormValue,
+  unsendableReason,
 } from '@/components/Parameters/parameterForm'
+import { useSavedEntryEdit } from '@/hooks/useSavedEntryEdit'
+import { useSavedEntryForm } from '@/hooks/useSavedEntryForm'
 import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
 import { convertersApi, techniquesApi } from '@/services/api'
 import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
@@ -23,7 +27,7 @@ import type {
   CreateTechniqueRequest, Parameter, RegistryReferenceOption, TechniqueTypeEntry,
   TechniqueConfiguration, TechniqueChanges, TechniqueEditResponse, SimulationChanges,
   ConverterInstance, ConverterSelection, TechniqueSaveabilityRequest,
-  EditableAdversarialPromptField,
+  EditableAdversarialPromptField, TargetInstance, TechniqueRecipe,
 } from '@/types'
 
 import { useTechniqueEditorStyles } from './TechniqueEditor.styles'
@@ -36,6 +40,17 @@ const PROMPT_LABELS: Record<EditableAdversarialPromptField, string> = {
   adversarial_seed_prompt: 'Adversarial seed prompt',
   adversarial_prompt_template: 'Adversarial per-turn prompt',
 }
+/** What the form calls a setting of a saved technique. An attack parameter goes by its own name. */
+const SETTING_LABELS: Readonly<Record<string, string>> = {
+  description: 'Description',
+  tags: 'Tags',
+  request_converters: 'Request converters',
+  response_converters: 'Response converters',
+  adversarial_chat: 'Adversarial target',
+  ...PROMPT_LABELS,
+}
+const SAVED_TECHNIQUE_REACH = 'Scans use your changes from now on, except scans already running. A scan that changed '
+  + "this technique's settings for one run can't be resumed or run again as it was."
 const TEMPORARY_TECHNIQUE_NOTE = 'A Temporary technique is gone after the backend restarts or is reinitialized.'
 
 type TechniqueReferences = Pick<CreateTechniqueRequest, 'request_converters' | 'response_converters' | 'adversarial_chat'>
@@ -72,6 +87,10 @@ function guiParameters(parameters: Parameter[], allowStructured = true): Paramet
       .filter(([, nested]) => nested.every((entry) => !entry.required || canConfigure(entry, false)))
       .map(([name, nested]) => [name, guiParameters(nested, false)])),
   } : parameter)
+}
+
+function toReferenceOptions(targets: TargetInstance[]): RegistryReferenceOption[] {
+  return targets.map((entry) => ({ name: entry.target_registry_name, type: entry.identifier.class_name }))
 }
 
 function getAttackParameters(type?: TechniqueTypeEntry): Parameter[] {
@@ -112,32 +131,48 @@ function serverPromptErrors(err: unknown): Partial<Record<EditableAdversarialPro
   return result
 }
 
-interface TechniqueEditorProps {
-  onClose?: () => void
-  onCreated?: () => void
+interface RunTechniqueJob {
+  kind: 'run'
   /** Both configurations remain source-pinned. The initial value can include applied run-local edits. */
-  original?: TechniqueConfiguration
+  original: TechniqueConfiguration
   initial?: TechniqueConfiguration | undefined
-  onApplied?: (result: TechniqueEditResponse) => void
+  onApplied: (result: TechniqueEditResponse) => void
   autoApply?: boolean
   onPending?: () => void
   onInvalid?: () => void
   disabled?: boolean
 }
 
-/** Shared creation and run-local editor. Edit mode never registers a technique. */
-export default function TechniqueEditor({
-  onClose, onCreated, original, initial, onApplied, autoApply = false, onPending, onInvalid, disabled = false,
-}: TechniqueEditorProps) {
+/** What the editor is opened for: a new technique, a registered one's settings for one run, or a change to a saved one. */
+type TechniqueEditorJob =
+  | { kind: 'create'; onCreated: () => void }
+  | RunTechniqueJob
+  | { kind: 'saved'; name: string; onSaved: () => void }
+
+const NOT_A_RUN: Partial<RunTechniqueJob> = {}
+
+interface TechniqueEditorProps {
+  job: TechniqueEditorJob
+  onClose?: () => void
+}
+
+/** Shared creation, saved-technique, and run-local editor. A run-local edit never registers a technique. */
+export default function TechniqueEditor({ job, onClose }: TechniqueEditorProps) {
   const styles = useTechniqueEditorStyles()
-  const editing = original !== undefined
+  const {
+    original, initial, onApplied, autoApply = false, onPending, onInvalid, disabled = false,
+  } = job.kind === 'run' ? job : NOT_A_RUN
+  const savedEdit = useSavedEntryEdit<TechniqueRecipe>('techniques', job.kind === 'saved' ? job.name : null)
+  const editing = job.kind === 'run'
+  const changingSaved = job.kind === 'saved'
+  const creating = job.kind === 'create'
   const configuration = initial ?? original
   const [types, setTypes] = useState<TechniqueTypeEntry[]>([])
   const [targetOptions, setTargetOptions] = useState<RegistryReferenceOption[]>([])
   const [converters, setConverters] = useState<ConverterInstance[]>([])
   const converterOptions = converters.map((entry) => ({ name: entry.converter_id, type: entry.identifier.class_name }))
   const [selectedType, setSelectedType] = useState(configuration?.attack_type ?? '')
-  const [name, setName] = useState(configuration?.source_name ?? '')
+  const [name, setName] = useState(job.kind === 'saved' ? job.name : configuration?.source_name ?? '')
   const [description, setDescription] = useState(configuration?.settings.description ?? '')
   const [tags, setTags] = useState('')
   const [values, setValues] = useState<Record<string, ParameterFormValue>>(() =>
@@ -156,6 +191,7 @@ export default function TechniqueEditor({
   const [retry, setRetry] = useState(0)
   const active = useRef(true)
   const errorRef = useRef<HTMLDivElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
   const [revision, setRevision] = useState(0)
   const [validating, setValidating] = useState(false)
   const [apiPromptErrors, setApiPromptErrors] = useState<Partial<Record<EditableAdversarialPromptField, string>>>({})
@@ -204,9 +240,10 @@ export default function TechniqueEditor({
         ])
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
         if (ignore) return
-        setTypes(original ? metadata.items : metadata.items.filter((entry) =>
-          getAttackParameters(entry).every((parameter) => !parameter.required || canConfigure(parameter))))
-        setTargetOptions(targets.map((entry) => ({ name: entry.target_registry_name, type: entry.identifier.class_name })))
+        // A saved technique keeps a required setting that can't be configured here, so its type stays.
+        setTypes(creating ? metadata.items.filter((entry) =>
+          getAttackParameters(entry).every((parameter) => !parameter.required || canConfigure(parameter))) : metadata.items)
+        setTargetOptions(toReferenceOptions(targets))
         setConverters(converters.items)
       } catch (err) {
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
@@ -217,7 +254,7 @@ export default function TechniqueEditor({
       }
     })
     return () => { ignore = true }
-  }, [retry, original])
+  }, [retry, original, creating])
 
   useEffect(() => {
     if (!focusRequest) return
@@ -246,9 +283,55 @@ export default function TechniqueEditor({
     ['adversarial_prompt_template', turnPrompt],
   ] as const
 
+  /** What a create request sends for the form, without the technique's name. */
+  const buildSettings = (type: TechniqueTypeEntry): TechniqueRecipe => {
+    const settings: TechniqueRecipe = {
+      ...(description && { description }),
+      tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean),
+      type: type.attack_type,
+      params: buildEachParameter(parameters, values),
+      ...techniqueReferences(type, requestConverters, responseConverters, adversarialTarget),
+    }
+    // A prompt typed before switching to an attack that doesn't use it stays hidden and unsent.
+    for (const [field, prompt] of promptDrafts) {
+      if (prompt && type.adversarial_prompt_fields.includes(field)) settings[field] = prompt
+    }
+    return settings
+  }
+
+  const buildSavedSettings = (type: TechniqueTypeEntry): TechniqueRecipe => {
+    const { request_converters: request, response_converters: response, ...settings } = buildSettings(type)
+    // Create sends both lists when either has a converter, but a saved technique's lists change on their own.
+    return {
+      ...settings,
+      ...(request?.length ? { request_converters: request } : {}),
+      ...(response?.length ? { response_converters: response } : {}),
+    }
+  }
+  const savedForm = useSavedEntryForm<TechniqueRecipe>({
+    reading: savedEdit.reading,
+    ready: !loading && types.length > 0,
+    fill: (recipe) => {
+      const type = types.find((entry) => entry.attack_type === recipe.type)
+      setSelectedType(recipe.type)
+      setDescription(recipe.description ?? '')
+      setTags(recipe.tags.join(', '))
+      setValues(getInitialFormValues(
+        guiParameters(getAttackParameters(type)), recipe.params, { prefillDefaults: false, keepLists: true },
+      ))
+      setRequestConverters(recipe.request_converters ?? [])
+      setResponseConverters(recipe.response_converters ?? [])
+      setAdversarialTarget(recipe.adversarial_chat ?? '')
+      setSystemPrompt(recipe.adversarial_system_prompt ?? '')
+      setSeedPrompt(recipe.adversarial_seed_prompt ?? '')
+      setTurnPrompt(recipe.adversarial_prompt_template ?? '')
+    },
+    settings: changingSaved && selected ? buildSavedSettings(selected) : { params: {} },
+  })
+
   // A new technique is saved unless the backend says restore couldn't bring it back.
   const saveabilityRequest = useMemo((): TechniqueSaveabilityRequest | null => {
-    if (editing || !selected) return null
+    if (!creating || !selected) return null
     const result = buildParametersFromForm(parameters, values)
     if (!result.ok) return null
     return {
@@ -256,7 +339,7 @@ export default function TechniqueEditor({
       params: result.parameters ?? {},
       ...techniqueReferences(selected, requestConverters, responseConverters, adversarialTarget),
     }
-  }, [editing, selected, parameters, values, requestConverters, responseConverters, adversarialTarget])
+  }, [creating, selected, parameters, values, requestConverters, responseConverters, adversarialTarget])
   const saveDecision = useSaveOrTemporary({
     request: saveabilityRequest,
     check: techniquesApi.checkSaveability,
@@ -357,24 +440,51 @@ export default function TechniqueEditor({
     return () => { ignore = true; window.clearTimeout(timer) }
   }, [autoApply, original, revision, changesJson, editError, onApplied, onInvalid])
 
+  const fail = (message: string, field?: EditableAdversarialPromptField): void => {
+    setError(message)
+    setFocusRequest({ field })
+  }
+
+  const saveChanges = async (onSaved: () => void): Promise<void> => {
+    if (savedForm.error !== null) { fail(savedForm.error); return }
+    if (savedEdit.outdated || !savedForm.recipe || !savedForm.changed) return
+    setSubmitting(true)
+    setError(null)
+    const refusal = await savedEdit.save(savedForm.recipe)
+    // The dialog can be gone by now, and another one open.
+    if (!active.current) return
+    setSubmitting(false)
+    if (refusal) fail(refusal.message)
+    else onSaved()
+  }
+
+  const lookAgain = async (): Promise<void> => {
+    if (savedForm.error !== null) { fail(savedForm.error); return }
+    if (!savedForm.recipe) return
+    // Look again goes away once the file is read, so the keyboard moves to Cancel first.
+    cancelRef.current?.focus()
+    setSubmitting(true)
+    let failure: string | null
+    try {
+      // The newer file can use something registered since.
+      const [targets, latest] = await Promise.all([listRegisteredTargets(), convertersApi.listConverters()])
+      setTargetOptions(toReferenceOptions(targets))
+      setConverters(latest.items)
+      failure = (await savedEdit.lookAgain(savedForm.recipe))?.message ?? null
+    } catch (err) {
+      failure = toApiError(err).detail
+    }
+    setSubmitting(false)
+    if (failure === null) setError(null)
+    else fail(failure)
+  }
+
   const submit = async (): Promise<void> => {
-    const fail = (message: string, field?: EditableAdversarialPromptField): void => {
-      setError(message)
-      setFocusRequest({ field })
-    }
-    const parsedTags = tags.split(',').map((tag) => tag.trim()).filter(Boolean)
     if (!selected) { fail('Select an attack type.'); return }
-    const result = buildParametersFromForm(parameters, values)
-    if (!original && !result.ok) { fail(result.error); return }
+    const settings = buildSettings(selected)
+    const invalid = unsendableReason(settings)
+    if (!original && invalid !== null) { fail(invalid); return }
     if (persist === null) return
-    const request: CreateTechniqueRequest = {
-      name, description, tags: parsedTags, type: selectedType,
-      params: result.ok ? result.parameters ?? {} : {},
-      ...techniqueReferences(selected, requestConverters, responseConverters, adversarialTarget),
-    }
-    const prompts = { adversarial_system_prompt: systemPrompt, adversarial_seed_prompt: seedPrompt, adversarial_prompt_template: turnPrompt }
-    // A prompt typed before switching to an attack that doesn't use it stays hidden and unsent.
-    for (const field of selected.adversarial_prompt_fields) if (prompts[field]) request[field] = prompts[field]
     setSubmitting(true)
     setError(null)
     setApiPromptErrors({})
@@ -386,8 +496,8 @@ export default function TechniqueEditor({
         })
         if (active.current) onApplied?.(response)
       } else {
-        await techniquesApi.createTechnique({ ...request, persist })
-        if (active.current) onCreated?.()
+        await techniquesApi.createTechnique({ name, ...settings, persist })
+        if (active.current && job.kind === 'create') job.onCreated()
       }
     } catch (err) {
       if (active.current) {
@@ -424,10 +534,12 @@ export default function TechniqueEditor({
             }}>
               {loading && <Spinner label="Loading technique types..." />}
               {displayedError && <MessageBar intent="error" role="alert" ref={fluentRef(errorRef)} tabIndex={-1}><MessageBarBody>{displayedError}</MessageBarBody></MessageBar>}
+              {changingSaved && <SavedEntryEditNotice edit={savedEdit} singular="technique"
+                settingLabel={(setting) => SETTING_LABELS[setting] ?? setting} reach={SAVED_TECHNIQUE_REACH} />}
               {!loading && types.length === 0 && <Button onClick={() => setRetry(retry + 1)}>Retry metadata</Button>}
-              {!loading && types.length > 0 && (
+              {!loading && types.length > 0 && (!changingSaved || selected) && (
                 <>
-                  {!editing && <HelpField label="Registry name" required
+                  {creating && <HelpField label="Registry name" required
                     help="A unique name used to find and reuse this technique. Adding a technique does not run an attack."
                     validationMessage={nameMessage ?? undefined}>
                     <Input value={name} disabled={submitting} onChange={(_, data) => setName(data.value)} />
@@ -467,10 +579,10 @@ export default function TechniqueEditor({
                   {!editing && <><HelpField label="Tags" hint="Comma-separated tags."
                     help="Labels used to find and group techniques, such as single_turn or simulation. Tags do not change the attack algorithm."
                     validationMessage={tagsMessage ?? undefined}>
-                    <Input value={tags} disabled={submitting} onChange={(_, data) => setTags(data.value)} />
+                    <Input value={tags} disabled={inputsDisabled} onChange={(_, data) => setTags(data.value)} />
                   </HelpField>
                   <HelpField label="Attack type" required help="The algorithm this technique configures. It manages how prompts are sent and how the attack conversation proceeds.">
-                    <Select className={styles.select} value={selectedType} disabled={submitting} onChange={(_, data) => {
+                    <Select className={styles.select} value={selectedType} disabled={submitting || changingSaved} onChange={(_, data) => {
                       setSelectedType(data.value)
                       setValues(getInitialFormValues(
                         guiParameters(getAttackParameters(types.find((entry) => entry.attack_type === data.value))),
@@ -555,10 +667,12 @@ export default function TechniqueEditor({
 
   if (autoApply) return content
   return (
-    <Dialog open onOpenChange={(_, data) => { if (!data.open) onClose?.() }}>
+    <Dialog open onOpenChange={(_, data) => { if (!data.open && !(changingSaved && submitting)) onClose?.() }}>
       <DialogSurface className={styles.surface}>
         <DialogBody className={styles.body}>
-          <DialogTitle>{editing ? 'Edit technique' : 'New technique'}</DialogTitle>
+          <DialogTitle>
+            {job.kind === 'saved' ? `Edit technique '${job.name}'` : editing ? 'Edit technique' : 'New technique'}
+          </DialogTitle>
           <DialogContent className={styles.content}>
             {content}
           </DialogContent>
@@ -574,16 +688,22 @@ export default function TechniqueEditor({
               </MessageBarBody>
             </MessageBar>
           )}
-          <DialogActions className={warningReason ? styles.actionsBelowWarning : undefined}>
-            <Button className={styles.action} onClick={onClose}>Cancel</Button>
+          <DialogActions className={warningReason ? styles.actionsBelowWarning : changingSaved ? styles.wideActions : undefined}>
+            {savedEdit.outdated && (
+              <Button className={styles.action} disabledFocusable={submitting} onClick={() => { void lookAgain() }}>Look again</Button>
+            )}
+            <Button ref={fluentRef(cancelRef)} className={styles.action} disabledFocusable={changingSaved && submitting}
+              onClick={onClose}>Cancel</Button>
             <Button className={styles.action} appearance="primary"
               disabled={loading || submitting || !name.trim() || !selected || nameMessage !== null || tagsMessage !== null
-                || persist === null}
-              disabledFocusable={persist === null}
-              onClick={() => { void submit() }}>
+                || persist === null
+                || (changingSaved && (savedEdit.outdated || !savedForm.changed))}
+              disabledFocusable={persist === null || (changingSaved && submitting)}
+              onClick={() => { void (job.kind === 'saved' ? saveChanges(job.onSaved) : submit()) }}>
               {submitting
                 ? editing ? 'Applying...' : persist ? 'Saving...' : 'Adding...'
-                : editing ? 'Apply to run' : persist === null ? 'Checking...' : persist ? 'Save technique' : 'Create as Temporary'}
+                : changingSaved ? 'Save changes'
+                  : editing ? 'Apply to run' : persist === null ? 'Checking...' : persist ? 'Save technique' : 'Create as Temporary'}
             </Button>
           </DialogActions>
         </DialogBody>
