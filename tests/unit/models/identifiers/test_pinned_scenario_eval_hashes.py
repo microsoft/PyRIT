@@ -87,7 +87,8 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.jailbreak": "9d04ceb0a2e40b7712f484d05c98d9750861eff242fa26da2868ee19a6f89dbc",
     "garak.doctor": "72890b8849e8c5bb3adaf39e68891d566f93f5c471553c69f53b97c6e3f43eaf",
     "adaptive.text": "d095816738b5f023f5a8952d9f91d3a111266ce225f0ad2f87319732588bb900",
-    "benchmark.adversarial": "2fe51b9e95e36f9e77132bed09227d4eeef817924bd9b5920a9529e48a8fedd1",
+    # Version 9: a target's reasoning_effort counts in evaluation hashes, so earlier runs can't resume.
+    "benchmark.adversarial": "ca7edf5668eb4f476492bd33722c3957d682a73209655f463f8c667105b82747",
     "technique.sweep": "6c7b6c6cb10a88b90298a442c1628d323358c6840a5e3aee71fbfd593700ea6b",
 }
 
