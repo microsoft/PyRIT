@@ -12,7 +12,6 @@ from pyrit.datasets import get_dataset_names_differing_from_packaged_async, load
 from pyrit.datasets.seed_datasets.local import _JailbreakTemplatesDataset, _LocalDatasetLoader, local_dataset_loader
 from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedOrigin, SeedPrompt
-from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 PACKAGED_DATASETS = Path(DATASETS_PATH) / "seed_datasets" / "local"
 PACKAGED_HATE = PACKAGED_DATASETS / "airt" / "hate.prompt"
@@ -181,14 +180,14 @@ seeds:
         }
         assert set(await sqlite_instance.get_seed_dataset_names_async()) == {"filename_only"}
 
-    async def test_filename_fallback_dataset_prepares_for_scenarios_async(
+    async def test_filename_fallback_dataset_loads_async(
         self, tmp_path: Path, sqlite_instance: MemoryInterface
     ) -> None:
         file_path = tmp_path / "filename_only.yaml"
         file_path.write_text(self.filename_only_yaml, encoding="utf-8")
-        source = DatasetSource(name="filename_only", provider=_LocalDatasetLoader(file_path=file_path))
+        provider = _LocalDatasetLoader(file_path=file_path)
 
-        await DatasetConfiguration(sources=[source]).prepare_async()
+        await load_datasets_async(names=["filename_only"], providers={"filename_only": provider})
 
         assert len(await sqlite_instance.get_seeds_async(dataset_name="filename_only")) == 2
 

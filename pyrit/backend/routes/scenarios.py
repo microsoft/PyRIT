@@ -328,12 +328,13 @@ async def search_scenario_seed_groups_async(
     """
     Find stored seed groups for an exact list for this scenario, across several datasets.
 
-    Rows are newest first and marked, not hidden, with the issues readiness of an exact list of
-    them reports under the same scan settings. Read a row's members with GET /api/datasets/seeds/{group_id}.
+    Rows are newest first and marked with the issues readiness of an exact list of them reports under the
+    same scan settings. A row this scan rejects is left out unless ``include_rejected`` asks for it. Read a
+    row's members with GET /api/datasets/seeds/{group_id}.
 
     Returns:
-        ScenarioSeedGroupSearchResponse: The page, its pagination data, the number of matches, the rows'
-            issues, and the techniques they leave out.
+        ScenarioSeedGroupSearchResponse: The page, its pagination data, the number of matches before
+            rejected rows are left out, the rows' issues, and the techniques they leave out.
     """
     try:
         result = await get_scenario_service().search_seed_groups_async(scenario_name=scenario_name, request=request)

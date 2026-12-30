@@ -26,28 +26,56 @@ function draftErrors(draft: RowDraft): Record<string, string> {
   return errors
 }
 
-async function seedGroupTurn(seeds: readonly DraftSeed[]): Promise<SeedGroupInputTurn> {
+async function seedGroupTurn(
+  seeds: readonly DraftSeed[], previews: Map<string, string>,
+): Promise<SeedGroupInputTurn> {
   const media: NonNullable<SeedGroupInputTurn['media']> = []
   for (const { file, data_type } of seeds) {
     // Pressing Add again is how a person retries, so a file whose upload failed is uploaded again.
-    if (file) media.push({ data_type, value: await uploadedFileValue(file, true), mime_type: file.type })
+    if (file) {
+      const value = await uploadedFileValue(file, true)
+      media.push({ data_type, value, mime_type: file.type })
+      // Only the staged reference is sent, so the file itself is kept here to show it back.
+      previews.set(value, URL.createObjectURL(file))
+    }
   }
   // The drawer offers a typed turn only these roles.
   const role = (seeds[0]?.role ?? 'user') as NonNullable<SeedGroupInputTurn['role']>
   return { role, text: seeds.find(textSeed)?.value || null, media }
 }
 
-/** The seed group the draft describes, once its files are uploaded. A second Add uploads a failed file again. */
-async function seedGroupInput(draft: RowDraft): Promise<SeedGroupInput> {
+/**
+ * The seed group the draft describes, once its files are uploaded. A second Add uploads a failed file again.
+ *
+ * @returns The seed group, and a URL for each of its files so the list can show them back.
+ */
+async function seedGroupInput(draft: RowDraft): Promise<{ input: SeedGroupInput, previews: Map<string, string> }> {
   const sections = rowSections(draft.seeds)
   const objective = sections.find((section) => section.kind === 'objective')?.members[0]
-  const turns = sections.filter((section) => section.kind === 'turn')
-    .map((section) => seedGroupTurn(section.members))
-  return { objective: objective?.value ?? '', harm_categories: [...draft.harm], turns: await Promise.all(turns) }
+  const previews = new Map<string, string>()
+  const turns = await Promise.allSettled(sections.filter((section) => section.kind === 'turn')
+    .map((section) => seedGroupTurn(section.members, previews)))
+  const failed = turns.find((turn): turn is PromiseRejectedResult => turn.status === 'rejected')
+  if (failed) {
+    // One file's upload can fail after others were read, and nothing else can free their URLs.
+    for (const url of previews.values()) URL.revokeObjectURL(url)
+    previews.clear()
+    throw failed.reason
+  }
+  return {
+    input: {
+      objective: objective?.value ?? '',
+      harm_categories: [...draft.harm],
+      turns: turns.map((turn) => (turn as PromiseFulfilledResult<SeedGroupInputTurn>).value),
+    },
+    previews,
+  }
 }
 
 /** Types a new seed group for one scan in `SeedEditDrawer`. Nothing is stored in a dataset. */
-export function useTypedSeedGroupEditor(onAdd: (seedGroup: SeedGroupInput) => void) {
+export function useTypedSeedGroupEditor(
+  onAdd: (seedGroup: SeedGroupInput, previews: ReadonlyMap<string, string>) => void,
+) {
   const [editor, setEditor] = useState<RowEditorState | null>(null)
   const update = (change: Partial<RowEditorState>): void => { setEditor((state) => (state ? { ...state, ...change } : state)) }
 
@@ -69,7 +97,8 @@ export function useTypedSeedGroupEditor(onAdd: (seedGroup: SeedGroupInput) => vo
     }
     update({ saving: true, formError: null, fieldErrors: {} })
     try {
-      onAdd(await seedGroupInput(draft))
+      const { input, previews } = await seedGroupInput(draft)
+      onAdd(input, previews)
       setEditor(null)
     } catch (error) {
       update({ saving: false, formError: toApiError(error).detail })

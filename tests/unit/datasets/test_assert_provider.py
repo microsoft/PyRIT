@@ -14,7 +14,13 @@ from unit.assert_mocks import (
 )
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets import AssertProvider, DatasetFetchError, SeedDatasetProvider, TargetObjectiveProvider
+from pyrit.datasets import (
+    AssertProvider,
+    DatasetFetchError,
+    SeedDatasetProvider,
+    TargetObjectiveProvider,
+    load_datasets_async,
+)
 from pyrit.datasets.seed_datasets import generated
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
@@ -26,7 +32,6 @@ from pyrit.models import (
     SeedRecord,
     group_seeds_into_attack_groups,
 )
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -116,25 +121,17 @@ class TestAssertProvider:
             ]
             assert group.adversarial_prompts.system_prompt not in group.prompts
 
-    async def test_prepare_reuses_existing_rows_despite_changed_provider_async(
+    async def test_load_reuses_existing_rows_despite_changed_provider_async(
         self, sqlite_instance: MemoryInterface
     ) -> None:
         provider = AssertProvider(dataset_name="assert_reuse", result=make_assert_result())
-        configuration = DatasetAttackConfiguration(
-            sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
-        )
-        await configuration.prepare_async()
+        await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
         original = await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
         replacement = AssertProvider(
             dataset_name=provider.dataset_name, result=make_assert_result(config=make_assert_config(group_count=1))
         )
-        next_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name=replacement.dataset_name, provider=replacement)],
-            max_per_dataset="all",
-            max_total="all",
-        )
         with patch.object(replacement, "fetch_dataset_async", wraps=replacement.fetch_dataset_async) as fetch:
-            await next_config.prepare_async()
+            await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: replacement})
         fetch.assert_not_called()
         stored = await sqlite_instance.get_seeds_async(dataset_name=replacement.dataset_name)
         assert {seed.id for seed in stored} == {seed.id for seed in original}
@@ -200,11 +197,8 @@ class TestAssertProvider:
         generator = MagicMock(spec=AssertGenerator)
         generator.execute_async = AsyncMock(return_value=incomplete)
         provider = AssertProvider(dataset_name="failed", generator=generator, config=result.config)
-        configuration = DatasetAttackConfiguration(
-            sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
-        )
         with pytest.raises(DatasetFetchError, match="Requested 6 seed groups, received 5") as raised:
-            await configuration.prepare_async()
+            await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
         assert isinstance(raised.value.__cause__, ValidationError)
         assert not await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
 

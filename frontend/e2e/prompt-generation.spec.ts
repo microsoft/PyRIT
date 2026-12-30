@@ -168,12 +168,8 @@ test('generates a reviewed ASSERT dataset, opens its scenario preselected, and l
   )
   await runScenario.click()
   await expect(page.getByRole('heading', { level: 2, name: FOLLOW_UP_SCENARIO })).toBeVisible({ timeout: JOB_TIMEOUT_MS })
-  const selected = page.getByRole('table', { name: 'Selected datasets' })
-  await expect(selected.getByRole('row').filter({ hasText: `${name} (Generated)` })).toBeVisible({ timeout: CATALOG_TIMEOUT_MS })
-  const actions = page.getByRole('group', { name: 'Dataset actions' })
-  await expect(actions.getByRole('link', { name: 'Browse datasets', exact: true })).toHaveAttribute('href', '/datasets')
-  await expect(actions.getByRole('link', { name: 'Generate datasets', exact: true }))
-    .toHaveAttribute('href', '/datasets/generate/new?generator=assert')
+  const selected = page.getByRole('toolbar', { name: 'Selected datasets' })
+  await expect(selected.getByText(name, { exact: true })).toBeVisible({ timeout: CATALOG_TIMEOUT_MS })
 
   // Without a link, the scenario starts with no dataset and the generated one can be chosen.
   await page.goto(`/scanner/launch/${FOLLOW_UP_SCENARIO}`)
@@ -185,8 +181,8 @@ test('generates a reviewed ASSERT dataset, opens its scenario preselected, and l
     apiPath(response) === `/api/scenarios/catalog/${FOLLOW_UP_SCENARIO}/estimate`
     && JSON.stringify(response.request().postDataJSON()?.seed_groups?.dataset_names ?? []) === JSON.stringify([name]))
   await page.getByRole('combobox', { name: 'Add dataset', exact: true }).click()
-  await page.getByRole('option', { name: `${name} (Generated)`, exact: true }).click()
-  await expect(selected.getByRole('row').filter({ hasText: `${name} (Generated)` })).toBeVisible()
+  await page.getByRole('option', { name, exact: true }).click()
+  await expect(selected.getByText(name, { exact: true })).toBeVisible()
   const estimate = await estimating
   expect(estimate.status(), await estimate.text()).toBe(200)
 

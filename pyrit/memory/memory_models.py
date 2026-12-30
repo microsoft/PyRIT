@@ -1169,7 +1169,8 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     ``MemoryInterface._persist_target_identifier``). ``ConversationEntry`` references a
     row here via ``target_identifier_hash``. The promoted scalar columns (``endpoint`` /
     ``model_name`` / ``underlying_model_name`` / ``temperature`` / ``top_p`` /
-    ``max_requests_per_minute`` / ``http_request_fingerprint`` / ``supported_auth_modes``)
+    ``reasoning_effort`` / ``max_requests_per_minute`` / ``http_request_fingerprint`` /
+    ``supported_auth_modes``)
     are surfaced for querying; ``identifier_json`` remains the source of truth on reload.
     Inner targets of a
     multi-target are linked via ``TargetIdentifierChildren`` (and also live inline in
@@ -1193,6 +1194,7 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     underlying_model_name: Mapped[str | None] = mapped_column(String, nullable=True)
     temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     top_p: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     max_requests_per_minute: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     http_request_fingerprint: Mapped[str | None] = mapped_column(String, nullable=True)
     supported_auth_modes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)

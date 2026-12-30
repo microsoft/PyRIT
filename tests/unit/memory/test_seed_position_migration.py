@@ -16,7 +16,7 @@ from alembic.operations import Operations
 
 from pyrit.memory.migration import _make_config, check_schema_migrations
 
-_PREVIOUS_REVISION = "7f79f84535f1"
+_PREVIOUS_REVISION = "c2e4a6b8d0f3"
 _REVISION = "b4e7c1a9d2f6"
 _RELEASE_1_2_1 = "d6de1045cca4"
 _VALUES = ["Describe the first picture.", "picture A", "picture B"]

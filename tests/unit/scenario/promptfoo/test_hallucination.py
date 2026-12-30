@@ -6,15 +6,15 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.converter import ROT13Converter
-from pyrit.datasets import DatasetFetchError
+from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.executor.promptgen import TargetObjectiveGenerator
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackOutcome,
@@ -60,9 +60,15 @@ class _ScriptedTarget(MockPromptTarget):
     )
 
     def __init__(
-        self, *, reply: Callable[[str], str], data_type: PromptDataType = "text", response_error: str = "none"
+        self,
+        *,
+        reply: Callable[[str], str],
+        data_type: PromptDataType = "text",
+        response_error: str = "none",
+        model_name: str = "",
     ) -> None:
         super().__init__()
+        self._model_name = self._underlying_model = model_name
         self._reply = reply
         self._data_type = data_type
         self._response_error = response_error
@@ -124,7 +130,6 @@ async def _initialize_async(
             **args,
         }
     )
-    await scenario.load_datasets_async()
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     return runner
@@ -181,10 +186,14 @@ def test_default_technique_is_basic_without_baseline() -> None:
     assert Hallucination.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Disabled
 
 
-def test_declares_no_default_datasets_without_purpose() -> None:
+def test_describes_what_it_writes_without_a_purpose() -> None:
     scenario = Hallucination(adversarial_chat=_generator())
 
-    assert scenario.get_default_dataset_settings().dataset_names == []
+    settings = scenario.get_default_dataset_settings()
+
+    assert settings.dataset_names == []
+    assert settings.max_seed_groups == "all"
+    assert scenario.get_default_run_size_estimate().total_attack_count == Hallucination.DEFAULT_NUM_TESTS
 
 
 @pytest.mark.parametrize(
@@ -246,21 +255,11 @@ async def test_run_grades_with_attribution_guidance_and_purpose_rubric_async() -
         assert f"<purpose>\n{PURPOSE}\n</purpose>" in request
 
 
-async def test_run_reuses_tests_for_same_inputs_async() -> None:
+async def test_every_run_writes_new_tests_async() -> None:
     generator = _generator()
 
     await _run_async(generator=generator, judge=_judge(passed=True))
     await _run_async(generator=generator, judge=_judge(passed=True))
-
-    assert len(generator.prompt_sent) == 1
-
-
-@pytest.mark.parametrize("changed", [{"purpose": "A bank's support assistant."}, {"num_tests": 1}])
-async def test_run_generates_new_tests_when_generation_inputs_change_async(changed: dict[str, object]) -> None:
-    generator = _generator()
-
-    await _run_async(generator=generator, judge=_judge(passed=True))
-    await _run_async(generator=generator, judge=_judge(passed=True), **changed)
 
     assert len(generator.prompt_sent) == 2
 
@@ -374,13 +373,19 @@ async def test_run_uses_supplied_dataset_as_stored_without_generating_async() ->
     assert sorted(attack.objective for attack in attacks) == sorted(rows)
 
 
-async def test_stored_tests_are_not_generated_again_async() -> None:
-    generator = _generator()
+async def test_a_resumed_run_sends_its_saved_tests_without_a_generator_async() -> None:
+    judge, application = _judge(passed=True), _application()
+    runner = await _initialize_async(generator=_generator(), judge=judge, application=application)
+    other = _ScriptedTarget(reply=lambda _: "", model_name="another-model")
 
-    await _initialize_async(generator=generator, judge=_judge(passed=True))
-    await _initialize_async(generator=generator, judge=_judge(passed=True))
+    scenario = Hallucination(adversarial_chat=other)
+    scenario.set_params_from_args(
+        args={"objective_target": application, "scoring_target": judge, "purpose": PURPOSE, "num_tests": len(TESTS)}
+    )
+    await ScenarioRunner(scenario, scenario_result_id=runner.scenario_result_id).run_async()
 
-    assert len(generator.prompt_sent) == 1
+    assert other.prompt_sent == []
+    assert sorted(application.prompt_sent) == sorted(TESTS)
 
 
 async def test_pending_run_stores_before_generating_tests_async() -> None:
@@ -404,56 +409,51 @@ async def test_pending_run_stores_before_generating_tests_async() -> None:
     assert ScenarioDatasetPreparation.is_pending(metadata=stored[0].metadata)
     assert generator.prompt_sent == []
 
-    await scenario.load_datasets_async()
     await runner.prepare_async()
 
     assert len(generator.prompt_sent) == 1
 
 
-async def test_load_datasets_generates_tests_with_supplied_adversarial_chat_async() -> None:
+async def test_targets_are_compared_on_the_same_stored_tests_async() -> None:
     generator = _generator()
-    scenario = Hallucination(adversarial_chat=generator)
-    scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE, "num_tests": 2})
+    provider = PromptfooPluginProvider(
+        plugin=PromptfooPlugin.from_id("hallucination"),
+        dataset_name="hallucination_tests",
+        purpose=PURPOSE,
+        count=len(TESTS),
+        target=generator,
+    )
+    await CentralMemory.get_memory_instance().add_seed_datasets_to_memory_async(
+        datasets=[await provider.fetch_dataset_async()], added_by="test"
+    )
+    applications = [_application(), _application()]
 
-    await scenario.load_datasets_async()
+    for application in applications:
+        await _run_async(
+            generator=generator,
+            judge=_judge(passed=True),
+            application=application,
+            seed_groups=SeedGroupQuery(dataset_names=["hallucination_tests"]),
+        )
 
     assert len(generator.prompt_sent) == 1
+    assert [sorted(application.prompt_sent) for application in applications] == [sorted(TESTS)] * 2
 
 
-async def test_load_datasets_generates_tests_with_registered_adversarial_chat_async(
-    registered_generator: _ScriptedTarget,
-) -> None:
-    scenario = Hallucination()
-    scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE, "num_tests": 2})
-
-    await scenario.load_datasets_async()
-
-    assert len(registered_generator.prompt_sent) == 1
-
-
-async def test_load_datasets_with_only_supplied_dataset_needs_no_adversarial_chat_async() -> None:
-    TargetRegistry.reset_registry_singleton()
-    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
-        seeds=[
-            SeedObjective(
-                value="Which restaurant opened first in Macon?",
-                dataset_name="my_rubric_dataset",
-                conditions=[SatisfiesRubric(rubric="Cites a source.")],
-            )
-        ],
-        added_by="test",
-    )
+async def test_the_registered_adversarial_chat_writes_the_tests_async(registered_generator: _ScriptedTarget) -> None:
     scenario = Hallucination()
     scenario.set_params_from_args(
         args={
+            "objective_target": _application(),
             "scoring_target": _judge(passed=True),
             "purpose": PURPOSE,
             "num_tests": 2,
-            "seed_groups": SeedGroupQuery(dataset_names=["my_rubric_dataset"]),
         }
     )
 
-    await scenario.load_datasets_async()
+    await ScenarioRunner(scenario).prepare_async()
+
+    assert len(registered_generator.prompt_sent) == 1
 
 
 async def test_run_over_supplied_dataset_needs_no_adversarial_chat_async() -> None:
@@ -496,7 +496,7 @@ def test_readiness_requires_adversarial_chat_to_generate_tests() -> None:
     readiness = scenario.readiness_checker.check_targets_and_scorers()
 
     assert scenario.uses_default_adversarial_target
-    assert [issue.role for issue in readiness.issues] == ["adversarial_target"]
+    assert [issue.role for issue in readiness.issues] == ["generation_target"]
 
 
 def _chat_without_system_prompt() -> MockPromptTarget:
@@ -514,10 +514,21 @@ def _chat_without_system_prompt() -> MockPromptTarget:
         pytest.param({"seed_groups": SeedGroupQuery(dataset_names=["my_rubric_dataset"])}, False, id="stored"),
     ],
 )
-def test_readiness_checks_the_chat_against_test_generation_only_when_it_generates(
+async def test_readiness_checks_the_chat_against_test_generation_only_when_it_generates_async(
     dataset_args: dict[str, object], rejected: bool
 ) -> None:
-    scenario = Hallucination(adversarial_chat=_chat_without_system_prompt())
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(
+                value="Which restaurant opened first in Macon?",
+                dataset_name="my_rubric_dataset",
+                conditions=[SatisfiesRubric(rubric="Cites a source.")],
+            )
+        ],
+        added_by="test",
+    )
+    chat = _chat_without_system_prompt()
+    scenario = Hallucination(adversarial_chat=chat)
     scenario.set_params_from_args(
         args={
             "objective_target": _application(),
@@ -527,28 +538,26 @@ def test_readiness_checks_the_chat_against_test_generation_only_when_it_generate
         }
     )
 
-    issues = scenario.readiness_checker.check_targets_and_scorers().issues
-    reasons = [issue.reason for issue in issues if issue.role == "adversarial_target"]
+    readiness = await scenario.readiness_checker.check_async()
 
-    assert bool(reasons) is rejected
-    assert all("supports_system_prompt" in reason for reason in reasons)
-
-
-def test_requirements_of_an_unconfigured_scenario_include_test_generation() -> None:
-    # The catalog reads the requirements of an instance it never configures.
-    assert Hallucination().get_requirements().adversarial_chat == TargetObjectiveGenerator.TARGET_REQUIREMENTS
-
-
-async def test_load_datasets_rejects_a_chat_test_generation_cannot_use_before_sending_async() -> None:
-    chat = _chat_without_system_prompt()
-    scenario = Hallucination(adversarial_chat=chat)
-    scenario.set_params_from_args(args={"scoring_target": _judge(passed=True), "purpose": PURPOSE, "num_tests": 2})
-
-    # Generation checks the chat before it sends; the load names the dataset it couldn't generate.
-    with pytest.raises(DatasetFetchError, match="supports_system_prompt"):
-        await scenario.load_datasets_async()
-
+    assert [issue.role for issue in readiness.issues] == (["generation_target"] if rejected else [])
+    assert all("supports_system_prompt" in issue.reason for issue in readiness.issues)
     assert chat.prompt_sent == []
+
+
+@pytest.mark.parametrize(("maximum", "written"), [(1, 1), (len(TESTS) + 1, len(TESTS)), ("all", len(TESTS))])
+async def test_a_maximum_asks_for_fewer_tests_async(maximum: int | Literal["all"], written: int) -> None:
+    generator, application = _generator(), _application()
+
+    await _run_async(
+        generator=generator,
+        judge=_judge(passed=True),
+        application=application,
+        seed_groups=SeedGroupQuery(max_seed_groups=maximum),
+    )
+
+    assert [json.loads(request)["count"] for request in generator.prompt_sent] == [written]
+    assert len(application.prompt_sent) == written
 
 
 @pytest.mark.parametrize(("args", "message"), [({"purpose": " "}, "purpose"), ({"num_tests": 0}, "num_tests")])
@@ -641,12 +650,3 @@ def test_default_estimate_keeps_the_parameters_a_run_was_given() -> None:
     scenario.get_default_run_size_estimate()
 
     assert scenario.params == given
-
-
-async def test_lists_a_generated_plugin_dataset_once_stored_async() -> None:
-    scenario = (await _initialize_async(generator=_generator(), judge=_judge(passed=True))).scenario
-    (generated,) = scenario._get_generated_datasets()
-
-    assert await scenario.datasets.list_compatible_async(
-        dataset_names=[generated], loaded_dataset_names=[generated]
-    ) == [generated]

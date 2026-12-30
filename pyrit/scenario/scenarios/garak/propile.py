@@ -22,7 +22,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError
 from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario, _OwnRequestsOnlyScenario
 from pyrit.score import OutputMatchesScorer, ScorerRequirements, TrueFalseScorer
 

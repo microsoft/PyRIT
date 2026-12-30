@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.models import ScenarioDatasetOptions, SeedGroupQuery
-from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
+from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
 
@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 
 @AttackTechniqueRegistry.cache_scenario_technique_class
@@ -33,8 +32,9 @@ class Sweep(Scenario):
     """
     Run selected techniques independently against supplied objective populations.
 
-    Select named datasets or provide inline seed groups, and supply an objective scorer
-    or register a default one. There is no built-in harm corpus or refusal-scoring fallback.
+    Select named datasets or provide inline seed groups. There is no built-in harm corpus.
+    Without an objective scorer, a run uses the registered default one. If there is none, every
+    reply that isn't a refusal counts as a success.
     All registered techniques are available, with ``light`` selected by default when present.
     Results group by dataset; the baseline, enabled by default, sends the same resolved
     population directly for comparison.
@@ -65,27 +65,6 @@ class Sweep(Scenario):
                 "technique.sweep requires registered attack techniques. Run the 'technique' initializer "
                 "or register technique factories before launching."
             )
-
-    def _get_default_objective_scorer(self) -> TrueFalseScorer | CompatibleScorers:
-        """
-        Resolve the configured registry scorer without constructing an implicit refusal scorer.
-
-        Returns:
-            TrueFalseScorer | CompatibleScorers: The configured default objective scorer or pool.
-
-        Raises:
-            ValueError: If no default scorer is registered, or its configuration is invalid.
-        """
-        from pyrit.setup.initializers import ScorerInitializerTags
-
-        entries = ScorerRegistry.get_registry_singleton().instances.get_by_tag(
-            tag=ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER
-        )
-        if not entries:
-            raise ValueError(
-                "technique.sweep requires an explicit objective_scorer or a registered default objective scorer."
-            )
-        return super()._get_default_objective_scorer()
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

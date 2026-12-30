@@ -82,3 +82,13 @@ export function attachedGroups(members: readonly SeedRecord[], shownIds: Readonl
   }
   return groups
 }
+
+/** Media sent with a row's own prompt is part of the row, so it is named by kind; other media are attached. */
+export const MEDIA_LABELS: Partial<Record<string, string>> = {
+  image_path: 'Image',
+  audio_path: 'Audio',
+  video_path: 'Video',
+}
+
+/** A row's details 404 when the dataset was deleted or its rows replaced since the page loaded. */
+export const ROW_GONE = 'This row is no longer in the dataset.'

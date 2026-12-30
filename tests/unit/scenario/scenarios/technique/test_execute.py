@@ -53,7 +53,6 @@ from pyrit.prompt_target import CapabilityName, TargetCapabilities, TargetConfig
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
     ScenarioRunner,
     TechniqueRequirements,
@@ -698,7 +697,7 @@ class TestExecute:
         assert next(parameter for parameter in metadata.supported_parameters if parameter.name == "objective").required
         assert {"harm_categories", "retries_on_objective_failure", "prepended_conversation_id"} <= parameters.keys()
         with pytest.raises(ValueError, match="'dataset_config' was replaced by 'seed_groups'"):
-            scenario.set_params_from_args(args={"objective": "Test", "dataset_config": DatasetAttackConfiguration()})
+            scenario.set_params_from_args(args={"objective": "Test", "dataset_config": object()})
 
     @pytest.mark.parametrize("selection", [None, [], ["red_teaming"], ["DEFAULT"]])
     def test_one_default_technique(self, scorer: MagicMock, selection: Any) -> None:
@@ -801,8 +800,8 @@ class TestExecute:
                 scenario._memory, "get_conversation_messages_async", side_effect=AssertionError("Read history")
             ),
             patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
+                scenario._memory,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Read dataset"),
             ),
         ):
@@ -836,8 +835,8 @@ class TestExecute:
         )
         with (
             patch.object(
-                DatasetAttackConfiguration,
-                "get_attack_groups_by_dataset_async",
+                scenario._memory,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Read dataset"),
             ),
             patch.object(
