@@ -109,7 +109,10 @@ class _Generator(SeedGroupGenerator):
     def with_count(self, count: int) -> SeedGroupGenerator:
         raise NotImplementedError
 
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
+        return []
+
+    def check_targets(self) -> list[str]:
         return [self._problem] if self._problem else []
 
     def build_placeholder(self) -> AttackSeedGroup:

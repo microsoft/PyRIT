@@ -15,6 +15,7 @@ from pyrit.datasets.seed_datasets.generated.seed_group_generator import (
 )
 from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
 from pyrit.models import (
+    AssertGenerationCheckpoint,
     AssertGenerationConfig,
     AssertGroupMetadata,
 )
@@ -54,7 +55,7 @@ class AssertProvider(SeedGroupGenerator):
             config (AssertGenerationConfig | None): Request, required with generator or targets.
             result (AssertGeneratorResult | None): Complete result, instead of a config.
             targets (Mapping[str, PromptTarget] | None): The target for each of ``AssertGenerator``'s roles, instead
-                of a generator. ``check`` says when one is missing or can't generate.
+                of a generator. ``check_targets`` says when one is missing or can't generate.
 
         Raises:
             ValueError: If the name or source combination is invalid.
@@ -97,9 +98,25 @@ class AssertProvider(SeedGroupGenerator):
             provider._config = self._config.model_copy(update={"group_count": count})
         return provider
 
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
         """
-        Say why it can't write, from its settings and its targets.
+        Say why it can't write with its settings, such as a count that the sampling method can't cover the policy with.
+
+        A count is checked once the request says every category and level. Otherwise a model decides them first.
+
+        Returns:
+            list[str]: The reasons. Empty when it can.
+        """
+        if self._result is None:
+            try:
+                AssertGenerator.estimate(checkpoint=AssertGenerationCheckpoint(config=self._config))
+            except ValueError as error:
+                return [str(error)]
+        return []
+
+    def check_targets(self) -> list[str]:
+        """
+        Say why it can't write with its targets.
 
         Returns:
             list[str]: The reasons. Empty when it can.

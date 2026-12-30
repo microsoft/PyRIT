@@ -262,14 +262,16 @@ class TestAssertProvider:
         roles = (AssertGenerator.GENERATION_ROLE, AssertGenerator.RESEARCH_ROLE)
 
         def check(config: AssertGenerationConfig, *targets: PromptTarget) -> str:
-            return " ".join(AssertProvider(config=config, targets=dict(zip(roles, targets, strict=False))).check())
+            return " ".join(
+                AssertProvider(config=config, targets=dict(zip(roles, targets, strict=False))).check_targets()
+            )
 
         assert check(config, able) == check(config, able, able) == ""
         assert "No target is selected" in check(config)
         assert check(config, unable).startswith("Generation target: ")
         assert check(config, able, unable).startswith("Research target: ")
         assert "web" in check(make_assert_config(web_search=True), able)
-        assert AssertProvider(result=make_assert_result()).check() == []
+        assert AssertProvider(result=make_assert_result()).check_targets() == []
 
     async def test_a_copy_with_a_smaller_count_writes_that_many(self) -> None:
         target = make_assert_generation_target()

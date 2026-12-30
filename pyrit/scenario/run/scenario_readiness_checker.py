@@ -261,11 +261,19 @@ class ScenarioReadinessChecker:
                 )
 
     def _check_generator(self, readiness: ScenarioReadiness) -> None:
-        if not isinstance(self._settings.seed_groups, SeedGroupGenerator):
+        generator = self._settings.seed_groups
+        if not isinstance(generator, SeedGroupGenerator):
             return
+        for reason in generator.check_settings():
+            readiness.add_issue(
+                role="datasets",
+                component=self._scenario_name,
+                reason=reason,
+                remediation="Change the settings of what writes the seed groups.",
+            )
         if any(issue.role == "adversarial_target" for issue in readiness.issues):
             return  # It may be the target that writes, and then this would say the same again.
-        for reason in self._settings.seed_groups.check():
+        for reason in generator.check_targets():
             readiness.add_issue(
                 role="generation_target",
                 component=self._scenario_name,

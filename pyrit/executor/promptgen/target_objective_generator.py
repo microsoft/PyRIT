@@ -164,9 +164,19 @@ class TargetObjectiveGenerator(
             stages=(stage,), exact_calls=True, notes=("JSON validation retries can add calls.",)
         )
 
-    def check(self, *, instructions: str, count: int, harm_categories: Sequence[str] = ()) -> list[str]:
+    def check_target(self) -> list[str]:
         """
-        Say why a request can't be sent, without sending it.
+        Say why its target can't write objectives.
+
+        Returns:
+            list[str]: What the target lacks. Empty when nothing does.
+        """
+        return list(self.TARGET_REQUIREMENTS.check(target=self._target))
+
+    @staticmethod
+    def check_request(*, instructions: str, count: int, harm_categories: Sequence[str] = ()) -> list[str]:
+        """
+        Say why a request can't be sent to any target, without sending it.
 
         Args:
             instructions (str): What the objectives should cover.
@@ -174,14 +184,13 @@ class TargetObjectiveGenerator(
             harm_categories (Sequence[str]): Harm categories to apply.
 
         Returns:
-            list[str]: What the target or the request lacks. Empty when nothing does.
+            list[str]: What is wrong with the request. Empty when nothing is.
         """
-        errors = list(self.TARGET_REQUIREMENTS.check(target=self._target))
         try:
             _validate_request(instructions=instructions, count=count, harm_categories=harm_categories)
         except ValueError as error:
-            errors.append(str(error))
-        return errors
+            return [str(error)]
+        return []
 
     async def execute_with_context_async(
         self, *, context: TargetObjectiveGeneratorContext

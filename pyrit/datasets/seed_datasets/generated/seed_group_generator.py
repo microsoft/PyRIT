@@ -8,7 +8,7 @@ from abc import abstractmethod
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
 from pyrit.models import AttackSeedGroup, SeedDataset
 
-#: What ``check`` says of a generator that was given no target.
+#: What ``check_targets`` says of a generator that was given no target.
 NO_TARGET = "No target is selected to write the seed groups."
 
 #: The objective of a placeholder.
@@ -69,9 +69,18 @@ class SeedGroupGenerator(SeedDatasetProvider):
         """
 
     @abstractmethod
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
         """
-        Say why it can't write, from its settings and its target.
+        Say why it can't write with its settings, whatever target it has.
+
+        Returns:
+            list[str]: The reasons. Empty when it can.
+        """
+
+    @abstractmethod
+    def check_targets(self) -> list[str]:
+        """
+        Say why it can't write with its targets.
 
         Returns:
             list[str]: The reasons. Empty when it can.

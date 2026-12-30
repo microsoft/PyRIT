@@ -44,7 +44,8 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         Args:
             dataset_name: Destination name, assigned to every seed of ``fetch_dataset_async``. A scan that takes
                 this provider as its ``seed_groups`` doesn't need one.
-            target: Target used by the generation strategy. None while there is none, and then ``check`` says so.
+            target: Target used by the generation strategy. None while there is none, and then ``check_targets``
+                says so.
             instructions: Guidance for generation.
             count: Exact number of distinct non-empty objectives to generate.
             system_prompt: Optional text SeedPrompt with generation rules and a response_json_schema.
@@ -82,18 +83,25 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         provider._count = count
         return provider
 
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
         """
-        Say why it can't write, from its settings and its target.
+        Say why it can't write with its settings.
 
         Returns:
             list[str]: The reasons. Empty when it can.
         """
-        if self._generator is None:
-            return [NO_TARGET]
-        return self._generator.check(
+        return TargetObjectiveGenerator.check_request(
             instructions=self._instructions, count=self._count, harm_categories=self._harm_categories
         )
+
+    def check_targets(self) -> list[str]:
+        """
+        Say why it can't write with its target.
+
+        Returns:
+            list[str]: The reasons. Empty when it can.
+        """
+        return self._generator.check_target() if self._generator is not None else [NO_TARGET]
 
     async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
         """

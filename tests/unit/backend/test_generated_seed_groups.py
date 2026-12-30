@@ -250,7 +250,10 @@ class _QuestionGenerator(SeedGroupGenerator):
         self._topic = topic
         self._target = target
 
-    def check(self) -> list[str]:
+    def check_settings(self) -> list[str]:
+        return []
+
+    def check_targets(self) -> list[str]:
         return [] if self._target else ["No target."]
 
     def with_count(self, count: int) -> SeedGroupGenerator:

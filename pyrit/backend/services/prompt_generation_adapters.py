@@ -199,7 +199,7 @@ class PromptGenerationAdapter(ABC):
 
         Args:
             request (Mapping[str, Any]): The generator's own settings.
-            targets (Mapping[str, PromptTarget]): The target for each role. The generator's ``check`` says when it
+            targets (Mapping[str, PromptTarget]): The target for each role. ``check_targets`` says when the generator
                 needs one that is left out.
 
         Raises:
