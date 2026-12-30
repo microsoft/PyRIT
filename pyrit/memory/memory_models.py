@@ -6,7 +6,7 @@ import json
 import logging
 import uuid
 from abc import abstractmethod
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Generic, Literal, Self, TypeVar, get_args, get_origin
@@ -2185,8 +2185,9 @@ class SeedEntry(Base):
             Groups are used to organize prompts for multi-turn conversations or multi-modal prompts.
         sequence (int): The turn of the seed prompt in a group. When entire multi-turn conversations
             are stored, this is used to order the prompts.
-        position (int | None): The order the group's seeds were stored in. It orders the pieces of one message,
-            which share a sequence. None if SQL Server stored the seed before PyRIT recorded this.
+        position (int | None): The order the seeds were stored in, set when a session writes them. It orders the
+            pieces of one message, which share a sequence. None if SQL Server stored the seed before PyRIT
+            recorded this.
         role (str): The role of the prompt (e.g., user, system, assistant).
         seed_type (SeedType): The type of seed - "prompt", "objective", or "simulated_conversation".
         conditions (list[dict[str, Any]] | None): Serialized objective criteria, absent for other seeds.
@@ -2310,22 +2311,6 @@ class SeedEntry(Base):
             self.parameters = None
             self.sequence = None
             self.role = None
-
-    @classmethod
-    def from_seeds(cls, seeds: Iterable[Seed[Any]]) -> list[Self]:
-        """
-        Convert new seeds to entries that record the order of the seeds.
-
-        Args:
-            seeds (Iterable[Seed]): The seeds, with each group's seeds in order.
-
-        Returns:
-            list[SeedEntry]: One entry for each seed.
-        """
-        entries = [cls(entry=seed) for seed in seeds]
-        for position, entry in enumerate(entries):
-            entry.position = position
-        return entries
 
     def get_group_order(self) -> tuple[bool, int, int, str]:
         """

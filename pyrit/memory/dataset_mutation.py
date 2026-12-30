@@ -486,11 +486,8 @@ async def commit_mutation_async(
             value for entry in entries if entry.id in targeted_ids for value in _entry_media_values(entry)
         ]
         results: list[DatasetSeedMutationResult] = []
-        # New seeds go after the stored ones, and an edited seed keeps its place.
-        next_position = max((entry.position for entry in entries if entry.position is not None), default=-1) + 1
         for index, seed in enumerate(seeds):
             replacement = SeedEntry(entry=seed)
-            replacement.position = next_position + index
             old = by_id.get(replacement.id)
             results.append(
                 {
@@ -503,7 +500,7 @@ async def commit_mutation_async(
             if old is None:
                 session.add(replacement)
             else:
-                # Omitted projection fields must not erase stored topology.
+                # Omitted projection fields must not erase stored topology. An edited seed keeps its place.
                 preserved = {"parent_objective_id", "position"}
                 if "paths" not in seed.model_fields_set:
                     preserved.add("paths")

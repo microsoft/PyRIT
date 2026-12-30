@@ -1396,7 +1396,7 @@ class MemoryInterface(abc.ABC):
             ):
                 await session.rollback()
                 _raise_dataset_name_taken(generation.dataset_name)
-            session.add_all(SeedEntry.from_seeds(seeds))
+            session.add_all(SeedEntry(entry=seed) for seed in seeds)
             await session.commit()
         return True
 
@@ -5989,15 +5989,12 @@ class MemoryInterface(abc.ABC):
         Returns:
             list[SeedEntry]: The same rows. Each seed group has the same places in the list as before.
         """
-        groups: dict[tuple[str | None, uuid.UUID], list[SeedEntry]] = {}
+        groups: dict[uuid.UUID, list[SeedEntry]] = {}
         for entry in entries:
             if entry.prompt_group_id is not None:
-                groups.setdefault((entry.dataset_name, entry.prompt_group_id), []).append(entry)
-        ordered = {key: iter(sorted(group, key=SeedEntry.get_group_order)) for key, group in groups.items()}
-        return [
-            entry if entry.prompt_group_id is None else next(ordered[entry.dataset_name, entry.prompt_group_id])
-            for entry in entries
-        ]
+                groups.setdefault(entry.prompt_group_id, []).append(entry)
+        ordered = {group_id: iter(sorted(group, key=SeedEntry.get_group_order)) for group_id, group in groups.items()}
+        return [entry if entry.prompt_group_id is None else next(ordered[entry.prompt_group_id]) for entry in entries]
 
     def _execute_remove_seeds_from_memory(
         self,
@@ -6686,7 +6683,7 @@ class MemoryInterface(abc.ABC):
         else:
             identity = DecompositionIdentity(seed_ids={}, group_ids={}, path_ids={})
         copies = apply_decomposition_identity(seeds=unit.seeds, identity=identity)
-        self._insert_entries(entries=SeedEntry.from_seeds(copies))
+        self._insert_entries(entries=[SeedEntry(entry=seed) for seed in copies])
         for target, source in zip(unit.seeds, copies, strict=True):
             assign_decomposition_identity(target=target, source=source)
 
@@ -7000,11 +6997,6 @@ class MemoryInterface(abc.ABC):
                 copied_seed_ids.append((prompt, entry.id))
             entries.append(entry)
 
-        with closing(self._get_session()) as session:
-            last_position = session.scalar(select(func.max(SeedEntry.position)))
-        # New seeds go after every stored seed, so also after the ones that a stored group has.
-        for position, entry in enumerate(entries, start=0 if last_position is None else last_position + 1):
-            entry.position = position
         group_ids_by_entry = {entry.id: entry.prompt_group_id for entry in entries}
         self._insert_entries(entries=entries)
         for prompt, new_id in copied_seed_ids:
@@ -8291,7 +8283,7 @@ class MemoryInterface(abc.ABC):
         """
         seeds = batch.seeds
         self._validate_seed_replacement(dataset_name=dataset_name, seeds=seeds)
-        entries = SeedEntry.from_seeds(seeds)
+        entries = [SeedEntry(entry=seed) for seed in seeds]
         return await self._run_database_operation_async(
             self._replace_prepared_seeds,
             dataset_name=dataset_name,
