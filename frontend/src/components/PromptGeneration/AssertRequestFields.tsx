@@ -393,7 +393,7 @@ export function AssertSettingsFields({
               Advanced settings
             </AccordionHeader>
             {advancedErrors.length > 0 && (
-              <Text as="p" size={200} id={advancedErrorId} role="alert" className={styles.trayAccordionError}>
+              <Text as="p" size={200} id={advancedErrorId} role="status" className={styles.trayAccordionError}>
                 {advancedErrors.join(' ')}
               </Text>
             )}

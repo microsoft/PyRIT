@@ -831,7 +831,7 @@ describe('ScenarioDetail', () => {
       await user.clear(seed)
       await user.click(advanced)
       expect(screen.queryByRole('spinbutton', { name: 'Random seed' })).not.toBeInTheDocument()
-      expect(screen.getByRole('alert')).toHaveTextContent('Random seed must be a whole number.')
+      expect(screen.getByText('Random seed must be a whole number.')).toHaveRole('status')
       expect(advanced).toHaveAccessibleDescription('Random seed must be a whole number.')
       await user.click(advanced)
       await user.type(screen.getByRole('spinbutton', { name: 'Random seed' }), '3')
