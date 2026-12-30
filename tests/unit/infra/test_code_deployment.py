@@ -47,6 +47,8 @@ APP_INPUTS = {
     "PYRIT_KEY_VAULT_RESOURCE_ID": f"{RESOURCE_GROUP}/providers/Microsoft.KeyVault/vaults/copyrit-kv",
     "PYRIT_ENV_SECRET_NAME": "pyrit-env",
 }
+SQL_SERVER_ID = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/copyrit-sql/providers/Microsoft.Sql/servers/copyrit"
+REHEARSAL_DATABASE_ID = f"{SQL_SERVER_ID}/databases/copyrit-migration-rehearsal"
 JOB_TEMPLATE = {
     "containers": [
         {
@@ -525,6 +527,7 @@ printf '%s\\n' "$template_file" "$deployment_name" "${{parameters[@]}}"
         job_template: dict[str, object] | None = None,
         job_count: str = "1",
         executions: str = '[{"name":"execution-0","properties":{"status":"Succeeded"}}]',
+        sql_server_id: str = SQL_SERVER_ID,
     ) -> subprocess.CompletedProcess[str]:
         command = command or (
             "if schema_is_current; then echo current; else echo migration-needed; fi"
@@ -538,6 +541,7 @@ printf '%s\\n' "$template_file" "$deployment_name" "${{parameters[@]}}"
             | {"PYRIT_MIGRATION_POLL_ATTEMPTS": str(attempts), "PYRIT_SCHEMA_CHECK_POLL_ATTEMPTS": str(attempts)},
             command=f"""
 immutable_image={shlex.quote(IMAGE)}
+expected_subscription={SUBSCRIPTION}
 deployment_name=pyrit-test-42-app
 deployment_tags='{{"owner":"copyrit"}}'
 statuses=({" ".join(statuses)})
@@ -576,6 +580,8 @@ az() {{
       esac
       ;;
     "containerapp job stop") echo "stop $*" >&2 ;;
+    "sql server list") echo {shlex.quote(sql_server_id)} ;;
+    "sql db copy" | "sql db delete") echo "az $*" ;;
     *) echo "Unexpected az $*" >&2; exit 97 ;;
   esac
 }}
@@ -641,6 +647,64 @@ echo done
         assert "migrating with this image cannot fix the schema" in result.stdout
         assert "The app was not stopped or deployed" in result.stdout
         assert "done" not in result.stdout
+
+    def test_migration_rehearsal_migrates_a_copy_and_deletes_it(self) -> None:
+        result = self._run_migration(
+            statuses=["Running", "Succeeded"], attempts=4, command="rehearse_database_migration"
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        # The first delete removes a copy that a canceled deployment left behind.
+        assert result.stdout.splitlines()[2:] == [
+            f"az sql db delete --ids {REHEARSAL_DATABASE_ID} --yes -o none",
+            "Copying copyrit to copyrit-migration-rehearsal to rehearse the migration",
+            f"az sql db copy --ids {SQL_SERVER_ID}/databases/copyrit --dest-name copyrit-migration-rehearsal -o none",
+            "Database migration rehearsal execution-1: Running",
+            "Database migration rehearsal execution-1: Succeeded",
+            f"az sql db delete --ids {REHEARSAL_DATABASE_ID} --yes -o none",
+            "done",
+        ]
+        template = next(
+            line.removeprefix("template ") for line in result.stderr.splitlines() if line.startswith("template ")
+        )
+        expected = json.loads(json.dumps(JOB_TEMPLATE))
+        expected["containers"][0]["args"] = ["--rehearsal-database", "copyrit-migration-rehearsal"]
+        assert json.loads(template) == expected
+
+    def test_failed_or_slow_rehearsal_deletes_the_copy_without_stopping_the_app(self) -> None:
+        for statuses, message in (
+            (["Running", "Failed"], "failed on a copy of the database (see the job logs)"),
+            # The rehearsal gets half of the migration's four polls, so it stops before the third one succeeds.
+            (["Running", "Running", "Succeeded"], "did not finish in time and was stopped"),
+        ):
+            with self.subTest(statuses=statuses):
+                result = self._run_migration(statuses=statuses, attempts=4, command="rehearse_database_migration")
+                assert result.returncode == 1
+                assert f"{message}; the app was not stopped or deployed" in result.stdout
+                assert result.stdout.splitlines()[-1] == f"az sql db delete --ids {REHEARSAL_DATABASE_ID} --yes -o none"
+                assert "done" not in result.stdout
+
+    def test_rehearsal_that_cannot_copy_the_database_stops_without_stopping_the_app(self) -> None:
+        other_subscription = SQL_SERVER_ID.replace(SUBSCRIPTION, "22222222-2222-2222-2222-222222222222")
+        not_found = "Could not find SQL server copyrit.database.windows.net in this subscription to copy the database"
+        for sql_server_id, azure_failure, message in (
+            ("", "", not_found),
+            (other_subscription, "", not_found),
+            (SQL_SERVER_ID, "copy", "Could not copy copyrit to rehearse the migration"),
+        ):
+            with self.subTest(sql_server_id=sql_server_id, azure_failure=azure_failure):
+                result = self._run_migration(
+                    statuses=["Succeeded"],
+                    command="rehearse_database_migration",
+                    sql_server_id=sql_server_id,
+                    azure_failure=azure_failure,
+                )
+                assert result.returncode == 1
+                assert f"{message}; the app was not stopped or deployed" in result.stdout
+                assert "containerapp job start" not in result.stderr
+                # Only a copy that may exist is deleted, and never the deployment database.
+                deletes = [line for line in result.stdout.splitlines() if line.startswith("az sql db delete")]
+                delete = f"az sql db delete --ids {REHEARSAL_DATABASE_ID} --yes -o none"
+                assert deletes == ([delete, delete] if azure_failure else [])
 
     def test_schema_check_preserves_full_execution_template(self) -> None:
         for status in ("Succeeded", "Failed"):
@@ -806,8 +870,8 @@ echo done
             inputs=APP_INPUTS,
             command=f"""
 for step in validate_app_inputs initialize_deployment_scope read_existing_topology read_app_access_mode \
-  build_app_parameters prepare_database_migration stop_app run_database_migration reset_configuration_from_seed \
-  verify_readiness wait_for_runtime_readiness warn_if_sql_public; do
+  build_app_parameters prepare_database_migration rehearse_database_migration stop_app run_database_migration \
+  reset_configuration_from_seed verify_readiness wait_for_runtime_readiness warn_if_sql_public; do
   eval "$step() {{ echo $step; }}"
 done
 start_unchanged_revision() {{ echo "start_unchanged_revision app_stopped=$app_stopped"; }}
@@ -835,6 +899,7 @@ main
             *(
                 [
                     "revision-check",
+                    "rehearse_database_migration",
                     "This image can upgrade the database; migrating with the app stopped",
                     "stop_app",
                     "run_database_migration",

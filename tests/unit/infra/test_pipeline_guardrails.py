@@ -115,7 +115,7 @@ class TestPipelineGuardrails(unittest.TestCase):
         job = stage["jobs"][0]
         assert job["deployment"] == "${{ parameters.deploymentName }}"
         assert job["environment"] == "copyrit-${{ parameters.slot }}"
-        assert job["timeoutInMinutes"] == 180
+        assert job["timeoutInMinutes"] == 240
         steps = job["strategy"]["runOnce"]["deploy"]["steps"]
         assert steps[0] == {"checkout": "self", "fetchDepth": 1}
         assert steps[1]["task"] == "AzureCLI@2"

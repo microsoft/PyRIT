@@ -26,6 +26,23 @@ def _validate_database_target(*, connection_string: str, expected_server: str, e
         raise ValueError("SQL connection target does not match the deployment server and database.")
 
 
+def _rehearsal_target(*, connection_string: str, expected_database: str, rehearsal_database: str) -> str:
+    """
+    Point a validated deployment connection string at a copy of its database on the same server.
+
+    Returns:
+        str: The connection string for the copy.
+
+    Raises:
+        ValueError: If the rehearsal database is the deployment database.
+    """
+    from sqlalchemy.engine import make_url
+
+    if rehearsal_database.casefold() == expected_database.casefold():
+        raise ValueError("A migration rehearsal must use a copy, not the deployment database.")
+    return make_url(connection_string).set(database=rehearsal_database).render_as_string(hide_password=False)
+
+
 async def _migrate_async(
     *,
     config_file: str,
@@ -33,6 +50,7 @@ async def _migrate_async(
     expected_database: str,
     check_only: bool = False,
     check_upgradable: bool = False,
+    rehearsal_database: str | None = None,
 ) -> None:
     from pyrit.backend.services.configuration_file_service import ConfigurationFileService
     from pyrit.common import default_values
@@ -58,6 +76,12 @@ async def _migrate_async(
     _validate_database_target(
         connection_string=connection_string, expected_server=expected_server, expected_database=expected_database
     )
+    if rehearsal_database:
+        connection_string = _rehearsal_target(
+            connection_string=connection_string,
+            expected_database=expected_database,
+            rehearsal_database=rehearsal_database,
+        )
     memory = cast(
         "AzureSQLMemory",
         AzureSQLMemory(
@@ -86,7 +110,7 @@ def _configure_progress_logging() -> None:
 
 def main(*, args: list[str] | None = None) -> int:
     """
-    Check the schema, check that it can be upgraded, or upgrade and then check it.
+    Check the schema, check that it can be upgraded, or upgrade and then check it or a copy of it.
 
     Returns:
         int: 0 when the requested check passes or the upgraded schema is current, otherwise 1.
@@ -102,6 +126,10 @@ def main(*, args: list[str] | None = None) -> int:
         action="store_true",
         help="Check that migrating can move the database to this release's head, without applying migrations.",
     )
+    mode.add_argument(
+        "--rehearsal-database",
+        help="Upgrade and check this copy of the expected database, on the same server, instead of the database.",
+    )
     parsed = parser.parse_args(args)
     try:
         asyncio.run(
@@ -111,6 +139,7 @@ def main(*, args: list[str] | None = None) -> int:
                 expected_database=parsed.expected_database,
                 check_only=parsed.check_only,
                 check_upgradable=parsed.check_upgradable,
+                rehearsal_database=parsed.rehearsal_database,
             )
         )
     except Exception:

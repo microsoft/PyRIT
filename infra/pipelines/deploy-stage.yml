@@ -36,7 +36,7 @@ stages:
     jobs:
       - deployment: ${{ parameters.deploymentName }}
         displayName: ${{ parameters.displayName }}
-        timeoutInMinutes: 180
+        timeoutInMinutes: 240
         environment: 'copyrit-${{ parameters.slot }}'
         strategy:
           runOnce:
