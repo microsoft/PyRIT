@@ -68,6 +68,40 @@ def test_main_check_upgradable_never_upgrades(*, mocks: dict[str, MagicMock], un
     mocks["memory"].dispose_engine_async.assert_awaited_once()
 
 
+def test_main_rehearsal_upgrades_and_checks_the_copy(mocks: dict[str, MagicMock]) -> None:
+    assert pyrit_migrate.main(args=[*ARGS, "--rehearsal-database", f"{DATABASE}-migration-rehearsal"]) == 0
+
+    mocks["memory_class"].assert_called_once_with(
+        connection_string=CONNECTION_STRING.replace(f"/{DATABASE}?", f"/{DATABASE}-migration-rehearsal?"),
+        _defer_initialization=True,
+        skip_schema_migration=True,
+        silent=True,
+    )
+    mocks["run"].assert_called_once_with(engine="engine", silent=False)
+    mocks["check"].assert_called_once_with(engine="engine", silent=True)
+
+
+@pytest.mark.parametrize(
+    ("connection_string", "rehearsal_database"),
+    [
+        (CONNECTION_STRING, DATABASE),
+        (CONNECTION_STRING, DATABASE.upper()),
+        # A blank name, such as an unset shell variable, must not turn the rehearsal into a live migration.
+        (CONNECTION_STRING, ""),
+        (CONNECTION_STRING, "  "),
+        # A rehearsal still refuses a connection string that targets another database.
+        (CONNECTION_STRING.replace(DATABASE, "airtprod"), f"{DATABASE}-migration-rehearsal"),
+    ],
+)
+def test_main_rehearsal_never_migrates_the_deployment_database_or_a_wrong_target(
+    *, mocks: dict[str, MagicMock], connection_string: str, rehearsal_database: str
+) -> None:
+    with patch.dict("os.environ", {"AZURE_SQL_DB_CONNECTION_STRING": connection_string}):
+        assert pyrit_migrate.main(args=[*ARGS, "--rehearsal-database", rehearsal_database]) == 1
+    mocks["memory_class"].assert_not_called()
+    mocks["run"].assert_not_called()
+
+
 def test_configure_progress_logging_shows_only_alembic_revision_progress() -> None:
     import logging
 

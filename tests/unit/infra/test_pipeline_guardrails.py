@@ -115,7 +115,7 @@ class TestPipelineGuardrails(unittest.TestCase):
         job = stage["jobs"][0]
         assert job["deployment"] == "${{ parameters.deploymentName }}"
         assert job["environment"] == "copyrit-${{ parameters.slot }}"
-        assert job["timeoutInMinutes"] == 180
+        assert job["timeoutInMinutes"] == 240
         steps = job["strategy"]["runOnce"]["deploy"]["steps"]
         assert steps[0] == {"checkout": "self", "fetchDepth": 1}
         assert steps[1]["task"] == "AzureCLI@2"
@@ -153,8 +153,11 @@ class TestPipelineGuardrails(unittest.TestCase):
             "PYRIT_SQL_DATABASE_NAME",
             "PYRIT_KEY_VAULT_RESOURCE_ID",
             "PYRIT_ENV_SECRET_NAME",
+            "PYRIT_STAGE_TIMEOUT_MINUTES",
         }
         assert app["PYRIT_CONTAINER_IMAGE"] == "$(immutableImage)"
+        # The app stage stops the app only while this much of the job's time is left for the migration.
+        assert app["PYRIT_STAGE_TIMEOUT_MINUTES"] == stage["jobs"][0]["timeoutInMinutes"]
         assert app["PYRIT_CONFIG_SEED_URI"] == "$(pyritConfigSeedUri)"
         assert app["PYRIT_SOURCE_BRANCH"] == "$(Build.SourceBranch)"
         image = stage["variables"][2]["${{ if eq(parameters.phase, 'app') }}"][0]

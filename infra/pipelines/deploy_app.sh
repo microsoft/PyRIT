@@ -11,8 +11,11 @@ validate_app_inputs() {
   fi
   require_values PYRIT_CONTAINER_IMAGE PYRIT_ENTRA_TENANT_ID PYRIT_ENTRA_CLIENT_ID \
     PYRIT_ALLOWED_GROUP_OBJECT_IDS PYRIT_ADMIN_GROUP_OBJECT_ID PYRIT_SQL_SERVER_FQDN \
-    PYRIT_SQL_DATABASE_NAME PYRIT_KEY_VAULT_RESOURCE_ID PYRIT_ENV_SECRET_NAME
+    PYRIT_SQL_DATABASE_NAME PYRIT_KEY_VAULT_RESOURCE_ID PYRIT_ENV_SECRET_NAME PYRIT_STAGE_TIMEOUT_MINUTES
   validate_optional_values PYRIT_ALLOWED_CLIENT_CIDR PYRIT_CONFIG_FILE_URI PYRIT_CONFIG_SEED_URI
+  if [[ ! "$PYRIT_STAGE_TIMEOUT_MINUTES" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    deployment_error "Invalid stage timeout: PYRIT_STAGE_TIMEOUT_MINUTES must be a whole number of minutes"
+  fi
   if [[ -n "${PYRIT_ALLOWED_CLIENT_CIDR:-}" ]]; then
     deployment_error "Front Door cannot use an ACA client CIDR restriction because ACA sees Front Door backend IPs, not client IPs; leave PYRIT_ALLOWED_CLIENT_CIDR empty"
   fi
@@ -213,12 +216,13 @@ prepare_database_migration() {
 
 start_database_job_execution() (
   set -euo pipefail
-  local mode="$1" job_name="$PYRIT_APP_NAME-migrate" template_file check_argument
+  local mode="$1" job_name="$PYRIT_APP_NAME-migrate" template_file arguments
   local outcome="this deployment did not stop or deploy the app"
   case "$mode" in
-    check) check_argument=--check-only ;;
-    upgradable) check_argument=--check-upgradable ;;
-    migrate) check_argument="" outcome="the app is stopped and was not deployed" ;;
+    check) arguments='["--check-only"]' ;;
+    upgradable) arguments='["--check-upgradable"]' ;;
+    rehearse) arguments=$(jq -cn --arg database "$rehearsal_database" '["--rehearsal-database", $database]') ;;
+    migrate) arguments='[]' outcome="the app is stopped and was not deployed" ;;
     *) deployment_error "Unknown database job mode $mode" >&2 ;;
   esac
   require_database_job_idle "$outcome" >&2
@@ -229,14 +233,14 @@ start_database_job_execution() (
   if ! az containerapp job show \
     --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" \
     --query properties.template -o json | jq -e \
-    --arg check_argument "$check_argument" --arg immutable_image "$immutable_image" '
+    --argjson arguments "$arguments" --arg immutable_image "$immutable_image" '
       if ([.containers[] | select(.name == "pyrit-migrate")] | length) != 1
         or ([.containers[] | select(.name == "pyrit-migrate" and .image == $immutable_image)] | length) != 1
       then error("Expected one pyrit-migrate container with this deployment image")
       else .containers |= map(
         if .name != "pyrit-migrate" then .
-        elif $check_argument == "" then del(.args)
-        else .args = [$check_argument] end)
+        elif $arguments == [] then del(.args)
+        else .args = $arguments end)
       end' > "$template_file"; then
     deployment_error "Could not prepare the database job template with this deployment's image; $outcome" >&2
   fi
@@ -249,6 +253,8 @@ run_database_job() {
   case "$mode" in
     check) action="schema check" poll_attempts=${PYRIT_SCHEMA_CHECK_POLL_ATTEMPTS:-30} ;;
     upgradable) action="revision check" poll_attempts=${PYRIT_SCHEMA_CHECK_POLL_ATTEMPTS:-30} ;;
+    # Half the migration's budget, so the migration has room to take twice as long on the live database.
+    rehearse) action="migration rehearsal" poll_attempts=$((${PYRIT_MIGRATION_POLL_ATTEMPTS:-375} / 2)) ;;
     migrate) action="migration" poll_attempts=${PYRIT_MIGRATION_POLL_ATTEMPTS:-375} ;;
     *) deployment_error "Unknown database job mode $mode" ;;
   esac
@@ -276,6 +282,9 @@ run_database_job() {
           upgradable)
             deployment_error "Database revision check $execution failed; migrating with this image cannot fix the schema (see the job logs). The app was not stopped or deployed"
             ;;
+          rehearse)
+            deployment_error "Database migration rehearsal $execution failed on a copy of the database (see the job logs); the app was not stopped or deployed"
+            ;;
         esac
         deployment_error "Database migration $execution ended with status $status; the app is stopped and was not deployed"
         ;;
@@ -285,8 +294,11 @@ run_database_job() {
     esac
     sleep "${PYRIT_MIGRATION_POLL_SECONDS:-20}"
   done
-  local outcome="the app is stopped and was not deployed"
-  [[ "$mode" == migrate ]] || outcome="deployment was not continued"
+  local outcome="deployment was not continued"
+  case "$mode" in
+    migrate) outcome="the app is stopped and was not deployed" ;;
+    rehearse) outcome="the app was not stopped or deployed" ;;
+  esac
   if ! az containerapp job stop \
     --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" \
     --job-execution-name "$execution" -o none; then
@@ -305,6 +317,47 @@ ensure_schema_upgradable() {
 
 run_database_migration() {
   run_database_job migrate
+}
+
+# Rehearse the migration on a copy of the database, so a migration that fails or outlasts its budget stops the
+# deployment while the app still serves.
+rehearse_database_migration() {
+  local server_id status=0
+  if ! server_id=$(az sql server list \
+    --query "[?fullyQualifiedDomainName=='$PYRIT_SQL_SERVER_FQDN'].id | [0]" -o tsv) ||
+    [[ ! "$(lowercase "$server_id")" =~ ^/subscriptions/$expected_subscription/resourcegroups/[^/]+/providers/microsoft\.sql/servers/[^/]+$ ]]; then
+    deployment_error "Could not find SQL server $PYRIT_SQL_SERVER_FQDN in this subscription to copy the database; the app was not stopped or deployed"
+  fi
+  rehearsal_database="$PYRIT_SQL_DATABASE_NAME-migration-rehearsal"
+  # A canceled deployment can leave its copy behind.
+  delete_rehearsal_database "$server_id"
+  echo "Copying $PYRIT_SQL_DATABASE_NAME to $rehearsal_database to rehearse the migration"
+  # On the same server and without --backup-storage-redundancy, which keeps the source's, a Hyperscale copy is made
+  # from storage snapshots rather than by copying the data.
+  if ! az sql db copy --ids "$server_id/databases/$PYRIT_SQL_DATABASE_NAME" --dest-name "$rehearsal_database" -o none; then
+    delete_rehearsal_database "$server_id"
+    deployment_error "Could not copy $PYRIT_SQL_DATABASE_NAME to rehearse the migration; the app was not stopped or deployed"
+  fi
+  (run_database_job rehearse) || status=$?
+  delete_rehearsal_database "$server_id"
+  ((status == 0)) || exit "$status"
+}
+
+delete_rehearsal_database() {
+  if ! az sql db delete --ids "$1/databases/$rehearsal_database" --yes -o none; then
+    echo "##vso[task.logissue type=warning]Could not delete the migration rehearsal database $rehearsal_database. Delete it by hand: a later deployment deletes it only when it rehearses another migration"
+  fi
+}
+
+# A stage timeout after the app stops would leave it stopped, so stop it only while the time left covers the
+# migration's full polling budget and 30 minutes for the polls' Azure calls, the steps before this script, and stopping
+# and deploying the app.
+require_time_to_migrate() {
+  local needed_seconds=$((${PYRIT_MIGRATION_POLL_ATTEMPTS:-375} * ${PYRIT_MIGRATION_POLL_SECONDS:-20} + 1800))
+  local remaining_seconds=$((PYRIT_STAGE_TIMEOUT_MINUTES * 60 - SECONDS))
+  if ((remaining_seconds < needed_seconds)); then
+    deployment_error "The stage has $((remaining_seconds / 60)) minutes left, but the migration and app deployment can take $((needed_seconds / 60)); the app was not stopped or deployed"
+  fi
 }
 
 warn_if_sql_public() {
@@ -332,6 +385,8 @@ main() {
     echo "Schema is current; deploying without stopping the app"
   else
     ensure_schema_upgradable
+    rehearse_database_migration
+    require_time_to_migrate
     echo "This image can upgrade the database; migrating with the app stopped"
     app_stopped=true
     stop_app

@@ -77,6 +77,8 @@ Add `--check-only` to validate the target and check the schema without applying 
 
 Add `--check-upgradable` instead to check that migrating can change the database. It fails when the database is stamped with a revision that this release's migrations do not contain, which means a newer release already migrated it, or when the database is already at this release's head, so upgrading cannot fix a schema mismatch. Internal deployments run this check before stopping the app to migrate.
 
+Add `--rehearsal-database <copy>` instead to validate the target as usual, then upgrade and check `<copy>`, a copy of the expected database on the same server. It refuses a blank name and the expected database itself. Internal deployments rehearse each migration on a copy before stopping the app, so a migration that fails or runs too long stops the deployment while the app still serves.
+
 For non-production Azure SQL initialization, callers can instead explicitly pass `skip_schema_migration=False` to `AzureSQLMemory` or `initialize_pyrit_async`. The production connection guard and `PYRIT_REQUIRE_CURRENT_SCHEMA=true` still prevent initialization from migrating, even with this opt-in.
 
 When initialization runs a migration, the inherited `_run_schema_migration()` method on `MemoryInterface` runs:
