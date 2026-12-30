@@ -40,7 +40,6 @@ from pyrit.models import (
     Score,
     ScorerTargetResponsePayload,
     ScoringExpectation,
-    SeedPrompt,
     scoring_expectation_fingerprint,
 )
 from pyrit.models.score.observation import _message_piece_digest, _response_piece_digest
@@ -191,17 +190,19 @@ def _seed_parent_observation(engine: sa.Engine) -> tuple[Observation, Score, Mes
             session.add(entry)
             session.add(ObservationSourceIdentifierEntry.from_domain_model(source))
             session.add(ScoreEntry(entry=score))
-            session.add(
-                SeedEntry(
-                    entry=SeedPrompt(
-                        value="acknowledged",
-                        dataset_name="synthetic \u2713",
-                        date_added=observed_at,
-                        added_by="synthetic-migration",
-                    )
+            session.flush()
+            # Names its columns, because this revision doesn't have the ones that later revisions add.
+            session.execute(
+                sa.insert(SeedEntry).values(
+                    id=uuid.uuid4(),
+                    value="acknowledged",
+                    data_type="text",
+                    dataset_name="synthetic \u2713",
+                    date_added=observed_at,
+                    added_by="synthetic-migration",
+                    seed_type="prompt",
                 )
             )
-            session.flush()
             session.refresh(entry)
             canonical_piece = entry.get_message_piece()
             observation = Observation(
@@ -292,7 +293,7 @@ async def test_retention_upgrade_preserves_seeded_evidence_and_defaults_async(re
     before = _evidence_rows(retention_database)
     with retention_database.connect() as connection:
         scripts = ScriptDirectory.from_config(_make_config(connection=connection))
-        assert scripts.get_heads() == [_RETENTION_REVISION]
+        [head] = scripts.get_heads()
         assert scripts.get_revision(_RETENTION_REVISION).down_revision == _RETENTION_PARENT
 
     run_schema_migrations(engine=retention_database, silent=True)
@@ -317,7 +318,7 @@ async def test_retention_upgrade_preserves_seeded_evidence_and_defaults_async(re
     run_schema_migrations(engine=retention_database, silent=True)
     assert _evidence_rows(retention_database) == upgraded_rows
     with retention_database.connect() as connection:
-        assert connection.scalar(sa.text("SELECT version_num FROM pyrit_memory_alembic_version")) == _RETENTION_REVISION
+        assert connection.scalar(sa.text("SELECT version_num FROM pyrit_memory_alembic_version")) == head
         assert (
             connection.execute(sa.text('SELECT is_explicitly_retained FROM "ObservationEntries"')).scalars().all()
             == markers
@@ -385,6 +386,8 @@ def test_retention_migration_safe_downgrade_and_reupgrade_preserves_evidence(ret
 
 def _assert_retention_downgrade_refused(*, engine: sa.Engine, message: str) -> None:
     """Prove that the actual downgrade rejects data loss without issuing DDL or advancing its revision."""
+    with engine.begin() as connection:
+        command.downgrade(_make_config(connection=connection), _RETENTION_REVISION)
     ddl = []
 
     def record_ddl(*, statement: str, **kwargs: Any) -> None:

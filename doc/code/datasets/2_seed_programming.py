@@ -167,7 +167,7 @@ print(system_prompt.value)
 #
 # **Grouping Seeds Together:**
 # - Seeds with the same `prompt_group_alias` belong to the same `SeedGroup`
-# - Seeds with the same `sequence` number are sent together in a single turn
+# - Seeds with the same `sequence` number are sent together in a single turn, in the order you list them
 # - Use `seed_type: objective` to mark a seed as an objective (used for scoring)
 #
 # **Multi-Modal Metadata:**

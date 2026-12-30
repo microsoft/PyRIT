@@ -37,15 +37,12 @@ from pyrit.registry import ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
-    DatasetSource,
     Scenario,
     ScenarioContext,
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     FigStep,
@@ -62,38 +59,8 @@ class _Technique(ScenarioTechnique):
         return {"all"}
 
 
-class _DirectAttacks:
-    """Sends every seed group once, directly."""
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        return [
-            AtomicAttack(
-                atomic_attack_name="direct",
-                attack_technique=AttackTechnique(attack=PromptSendingAttack(objective_target=context.objective_target)),
-                seed_groups=list(context.seed_groups),
-                memory_labels=context.memory_labels,
-            )
-        ]
-
-
-class _Scenario(_DirectAttacks, DatasetConfigurationScenario):
-    def __init__(self) -> None:
-        super().__init__(
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[DatasetSource(name="a", max_size=2), DatasetSource(name="b")],
-                max_per_dataset=5,
-                max_total=7,
-            ),
-            objective_scorer=SubStringScorer(substring="yes"),
-        )
-
-    @classmethod
-    def get_technique_class(cls) -> type[ScenarioTechnique]:
-        return _Technique
-
-
-class _DrawingScenario(_DirectAttacks, Scenario):
-    """PyRIT draws its seed groups."""
+class _DrawingScenario(Scenario):
+    """Sends every seed group that PyRIT draws once, directly."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -106,6 +73,16 @@ class _DrawingScenario(_DirectAttacks, Scenario):
 
     def get_default_seed_groups(self) -> SeedGroupQuery | list[AttackSeedGroup]:
         return SeedGroupQuery(dataset_names=["a", "b"], max_seed_groups=7)
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return [
+            AtomicAttack(
+                atomic_attack_name="direct",
+                attack_technique=AttackTechnique(attack=PromptSendingAttack(objective_target=context.objective_target)),
+                seed_groups=list(context.seed_groups),
+                memory_labels=context.memory_labels,
+            )
+        ]
 
 
 async def _store_async(*names: str, count: int) -> None:
@@ -122,23 +99,15 @@ class _InlineScenario(_DrawingScenario):
         return [AttackSeedGroup(seeds=[SeedObjective(value=f"inline-{index}")]) for index in range(5)]
 
 
-class _DynamicSourceScenario(_Scenario):
-    def __init__(self) -> None:
-        super().__init__()
-        self._default_dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="static")],
-        )
-
+class _DynamicSourceScenario(_DrawingScenario):
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
         return [
             Parameter(name="source_group", description="Select the source defaults.", param_type=str, default="static")
         ]
 
-    def _get_default_dataset_config(self) -> DatasetAttackConfiguration:
-        if self.params.get("source_group") != "resolved":
-            return super()._get_default_dataset_config()
-        return DatasetAttackConfiguration(sources=[DatasetSource(name="resolved")])
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=[self.params.get("source_group", "static")])
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
@@ -205,7 +174,7 @@ def test_python_and_rest_resolve_identical_settings_without_fetching() -> None:
     transported = RunScenarioRequest.model_validate_json(request.model_dump_json(exclude_none=True)).seed_groups
     assert transported == python
     memory = CentralMemory.get_memory_instance()
-    scenario = _Scenario()
+    scenario = _DrawingScenario()
     scenario.set_params_from_args(args={"seed_groups": transported})
     with (
         patch(
@@ -222,50 +191,15 @@ def test_python_and_rest_resolve_identical_settings_without_fetching() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_an_explicit_maximum_is_the_only_limit_left_async() -> None:
+async def test_an_explicit_maximum_replaces_a_lower_default_async() -> None:
     await _store_async("a", "b", count=6)
-    scenario = _Scenario()
+    scenario = _DrawingScenario()
     scenario.set_params_from_args(
         args={"objective_target": MockPromptTarget(), "seed_groups": SeedGroupQuery(max_seed_groups=11)}
     )
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
-    # The default takes two from "a" and five from "b"; one maximum for the run replaces both.
     assert len(runner.atomic_attacks[0].seed_groups) == 11
-
-
-class _LabelledConfiguration(DatasetAttackConfiguration):
-    """A scenario's own dataset code, with state its constructor doesn't take."""
-
-    label: str = ""
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_a_query_keeps_the_rest_of_a_default_dataset_config() -> None:
-    provider = MagicMock(spec=SeedDatasetProvider, dataset_name="a")
-    default = _LabelledConfiguration(
-        sources=[DatasetSource(name="a", provider=provider, max_size=2), DatasetSource(name="b")],
-        max_total=7,
-        filters={"harm_categories": ["cyber"], "data_types": ["text"]},
-    )
-    default.label = "kept"
-
-    class _Labelled(_Scenario):
-        def _get_default_dataset_config(self) -> DatasetAttackConfiguration:
-            return default
-
-    scenario = _Labelled()
-    query = SeedGroupQuery(dataset_names=["a", "c"], harm_categories=[], data_types=["image_path"])
-    scenario.set_params_from_args(args={"seed_groups": query})
-    scenario._resolve_settings()
-    config = scenario._dataset_config
-
-    assert isinstance(config, _LabelledConfiguration) and config.label == "kept"
-    assert config.dataset_names == ["a", "c"]
-    assert config.sources[0] == default.sources[0]
-    assert config.filters == {"data_types": ["image_path"]}
-    assert config.max_total == 7
-    assert default.dataset_names == ["a", "b"] and default.filters["harm_categories"] == ["cyber"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -536,22 +470,24 @@ def test_scenarios_do_not_bypass_configured_seed_reads() -> None:
             and isinstance(node.func, ast.Attribute)
             and node.func.attr in {"get_seeds", "get_seeds_async", "get_seed_groups", "get_seed_groups_async"}
         )
-    assert not direct_reads, f"Scenario seed reads must use the dataset configuration so filters apply: {direct_reads}"
+    assert not direct_reads, (
+        f"Scenario seed reads must go through the scenario's seed groups so filters apply: {direct_reads}"
+    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_a_launch_with_only_a_default_target_loads_its_datasets_async() -> None:
     """A target registered with ``set_default_value`` counts, so the registry loads what the run needs."""
     registry = ScenarioRegistry()
-    registry.create_instance = MagicMock(side_effect=lambda *_, **__: _Scenario())  # type: ignore[method-assign]
+    registry.create_instance = MagicMock(side_effect=lambda *_, **__: _DrawingScenario())  # type: ignore[method-assign]
     load = AsyncMock(side_effect=lambda **_: None)
-    with patch.object(_Scenario, "load_datasets_async", load):
+    with patch.object(_DrawingScenario, "load_datasets_async", load):
         with pytest.raises(ValueError, match="objective_target is required"):
             await registry.create_and_prepare_runner_async("test.scenario")
         load.assert_not_awaited()
 
         await _store_async("a", "b", count=2)
-        set_default_value(class_type=_Scenario, parameter_name="objective_target", value=MockPromptTarget())
+        set_default_value(class_type=_DrawingScenario, parameter_name="objective_target", value=MockPromptTarget())
         try:
             await registry.create_and_prepare_runner_async("test.scenario")
         finally:

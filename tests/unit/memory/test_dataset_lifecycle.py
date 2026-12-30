@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy import create_engine, event, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
+from sqlalchemy.util.concurrency import await_only
 
 from pyrit.backend.models.datasets import DatasetUploadManifest
 from pyrit.backend.services.dataset_upload_service import _validated_seeds
@@ -208,6 +209,67 @@ async def test_editing_snapshot_waits_for_sdk_write_and_matches_its_committed_ro
     assert snapshot.version == (await first.get_dataset_editing_snapshot_async("owned")).version
     with pytest.raises(DatasetVersionConflictError):
         await _mutate_async(second, version=original.version, raw=[{"data_type": "text", "value": "stale"}])
+
+
+async def test_mutation_adds_seeds_after_the_stored_ones_and_keeps_an_edited_seeds_place(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    memory, _ = memories
+    group_id = uuid4()
+    # Each ID sorts before the last one, so sorting by ID would reverse the turn.
+    pieces = [
+        SeedPrompt(id=UUID(int=9 - index), value=value, dataset_name="owned", prompt_group_id=group_id, sequence=0)
+        for index, value in enumerate(["first", "second"])
+    ]
+    await memory.add_seeds_to_memory_async(seeds=pieces, added_by="sdk")
+    snapshot = await memory.get_dataset_editing_snapshot_async("owned")
+    added = [
+        {"data_type": "text", "value": value, "prompt_group_id": str(group_id), "sequence": 0}
+        for value in ("third", "fourth", "fifth", "sixth")
+    ]
+    edited = {"id": str(pieces[0].id), "data_type": "text", "value": "edited first", "sequence": 0}
+
+    await _mutate_async(memory, version=snapshot.version, raw=[*added, edited])
+
+    stored = await memory.get_seed_group_members_async(dataset_name="owned", group_id=group_id)
+    assert [seed.value for seed in stored] == ["edited first", "second", "third", "fourth", "fifth", "sixth"]
+
+
+async def test_concurrent_additions_to_a_seed_group_do_not_mix_their_pieces_async(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    waiting_writer, saving_writer = memories
+    group_id = uuid4()
+
+    def pieces(*seeds: tuple[int, str]) -> list[SeedPrompt]:
+        return [
+            SeedPrompt(id=UUID(int=number), value=value, dataset_name="owned", prompt_group_id=group_id, sequence=0)
+            for number, value in seeds
+        ]
+
+    is_waiting = asyncio.Event()
+    additions: list[asyncio.Task[None]] = []
+
+    @event.listens_for(waiting_writer._get_async_engine().sync_engine, "before_cursor_execute", named=True)
+    def note_wait(*, statement: str, **_: Any) -> None:
+        if additions and statement == "BEGIN IMMEDIATE":
+            is_waiting.set()
+
+    @event.listens_for(saving_writer._get_async_engine().sync_engine, "after_cursor_execute", named=True)
+    def add_before_commit(*, statement: str, **_: Any) -> None:
+        # The other writer now has to wait for this transaction to end before it can store anything.
+        if not additions and statement.startswith('INSERT INTO "SeedPromptEntries"'):
+            seeds = pieces((1, "later text"), (3, "later image"))
+            additions.append(asyncio.create_task(waiting_writer.add_seeds_to_memory_async(seeds=seeds, added_by="b")))
+            await_only(is_waiting.wait())
+
+    # The IDs of the two additions alternate, so equal positions would mix their pieces.
+    async with asyncio.timeout(TEST_WATCHDOG_SECONDS):
+        await saving_writer.add_seeds_to_memory_async(seeds=pieces((2, "text"), (4, "image")), added_by="a")
+        await asyncio.gather(*additions)
+
+    stored = await saving_writer.get_seed_group_members_async(dataset_name="owned", group_id=group_id)
+    assert [seed.value for seed in stored] == ["text", "image", "later text", "later image"]
 
 
 async def test_mutation_and_exact_dataset_delete_race_cannot_resurrect_population(
@@ -603,7 +665,7 @@ async def test_initialization_recovers_abandoned_upload_before_seed_initializer(
     first, second = memories
     await first.reserve_dataset_upload_async(dataset_name="default", paths=[])
     await first.dispose_engine_async()
-    initializer = MagicMock(spec=PyRITInitializer)
+    initializer = MagicMock(spec=PyRITInitializer, background=False, runs_last=False)
 
     async def insert_default_async() -> None:
         await second.add_seeds_to_memory_async(

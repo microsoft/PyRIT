@@ -32,7 +32,7 @@ from pyrit.backend.services.scenario_service import (
 )
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
@@ -59,7 +59,6 @@ from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioRequirements,
     ScenarioTechnique,
@@ -554,8 +553,8 @@ class TestAdversarialEstimateScope:
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
             patch.object(
-                DatasetAttackConfiguration,
-                "_collect_named_seeds_async",
+                MemoryInterface,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Preview queried datasets"),
             ),
         ):
@@ -568,8 +567,8 @@ class TestAdversarialEstimateScope:
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
             patch.object(
-                DatasetAttackConfiguration,
-                "_collect_named_seeds_async",
+                MemoryInterface,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Preview queried datasets"),
             ),
         ):

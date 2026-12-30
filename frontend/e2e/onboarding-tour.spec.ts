@@ -20,6 +20,7 @@ const TOUR_SCENARIO: RegisteredScenario = {
   ],
   default_datasets: [],
   exact_selection: { unsupported_reason: "This scenario builds its own prompts.", max_seed_groups: 100 },
+  seed_group_generators: [],
   baseline_policy: "disabled",
   include_baseline_by_default: false,
   supported_parameters: [],

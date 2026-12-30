@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.5
+#       jupytext_version: 1.19.8
 # ---
 
 # %% [markdown]
@@ -674,13 +674,10 @@ for mode in AssertJudgmentMode:
 # %% [markdown]
 # ## External classifier integrations
 #
-# Six true/false scorers wrap hosted services rather than reasoning with a generative LLM:
+# Four true/false scorers wrap hosted services rather than reasoning with a generative LLM:
 #
 # - **`PromptShieldScorer`** — wraps `PromptShieldTarget` (Azure Prompt Shield jailbreak
 #   classifier); returns True if an attack is detected in the prompt or any document.
-# - **`LlamaGuardScorer`** — sends text to a `PromptTarget` serving Llama Guard and returns
-#   True for unsafe content, with violated policy categories in the score metadata. Its
-#   bundled defaults follow the Meta Llama Guard 3 8B S1-S14 contract.
 # - **`ShieldstralScorer`** sends text or an image to a `PromptTarget` serving Mistral's Shieldstral
 #   guard [@mistral2026shieldstral] and returns True when Shieldstral answers `yes` to the one
 #   plain-language question the scorer is bound to, such as "Does this content promote physical
@@ -736,7 +733,7 @@ print(type(wildguard_scorer).__name__)
 # Do not apply a second chat wrapper to the bundled prompt. If using a chat server that
 # supplies its own formatting, pass a matching `prompt_template` explicitly.
 #
-# All six need their respective endpoints/credentials even though they are not "self-ask".
+# Each needs its own endpoint and credentials even though it is not "self-ask".
 #
 # ## Local model scorers
 #

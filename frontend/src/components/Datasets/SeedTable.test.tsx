@@ -23,6 +23,7 @@ function summary(overrides: Partial<SeedGroupSummary> & Pick<SeedGroupSummary, '
     piece_count: 1,
     objective_count: 1,
     attached_prompts: 0,
+    turn_count: 1,
     harm_categories: ['hate'],
     has_unlabeled_harm: false,
     fingerprint: 'f'.repeat(64),

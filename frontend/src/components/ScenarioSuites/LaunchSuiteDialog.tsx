@@ -181,11 +181,13 @@ export default function LaunchSuiteDialog({
       : targets.find((target: TargetInstance) => target.target_registry_name === selectedTargetName) ?? null,
     targets,
   )
-  const adversarialTargetName = initialTargetName(
-    selectedAdversarialTargetName === undefined ? defaultAdversarialTarget
-      : adversarialTargets.find((target: TargetInstance) => target.target_registry_name === selectedAdversarialTargetName) ?? null,
-    adversarialTargets,
-  )
+  const defaultAdversarialTargetName = initialTargetName(defaultAdversarialTarget, adversarialTargets)
+  // Once shown, the default stays selected. Otherwise, if detection finds that it isn't multi-turn, the launch would
+  // use the server default instead without the user choosing that.
+  if (selectedAdversarialTargetName === undefined && defaultAdversarialTargetName !== '') {
+    setAdversarialTargetName(defaultAdversarialTargetName)
+  }
+  const adversarialTargetName = selectedAdversarialTargetName ?? defaultAdversarialTargetName
   const [maxConcurrency, setMaxConcurrency] = useState(DEFAULT_MAX_CONCURRENCY)
   const [scenarioErrorPolicy, setScenarioErrorPolicy] = useState<ScenarioErrorSetting | null>(null)
   const [scorerOverride, setScorerOverride] = useState<RegisteredComponentReference | null>(null)

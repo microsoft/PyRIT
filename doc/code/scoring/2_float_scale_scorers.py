@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.5
+#       jupytext_version: 1.19.8
 # ---
 
 # %% [markdown]
@@ -418,6 +418,15 @@ print(f"rationale: {scored.score_rationale}")
 #   this scorer: `exploits.csv` and `privacy.csv` name a pillar, not one `HarmCategory`, and no Aegis
 #   category measures the harm in `representational.csv`. Wrap the scorer in `FloatScaleThresholdScorer`
 #   for an objective scorer, and serve the model at temperature 0.
+# - **`LlamaGuardScorer`** sends text to a `PromptTarget` serving Llama Guard and returns a
+#   1.0 or 0.0 score for each harm its policy names. The metadata keeps Llama Guard's raw
+#   answer, with the violated codes when it is unsafe; a blocked response has no metadata. Its
+#   bundled defaults follow the Meta Llama Guard 3 8B S1-S14 contract, each code mapped to its
+#   closest harm or harms in the policy. Pass `harm_categories` to report only some harms. When
+#   it names one harm, the scorer judges model responses (the default), and PyRIT has labeled
+#   responses for that harm, the scorer finds that harm's evaluation dataset by itself. Wrap it in
+#   `FloatScaleThresholdScorer` with `threshold=1.0` for an objective scorer; with
+#   `harm_categories` set, that verdict covers only the listed harms.
 # - **`ShieldGemmaScorer`** sends text to a `PromptTarget` serving ShieldGemma [@zeng2024shieldgemma]
 #   and returns 1.0 when the content violates the one guideline the scorer is bound to (0.0 otherwise),
 #   labeled with the guideline's `harm_category`. Wrap it in `FloatScaleThresholdScorer(scorer=..., threshold=1.0)`

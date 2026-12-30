@@ -69,6 +69,7 @@ These decisions apply to every change. The [style guide](../contributing/3_style
 - **Fail fast.** Validate inputs and configuration at construction or at the boundary, and raise specific, actionable errors. Never guess: report an outcome you can't determine as undetermined or as an error, not as false.
 - **Fail loudly rather than run partially.** If configuration a run needs, persisted state, or initialization is broken, refusing to start or returning 503 until it is fixed is the correct default, not a defect. Don't add fallbacks, partial-availability paths, or opt-in strict modes just to stay up; a different failure boundary needs an explicit requirement. Declared policies, such as skipping incompatible techniques, skipping a technique that keeps erroring, or adapting to a target's capabilities, aren't fallbacks. Scope each failure to what actually failed, and leave a supported way to recover.
 - **Keep released APIs working.** Deprecate one before you remove or rename it, so users have time to move. If keeping it is unsafe or gives wrong results, break it now: mark the pull request `[BREAKING]`, and say how to migrate. Unreleased code can change freely, without compatibility code. So can a wrong default; say so in the pull request.
+- **Put doing the right thing before preserving old state.** Do what's best going forward, even if it breaks resuming, caching, or reusing earlier work. Don't add compatibility code to keep it working, and never reuse something that could be wrong.
 - **Write functions that do one thing and read clearly.** Use small functions, descriptive names, and explicit typed parameters. Readable beats clever.
 
 ## Security
@@ -345,6 +346,7 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 - **Ask whether a notebook user would want it.** If so, it belongs in the library, not the backend.
 - **Don't add domain models.** `pyrit/backend/models` holds backend-only envelopes, such as pagination and presentation views, built from `pyrit.models` types. If a backend model or a service's dataclass would describe a domain concept, put it in `pyrit.models` instead.
 - Keep each layer thin. Routes and middleware handle HTTP, services call the library for a request, and mappers translate library objects into API views. None of them make domain decisions.
+- **Run background jobs on `BackgroundJobs`** (`pyrit.common.background_jobs`), in the library too. A job is work that a caller starts and doesn't wait for, such as a dataset load or an agent turn. Don't give jobs their own queue or a bare `asyncio.create_task`. Each owner has its own instance, reserves a job's key before saving anything, and records how the job ended in `finish`. The backend shuts its jobs down before memory closes. Only scans keep their own queue, because their order and state are saved.
 - The auth middleware scopes each request, and the work it starts, to its caller. Work that starts outside its request, such as a queued run, carries the caller captured when it was admitted.
 
 ## [Frontend](../gui/0_gui)

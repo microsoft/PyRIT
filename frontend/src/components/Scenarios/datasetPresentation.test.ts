@@ -2,7 +2,7 @@ import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type { ScenarioDatasetSettings, SeedGroupQuery } from '@/types'
 
 import {
-  datasetHasProvider, datasetNameWithOrigin, datasetSize, datasetsNeedingImport, datasetTotalLimit,
+  datasetHasProvider, datasetSize, datasetsNeedingImport, datasetTotalLimit,
   queriedDatasetNames, scenarioDatasetDefaults,
 } from './datasetPresentation'
 
@@ -56,17 +56,6 @@ describe('scenarioDatasetDefaults', () => {
 
   it('requires everything the scenario lists when no run says what it reads', () => {
     expect(scenarioDatasetDefaults(unsized)).toEqual(listed)
-  })
-})
-
-describe('datasetNameWithOrigin', () => {
-  it.each([
-    ['local', 'Local files'], ['remote', 'Remote provider'], ['generated', 'Generated'], ['user', 'User'],
-  ])('displays recorded %s origin with the catalog label', (origin, label) => {
-    expect(datasetNameWithOrigin('sample', { ...DATASET, origins: [origin] })).toBe(`sample (${label})`)
-  })
-  it('does not guess the origin of an unloaded dataset', () => {
-    expect(datasetNameWithOrigin('sample', undefined)).toBe('sample (Unknown)')
   })
 })
 

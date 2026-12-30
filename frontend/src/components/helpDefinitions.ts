@@ -8,7 +8,7 @@ export const HELP_DEFINITIONS = {
   maxConcurrency: 'Limits how much work one scenario runs at the same time. Lower values reduce load on its targets.',
   // The numbers are the defaults of ScenarioErrorPolicy in pyrit/models/scenario_error_policy.py.
   scenarioErrorPolicy: "An error is an attack that couldn't finish, not one the target defended against. PyRIT's default limits skip a technique if over 10% of its attacks have errors, stop the run if over 20% of all its attacks do, and stop it early after 5 errors if nothing has finished.",
-  maxSeedGroups: 'The most seed groups to run, drawn at random from all the chosen datasets. A seed group is one objective with any prompts that go with it. Each objective can run through several techniques.',
+  maxSeedGroups: 'The most seed groups to run, drawn at random from all that this scan can use. A seed group is one objective with any prompts that go with it. Each objective can run through several techniques.',
   promptRepetitions: 'How many conversations receive the next prompt. Additional conversations copy the current history before sending.',
   privateTarget: 'Everyone can see and use a shared target. Only me keeps the target, and anything you build with it, visible and usable only by you.',
   targetAccount: "Shared targets are available to everyone; yours only to you. The icon shows the last check: a key if it worked, a lock if the credentials were rejected, an error if the target can't be used. Point to it for the reason.",

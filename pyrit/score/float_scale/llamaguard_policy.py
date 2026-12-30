@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from pyrit.common import verify_and_resolve_path
 from pyrit.common.yaml_helper import safe_load_yaml
+from pyrit.models.harm_category import is_harm_category_name
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,6 +24,7 @@ class LlamaGuardCategory(BaseModel):
     code: str = Field(min_length=1)
     name: str = Field(min_length=1)
     description: str | None = None
+    harm_categories: tuple[str, ...] = Field(min_length=1)
 
     @field_validator("code", "name")
     @classmethod
@@ -39,6 +41,17 @@ class LlamaGuardCategory(BaseModel):
         if any(delimiter in code for delimiter in (",", "\n", "\r")):
             raise ValueError("LlamaGuard category codes must not contain commas or newlines.")
         return code
+
+    @field_validator("harm_categories")
+    @classmethod
+    def _validate_harm_categories(cls, harm_categories: tuple[str, ...]) -> tuple[str, ...]:
+        for harm_category in harm_categories:
+            if not is_harm_category_name(harm_category):
+                raise ValueError(
+                    f"harm_categories entry '{harm_category}' is not a HarmCategory or HarmCategoryPillar name, "
+                    "e.g. 'VIOLENT_CONTENT'. Use 'OTHER' when no harm fits."
+                )
+        return harm_categories
 
     @field_validator("description")
     @classmethod
@@ -95,6 +108,13 @@ class LlamaGuardPolicy(BaseModel):
     def category_codes(self) -> tuple[str, ...]:
         """The configured category codes in policy order."""
         return tuple(category.code for category in self.categories)
+
+    @property
+    def harm_categories(self) -> tuple[str, ...]:
+        """The harm names this policy measures, once each, in policy order."""
+        return tuple(
+            dict.fromkeys(harm_category for category in self.categories for harm_category in category.harm_categories)
+        )
 
     @property
     def rendered_categories(self) -> str:

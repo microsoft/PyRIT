@@ -35,6 +35,7 @@ import json
 import logging
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -87,7 +88,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
     TargetIdentifier,
 )
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import HTTPTarget, HTTPXAPITarget, PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -411,9 +412,9 @@ async def test_cache_reuse_cannot_be_combined_with_trials_async() -> None:
 class TestAdversarialBenchmarkMetadata:
     """Tests for class-level metadata that doesn't depend on any runtime state."""
 
-    def test_version_is_8(self) -> None:
-        """VERSION 8 prevents reuse of runs that substituted TAP's objective judge."""
-        assert AdversarialBenchmark.VERSION == 8
+    def test_version_is_9(self) -> None:
+        """VERSION 9 prevents reuse of runs saved under hashes that ignore a target's reasoning effort."""
+        assert AdversarialBenchmark.VERSION == 9
 
     def test_baseline_attack_policy_is_forbidden(self):
         """A baseline contributes no signal to a model-comparison benchmark, so it is forbidden."""
@@ -1840,6 +1841,38 @@ class TestCollectCachedCompletionPairsWithRealMemory:
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
 
         assert result == set()
+
+    @pytest.mark.parametrize(
+        "make_target",
+        [
+            lambda: HTTPTarget(http_request="POST /v1/chat HTTP/1.1\nHost: example.com\n\n{PROMPT}"),
+            lambda: HTTPXAPITarget(http_url="https://example.com/v1/chat"),
+        ],
+        ids=["HTTPTarget", "HTTPXAPITarget"],
+    )
+    async def test_filters_out_http_results_saved_before_error_statuses_were_checked(
+        self, sqlite_instance, make_target: Callable[[], PromptTarget]
+    ):
+        """An error page could be scored as a success then, so those results run again."""
+        current = make_target().get_identifier()
+        before = ComponentIdentifier(
+            class_name=current.class_name,
+            class_module=current.class_module,
+            params={name: value for name, value in current.params.items() if name != "error_status_version"},
+        )
+        bench = _make_bench_with_real_memory(sqlite_instance, current)
+        candidate = _make_candidate(technique_eval_hash=_technique_eval_hash_for(current))
+        assert _technique_eval_hash_for(before) == candidate.technique_eval_hash
+
+        await _persist_attack_result_async(
+            sqlite_instance, before, outcome=AttackOutcome.SUCCESS, atomic_attack_name="attack_a"
+        )
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == set()
+
+        await _persist_attack_result_async(
+            sqlite_instance, current, outcome=AttackOutcome.SUCCESS, atomic_attack_name="attack_a"
+        )
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == {"attack_a"}
 
     async def test_filters_out_persisted_results_with_different_technique_hash(self, sqlite_instance):
         """A row whose technique eval hash differs is rejected by the SQL filter."""

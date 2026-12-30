@@ -1169,7 +1169,8 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     ``MemoryInterface._persist_target_identifier``). ``ConversationEntry`` references a
     row here via ``target_identifier_hash``. The promoted scalar columns (``endpoint`` /
     ``model_name`` / ``underlying_model_name`` / ``temperature`` / ``top_p`` /
-    ``max_requests_per_minute`` / ``http_request_fingerprint`` / ``supported_auth_modes``)
+    ``reasoning_effort`` / ``max_requests_per_minute`` / ``http_request_fingerprint`` /
+    ``error_status_version`` / ``supported_auth_modes``)
     are surfaced for querying; ``identifier_json`` remains the source of truth on reload.
     Inner targets of a
     multi-target are linked via ``TargetIdentifierChildren`` (and also live inline in
@@ -1193,8 +1194,10 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     underlying_model_name: Mapped[str | None] = mapped_column(String, nullable=True)
     temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     top_p: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     max_requests_per_minute: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     http_request_fingerprint: Mapped[str | None] = mapped_column(String, nullable=True)
+    error_status_version: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     supported_auth_modes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
     #: Ordered child-edge rows (``parent_hash -> child_hash``) for this target.
@@ -2185,6 +2188,9 @@ class SeedEntry(Base):
             Groups are used to organize prompts for multi-turn conversations or multi-modal prompts.
         sequence (int): The turn of the seed prompt in a group. When entire multi-turn conversations
             are stored, this is used to order the prompts.
+        position (int | None): The order the seeds were stored in, set when a session writes them. It orders the
+            pieces of one message, which share a sequence. None if SQL Server stored the seed before PyRIT
+            recorded this.
         role (str): The role of the prompt (e.g., user, system, assistant).
         seed_type (SeedType): The type of seed - "prompt", "objective", or "simulated_conversation".
         conditions (list[dict[str, Any]] | None): Serialized objective criteria, absent for other seeds.
@@ -2231,6 +2237,7 @@ class SeedEntry(Base):
     parameters: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     prompt_group_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     sequence: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
+    position: Mapped[int | None] = mapped_column(INTEGER, nullable=True, index=True)
     role: Mapped[ChatMessageRole | None] = mapped_column(String, nullable=True)
     seed_type: Mapped[SeedType] = mapped_column(String, nullable=False, default="prompt")
     origin: Mapped[str] = mapped_column(
@@ -2307,6 +2314,23 @@ class SeedEntry(Base):
             self.parameters = None
             self.sequence = None
             self.role = None
+
+    def get_group_order(self) -> tuple[bool, int, int, str]:
+        """
+        Get the key that sorts the seeds of one group.
+
+        Every reader of a seed group's members uses this order, so a seed group's fingerprint is the same
+        whichever reader built it.
+
+        Returns:
+            tuple[bool, int, int, str]: Objectives first, then by sequence, position, and ID.
+        """
+        return (
+            self.seed_type != "objective",
+            -1 if self.sequence is None else self.sequence,
+            -1 if self.position is None else self.position,
+            str(self.id),
+        )
 
     @staticmethod
     def _pack_seed_metadata(entry: Seed[Any]) -> dict[str, str | int] | None:

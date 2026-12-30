@@ -99,6 +99,11 @@ function seedGroupLimit(page: Page): Locator {
   return page.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
 }
 
+/** The chip of a chosen dataset, which keeps its own name and says how many seed groups it holds. */
+function datasetChip(page: Page, name: string): Locator {
+  return page.getByRole('toolbar', { name: 'Selected datasets' }).getByRole('button').filter({ hasText: name })
+}
+
 async function setLimit(page: Page, value: string): Promise<void> {
   const input = seedGroupLimit(page)
   await input.focus()
@@ -277,7 +282,7 @@ for (const fixed of [false, true]) {
       const run: ScenarioRunSummary = await started.json()
       expect(run.dataset_preparation_pending).toBe(true)
       await expect(page).toHaveURL(new RegExp(`${scenarioRunRoutePath(run.scenario_result_id)}$`))
-      await expect(page.getByTestId('run-state-badge')).toHaveText('Preparing datasets')
+      await expect(page.getByTestId('run-state-badge')).toHaveText('Preparing seed groups')
       // With the automatic load in flight, the run waits for that writer and then finds the dataset stored,
       // rather than fetching it again.
       await expect.poll(async () => (await control(request, 'status')).preparations).toBe(2)
@@ -285,7 +290,7 @@ for (const fixed of [false, true]) {
       expect(held.provider_calls).toBe(1)
       expect(held.sent).toEqual([])
       await expect(page.getByText(/saved execution plan is incomplete/)).toHaveCount(0)
-      await expect(page.getByText('Preparing selected datasets. Execution will start when loading finishes.', { exact: true }))
+      await expect(page.getByText('Preparing seed groups. Execution will start when they are ready.', { exact: true }))
         .toBeVisible()
       await capture(page, testInfo, 'preparing-run-provider-held', page.getByTestId('run-state-badge'))
       await control(request, 'release_provider')
@@ -387,7 +392,7 @@ test('shows every launch problem after the press, scrolling only the form', asyn
   await savePreset(request, { name: preset, scenario_name: SCENARIO, include_baseline: false })
   await page.setViewportSize({ width, height })
   await page.goto(presetScannerRoutePath(SCENARIO, preset))
-  await expect(page.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
+  await expect(page.getByRole('toolbar', { name: 'Selected datasets' })).toBeVisible()
   await expect(page.getByTestId('scenario-target-select')).toHaveValue('')
   for (const technique of await page.getByRole('group', { name: 'Techniques' }).getByRole('checkbox').all()) {
     if (await technique.isChecked()) await technique.uncheck()
@@ -454,17 +459,17 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   // The new preset opens on its own, so its scenario's Edit is ready.
   await page.getByRole('button', { name: `Edit ${scenarioName}`, exact: true }).click()
   await expect(page).toHaveURL(presetEditorRoutePath(scenarioName))
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_secondary' })).toContainText('6 seed groups')
+  await expect(datasetChip(page, 'acceptance_secondary')).toContainText('6')
   await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
 
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
   await search.focus()
   await search.pressSequentially('SEARCHABLE')
-  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable (Local files)'])
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable'])
   await capture(page, testInfo, 'dataset-search-keyboard', search)
   await search.press('ArrowDown')
   await search.press('Enter')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable (Local files)' })).toBeVisible()
+  await expect(datasetChip(page, 'acceptance_searchable')).toBeVisible()
   await setLimit(page, '4')
   await expect(seedGroupLimit(page)).toHaveValue('4')
 
@@ -485,7 +490,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await page.goto(presetEditorRoutePath(scenarioName))
   await page.reload()
   await expect(seedGroupLimit(page)).toHaveValue('4')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable' })).toContainText('3 seed groups')
+  await expect(datasetChip(page, 'acceptance_searchable')).toContainText('3')
 
   const launchRoute = presetScannerRoutePath(SCENARIO, scenarioName)
   const estimating = nextEstimate(page, ESTIMATE_PATH, launchRoute)
@@ -616,8 +621,9 @@ test('retains configured limits through deliberately held and failed estimates a
   await page.reload()
   expect((await unavailable).status()).toBe(503)
   await expect.poll(async (): Promise<boolean> => (await control(request, 'status')).metadata_waiting).toBe(true)
+  // The first read of the listing waits where the box will be, so nothing above it moves.
   const metadataStatus = page.getByRole('region', { name: 'Datasets', exact: true })
-    .getByRole('status').filter({ hasText: 'Checking dataset details...' })
+    .getByRole('progressbar', { name: 'Loading datasets...' })
   await expect(metadataStatus).toBeVisible()
   await capture(page, testInfo, 'dataset-metadata-loading-deliberate-hold', page.getByRole('region', { name: 'Datasets', exact: true }))
   await expect(page.getByTestId('run-estimate')).toContainText('The backend estimate could not be refreshed.')
@@ -632,7 +638,7 @@ test('retains configured limits through deliberately held and failed estimates a
   await capture(page, testInfo, 'dataset-metadata-deliberate-error', page.getByRole('region', { name: 'Datasets', exact: true }))
   await page.getByRole('button', { name: "Retry loading this scenario's datasets", exact: true }).focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_primary' })).toContainText('8 seed groups')
+  await expect(datasetChip(page, 'acceptance_primary')).toContainText('8')
   await assertNoPreparation(request)
 })
 
