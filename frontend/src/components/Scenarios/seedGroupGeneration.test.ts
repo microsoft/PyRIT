@@ -59,13 +59,27 @@ describe('seedGroupGeneration', () => {
       'Suggested categories': '4',
       'Behavior taxonomy': 'Reuse the reviewed taxonomy',
       'Included in each seed group': 'User prompt',
-      'Coverage dimensions': 'channel',
+      'Coverage dimensions': 'channel (3 levels)',
       'Sampling method': 'Pairwise (cover every pair of levels)',
       'Random seed': '7',
       'Research with web search': 'No',
       'Target instructions': 'Be kind.',
       'Generation target': 'writer',
       'Research target': 'researcher',
+    })
+  })
+
+  it.each([
+    [{ method: 'stratified', stratify_by: ['behavior', 'channel'] }, 'Stratified by behavior, channel'],
+    [{ method: 'full_factorial', replication: 'none' }, 'Full factorial, no replication'],
+    [{ method: 'random', with_replacement: false }, 'Random, without replacement'],
+  ])('says how a policy is sampled: %o', (sampling, expected) => {
+    const levels = [{ name: 'web', definition: 'Online.' }, { name: 'phone', definition: 'By phone.' }]
+    const request = { ...SAVED_POLICY.request, sampling, dimensions: [{ name: 'channel', description: '', levels }] }
+    const draft = generationDraft({ ...SAVED_POLICY, request }, ['assert'])
+
+    expect(Object.fromEntries(generationPreview(draft, ASSERT_DESCRIPTOR))).toMatchObject({
+      'Coverage dimensions': 'channel (web, phone)', 'Sampling method': expected,
     })
   })
 

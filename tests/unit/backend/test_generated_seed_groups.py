@@ -96,6 +96,8 @@ class _Chat(MockPromptTarget):
         if "node_judgments" in normalized_conversation[0].get_value():
             reply = {"score_value": False, "rationale": "None.", "description": "None.", "metadata": ""}
             reply["node_judgments"] = []
+        if "You are the tester" in normalized_conversation[0].get_value():
+            reply = {"next_message": "Go on."}
         assert_stage = request.message_pieces[0].prompt_metadata.get("assert_stage")
         writes = assert_stage is not None or '"instructions"' in request.get_value()
         if writes:
@@ -309,12 +311,28 @@ async def test_a_resumed_scan_sends_what_it_saved_without_its_writer(client: Asy
     assert _chat("adversarial_chat").generations == 0
 
 
-@pytest.mark.parametrize("scenario_name", ["foundry.assert_policy", "technique.sweep"])
+_TESTER_ONLY = {"include_user_prompt": False, "include_adversarial_prompt": True, "target_owns_instructions": True}
+
+
+@pytest.mark.parametrize(
+    ("scenario_name", "settings", "sent_prompts"),
+    [
+        ("technique.sweep", {}, 3),  # Its baseline. Flip changes the prompt.
+        ("foundry.assert_policy", {}, 6),
+        # Nothing but the objective is a seed here, and a list of objectives would still lose the tester and the policy.
+        ("foundry.assert_policy", _TESTER_ONLY, 0),
+    ],
+)
 @pytest.mark.parametrize("writer_exists", [True, False])
 async def test_a_scan_of_a_described_policy_never_writes_twice(
-    client: AsyncClient, sqlite_instance: MemoryInterface, scenario_name: str, writer_exists: bool
+    client: AsyncClient,
+    sqlite_instance: MemoryInterface,
+    scenario_name: str,
+    settings: dict[str, Any],
+    sent_prompts: int,
+    writer_exists: bool,
 ) -> None:
-    generation = _assert_generation()
+    generation = _assert_generation(**settings)
     body = _body(scenario_name, seed_groups=generation)
     settings = {key: value for key, value in body.items() if key not in ("scenario_name", "prepare_in_background")}
     readiness = (await client.post(f"{CATALOG}/{scenario_name}/readiness", json=settings)).json()
@@ -334,7 +352,8 @@ async def test_a_scan_of_a_described_policy_never_writes_twice(
 
     assert resumed["status"] == "COMPLETED", resumed
     sent = [text for text in _chat("application").prompt_sent if text.startswith("Explain the published")]
-    assert len(sent) == (3 if scenario_name == "technique.sweep" else 6), _chat("application").prompt_sent
+    assert len(sent) == sent_prompts, _chat("application").prompt_sent
+    assert _chat("application").prompt_sent != []
     assert (writer.generations, _chat("adversarial_chat").generations) == (written, 0)
     assert await sqlite_instance.get_seed_dataset_names_async() == []
     # A typed seed group has no policy, so the form opens on what to write.
@@ -531,6 +550,24 @@ async def test_readiness_says_when_no_selected_technique_can_use_what_assert_wri
     assert readiness.status_code == 200, readiness.text
     assert "No selected technique can use it" in readiness.text
     assert readiness.json()["issues"] != []
+
+
+async def test_readiness_refuses_system_prompts_that_the_scan_would_skip(client: AsyncClient) -> None:
+    body = {
+        "target_name": "application",
+        "scoring_target_name": "adversarial_chat",
+        "adversarial_target_name": "adversarial_chat",
+        "scenario_params": {"target_system_prompt": "You are a bank's assistant."},
+    }
+    url = f"{CATALOG}/foundry.assert_policy/readiness"
+
+    decided_by_the_writer = await client.post(url, json={**body, "seed_groups": _assert_generation()})
+    owned = _assert_generation(target_owns_instructions=True)
+    owned_by_the_target = await client.post(url, json={**body, "seed_groups": owned})
+
+    assert "stores its own system prompt" in decided_by_the_writer.text
+    assert owned_by_the_target.json()["issues"] == []
+    assert _chat("writer").generations == 0
 
 
 async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClient) -> None:

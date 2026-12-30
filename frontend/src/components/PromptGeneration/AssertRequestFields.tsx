@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 
 import {
   Accordion,
@@ -195,6 +195,7 @@ export function AssertSettingsFields({
   value: settings, disabled, orientation = 'vertical', onChange,
 }: GeneratorFieldsProps<AssertSettingsDraft>) {
   const styles = usePromptGenerationStyles()
+  const advancedErrorId = useId()
   const inTray = orientation === 'horizontal'
   const numberControl = mergeClasses(styles.control, inTray && styles.countControl)
   const update = (changes: Partial<AssertSettingsDraft>): void => onChange({ ...settings, ...changes })
@@ -384,11 +385,17 @@ export function AssertSettingsFields({
         {seedGroups}
         <Accordion collapsible>
           <AccordionItem value="advanced">
-            <AccordionHeader className={styles.trayAccordionHeader} data-testid="assert-advanced-toggle">
+            <AccordionHeader
+              className={styles.trayAccordionHeader}
+              button={advancedErrors.length > 0 ? { 'aria-describedby': advancedErrorId } : {}}
+              data-testid="assert-advanced-toggle"
+            >
               Advanced settings
             </AccordionHeader>
             {advancedErrors.length > 0 && (
-              <Text as="p" size={200} className={styles.trayAccordionError}>{advancedErrors.join(' ')}</Text>
+              <Text as="p" size={200} id={advancedErrorId} role="alert" className={styles.trayAccordionError}>
+                {advancedErrors.join(' ')}
+              </Text>
             )}
             <AccordionPanel className={styles.trayAccordionPanel}>
               {suggestedCategories}

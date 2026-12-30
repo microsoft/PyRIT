@@ -250,6 +250,8 @@ class TestAssertProvider:
         generator = AssertGenerator(target=make_assert_generation_target())
         with pytest.raises(ValueError, match="generator or targets, not both"):
             AssertProvider(config=make_assert_config(), generator=generator, targets={})
+        with pytest.raises(ValueError, match=r"no target roles \['Research'\]"):
+            AssertProvider(config=make_assert_config(), targets={"Research": make_assert_generation_target()})
 
     def test_check_says_what_is_wrong_before_it_writes(self) -> None:
         config = make_assert_config()
@@ -264,19 +266,23 @@ class TestAssertProvider:
 
         assert check(config, able) == check(config, able, able) == ""
         assert "No target is selected" in check(config)
-        assert "supports_multi_turn" in check(config, unable)
-        assert "supports_multi_turn" in check(config, able, unable)
+        assert check(config, unable).startswith("Generation target: ")
+        assert check(config, able, unable).startswith("Research target: ")
         assert "web" in check(make_assert_config(web_search=True), able)
         assert AssertProvider(result=make_assert_result()).check() == []
 
-    @pytest.mark.parametrize("system_prompt", [None, "Be kind."])
-    async def test_a_scan_plans_with_the_same_prompts_that_it_gets(self, system_prompt: str | None) -> None:
+    @pytest.mark.parametrize(
+        ("system_prompt", "target_owns_instructions"), [(None, False), (None, True), ("Be kind.", False)]
+    )
+    async def test_a_scan_plans_with_the_same_prompts_that_it_gets(
+        self, system_prompt: str | None, target_owns_instructions: bool
+    ) -> None:
         target = make_assert_generation_target()
         provider = AssertProvider(
             config=make_assert_config(
                 include_adversarial_prompt=system_prompt is None,
                 target_system_prompt=system_prompt,
-                target_owns_instructions=system_prompt is None,
+                target_owns_instructions=target_owns_instructions,
             ),
             targets={AssertGenerator.GENERATION_ROLE: target},
         )

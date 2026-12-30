@@ -16,7 +16,7 @@
 # - `RedTeamAgent` combines converter-based attacks (encoding/obfuscation), multi-turn attacks
 #   (Crescendo, RedTeaming), and technique composition. It's organized into difficulty levels:
 #   EASY, MODERATE, and DIFFICULT.
-# - `AssertPolicy` runs stored ASSERT seed groups against a target and judges each conversation
+# - `AssertPolicy` runs ASSERT seed groups against a target and judges each conversation
 #   against the group's own policy.
 #
 # For full programming details, see
@@ -101,7 +101,7 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## AssertPolicy
 #
-# Runs stored ASSERT seed groups [@assert2026; @agarwal2026systematization] against a target and
+# Runs ASSERT seed groups [@assert2026; @agarwal2026systematization] against a target and
 # judges each conversation against the group's own policy. Its registry name is
 # `foundry.assert_policy`. There's no default dataset: generate groups with `AssertGenerator`
 # (see [Prompt Generators](../code/executor/7_promptgen.ipynb)), store them with `AssertProvider`,

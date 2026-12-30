@@ -356,11 +356,28 @@ export function parseAssertRequest(
   return { request: errors.length === 0 ? { ...buildAssertRequest(settings, behavior, reusedTaxonomy(draft)) } : null, errors }
 }
 
+function samplingSummary(settings: AssertSettingsDraft): string {
+  const label = ASSERT_SAMPLING_LABELS[settings.samplingMethod]
+  switch (settings.samplingMethod) {
+    case 'stratified':
+      return `${label} by ${stratifyOptions(settings).filter((name) => settings.stratifyBy.includes(name)).join(', ')}`
+    case 'full_factorial':
+      return `${label}, ${settings.replication === 'none' ? 'no' : 'balanced'} replication`
+    case 'random':
+      return `${label}, ${settings.withReplacement ? 'with' : 'without'} replacement`
+    default:
+      return label
+  }
+}
+
 /** The draft as labels and values, for a run preview. */
 export function assertRequestPreview(draft: AssertRequestDraft): (readonly [label: string, value: string])[] {
   const { behavior, settings } = draft
   const included = [settings.includeUserPrompt && 'User prompt', settings.includeAdversarialPrompt && 'Tester instructions']
-  const dimensions = settings.dimensions.map((dimension) => dimension.name.trim()).filter(Boolean)
+  const dimensions = settings.dimensions.map(({ name, levels }) => (
+    `${name.trim()} (${settings.dimensionMode === 'explicit'
+      ? levels.map((level) => level.name.trim()).join(', ') : `${settings.dimensionLevelCount} levels`})`
+  ))
   return [
     ['Behavior name', behavior.behaviorName],
     ['Policy text', behavior.behaviorDescription],
@@ -370,7 +387,7 @@ export function assertRequestPreview(draft: AssertRequestDraft): (readonly [labe
     ...(reusedTaxonomy(draft) ? [['Behavior taxonomy', 'Reuse the reviewed taxonomy'] as const] : []),
     ['Included in each seed group', included.filter(Boolean).join(', ') || 'None'],
     ['Coverage dimensions', dimensions.join(', ') || 'None'],
-    ['Sampling method', ASSERT_SAMPLING_LABELS[settings.samplingMethod]],
+    ['Sampling method', samplingSummary(settings)],
     ['Random seed', settings.randomSeed],
     ['Research with web search', settings.webSearch ? 'Yes' : 'No'],
     ['Target instructions', settings.instructionMode === 'custom'

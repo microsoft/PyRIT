@@ -433,10 +433,10 @@ class ScenarioConfigurationResolver:
         """
         reason = scenario_class.get_generator_unsupported_reason()
         adapter = create_prompt_generation_adapters().get(generator)
-        placeholder = adapter.build_seed_group_placeholder() if adapter is not None else None
-        if reason is None and placeholder is not None:
-            errors = scenario_class.REQUIREMENTS.seed_group.check(seed_group=placeholder)
-            reason = (scenario_class.get_exact_selection_unsupported_reason() or errors[0]) if errors else None
+        if reason is None and adapter is not None:
+            reason = adapter.find_unsupported_reason(scenario_class.REQUIREMENTS.seed_group)
+            # Why a scenario runs no list says it more plainly, when it has such a reason.
+            reason = reason and (scenario_class.get_exact_selection_unsupported_reason() or reason)
         if reason is not None:
             raise SeedGroupSelectionError(code="unsupported", detail=reason)
 

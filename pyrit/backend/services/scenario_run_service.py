@@ -404,7 +404,8 @@ class ScenarioRunService:
         Return saved launch inputs for a new run, without admitting or starting work.
 
         A saved list comes back as it was sent, even if a stored seed group changed since. Readiness says which. A
-        generator comes back as a list of what it wrote, or as it was sent if the run stopped before that.
+        generator comes back as a list of the objectives it wrote, or as it was sent if the run stopped before that or
+        a list would lose something.
 
         Returns:
             RunScenarioRequest | None: The inputs, or None for an unknown run.

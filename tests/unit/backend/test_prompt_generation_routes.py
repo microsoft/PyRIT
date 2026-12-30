@@ -71,9 +71,9 @@ def test_list_generators_describes_each_generator(client: TestClient, service: M
     response = client.get("/api/prompt-generators")
     assert response.status_code == 200
     items = response.json()["items"]
-    assert [item["name"] for item in items] == ["assert", "target_objective"]
-    assert items[0]["follow_up_scenario"] == "foundry.assert_policy"
-    assert [stage["reviewable"] for stage in items[0]["stages"]] == [False, False, True, False]
+    assert [item["name"] for item in items] == ["target_objective", "assert"]
+    assert items[1]["follow_up_scenario"] == "foundry.assert_policy"
+    assert [stage["reviewable"] for stage in items[1]["stages"]] == [False, False, True, False]
 
 
 def test_list_assert_library(client: TestClient) -> None:

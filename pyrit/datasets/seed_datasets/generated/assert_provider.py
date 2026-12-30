@@ -61,6 +61,9 @@ class AssertProvider(SeedGroupGenerator):
         super().__init__(dataset_name=dataset_name)
         if generator is not None and targets is not None:
             raise ValueError("Supply generator or targets, not both.")
+        unknown = (targets or {}).keys() - {AssertGenerator.GENERATION_ROLE, AssertGenerator.RESEARCH_ROLE}
+        if unknown:
+            raise ValueError(f"AssertGenerator has no target roles {sorted(unknown)}.")
         has_writer = generator is not None or targets is not None
         if result is not None:
             if has_writer or config is not None:
@@ -92,12 +95,12 @@ class AssertProvider(SeedGroupGenerator):
             if AssertGenerator.GENERATION_ROLE not in self._targets:
                 return [NO_TARGET]
             errors = [
-                error
-                for target in self._targets.values()
+                f"{role.capitalize()} target: {error}"
+                for role, target in self._targets.items()
                 for error in AssertGenerator.TARGET_REQUIREMENTS.check(target=target)
             ]
             if errors:
-                return list(dict.fromkeys(errors))
+                return errors
         try:
             self._get_generator().validate_config(config=self._config)
         except ValueError as error:

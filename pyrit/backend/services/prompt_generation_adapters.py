@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from pyrit.datasets import SeedGroupGenerator
-    from pyrit.models import AttackSeedGroup, SeedDataset, SeedRecord
+    from pyrit.models import AttackSeedGroup, SeedDataset, SeedGroupRequirements, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
     class CheckpointCallback(Protocol):
@@ -174,6 +174,21 @@ class PromptGenerationAdapter(ABC):
             AttackSeedGroup | None: The seed group, or None when it writes only datasets.
         """
         return None
+
+    def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
+        """
+        Say why no run of a scenario can use the seed groups it writes.
+
+        Args:
+            requirements (SeedGroupRequirements): What the scenario needs from every seed group.
+
+        Returns:
+            str | None: The reason, or None when a run can.
+        """
+        placeholder = self.build_seed_group_placeholder()
+        if placeholder is None:
+            return f"The {self.descriptor.display_name} generator writes only datasets."
+        return next(iter(requirements.check(seed_group=placeholder)), None)
 
     def create_seed_group_generator(
         self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
@@ -376,12 +391,14 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
 
     def build_seed_group_placeholder(self) -> AttackSeedGroup:
         """
-        Build a seed group with a user prompt and a policy to judge by.
+        Build a seed group with only what every request's have: a user prompt and a policy to judge by.
 
         Returns:
             AttackSeedGroup: The seed group.
         """
-        config = AssertGenerationConfig(behavior_name="behavior", behavior_description="policy", group_count=1)
+        config = AssertGenerationConfig(
+            behavior_name="behavior", behavior_description="policy", group_count=1, target_owns_instructions=True
+        )
         return AssertProvider(config=config, targets={}).build_placeholder()
 
     def create_seed_group_generator(

@@ -313,8 +313,8 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         """
         Build a seed group like those a request generates, without calling a target.
 
-        It has a system prompt only if the request supplies one, because the generator decides that for each seed
-        group.
+        It has a system prompt unless the target owns its instructions. A generator that decides for itself can leave
+        one out, but whatever runs the seed groups has to accept one.
 
         Args:
             config (AssertGenerationConfig): The request.
@@ -346,6 +346,9 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
                 objective=text,
                 user_prompt=text if config.include_user_prompt else None,
                 adversarial_instructions=text if config.include_adversarial_prompt else None,
+                system_prompt=""
+                if config.target_system_prompt is not None or config.target_owns_instructions
+                else text,
                 conversation_id="placeholder",
             ),
         )

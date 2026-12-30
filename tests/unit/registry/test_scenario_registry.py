@@ -95,6 +95,11 @@ class _MetadataScenario:
         """Accept exact selections."""
         return None
 
+    @classmethod
+    def get_generator_unsupported_reason(cls) -> str | None:
+        """Accept generators."""
+        return None
+
     def __init__(self) -> None:
         self.version = 1
         self.technique_class = _MetadataTechnique

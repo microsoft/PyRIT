@@ -151,13 +151,10 @@ def _metadata_to_registered_scenario(
 def _find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
     if metadata.generator_unsupported_reason is not None:
         return []
-    placeholders = {
-        name: adapter.build_seed_group_placeholder() for name, adapter in create_prompt_generation_adapters().items()
-    }
     return [
         name
-        for name, placeholder in placeholders.items()
-        if placeholder is not None and not metadata.seed_group_requirements.check(seed_group=placeholder)
+        for name, adapter in create_prompt_generation_adapters().items()
+        if adapter.find_unsupported_reason(metadata.seed_group_requirements) is None
     ]
 
 
