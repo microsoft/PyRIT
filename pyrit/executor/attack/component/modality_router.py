@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.models import MEDIA_PATH_DATA_TYPES, Message, MessagePiece, PromptDataType
 
@@ -55,6 +55,10 @@ class _ModalityFeedbackRouter:
     time. Target capabilities are snapshotted at construction; if a caller
     mutates target capabilities later, it must create a new router instance.
     """
+
+    # Attacks record this in their identifiers, so results from different forwarding rules are not compared as equal.
+    # Version 2 stopped sending the objective target's audio replies back to it.
+    OBJECTIVE_MEDIA_RULE_VERSION: ClassVar[int] = 2
 
     def __init__(
         self,

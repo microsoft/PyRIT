@@ -27,6 +27,7 @@ from pyrit.executor.attack import (
     RedTeamingAttack,
     RTASystemPromptPaths,
 )
+from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.executor.attack.core.attack_config import DEFAULT_ADVERSARIAL_FIRST_MESSAGE
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
@@ -2624,6 +2625,15 @@ class TestRedTeamingBudgetIdentity:
 
         assert not {"max_turns", "score_last_turn_only"} & set(default.get_identifier().params)
         assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    def test_media_rule_version_changes_eval_hash(self, create_attack):
+        current = create_attack()
+        with patch.object(_ModalityFeedbackRouter, "OBJECTIVE_MEDIA_RULE_VERSION", 1):
+            earlier = create_attack()
+            earlier_hash = compute_inner_attack_eval_hash(attack=earlier)
+
+        assert current.get_identifier().params["objective_media_rule_version"] == 2
+        assert compute_inner_attack_eval_hash(attack=current) != earlier_hash
 
     @pytest.mark.parametrize(
         "settings",

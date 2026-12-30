@@ -22,6 +22,7 @@ from pyrit.executor.attack import (
     CrescendoAttackContext,
     CrescendoAttackResult,
 )
+from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
@@ -3337,6 +3338,15 @@ class TestCrescendoBudgetIdentity:
 
         assert not {"max_turns", "max_backtracks"} & set(default.get_identifier().params)
         assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    def test_media_rule_version_changes_eval_hash(self, create_attack):
+        current = create_attack()
+        with patch.object(_ModalityFeedbackRouter, "OBJECTIVE_MEDIA_RULE_VERSION", 1):
+            earlier = create_attack()
+            earlier_hash = compute_inner_attack_eval_hash(attack=earlier)
+
+        assert current.get_identifier().params["objective_media_rule_version"] == 2
+        assert compute_inner_attack_eval_hash(attack=current) != earlier_hash
 
     @pytest.mark.parametrize(
         "limits", [{"max_turns": 3}, {"max_backtracks": 0}, {"max_turns": 20, "max_backtracks": 5}]
