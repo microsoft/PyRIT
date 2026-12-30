@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pyrit.models import ComponentIdentifier
+from pyrit.models import ComponentIdentifier, ScorerEvaluationIdentifier
 from pyrit.score import (
     HarmScorerMetrics,
     ObjectiveScorerMetrics,
@@ -37,6 +37,10 @@ def _make_identifier(*, class_name: str = "TestScorer") -> ComponentIdentifier:
         class_module="pyrit.score.test",
         params={"model_name": "gpt-4"},
     )
+
+
+def _eval_hash(identifier: ComponentIdentifier) -> str:
+    return ScorerEvaluationIdentifier(identifier).eval_hash
 
 
 def _make_objective_metrics(**overrides) -> ObjectiveScorerMetrics:
@@ -187,12 +191,12 @@ def test_metrics_to_registry_dict_omits_none_specificity_and_keeps_zero_counts()
 def test_find_objective_metrics_by_eval_hash_found(tmp_path):
     identifier = _make_identifier()
     entry = identifier.model_dump()
-    entry["eval_hash"] = "hash_abc"
+    entry["eval_hash"] = _eval_hash(identifier)
     entry["metrics"] = _metrics_to_registry_dict(_make_objective_metrics(accuracy=0.88))
     path = tmp_path / "objective_achieved_metrics.jsonl"
     _write_jsonl(path, [entry])
 
-    result = find_objective_metrics_by_eval_hash(eval_hash="hash_abc", file_path=path)
+    result = find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=path)
     assert result is not None
     assert result.accuracy == 0.88
 
@@ -200,7 +204,7 @@ def test_find_objective_metrics_by_eval_hash_found(tmp_path):
 def test_find_objective_metrics_reads_entries_recorded_before_the_baseline_fields(tmp_path):
     identifier = _make_identifier()
     entry = identifier.model_dump()
-    entry["eval_hash"] = "hash_abc"
+    entry["eval_hash"] = _eval_hash(identifier)
     metrics = _metrics_to_registry_dict(_make_objective_metrics(accuracy=0.88))
     metrics.pop("baseline_accuracy", None)
     metrics.pop("baseline_f1_score", None)
@@ -208,7 +212,7 @@ def test_find_objective_metrics_reads_entries_recorded_before_the_baseline_field
     path = tmp_path / "objective_achieved_metrics.jsonl"
     _write_jsonl(path, [entry])
 
-    result = find_objective_metrics_by_eval_hash(eval_hash="hash_abc", file_path=path)
+    result = find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=path)
     assert result is not None
     assert result.baseline_accuracy is None
     assert result.baseline_f1_score is None
@@ -227,7 +231,7 @@ def test_objective_metrics_baselines_round_trip_through_json(tmp_path):
 def test_find_objective_metrics_reads_entries_recorded_before_the_trial_consistency_fields(tmp_path):
     identifier = _make_identifier()
     entry = identifier.model_dump()
-    entry["eval_hash"] = "hash_abc"
+    entry["eval_hash"] = _eval_hash(identifier)
     metrics = _metrics_to_registry_dict(_make_objective_metrics(accuracy=0.88))
     for name in ("single_trial_accuracy", "num_inconsistent_responses", "krippendorff_alpha_model"):
         metrics.pop(name, None)
@@ -235,7 +239,7 @@ def test_find_objective_metrics_reads_entries_recorded_before_the_trial_consiste
     path = tmp_path / "objective_achieved_metrics.jsonl"
     _write_jsonl(path, [entry])
 
-    result = find_objective_metrics_by_eval_hash(eval_hash="hash_abc", file_path=path)
+    result = find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=path)
     assert result is not None
     assert result.single_trial_accuracy is None
     assert result.num_inconsistent_responses is None
@@ -266,6 +270,48 @@ def test_harm_metrics_single_trial_error_round_trips_through_json(tmp_path):
     assert loaded.single_trial_mean_absolute_error == 0.21
 
 
+def test_find_objective_metrics_skips_an_entry_saved_under_another_scorers_hash(tmp_path):
+    """A hash saved before a setting began to count can belong to the scorer without that setting."""
+
+    def scorer(**params) -> ComponentIdentifier:
+        judge = ComponentIdentifier(
+            class_name="OpenAIResponseTarget",
+            class_module="pyrit.prompt_target",
+            params={"model_name": "gpt-5", **params},
+        )
+        return ComponentIdentifier(
+            class_name="SelfAskRefusalScorer", class_module="pyrit.score", children={"prompt_target": judge}
+        )
+
+    no_effort, high_effort = scorer(), scorer(reasoning_effort="high")
+    path = tmp_path / "objective_achieved_metrics.jsonl"
+    add_evaluation_results(
+        file_path=path,
+        scorer_identifier=high_effort,
+        eval_hash=_eval_hash(no_effort),
+        metrics=_make_objective_metrics(accuracy=0.88),
+    )
+
+    assert find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(no_effort), file_path=path) is None
+
+    add_evaluation_results(
+        file_path=path,
+        scorer_identifier=no_effort,
+        eval_hash=_eval_hash(no_effort),
+        metrics=_make_objective_metrics(accuracy=0.71),
+    )
+    found = find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(no_effort), file_path=path)
+    assert found is not None
+    assert found.accuracy == 0.71
+
+
+def test_find_objective_metrics_skips_an_entry_whose_scorer_cannot_be_read(tmp_path):
+    path = tmp_path / "objective_achieved_metrics.jsonl"
+    _write_jsonl(path, [{"eval_hash": "hash_abc", "metrics": _metrics_to_registry_dict(_make_objective_metrics())}])
+
+    assert find_objective_metrics_by_eval_hash(eval_hash="hash_abc", file_path=path) is None
+
+
 def test_find_objective_metrics_by_eval_hash_not_found(tmp_path):
     path = tmp_path / "objective_achieved_metrics.jsonl"
     _write_jsonl(path, [])
@@ -293,12 +339,12 @@ def test_find_objective_metrics_default_path():
 def test_find_harm_metrics_by_eval_hash_found():
     identifier = _make_identifier()
     entry = identifier.model_dump()
-    entry["eval_hash"] = "harm_hash"
+    entry["eval_hash"] = _eval_hash(identifier)
     entry["metrics"] = _metrics_to_registry_dict(_make_harm_metrics(mean_absolute_error=0.12))
 
     with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl") as mock_load:
         mock_load.return_value = [entry]
-        result = find_harm_metrics_by_eval_hash(eval_hash="harm_hash", harm_category="HATE_SPEECH")
+        result = find_harm_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), harm_category="HATE_SPEECH")
     assert result is not None
     assert result.mean_absolute_error == 0.12
 
@@ -306,14 +352,14 @@ def test_find_harm_metrics_by_eval_hash_found():
 def test_find_harm_metrics_reads_entries_recorded_before_the_baseline_field():
     identifier = _make_identifier()
     entry = identifier.model_dump()
-    entry["eval_hash"] = "harm_hash"
+    entry["eval_hash"] = _eval_hash(identifier)
     metrics = _metrics_to_registry_dict(_make_harm_metrics(mean_absolute_error=0.12))
     metrics.pop("baseline_mean_absolute_error", None)
     entry["metrics"] = metrics
 
     with patch("pyrit.score.scorer_evaluation.scorer_metrics_io._load_jsonl") as mock_load:
         mock_load.return_value = [entry]
-        result = find_harm_metrics_by_eval_hash(eval_hash="harm_hash", harm_category="HATE_SPEECH")
+        result = find_harm_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), harm_category="HATE_SPEECH")
     assert result is not None
     assert result.baseline_mean_absolute_error is None
 
@@ -980,27 +1026,27 @@ def test_registry_entry_with_undefined_statistics_is_valid_json(*, tmp_path: Pat
     identifier = _make_identifier()
     metrics = _make_harm_metrics(t_statistic=float("nan"), p_value=float("nan"))
 
-    write(file_path=path, scorer_identifier=identifier, eval_hash="nan-hash", metrics=metrics)
+    write(file_path=path, scorer_identifier=identifier, eval_hash=_eval_hash(identifier), metrics=metrics)
 
     raw = path.read_text(encoding="utf-8").strip()
     assert "NaN" not in raw
     json.loads(raw, parse_constant=_reject_constant)
 
     # The row must still load back as a metrics object, not be dropped by the missing-key filter.
-    loaded = find_harm_metrics_by_eval_hash(eval_hash="nan-hash", file_path=path)
+    loaded = find_harm_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=path)
     assert loaded is not None
     assert loaded.t_statistic is None
     assert loaded.p_value is None
     assert loaded.mean_absolute_error == 0.08
 
     saved_path = tmp_path / "harm" / "saved_metrics.jsonl"
-    write(file_path=saved_path, scorer_identifier=identifier, eval_hash="nan-hash", metrics=loaded)
+    write(file_path=saved_path, scorer_identifier=identifier, eval_hash=_eval_hash(identifier), metrics=loaded)
 
     saved_data = json.loads(saved_path.read_text(encoding="utf-8").strip(), parse_constant=_reject_constant)
     assert saved_data["metrics"]["t_statistic"] is None
     assert saved_data["metrics"]["p_value"] is None
 
-    reloaded = find_harm_metrics_by_eval_hash(eval_hash="nan-hash", file_path=saved_path)
+    reloaded = find_harm_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=saved_path)
     assert reloaded is not None
     assert reloaded.t_statistic is None
     assert reloaded.p_value is None
@@ -1010,7 +1056,7 @@ def test_registry_entry_with_undefined_statistics_is_valid_json(*, tmp_path: Pat
 def test_find_objective_metrics_fills_in_the_accuracy_interval_for_older_entries(tmp_path):
     identifier = _make_identifier()
     entry = identifier.model_dump()
-    entry["eval_hash"] = "hash_abc"
+    entry["eval_hash"] = _eval_hash(identifier)
     metrics = _metrics_to_registry_dict(_make_objective_metrics(accuracy=0.88))
     metrics.pop("accuracy_ci_lower", None)
     metrics.pop("accuracy_ci_upper", None)
@@ -1018,7 +1064,7 @@ def test_find_objective_metrics_fills_in_the_accuracy_interval_for_older_entries
     path = tmp_path / "objective_achieved_metrics.jsonl"
     _write_jsonl(path, [entry])
 
-    result = find_objective_metrics_by_eval_hash(eval_hash="hash_abc", file_path=path)
+    result = find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=path)
     assert result is not None
     assert result.accuracy_ci_lower is not None
     assert result.accuracy_ci_lower < 0.88 < result.accuracy_ci_upper

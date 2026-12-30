@@ -162,6 +162,7 @@ def _write_objective_metrics(
     file_path.write_text(
         json.dumps(
             {
+                **scorer_identifier.model_dump(),
                 "eval_hash": ScorerEvaluationIdentifier(scorer_identifier).eval_hash,
                 "metrics": {
                     "num_responses": 100,

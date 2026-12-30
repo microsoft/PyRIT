@@ -19,7 +19,7 @@ from typing import Any, TypeVar
 from pyrit.common.path import (
     SCORER_EVALS_PATH,
 )
-from pyrit.models import ComponentIdentifier
+from pyrit.models import ComponentIdentifier, ScorerEvaluationIdentifier
 from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 from pyrit.score.scorer_evaluation.scorer_metrics import (
     HarmScorerMetrics,
@@ -237,7 +237,8 @@ def _find_metrics_by_eval_hash(
     Find scorer metrics by evaluation hash in a specific file.
 
     This is a private helper function used by find_objective_metrics_by_eval_hash
-    and find_harm_metrics_by_eval_hash.
+    and find_harm_metrics_by_eval_hash. It skips an entry whose own scorer no longer
+    has the hash it was saved under, since that hash can now belong to another scorer.
 
     Args:
         file_path (Path): Path to the JSONL file to search.
@@ -250,7 +251,7 @@ def _find_metrics_by_eval_hash(
     entries = _load_jsonl(file_path)
 
     for entry in entries:
-        if entry.get("eval_hash") == eval_hash:
+        if entry.get("eval_hash") == eval_hash and _scorer_eval_hash_for(entry) == eval_hash:
             metrics_dict = entry.get("metrics", {})
             # Filter out internal fields that have init=False (e.g., _harm_definition_obj)
             metrics_dict = {k: v for k, v in metrics_dict.items() if not k.startswith("_")}
@@ -261,6 +262,24 @@ def _find_metrics_by_eval_hash(
                 return None
 
     return None
+
+
+def _scorer_eval_hash_for(entry: dict[str, Any]) -> str | None:
+    """
+    Compute the evaluation hash of the scorer saved in a metrics entry, by today's rules.
+
+    Args:
+        entry (dict[str, Any]): The metrics entry.
+
+    Returns:
+        str | None: The evaluation hash, or None if the entry's scorer cannot be read.
+    """
+    identity_dict = {k: v for k, v in entry.items() if k not in ("metrics", "eval_hash")}
+    try:
+        return ScorerEvaluationIdentifier(ComponentIdentifier.model_validate(identity_dict)).eval_hash
+    except Exception as e:
+        logger.warning(f"Failed to parse the scorer of a metrics entry: {e}")
+        return None
 
 
 def add_evaluation_results(
