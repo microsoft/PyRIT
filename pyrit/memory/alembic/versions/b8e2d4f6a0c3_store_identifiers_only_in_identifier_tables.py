@@ -521,12 +521,18 @@ def _copy_inline_stamps(*, bind: Any, inline: _InlineIdentifier, stamps: Sequenc
                 f"{len(unfit)} {inline.name} value(s) record a stamp ({stamp.key}) that {inline.table}.{stamp.column} "
                 f"cannot hold (not a string{limit}), so the column was not dropped. Rows: {_row_ids(unfit)}"
             )
-        update = sa.text(
-            f'UPDATE "{inline.table}" SET "{stamp.column}" = :value WHERE "{inline.id_column}" IN :row_ids'
-        ).bindparams(sa.bindparam("row_ids", expanding=True))
+        table = sa.table(
+            inline.table,
+            # Conversation ids are VARCHAR(128). Bound as NVARCHAR, they make SQL Server convert the column under a
+            # SQL_ collation, so each batch would scan the table instead of seeking its key.
+            sa.column(inline.id_column, sa.String(128) if inline.keyed_by_conversation_id else None),
+            sa.column(stamp.column),
+        )
+        row_id = table.c[inline.id_column]
         for stamp_value, row_ids in row_ids_by_stamp.items():
             for start in range(0, len(row_ids), _BATCH_SIZE):
-                bind.execute(update, {"value": stamp_value, "row_ids": row_ids[start : start + _BATCH_SIZE]})
+                batch = row_ids[start : start + _BATCH_SIZE]
+                bind.execute(sa.update(table).where(row_id.in_(batch)).values({stamp.column: stamp_value}))
 
 
 def _restore_inline_identifiers(
@@ -855,6 +861,10 @@ def _store_converter(
     """
     Store one inline converter in ``ConverterIdentifiers`` unless its row exists.
 
+    A converter that records its hash gets its v1.0 identifier graph once per pass. Its hash covers the hashes of the
+    targets and converters it nests, so storing it for another piece would write nothing, but would still look up
+    the edges of each nested target that holds other targets, one round trip each.
+
     Returns:
         str: The hash of the converter's identifier row.
 
@@ -870,9 +880,12 @@ def _store_converter(
         return _store_unlinkable_value(
             bind=bind, table="ConverterIdentifiers", raw_value=raw_value, value=value, stored_hashes=stored_hashes
         )
+    if identifier["hash"] in stored_hashes:
+        return identifier["hash"]
     identifier_hash = inserter.insert_converter(identifier)
     if not isinstance(identifier_hash, str):
         raise RuntimeError(f"Converter identifier {identifier['hash']} could not be stored in ConverterIdentifiers.")
+    stored_hashes.add(identifier_hash)
     return identifier_hash
 
 

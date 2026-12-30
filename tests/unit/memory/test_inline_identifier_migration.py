@@ -48,6 +48,7 @@ from pyrit.models import (
 
 _PREVIOUS_REVISION = "4a7c2e9f1b36"
 _REVISION = "b8e2d4f6a0c3"
+_MIGRATION = "pyrit.memory.alembic.versions.b8e2d4f6a0c3_store_identifiers_only_in_identifier_tables"
 _V1_IDENTIFIERS = "pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables"
 _CURRENT_EVAL_HASH = "c" * 64
 _OLDER_EVAL_HASH = "b" * 64
@@ -2035,8 +2036,14 @@ async def test_upgraded_identifier_listings_skip_the_rows_kept_for_legacy_values
     assert legacy_lookup == []
 
 
+#: A converter whose target holds other targets, as LLM converters over a round-robin adversarial chat are.
+_ROUND_ROBIN_TRANSLATION = _converter(
+    "TranslationConverter", params={"language": "french"}, children={"converter_target": _MULTI_TARGET}
+)
+
+
 def _seed_rows_sharing_values(connection: Connection, *, copies: int) -> None:
-    """Seed ``copies`` rows of each legacy value the upgrade looks up and each stamp it copies."""
+    """Seed ``copies`` rows of each legacy value the upgrade looks up, each converter it stores, and each stamp."""
     for copy in range(copies):
         _insert_score(connection, inline=json.dumps(_PRE_V1_SCORER))
         _insert_score(connection, inline=json.dumps(_UNLINKED_SCORER.with_eval_hash(_CURRENT_EVAL_HASH).model_dump()))
@@ -2051,7 +2058,7 @@ def _seed_rows_sharing_values(connection: Connection, *, copies: int) -> None:
             connection,
             piece_id=str(uuid.uuid4()),
             conversation_id=f"conversation-piece-{copy}",
-            inline=json.dumps([_PRE_V1_CONVERTER]),
+            inline=json.dumps([_PRE_V1_CONVERTER, _stored(_ROUND_ROBIN_TRANSLATION)]),
             pyrit_version="1.0.0",
         )
 
@@ -2080,6 +2087,23 @@ def _round_trips_to_upgrade(*, copies: int) -> int:
 
 
 def test_upgrade_round_trips_do_not_grow_with_the_rows_that_share_a_value():
-    # Large databases repeat a few legacy identifiers and stamps across tens of thousands of rows, where one round
-    # trip per row outlasted a deployment's migration timeout.
+    # Large databases repeat a few legacy identifiers, converters, and stamps across tens of thousands of rows, where
+    # one round trip per row outlasted a deployment's migration timeout.
     assert _round_trips_to_upgrade(copies=10) == _round_trips_to_upgrade(copies=2)
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_upgrade_copies_every_stamp_past_the_first_batch(dialect):
+    # The upgrade writes each stamp to its rows in batches, then drops the inline column that holds the only other copy.
+    rows = importlib.import_module(_MIGRATION)._BATCH_SIZE + 1
+    inline = json.dumps(_UNLINKED_SCORER.with_eval_hash(_CURRENT_EVAL_HASH).model_dump())
+    with _database(dialect, "inline-identifier-stamp-batches.db") as engine:
+        with engine.begin() as connection:
+            for _ in range(rows):
+                _insert_score(connection, inline=inline)
+
+        run_schema_migrations(engine=engine, silent=True)
+
+        with engine.connect() as connection:
+            stamps = connection.execute(text('SELECT scorer_eval_hash FROM "ScoreEntries"')).scalars().all()
+    assert stamps == [_CURRENT_EVAL_HASH] * rows
