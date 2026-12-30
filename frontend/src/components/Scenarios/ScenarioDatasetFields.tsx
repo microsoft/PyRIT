@@ -90,7 +90,9 @@ export default function ScenarioDatasetFields({
     && (request.dataset_names ?? request.harm_categories ?? request.data_types) != null
   const canAdd = options.max_selected == null || selected.length < options.max_selected
   const replaceSingleSource = options.max_selected === 1
-  const busy = disabled || loading
+  // Opening the picker reads the listing again, and a picker disabled while that runs loses what is typed
+  // into it. Only a scenario that offers its own listing, which is read once, waits for it.
+  const busy = disabled || (options.compatible_only === true && loading)
   // Only a dataset in memory can be drawn from, so only those are offered. More arrive from the Datasets
   // page, which the message below links to.
   const inMemory = datasets.filter((dataset) => dataset.loaded)

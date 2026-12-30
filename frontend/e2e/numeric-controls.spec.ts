@@ -107,6 +107,11 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/datasets`]: { items: datasetItems },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/estimate`]: SCENARIO.default_run_size,
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/readiness`]: { bindings: [], issues: [] },
+      // The chips count the seed groups the chosen datasets and filters match.
+      [`/api/scenarios/catalog/${SCENARIO.scenario_name}/seed-groups/search`]: {
+        items: [], total: 200, pagination: { limit: 1, has_more: true, next_cursor: null, prev_cursor: null },
+        seed_group_issues: [],
+      },
     }
     if (path.endsWith('/datasets/load')) {
       const query: SeedGroupQuery = route.request().postDataJSON()?.seed_groups ?? {}
@@ -287,7 +292,10 @@ test('dataset chips are added and taken out at once, and share their filters', a
   // The chip keeps the dataset's own name; the picker is where its origin is shown.
   await expect(chips.getByText('custom_objectives', { exact: true })).toBeVisible()
   await section.getByRole('button', { name: 'Remove harmbench' }).click()
-  await expect(section.getByRole('button', { name: 'Remove custom_objectives' })).toContainText('10')
+  // A scenario with datasets of its own keeps the last one, so that chip has no X.
+  await expect(chips.getByText('custom_objectives', { exact: true })).toBeVisible()
+  await expect(chips).toContainText('10')
+  await expect(section.getByRole('button', { name: 'Remove custom_objectives' })).toHaveCount(0)
   await section.getByRole('combobox', { name: 'Add filter' }).click()
   await page.getByRole('option', { name: 'Image', exact: true }).click()
   await expect(section.getByRole('button', { name: 'Remove filter Image' })).toBeVisible()

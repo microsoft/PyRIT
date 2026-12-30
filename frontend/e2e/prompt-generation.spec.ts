@@ -182,7 +182,8 @@ test('generates a reviewed ASSERT dataset, opens its scenario preselected, and l
     && JSON.stringify(response.request().postDataJSON()?.seed_groups?.dataset_names ?? []) === JSON.stringify([name]))
   await page.getByRole('combobox', { name: 'Add dataset', exact: true }).click()
   await page.getByRole('option', { name: `${name} (Generated)`, exact: true }).click()
-  await expect(selected.getByRole('row').filter({ hasText: `${name} (Generated)` })).toBeVisible()
+  // The chip keeps the dataset's own name; the picker is where its origin is shown.
+  await expect(selected.getByText(name, { exact: true })).toBeVisible()
   const estimate = await estimating
   expect(estimate.status(), await estimate.text()).toBe(200)
 

@@ -469,6 +469,23 @@ describe('ScenarioDatasetFields', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
+  it('takes what is typed into the picker while the listing is read again', async () => {
+    const user = userEvent.setup()
+    // Opening the picker reads the listing again, so a picker disabled meanwhile would lose the typing.
+    render(<Harness loading datasets={[STORED, OTHER]} />)
+
+    await user.type(screen.getByRole('combobox', { name: 'Add dataset' }), 'oth')
+
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toHaveValue('oth')
+    expect(screen.getByRole('option', { name: 'other (Local files)' })).toBeInTheDocument()
+  })
+
+  it('waits for the listing a compatible-only scenario reads once', () => {
+    render(<Harness loading options={{ ...OPTIONS, compatible_only: true }} />)
+
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeDisabled()
+  })
+
   it('names a chip by its dataset and shows where each choice came from in the picker', async () => {
     const user = userEvent.setup()
     render(<Harness datasets={[STORED, { ...OTHER, origins: [] }]} />)
