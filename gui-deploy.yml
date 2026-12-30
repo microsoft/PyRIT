@@ -1,8 +1,8 @@
 # CI/CD pipeline for the CoPyRIT GUI.
 #
-# By default, a run deploys the app to test and then, after approval, to production.
-# Infrastructure reconciliation is explicit and leaves the running app unchanged
-# before deploying new code.
+# By default, a run reconciles infrastructure and deploys the app to test and then,
+# after approval, to production. Infrastructure reconciliation leaves the running app
+# unchanged before deploying new code; clear Deploy infrastructure for an app-only run.
 # Main deploys once a day, not on every merge; run it by hand to deploy sooner.
 
 trigger: none
@@ -18,9 +18,9 @@ schedules:
 
 parameters:
   - name: deployInfra
-    displayName: 'Deploy Infrastructure'
+    displayName: 'Deploy infrastructure (clear for an app-only run)'
     type: boolean
-    default: false
+    default: true
   - name: deployToTest
     displayName: 'Deploy to test (clear only to deploy straight to production)'
     type: boolean
@@ -250,8 +250,8 @@ stages:
                 Infrastructure deployment requested: ${{ parameters.deployInfra }}.
                 App deployment reconciles application configuration and preserves
                 the existing public/private access mode.
-                If infrastructure is requested, approve the production Private Link
-                cutover and configuration changes before the new code is deployed.
+                If infrastructure is requested, approve its configuration changes before the new code is deployed.
+                It switches production to Private Link only if production still has public access.
               onTimeout: reject
 
   - template: infra/pipelines/deploy-stage.yml

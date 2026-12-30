@@ -107,7 +107,7 @@ The existing public, compatibility-neutral `/api/health` endpoint includes readi
 - **Authentication**: [MSAL](https://learn.microsoft.com/en-us/entra/msal/) [PKCE](https://oauth.net/2/pkce/) on the frontend (`@azure/msal-browser`) and public-client device-code authentication for the PyRIT CLI, backed by Microsoft Graph middleware on the backend. Both clients send delegated Graph tokens, and the backend authenticates them through Graph `/me`. These public-client flows require no client secrets or certificates.
 - **Authorization**: Entra group checks use `allowedGroupObjectIds` for application access and `adminGroupObjectId` for backend configuration routes. Requires delegated Graph `User.Read`; the backend calls `/me/checkMemberGroups` and compares the returned transitive memberships with the configured group IDs. Each security group must also be assigned to the enterprise app (see Prerequisites §3). Authenticated deployments require at least one allowed group and fail to start without one. `/api/health` and `/api/auth/config` are intentional public exceptions, and `/api/media` accepts the expiring signed URLs the API returns for stored media; other `/api` routes require authentication when auth is enabled. Successful identity and membership results are cached in-process for 60 seconds, keyed by a SHA-256 token digest, to reduce Graph latency and throttling. Bearer tokens themselves are not stored in the cache.
 - **Identity**: `deploy_instance.py` creates its user-assigned managed identity (UAMI) and grants AcrPull and Storage Blob Data Contributor before deploying Bicep. A direct Bicep deployment can create `<appName>-identity`, but the template creates no role assignments, so its first revision can remain unhealthy until required roles are granted and the revision is restarted. A healthy one-pass direct deployment uses an existing, pre-authorized UAMI. `AZURE_CLIENT_ID` is set to the UAMI's client ID so `DefaultAzureCredential` selects the correct identity.
-- **Network**: `infrastructure.bicep` creates a VNet-integrated external Container Apps environment, one delegated ACA infrastructure subnet, a Standard NAT Gateway, and a static outbound IPv4. ACA supplies the generated HTTPS hostname and trusted certificate. In direct-ACA mode, `allowedCidr` optionally restricts public ingress to one IPv4 CIDR; an empty value permits public ingress. Front Door mode requires `allowedCidr` to be empty because ACA sees Front Door backend addresses, not the original client; Bicep and the team pipeline reject the invalid combination. Entra sign-in, enterprise-app assignment, and backend group checks remain mandatory application access controls.
+- **Network**: `infrastructure.bicep` creates a VNet-integrated external Container Apps environment, one delegated ACA infrastructure subnet, a Standard NAT Gateway, and a static outbound IPv4. `privateEndpointSubnetAddressPrefix` adds a subnet for private endpoints, such as SQL. ACA supplies the generated HTTPS hostname and trusted certificate. In direct-ACA mode, `allowedCidr` optionally restricts public ingress to one IPv4 CIDR; an empty value permits public ingress. Front Door mode requires `allowedCidr` to be empty because ACA sees Front Door backend addresses, not the original client; Bicep and the team pipeline reject the invalid combination. Entra sign-in, enterprise-app assignment, and backend group checks remain mandatory application access controls.
 - **Front Door**: `enableFrontDoor=true` creates a Premium profile, managed `azurefd.net` endpoint, HTTPS ACA origin, `/api/health` probe, uncached catch-all route, and 240-second origin response timeout matching the ACA HTTP ingress limit. `enableFrontDoorPrivateLink=true` targets the ACA managed environment with group ID `managedEnvironments`. The resulting private endpoint connection must be approved before AFD can route privately. `disableContainerAppsPublicAccess=true` disables the ACA environment public endpoint and CORS then permits only the AFD origin. The module does not create a WAF policy; application authentication and authorization remain mandatory.
 - **Routing**: Inbound requests through Front Door do not traverse the NAT Gateway. When ACA public access remains enabled, users can also reach ACA directly. When Private Link is enabled and public access is disabled, all public application traffic enters through Front Door. Outbound connections from the ACA environment that leave the virtual network use the NAT Gateway's static public IPv4.
 - **Response headers**: `SecurityHeadersMiddleware` adds [CSP](https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP), HTTP Strict Transport Security (HSTS, production only), X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, and Cache-Control (`no-store` on API routes). Swagger/OpenAPI disabled in production.
@@ -124,7 +124,7 @@ The existing public, compatibility-neutral `/api/health` endpoint includes readi
 
 The infrastructure and application Bicep templates create the Container Apps resources, dedicated network, NAT Gateway, static egress IP, and (unless supplied) Log Analytics workspace. Infrastructure can also declare an ACR and UAMI, but it does not push an image or create RBAC role assignments. The supported one-pass workflows therefore use an existing ACR and pre-authorized UAMI. Entra resources must be created separately through Microsoft Graph. The application template requires an existing Key Vault. See [Post-Deployment §2](#post-deployment) for direct-deployment RBAC.
 
-Front Door is optional. When enabled, the subscription must have the `Microsoft.Cdn` resource provider registered. Private Link requires Front Door Premium and a workload-profiles ACA environment in a [supported Private Link region](https://learn.microsoft.com/azure/frontdoor/private-link#region-availability). The deployment principal also needs permission to read AFD origins and approve `Microsoft.App/managedEnvironments/privateEndpointConnections`. Azure requires ACA public network access to be disabled before private endpoints can be enabled, so converting an existing public origin has an unavoidable interval while the request is pending and AFD propagates the approval. The team workflow performs this cutover in a maintenance window and redeploys the prior public-origin configuration if post-cutover validation fails.
+Front Door is optional. When enabled, the subscription must have the `Microsoft.Cdn` resource provider registered. Private Link requires Front Door Premium and a workload-profiles ACA environment in a [supported Private Link region](https://learn.microsoft.com/azure/frontdoor/private-link#region-availability). The deployment principal also needs permission to read AFD origins and approve `Microsoft.App/managedEnvironments/privateEndpointConnections`. Azure requires ACA public network access to be disabled before private endpoints can be enabled, so converting an existing public origin has an unavoidable interval while the request is pending and AFD propagates the approval. The team workflow performs this cutover in the first infrastructure run on a slot that still has public access, and redeploys the prior public-origin configuration if post-cutover validation fails.
 
 > **Migration boundary:** This template owns a dedicated VNet and creates a VNet-integrated workload-profiles environment. ACA environment network type is creation-time configuration. Do not apply this template in place to a legacy environment created without this VNet or with the former private-endpoint parameters. Deploy a parallel resource group/app/environment, validate it, and then migrate users and redirect URIs.
 
@@ -417,7 +417,7 @@ az deployment group show -g <rg> -n <application-deployment-name> --query proper
 
 > This section documents the repository maintainers' internal pipeline. It depends on Microsoft team-owned ADO service connections, environments, and variable groups. It is not required or expected for community deployments; use direct Bicep or `deploy_instance.py` instead.
 
-`gui-deploy.yml` is an **update-only** workflow for the pre-created test-v2 and prod-v2 stacks. `deployInfra` defaults to `false`; `deployToTest` and `deployToProd` default to `true`:
+`gui-deploy.yml` is an **update-only** workflow for the pre-created test-v2 and prod-v2 stacks. `deployInfra`, `deployToTest`, and `deployToProd` all default to `true`:
 
 | `deployInfra` | `deployToTest` | `deployToProd` | Workflow |
 | --- | --- | --- | --- |
@@ -428,7 +428,7 @@ az deployment group show -g <rg> -n <application-deployment-name> --query proper
 | `false` | `false` | `true` | Build, production approval, production app (test is skipped) |
 | `true` | `false` | `true` | Build, production approval, production infrastructure, production app (test is skipped) |
 
-A daily schedule at 15:00 UTC deploys `main` to test as **the app only, without infrastructure reconciliation**, even when nothing changed, and then requests production approval to deploy the same image to production; merges no longer deploy. Each run restarts test, and production once approved, so targets created in the GUI (Saved ones too, unless the deployment's `.pyrit_conf` sets `registry_recipes_source` to Blob storage), components added only to the live registry, and running scenarios are lost; `.env` edits in Key Vault and results in Azure SQL remain. To deploy sooner, queue a run by hand; clear `deployToProd` for a test-only run. Production deployment requires `main` or a `releases/v*` branch; a run on another branch with `deployToProd=true` is rejected before the build. Approval rejects after 24 hours, so a run that nobody approves fails without changing production. Several runs can wait for approval at once: approve only the newest, because approving an older run after a newer one has deployed puts the older build back on production. The requester cannot self-approve. All stages remain in the run graph: infrastructure stages show **Skipped** when `deployInfra=false`, just as production stages do when production is disabled. App deployment accepts that intentional skip, but an infrastructure failure or cancellation blocks it.
+A daily schedule at 15:00 UTC reconciles test infrastructure and deploys `main` to test, even when nothing changed, and then requests production approval to do the same for production with the same image; merges no longer deploy. Each run restarts test, and production once approved, so targets created in the GUI (Saved ones too, unless the deployment's `.pyrit_conf` sets `registry_recipes_source` to Blob storage), components added only to the live registry, and running scenarios are lost; `.env` edits in Key Vault and results in Azure SQL remain. To deploy sooner, queue a run by hand; clear `deployToProd` for a test-only run, or `deployInfra` for an app-only run. Production deployment requires `main` or a `releases/v*` branch; a run on another branch with `deployToProd=true` is rejected before the build. Approval rejects after 24 hours, so a run that nobody approves fails without changing production. Several runs can wait for approval at once: approve only the newest, because approving an older run after a newer one has deployed puts the older build back on production. The requester cannot self-approve. All stages remain in the run graph: infrastructure stages show **Skipped** when `deployInfra=false`, just as production stages do when production is disabled. App deployment accepts that intentional skip, but an infrastructure failure or cancellation blocks it.
 
 Set `deployToTest=false` only with `deployToProd=true`, for example to deploy a release branch to production. The test database follows `main`, so a release branch that is older than `main` would fail its test schema check. Skipped test stages do not block production approval, but a failed or canceled test stage does. The approver must confirm the release was validated elsewhere.
 
@@ -464,9 +464,9 @@ The internal app deployment checks the database and migrates it if needed before
 
 Direct community deployments use the same two templates as the internal pipeline: deploy `infrastructure.bicep` before `application.bicep`. Both phases use **Incremental** deployment mode so omitted resources are not deleted. The application phase requires existing infrastructure, a managed identity, and a registry.
 
-#### Optional infrastructure deployment
+#### Infrastructure deployment
 
-Set `deployInfra=true` when changing shared infrastructure or networking. Each infrastructure stage runs **before** the app deployment, leaving the existing Container App image and settings untouched. It supplies no image to Bicep and rejects previewed writes to the app or its child resources. Its health checks verify routing to the existing image and confirm that the app revision did not change. The following app stage then deploys the built digest and application configuration without further infrastructure reconciliation.
+`deployInfra` defaults to `true`, so every run reconciles shared infrastructure and networking; a slot that already matches the templates finishes this stage in a few minutes. Each infrastructure stage runs **before** the app deployment, leaving the existing Container App image and settings untouched. It supplies no image to Bicep and rejects previewed writes to the app or its child resources. Its health checks verify routing to the existing image and confirm that the app revision did not change. The following app stage then deploys the built digest and application configuration without further infrastructure reconciliation.
 
 Front Door routes the GUI and its relative `/api` requests on the same origin. Infrastructure readiness checks therefore do not need to redeploy the app's CORS settings; those settings are reconciled in the app stage. Entra redirect URI registration remains an external prerequisite, and infrastructure health is not a browser sign-in check. Cross-origin clients need the app stage's updated CORS configuration before using a newly introduced origin.
 
@@ -476,10 +476,12 @@ Front Door routes the GUI and its relative `/api` requests on the same origin. I
 2. Capture the exact pushed digest for the app stages; infrastructure reads the current image only to verify that the running app remains healthy.
 3. Require the existing app, environment, VNet, subnet, NAT, and reserved PIP; validate their IDs, prefixes, tags, SKU, allocation, and attachments.
 4. Run a full ARM `what-if` through a fail-closed validator; reject malformed results, deletions, cross-resource-group writes, protected-network deltas other than the documented read-only NAT/PIP normalization, and core network, app, or Log Analytics workspace creates. The expected PIP protection lock may be created.
-5. Preserve policy-managed PIP tags and deploy with Front Door Private Link, ACA public access disabled, and PIP protection enabled.
+5. Reference the existing VNet and reserved PIP without redeploying them. Deploying the VNet would replace its subnet list and remove subnets that other deployments added, and some subscriptions' policy denies every public IP write, even an unchanged one. Deploy with Front Door Private Link, ACA public access disabled, and PIP protection enabled.
 6. Validate the AFD origin targets the expected ACA environment, approve only active requests with the deterministic message, and require the ACA-side connection to report `Approved`. AFD can continue to display `Pending` after approval, so successful AFD health is the data-plane readiness signal.
-7. Allow up to 30 minutes for Front Door propagation, then verify ACA public access is disabled, the unchanged app revision and Front Door `/api/health` are healthy, direct ACA access is unavailable, and the PIP resource ID/address is unchanged.
-8. If cutover validation fails, restore the public AFD origin and re-enable ACA public access without redeploying the app. Otherwise print the verified Front Door URL and static egress IPv4. App-stage failures do not trigger infrastructure rollback.
+7. Allow up to 60 minutes for Front Door propagation, then verify ACA public access is disabled, the unchanged app revision and Front Door `/api/health` are healthy, direct ACA access is unavailable, and the PIP resource ID/address is unchanged.
+8. If the run started with ACA public access enabled and cutover validation fails, restore the public AFD origin and re-enable ACA public access without redeploying the app. A run that started with public access disabled fails without changing the access mode. Otherwise print the verified Front Door URL and static egress IPv4. App-stage failures do not trigger infrastructure rollback.
+
+If the app isn't serving when the stage starts, for example because a failed migration left it stopped, step 7's health checks can't show whether infrastructure works, and failing them would stop the app stage from deploying a fix. The stage then skips the revision health and `/api/health` checks, but still verifies the access mode, the unchanged revision, and the egress IP. Serving means an active revision with a replica; a stopped revision still reports `Healthy`. On a slot that still has public access, the stage makes no changes instead, because it couldn't verify a switch to Private Link or tell when to roll it back. A later run with a serving app makes the switch.
 
 `copyrit-gui-common` supplies the shared image settings:
 
@@ -507,7 +509,7 @@ Both `copyrit-gui-test` and `copyrit-gui-prod` supply:
 | `keyVaultResourceId`, `envSecretName` | Existing runtime configuration secret |
 | `acrResourceId`, `enableOtel` | Registry resource ID and observability setting |
 
-The container image is not a library variable. The Build stage publishes the exact pushed digest as `immutableImage`, and both app stages consume that output. Infrastructure stages discover the existing image directly from ACA for health verification only. The stage template passes network-prefix variables only to infrastructure, and image, Entra, SQL, Key Vault, and application-config variables only to the app. Common scope, identity, registry, and observability inputs go to both. App configuration changes do not require `deployInfra=true`, but shared infrastructure changes do. Do not add the legacy `image`, `resourceGroup`, `appName`, or `enablePrivateEndpoint` variables; the current workflow does not consume them.
+The container image is not a library variable. The Build stage publishes the exact pushed digest as `immutableImage`, and both app stages consume that output. Infrastructure stages discover the existing image directly from ACA for health verification only. The stage template passes network-prefix variables only to infrastructure, and image, Entra, SQL, Key Vault, and application-config variables only to the app. Common scope, identity, registry, and observability inputs go to both. Clearing `deployInfra` still deploys app configuration changes, but not shared infrastructure changes. Do not add the legacy `image`, `resourceGroup`, `appName`, or `enablePrivateEndpoint` variables; the current workflow does not consume them.
 
 Pipeline definition 139 reads `gui-deploy.yml` from the GitHub commit being queued. Treat YAML and variable-group contract changes as one release: do not remove old keys before the commit that consumes the replacement keys reaches the target branch. Otherwise ADO leaves unresolved `$(name)` text in Bash, where it is interpreted as command substitution. Likewise, define a new optional key such as `pyritConfigSeedUri`, even if empty, before deploying a commit that reads it; an undefined key stops the deployment.
 
@@ -517,7 +519,7 @@ The resource group, registry, image-pull authorization, managed identity, Key Va
 
 The internal workflow is update-only for networking: its app name and prefixes must resolve to the existing app/environment/VNet/subnet/NAT/PIP. It records the current PIP resource ID and address before preview, requires protected resources to remain unchanged except Azure read-only normalization, and verifies the same PIP/address after deployment.
 
-The optional infrastructure stage also creates a `CanNotDelete` lock scoped to the reserved PIP. Its validated Front Door origin uses Private Link to the ACA environment, and the ACA public endpoint is disabled after a successful infrastructure deployment. App-only runs preserve that environment access mode, including an existing public-access fallback.
+The infrastructure stage also creates a `CanNotDelete` lock scoped to the reserved PIP. Its validated Front Door origin uses Private Link to the ACA environment, and the ACA public endpoint is disabled after a successful infrastructure deployment. App-only runs preserve that environment access mode, including an existing public-access fallback.
 
 #### Database migration
 
@@ -548,23 +550,34 @@ ALTER ROLE db_ddladmin ADD MEMBER [<managed-identity-name>];
 
 Without this permission, the first migration fails and the app stays stopped.
 
+#### Private endpoint subnet
+
+Private endpoints that the backends use, such as the SQL endpoint below, go in one subnet of the app VNet: `<deploymentAppName>-pe-subnet`. An administrator creates it once for each slot, in an unused range of the VNet such as a `/27`, and records the range with the network IPAM owner:
+
+```bash
+az network vnet subnet create -g <deploymentResourceGroup> --vnet-name <deploymentAppName>-vnet \
+  --name <deploymentAppName>-pe-subnet --address-prefixes <unused-/27> \
+  --default-outbound false --private-endpoint-network-policies Disabled
+```
+
+Infrastructure runs reference the existing VNet without deploying it, so they never create, change, or remove its subnets. Another deployment that adds a private endpoint here needs only `Microsoft.Network/virtualNetworks/subnets/join/action` on this subnet, plus `Microsoft.Network/virtualNetworks/join/action` on the VNet to link a private DNS zone. Don't give it write access to the VNet.
+
 #### SQL isolation
 
 The shared SQL servers allow public access from IP rules and Azure services. The target is: only the PyRIT backends (ACA app and migration job) reach SQL, through a private endpoint in the app VNet. The pipeline does not change SQL server access. It only shows a warning while public access is enabled.
 
 **Manual steps (an administrator does these once for each slot):**
 
-1. Select an unused `/28` in the app VNet for the SQL subnet. Record it with the network IPAM owner.
-2. Deploy the private endpoint, subnet, and private DNS zone:
+1. Create the [private endpoint subnet](#private-endpoint-subnet) if the slot doesn't have one.
+2. Deploy the private endpoint and private DNS zone:
 
    ```bash
    az deployment group create -g <deploymentResourceGroup> \
      --template-file infra/sql_access.bicep \
-     --parameters appName=<deploymentAppName> sqlServerResourceId=<sql-server-resource-id> \
-       sqlSubnetAddressPrefix=<unused-/28>
+     --parameters appName=<deploymentAppName> sqlServerResourceId=<sql-server-resource-id>
    ```
 
-   Approve the private endpoint connection on the SQL server if it is pending. Later infrastructure runs keep this subnet.
+   Approve the private endpoint connection on the SQL server if it is pending.
 3. Run an app deployment. Make sure that the migration job and `/api/health` succeed through the private endpoint.
 4. Get approval from all owners of other clients of the shared server, or move PyRIT to a dedicated server. Disabling public access stops all public clients, including developer machines.
 5. Disable public access, then deploy again to confirm the backends still work:
@@ -740,11 +753,13 @@ Supported Azure integrations, including OpenAI, Content Safety, and Speech, can 
 
 ## Notes
 
-- **Network topology**: Public ACA-managed HTTPS ingress with optional `allowedCidr` plus VNet-integrated fixed NAT egress is the base topology. Front Door Premium is an optional inbound layer. Private Link plus disabled ACA public access makes Front Door the only public application path. The team ADO infrastructure stage enables this isolated-origin mode; default app-only runs preserve shared networking and the environment access mode. `allowedCidr` must be empty when Front Door is enabled; Bicep rejects the combination.
+- **Network topology**: Public ACA-managed HTTPS ingress with optional `allowedCidr` plus VNet-integrated fixed NAT egress is the base topology. Front Door Premium is an optional inbound layer. Private Link plus disabled ACA public access makes Front Door the only public application path. The team ADO infrastructure stage enables this isolated-origin mode; app-only runs preserve shared networking and the environment access mode. `allowedCidr` must be empty when Front Door is enabled; Bicep rejects the combination.
 - **Ingress vs. egress**: Front Door affects inbound requests only. The reserved NAT public IP remains the source for ACA-originated outbound connections.
 - **NAT routing**: NAT Gateway supplies the outbound source IP only while the subnet's effective default route remains `Internet`. A UDR or propagated BGP `0.0.0.0/0` route to a firewall or gateway takes precedence; in that topology, allow-list the egress device's public IP instead.
 - **Network outputs**: `egressPublicIpAddress`, `natGatewayId`, `acaInfrastructureSubnetId`, and `vnetName` describe the created network.
 - **PIP lock**: `protectEgressPublicIp=true` creates a resource-scoped `CanNotDelete` lock. The internal ADO workflow enables it; community examples leave it disabled unless the operator explicitly opts in.
+- **Existing egress IP**: `useExistingEgressPublicIp=true` references the `<appName>-egress-pip` created by an earlier deployment instead of redeploying it, for subscriptions whose policy denies every public IP write. The internal ADO workflow enables it.
+- **Existing VNet**: `useExistingVnet=true` references the `<appName>-vnet` created by an earlier deployment instead of redeploying it. Deploying a VNet replaces its subnet list, which removes subnets added outside this template. The template's VNet and subnet settings then aren't applied. The internal ADO workflow enables it.
 - **Log Analytics shared key**: `listKeys()` is the standard ACA pattern. The key is used during deployment only, not exposed to the application.
 - **Workload profiles**: Consumption tier. Scenario FIFO admission is process-local, so deployments allow at most 1 active replica and default to 1 (no auto-scale). Supporting multiple replicas requires shared, database-backed admission or lease ownership before raising this limit.
 - **Key Vault**: Bicep requires a supplied vault resource ID. The vault is backup/audit-only for `deploy_instance.py`, but it is the editable runtime source for deployments using `envSecretName`. Those app identities require `Key Vault Secrets Officer` and a permitted network path. AcrPull is still granted separately.

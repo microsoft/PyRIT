@@ -167,7 +167,7 @@ class TestPipelineGuardrails(unittest.TestCase):
 
     def test_runtime_conditions_preserve_intentional_skip_and_failure_gates(self) -> None:
         parameters = {parameter["name"]: parameter for parameter in self.pipeline["parameters"]}
-        assert parameters["deployInfra"]["default"] is False
+        assert parameters["deployInfra"]["default"] is True
         assert parameters["deployToTest"]["default"] is True
         assert parameters["deployToProd"]["default"] is True
         test_only = "eq('${{ parameters.deployToTest }}', 'true'),"
