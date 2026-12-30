@@ -385,7 +385,7 @@ class TestScorerValueSource:
             assert replay.get_value() is True
 
     @pytest.mark.parametrize("view", ["original", "converted"])
-    async def test_conversation_excluded_error_and_legacy_batch_follow_selected_view_async(
+    async def test_conversation_excluded_error_and_batch_follow_selected_view_async(
         self,
         *,
         view: ScoringValueSource,
@@ -421,9 +421,9 @@ class TestScorerValueSource:
         batch_scorer = SubStringScorer(substring="rain", value_source=view)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
-            batch_scores = await batch_scorer.score_prompts_batch_async(
-                messages=[conv_error_msg],
-                objectives=["rain"],
+            batch_scores = await batch_scorer.score_batch_async(
+                scorables=[MessageScorable.from_message(conv_error_msg)],
+                expectations=[ScoringExpectation(objective="rain")],
                 skip_on_error_result=True,
             )
         assert [s.get_value() for s in batch_scores] == ([True] if view == "original" else [])

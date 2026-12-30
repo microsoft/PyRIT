@@ -1065,80 +1065,12 @@ async def test_extract_objective_from_previous_turn(patch_central_database):
     assert "User's question about the universe" in extracted_task
 
 
-async def test_scorer_score_responses_batch_async(patch_central_database):
-    """
-    Test that score_prompts_batch_async names each message as evidence and
-    delegates batching to score_batch_async.
-    """
-    scorer = MockScorer()
-
-    with patch.object(scorer, "score_async", new_callable=AsyncMock) as mock_score_async:
-        fake_scores = [MagicMock(), MagicMock()]
-        mock_score_async.return_value = fake_scores
-
-        user_req = MessagePiece(role="user", original_value="Hello user", sequence=1).to_message()
-        assistant_resp = MessagePiece(role="assistant", original_value="Hello from assistant", sequence=2).to_message()
-
-        with pytest.warns(DeprecationWarning, match=r"score_prompts_batch_async.*removed in 1\.3\.0"):
-            results = await scorer.score_prompts_batch_async(messages=[user_req, assistant_resp], batch_size=10)
-
-        assert mock_score_async.call_count == 2
-
-        # Get the call_args for the first call
-        _, first_call_kwargs = mock_score_async.call_args_list[0]
-
-        assert first_call_kwargs["scorable"] == MessageScorable.from_message(user_req)
-        assert first_call_kwargs["expectation"] == ScoringExpectation(objective="")
-
-        assert fake_scores[0] in results
-        assert len(fake_scores) == 2
-
-
-async def test_score_prompts_batch_async_emits_deprecation_warning(patch_central_database):
-    """Test the message-shaped batch API warns and points at the scorable batch API."""
-    scorer = MockScorer()
-
-    with patch.object(scorer, "score_async", new_callable=AsyncMock) as mock_score_async:
-        mock_score_async.return_value = [MagicMock()]
-        message = MessagePiece(role="user", original_value="Hello user", sequence=1).to_message()
-
-        with pytest.warns(DeprecationWarning, match="score_prompts_batch_async"):
-            await scorer.score_prompts_batch_async(messages=[message])
-
-
-async def test_score_prompts_batch_async_rejects_explicit_empty_objectives():
-    """Test explicit empty objectives are rejected for non-empty message batches."""
-    scorer = MockScorer()
-    message = MessagePiece(role="user", original_value="Hello user", sequence=1).to_message()
-
-    with (
-        pytest.warns(DeprecationWarning, match="score_prompts_batch_async"),
-        pytest.raises(ValueError, match="objectives"),
-    ):
-        await scorer.score_prompts_batch_async(messages=[message], objectives=[])
-
-
 async def test_score_image_batch_async_rejects_explicit_empty_objectives():
     """Test explicit empty objectives are rejected for non-empty image batches."""
     scorer = MockScorer()
 
     with pytest.raises(ValueError, match="objectives"):
         await scorer.score_image_batch_async(image_paths=["test_image.png"], objectives=[])
-
-
-async def test_score_prompts_batch_async_defaults_objectives_when_none(patch_central_database):
-    """Test that objectives=None defaults to empty-string objectives matching message count."""
-    scorer = MockScorer()
-
-    with patch.object(scorer, "score_async", new_callable=AsyncMock) as mock_score_async:
-        mock_score_async.return_value = [MagicMock()]
-        message = MessagePiece(role="user", original_value="Hello user", sequence=1).to_message()
-
-        with pytest.warns(DeprecationWarning, match="score_prompts_batch_async"):
-            await scorer.score_prompts_batch_async(messages=[message])
-
-        _, call_kwargs = mock_score_async.call_args
-        assert call_kwargs["expectation"] == ScoringExpectation(objective="")
 
 
 async def test_score_image_batch_async_works_when_objectives_none(patch_central_database):
@@ -1179,6 +1111,29 @@ class MockThresholdInnerScorer(MessageFloatScaleScorer):
                 objective=objective,
             )
         ]
+
+
+async def test_score_batch_async_scores_each_scorable_with_its_expectation(patch_central_database):
+    """Test that each scorable is scored with its own expectation and the scores are flattened."""
+    scorer = MockScorer()
+    scorables = [
+        MessageScorable.from_message(MessagePiece(role="user", original_value="Hello user").to_message()),
+        MessageScorable.from_message(
+            MessagePiece(role="assistant", original_value="Hello from assistant").to_message()
+        ),
+    ]
+    expectations = [ScoringExpectation(objective="first"), ScoringExpectation(objective="second")]
+    fake_scores = [MagicMock(), MagicMock(), MagicMock()]
+
+    with patch.object(scorer, "score_async", new_callable=AsyncMock) as mock_score_async:
+        mock_score_async.side_effect = [fake_scores[:2], fake_scores[2:]]
+
+        results = await scorer.score_batch_async(scorables=scorables, expectations=expectations, batch_size=10)
+
+    assert results == fake_scores
+    calls = [call.kwargs for call in mock_score_async.call_args_list]
+    assert [call["scorable"] for call in calls] == scorables
+    assert [call["expectation"] for call in calls] == expectations
 
 
 async def test_score_batch_async_rejects_mismatched_expectations():
