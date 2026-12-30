@@ -40,7 +40,6 @@ from pyrit.executor.attack.single_turn import many_shot_jailbreak
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
-    SCENARIO_ERROR_POLICY_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AtomicAttackIdentifier,
     AttackOutcome,
@@ -2218,7 +2217,7 @@ async def test_restore_reads_a_run_saved_before_error_policies_async(
 ) -> None:
     service, target = resume_environment
     stored = await _create_failed_run_async(target=target, legacy=False)
-    del stored.metadata[SCENARIO_ERROR_POLICY_METADATA_KEY]
+    del stored.metadata[ScenarioErrorPolicy.METADATA_KEY]
     saved = stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]
     del saved["scenario_error_policy"]
     saved["max_retries"] = max_retries
@@ -2234,7 +2233,7 @@ async def test_copying_a_run_that_was_never_planned_keeps_its_max_retries_async(
     service, target = resume_environment
     stored = await _create_failed_run_async(target=target, legacy=False)
     # It failed while its datasets were loading, so nobody knows how many attacks it has.
-    del stored.metadata[SCENARIO_ERROR_POLICY_METADATA_KEY]
+    del stored.metadata[ScenarioErrorPolicy.METADATA_KEY]
     del stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
     stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["max_retries"] = 1
 

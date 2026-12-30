@@ -2492,6 +2492,8 @@ export interface RunScenarioRequest {
   seed_groups?: ScenarioSeedGroups | null
   max_concurrency?: number
   scenario_error_policy?: ScenarioErrorPolicy | null
+  /** Deprecated. Only a copy of a run that was saved with it, and never planned, still has it. */
+  max_retries?: number | null
   include_baseline?: boolean | null
   labels?: Record<string, string> | null
   operation_id?: string | null

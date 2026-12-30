@@ -97,7 +97,7 @@
 # You can also override scenario parameters directly from the CLI:
 #
 # ```shell
-# pyrit_scan run <scenario> --max-concurrency 10 --scenario-error-policy max_error_percent=10 --memory-labels '{"experiment": "test1", "version": "v2"}'
+# pyrit_scan run <scenario> --max-concurrency 10 --scenario-error-policy max_error_percent=30 --memory-labels '{"experiment": "test1", "version": "v2"}'
 # ```
 #
 # Or concretely:
@@ -122,7 +122,7 @@
 #
 # ```shell
 # # Override concurrency, and allow more errors before the run stops
-# pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=10
+# pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=30
 #
 # # Add custom memory labels for tracking (must be valid JSON)
 # pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --memory-labels '{"experiment": "test1", "version": "v2", "researcher": "alice"}'

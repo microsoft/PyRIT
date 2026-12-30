@@ -438,19 +438,18 @@ class AttackExecutor:
             combined_overrides = dict(broadcast_fields)
             if field_overrides is not None:
                 combined_overrides.update(field_overrides[i])
-            # A target that can't be used fails this seed group before its simulated conversation is generated.
-            if target_health_checks_enabled():
-                with _pass_objective_gate():
-                    await ensure_targets_healthy_async(
-                        targets=self.get_seed_group_targets(
-                            attack=attack,
-                            seed_groups=[sg],
-                            adversarial_chat=adversarial_chat,
-                            overrides=combined_overrides,
-                        )
-                    )
             async with semaphore:
                 with _pass_objective_gate():
+                    # A target that can't be used fails this seed group before its simulated conversation is generated.
+                    if target_health_checks_enabled():
+                        await ensure_targets_healthy_async(
+                            targets=self.get_seed_group_targets(
+                                attack=attack,
+                                seed_groups=[sg],
+                                adversarial_chat=adversarial_chat,
+                                overrides=combined_overrides,
+                            )
+                        )
                     return await params_type.from_seed_group_async(
                         seed_group=sg,
                         adversarial_chat=adversarial_chat,

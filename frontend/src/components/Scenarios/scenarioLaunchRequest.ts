@@ -1,6 +1,5 @@
 import { buildParametersFromForm, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type {
-  ScenarioErrorPolicy,
   Parameter,
   RegisteredComponentReference,
   RegisteredScenario,
@@ -14,6 +13,7 @@ import type {
 } from '@/types'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
+import { errorSettingFields, type ScenarioErrorSetting } from './scenarioErrorSetting'
 
 /**
  * Common/opaque parameters the base scenario declares via
@@ -159,7 +159,7 @@ export interface ScenarioLaunchInput {
   scorerError?: string | undefined
   operationId: string | null
   maxConcurrency: number
-  scenarioErrorPolicy: ScenarioErrorPolicy | null
+  scenarioErrorPolicy: ScenarioErrorSetting | null
   labels: Record<string, string>
 }
 
@@ -336,8 +336,8 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
   if (supportsParameter(input.scenario, 'max_concurrency')) {
     request.max_concurrency = input.maxConcurrency
   }
-  if (supportsParameter(input.scenario, 'scenario_error_policy') && input.scenarioErrorPolicy) {
-    request.scenario_error_policy = input.scenarioErrorPolicy
+  if (supportsParameter(input.scenario, 'scenario_error_policy')) {
+    Object.assign(request, errorSettingFields(input.scenarioErrorPolicy))
   }
   if (supportsParameter(input.scenario, 'memory_labels')) {
     request.labels = input.labels

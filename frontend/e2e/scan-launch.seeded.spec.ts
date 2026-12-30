@@ -181,7 +181,7 @@ for (const width of [1280, 390]) {
     await expect(dialog.getByRole('button', { name: /Create/i })).toHaveCount(0)
     await expect(dialog.getByRole('combobox', { name: 'Adversarial Target', exact: true })).toHaveValue('')
     await expect(dialog.getByRole('combobox', { name: 'Objective scorer override', exact: true })).toHaveValue('')
-    await expect(dialog.getByRole('combobox', { name: 'When attacks have errors', exact: true })).toHaveValue('default')
+    await expect(dialog.getByRole('combobox', { name: "When a run's attacks have errors", exact: true })).toHaveValue('default')
     await expect(dialog.getByTestId('launch-suite-entries').getByRole('listitem')).toHaveCount(2)
     await dialog.getByRole('combobox', { name: 'Target', exact: true }).selectOption('browser_offline')
     await capture(page, `suite-configured-${width}`)

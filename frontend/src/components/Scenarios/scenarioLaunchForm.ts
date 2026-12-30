@@ -1,6 +1,5 @@
 import { getInitialFormValues, type ParameterFormValue } from '@/components/Parameters/parameterForm'
 import type {
-  ScenarioErrorPolicy,
   Parameter,
   RegisteredScenario,
   RunScenarioRequest,
@@ -13,6 +12,7 @@ import { exactSeedGroup, type ExactSeedGroup } from '@/components/Datasets/exact
 import { sameTarget } from '@/utils/targetIdentity'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
+import { copiedErrorSetting, type ScenarioErrorSetting } from './scenarioErrorSetting'
 import { DEFAULT_MAX_CONCURRENCY } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
@@ -61,7 +61,7 @@ export interface ScenarioLaunchFormState {
   datasetProblems: DatasetSettingProblem[]
   maxConcurrency: number
   /** Null leaves it to the server, whose initializers may set one. */
-  scenarioErrorPolicy: ScenarioErrorPolicy | null
+  scenarioErrorPolicy: ScenarioErrorSetting | null
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -89,7 +89,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'changeExactSeedGroups', change: (seedGroups: readonly ExactSeedGroup[]) => readonly ExactSeedGroup[] }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'setMaxConcurrency', value: number }
-  | { type: 'setScenarioErrorPolicy', policy: ScenarioErrorPolicy | null }
+  | { type: 'setScenarioErrorPolicy', policy: ScenarioErrorSetting | null }
   | { type: 'setParam', name: string, value: ParameterFormValue }
   | { type: 'clearPrependedConversation' }
 
@@ -156,7 +156,7 @@ export function initialScenarioLaunchForm({
     ...initialSeedGroups(initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames),
     datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
-    scenarioErrorPolicy: initialRun?.scenario_error_policy ?? null,
+    scenarioErrorPolicy: copiedErrorSetting(initialRun),
     scenarioParamValues: getInitialFormValues(dynamicParameters, {
       ...(preset?.preset.scenario_params ?? {}),
       ...(initialRun?.scenario_params ?? {}),

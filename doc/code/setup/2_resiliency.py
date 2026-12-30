@@ -107,16 +107,6 @@
 #
 # By default, a run puts up with some errors, skips a technique that keeps having them, and stops early when it looks misconfigured:
 #
-# ```python
-# from pyrit.models import ScenarioErrorPolicy
-#
-# ScenarioErrorPolicy(
-#     max_error_percent=20,
-#     skip_technique_if_errors_over_percent=10,
-#     max_starting_errors=5,  # or None
-# )
-# ```
-#
 # | You want to | Setting | Default |
 # |---|---|---|
 # | Stop a run that has too many errors | `max_error_percent`: stop if more than this percentage of the run's attacks have errors | 20 |
@@ -134,12 +124,12 @@
 # ### Good to Know
 #
 # - Percentages round up, so even a small run may have one error. Use `max_error_percent=0` to stop at the first one.
-# - Every error counts toward `max_error_percent`, including those of a technique that was then skipped.
+# - Every error counts toward `max_error_percent`, including those of a technique that was then skipped. Its attacks that are already running finish, and their errors count too. In a small run with a high `max_concurrency`, they can be enough to stop the run. If you expect that, raise `max_error_percent`.
 # - One broken technique isn't enough to reach `max_starting_errors` when the run has others. Its own limit covers it.
-# - When a technique is skipped, its attacks that are already running finish, and their errors count too. In a small run with a high `max_concurrency`, they can be enough to stop the run. If you expect that, raise `max_error_percent`.
+# - A run that compares adversarial targets, such as the adversarial benchmark, treats each one the same way: a technique is skipped only with the target it keeps failing with, and one broken target isn't enough to reach `max_starting_errors`.
 # - Attacks that combine several techniques aren't skipped unless the scenario gives the combination a technique name. Their errors count toward the run.
 # - With `trials_per_objective`, each trial is a separate attack.
-# - An exception that isn't from an attack, such as a database error, stops the run right away, and so does canceling it.
+# - An error outside the attacks, such as one while the run saves its own state, stops the run right away, and so does canceling it. An error while an attack saves its result is that attack's error.
 #
 # ### Example: Run a Scenario With an Error Policy
 
@@ -212,7 +202,7 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # ### Migrating from max_retries
 #
-# `max_retries` is deprecated, and will be removed in 1.5.0. Until then, `max_retries=N` still stops the run once more than N attacks have errors: PyRIT turns N into the closest `max_error_percent` for the size of the run, and turns the other limits off. For example, `max_retries=2` in a run of 40 attacks becomes `max_error_percent=3`. That allows exactly N errors in a run of up to 100 attacks, and slightly more in a larger one. Unfinished attacks are now retried once, however large N is. A run can't set both.
+# `max_retries` is deprecated, and will be removed in 1.5.0. Set `max_error_percent` instead. Until then, `max_retries=N` turns the other limits off and becomes the closest `max_error_percent`, such as 3 for `max_retries=2` in a run of 40 attacks. The run still stops once more than N attacks have errors, or slightly more in a run of over 100. Unfinished attacks are now retried once, however large N is. A run can't set both.
 
 # %% [markdown]
 # ### Manual Scenario Resumption

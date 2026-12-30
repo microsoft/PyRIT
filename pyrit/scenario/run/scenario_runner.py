@@ -17,7 +17,6 @@ from pyrit.exceptions import ScenarioRunInProgressException, TargetUnhealthyErro
 from pyrit.exceptions.exceptions_helpers import summarize_exception
 from pyrit.memory import CentralMemory
 from pyrit.models import (
-    SCENARIO_ERROR_POLICY_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     SEED_GROUP_DRAW_METADATA_KEY,
     ScenarioDatasetPreparation,
@@ -34,7 +33,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import Incompatible
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
 from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError, MissingDatasetError
-from pyrit.scenario.run._error_limits import _ErrorLimits, count_planned_objectives
+from pyrit.scenario.run._error_limits import _ErrorLimits, _LimitKey, count_planned_objectives
 from pyrit.scenario.run._scenario_run_operation import resolve_run_operation_async
 from pyrit.scenario.run._scenario_run_pass import _AttackFailure, _ScenarioRunPass
 from pyrit.scenario.run._scenario_run_plan import (
@@ -121,7 +120,7 @@ class ScenarioRunner:
         self._components: _ScenarioComponents
         #: Set when the run is prepared.
         self._scenario_error_policy: ScenarioErrorPolicy
-        self._planned_objectives: Counter[str | None]
+        self._planned_objectives: Counter[_LimitKey]
         self._pending: ScenarioResult | None = None
         self._operation_id: uuid.UUID | None = None
         self._labels: dict[str, str] = {}
@@ -287,9 +286,8 @@ class ScenarioRunner:
     def _restore_scenario_error_policy(self, stored_result: ScenarioResult) -> ScenarioErrorPolicy:
         # Runs saved before there was a policy use the scenario's.
         requested_policy = self._get_requested_error_policy()
-        if (saved := stored_result.metadata.get(SCENARIO_ERROR_POLICY_METADATA_KEY)) is None:
+        if (policy := ScenarioErrorPolicy.from_metadata(metadata=stored_result.metadata)) is None:
             return requested_policy
-        policy = ScenarioErrorPolicy.model_validate(saved)
         requested = [
             name for name in ("scenario_error_policy", "max_retries") if self.scenario.params.get(name) is not None
         ]
@@ -415,7 +413,7 @@ class ScenarioRunner:
         metadata = {
             SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True),
             "incompatible_technique_policy": self._components.settings.incompatible_technique_policy.value,
-            SCENARIO_ERROR_POLICY_METADATA_KEY: self._scenario_error_policy.model_dump(mode="json"),
+            **self._scenario_error_policy.to_metadata(),
         }
         if (draw_report := self._components.seed_group_selector.draw_report) is not None:
             metadata[SEED_GROUP_DRAW_METADATA_KEY] = draw_report.model_dump(mode="json")

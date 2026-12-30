@@ -125,6 +125,7 @@ import {
   usesScenarioDatasets,
 } from './scenarioLaunchRequest'
 import ScenarioErrorPolicySelect from './ScenarioErrorPolicySelect'
+import { copiedErrorSetting } from './scenarioErrorSetting'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
 import { BACK_TO_LAUNCH_LABEL, launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 import DatasetActions from './DatasetActions'
@@ -1390,7 +1391,7 @@ function ScenarioLaunchForm({
                 {supportsScenarioErrorPolicy && (
                   <ScenarioErrorPolicySelect
                     value={scenarioErrorPolicy}
-                    savedPolicy={initialRun?.scenario_error_policy ?? null}
+                    savedPolicy={copiedErrorSetting(initialRun)}
                     disabled={submitting}
                     onChange={(policy) => dispatch({ type: 'setScenarioErrorPolicy', policy })}
                   />

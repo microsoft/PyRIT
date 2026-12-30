@@ -173,7 +173,7 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('objective-target')
     expect(screen.getByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')
     expect(screen.getByRole('combobox', { name: 'Objective scorer override' })).toHaveValue('')
-    expect(screen.getByRole('combobox', { name: 'When attacks have errors' })).toHaveValue('default')
+    expect(screen.getByRole('combobox', { name: "When a run's attacks have errors" })).toHaveValue('default')
     expect(screen.getByRole('option', { name: 'Use server default' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: "Use each scenario's scorer" })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Create/i })).not.toBeInTheDocument()
@@ -642,7 +642,7 @@ describe('LaunchSuiteDialog', () => {
     await user.clear(concurrency)
     await user.type(concurrency, '4')
     await user.selectOptions(
-      screen.getByRole('combobox', { name: 'When attacks have errors' }), 'Keep running',
+      screen.getByRole('combobox', { name: "When a run's attacks have errors" }), 'Keep running, but skip broken techniques',
     )
     await waitFor(() => expect(screen.getByTestId('confirm-launch-suite')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-suite'))

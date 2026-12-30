@@ -21,6 +21,7 @@ import TargetSelect from '@/components/Config/TargetSelect'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ScenarioErrorPolicySelect from '@/components/Scenarios/ScenarioErrorPolicySelect'
+import { errorSettingFields, type ScenarioErrorSetting } from '@/components/Scenarios/scenarioErrorSetting'
 import ReadinessMessages from '@/components/Scenarios/ReadinessMessages'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRuntime } from '@/hooks/useRuntime'
@@ -35,7 +36,6 @@ import {
 import { scenarioSuitesApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
-  ScenarioErrorPolicy,
   LaunchScenarioSuiteRequest,
   RegisteredComponentReference,
   ScenarioConfigurationIssue,
@@ -187,7 +187,7 @@ export default function LaunchSuiteDialog({
     adversarialTargets,
   )
   const [maxConcurrency, setMaxConcurrency] = useState(DEFAULT_MAX_CONCURRENCY)
-  const [scenarioErrorPolicy, setScenarioErrorPolicy] = useState<ScenarioErrorPolicy | null>(null)
+  const [scenarioErrorPolicy, setScenarioErrorPolicy] = useState<ScenarioErrorSetting | null>(null)
   const [scorerOverride, setScorerOverride] = useState<RegisteredComponentReference | null>(null)
   // Readiness checks the scenario versions the card showed, which are also what the launch runs.
   const readinessRequest = useMemo<ScenarioSuiteReadinessRequest>(() => ({
@@ -233,7 +233,7 @@ export default function LaunchSuiteDialog({
       ...readinessRequest,
       target_name: targetName,
       max_concurrency: maxConcurrency,
-      ...(scenarioErrorPolicy ? { scenario_error_policy: scenarioErrorPolicy } : {}),
+      ...errorSettingFields(scenarioErrorPolicy),
       ...(operationId ? { operation_id: operationId } : {}),
       ...(Object.keys(labels).length > 0 ? { labels } : {}),
     }
@@ -354,7 +354,12 @@ export default function LaunchSuiteDialog({
                   data-testid="suite-max-concurrency-input"
                 />
               </HelpField>
-              <ScenarioErrorPolicySelect value={scenarioErrorPolicy} disabled={submitting} onChange={setScenarioErrorPolicy} />
+              <ScenarioErrorPolicySelect
+                label="When a run's attacks have errors"
+                value={scenarioErrorPolicy}
+                disabled={submitting}
+                onChange={setScenarioErrorPolicy}
+              />
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={onDismiss} disabled={submitting}>

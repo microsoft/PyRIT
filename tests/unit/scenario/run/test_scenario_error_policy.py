@@ -61,6 +61,31 @@ class _Scenario(Scenario):
         return SeedGroupQuery()
 
 
+class _ComparesAdversarialTargets(_Scenario):
+    """Runs each technique with each adversarial target, whose name it adds to the objective."""
+
+    async def _build_atomic_attacks_async(self, **kwargs: Any) -> list[AtomicAttack]:
+        attacks = await super()._build_atomic_attacks_async(**kwargs)
+        models = {name: MockPromptTarget() for name in ("model_a", "model_b", "model_c")}
+        for name, model in models.items():
+            model.set_model_name(model_name=name)
+        return [
+            AtomicAttack(
+                atomic_attack_name=f"{attack.atomic_attack_name}_{name}",
+                display_group=name,
+                technique_name=attack.technique_name,
+                attack_technique=attack.attack_technique,
+                seed_groups=[
+                    AttackSeedGroup(seeds=[SeedObjective(value=f"{group.objective.value} by {name}")])
+                    for group in attack.seed_groups
+                ],
+                adversarial_chat=model,
+            )
+            for name, model in models.items()
+            for attack in attacks
+        ]
+
+
 class _Target(MockPromptTarget):
     """Raises for the prompts that ``breaks`` picks."""
 
@@ -97,10 +122,11 @@ def _make_runner(
     techniques: Sequence[str] = ("one", "two", "three", "four"),
     objectives: int = 10,
     scenario_result_id: str | None = None,
+    scenario_class: type[_Scenario] = _Scenario,
     **args: Any,
 ) -> tuple[ScenarioRunner, _Target]:
     target = _Target(breaks=breaks)
-    scenario = _Scenario(objective_scorer=SubStringScorer(substring="never"))
+    scenario = scenario_class(objective_scorer=SubStringScorer(substring="never"))
     scenario.set_params_from_args(
         args={
             "objective_target": target,
@@ -360,6 +386,52 @@ async def test_starting_errors_come_from_two_techniques_when_there_are_several_a
         await runner.run_async()
 
     assert len(target.prompt_sent) == sent
+
+
+@pytest.mark.parametrize("names", [["one"], ["one", "two"]], ids=["one_technique", "two_techniques"])
+async def test_a_technique_is_skipped_only_for_the_adversarial_target_it_breaks_with_async(names: list[str]) -> None:
+    runner, target = _make_runner(
+        lambda prompt: "model_b" in prompt,
+        techniques=names,
+        scenario_class=_ComparesAdversarialTargets,
+        scenario_error_policy=ScenarioErrorPolicy(),
+    )
+
+    with pytest.raises((ExceptionGroup, ScenarioPartialFailureException)):
+        await runner.run_async()
+
+    sent = Counter(prompt.split()[3] for prompt in target.prompt_sent)
+    assert sent == {"model_a": 10 * len(names), "model_b": 2 * len(names), "model_c": 10 * len(names)}
+    message = str((await _get_stored_async(runner)).error_message)
+    for name in names:
+        assert f"Skipped technique '{name}' for 'model_b': 2 of its 10 attacks had errors" in message
+
+
+@pytest.mark.parametrize(
+    ("broken", "sent"),
+    [
+        # Two techniques had errors, but the first adversarial target explains all of them.
+        pytest.param(["model_a"], 20 + 40, id="one_adversarial_target"),
+        # The first error of the second target shows that it isn't alone.
+        pytest.param(["model_a", "model_b", "model_c"], 21, id="every_adversarial_target"),
+    ],
+)
+async def test_starting_errors_come_from_two_adversarial_targets_when_there_are_several_async(
+    broken: list[str], sent: int
+) -> None:
+    runner, target = _make_runner(
+        lambda prompt: any(name in prompt for name in broken),
+        techniques=["one", "two"],
+        scenario_class=_ComparesAdversarialTargets,
+        scenario_error_policy=ScenarioErrorPolicy(**{**_NO_LIMITS, "max_starting_errors": 5}),
+    )
+
+    with pytest.raises((ExceptionGroup, ScenarioPartialFailureException)):
+        await runner.run_async()
+
+    # The retry sends again only what a broken target left in a run that didn't stop.
+    retried = 20 if len(broken) == 1 else 0
+    assert len(target.prompt_sent) == sent + retried
 
 
 @pytest.mark.parametrize(

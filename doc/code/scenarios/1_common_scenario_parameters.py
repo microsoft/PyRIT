@@ -317,21 +317,8 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # `scenario_error_policy` says how a run handles attacks that couldn't finish, for example because the
 # target timed out. By default, a run stops if more than 20% of its attacks have errors, and skips the rest
 # of a technique if more than 10% of that technique's attacks do. While you develop a technique, stop at the
-# first error instead:
-#
-# ```python
-# from pyrit.models import ScenarioErrorPolicy
-#
-# scenario = RedTeamAgent()
-# scenario.set_params_from_args(
-#     args={
-#         "objective_target": objective_target,
-#         "scenario_error_policy": ScenarioErrorPolicy(max_error_percent=0),
-#     }
-# )
-# ```
-#
-# Use `--scenario-error-policy max_error_percent=0` on the CLI. [Resiliency](../setup/2_resiliency.ipynb)
+# first error instead, with `ScenarioErrorPolicy(max_error_percent=0)`, or
+# `--scenario-error-policy max_error_percent=0` on the CLI. [Resiliency](../setup/2_resiliency.ipynb)
 # describes every setting.
 
 # %% [markdown]

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from pyrit.executor.attack.core.attack_preparation import is_measured_result
 from pyrit.models import AttackOutcome, AttackResult, ScenarioRunPlanGroupKind
@@ -17,22 +17,30 @@ if TYPE_CHECKING:
     from pyrit.models import ScenarioErrorPolicy
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 
-_BASELINE_KEY = "baseline"
+
+class _LimitKey(NamedTuple):
+    """What one skip limit covers. Either part can be what's broken."""
+
+    #: None for an unnamed attack that combines techniques. Its errors can't be blamed on one technique, so they only
+    #: count toward the run.
+    technique: str | None
+    #: The identifier hash of the adversarial target, or None without one.
+    adversarial_target: str | None = None
 
 
-def count_planned_objectives(atomic_attacks: Sequence[AtomicAttack]) -> Counter[str | None]:
+def count_planned_objectives(atomic_attacks: Sequence[AtomicAttack]) -> Counter[_LimitKey]:
     """
-    Count each technique's planned objectives, before any of them finished.
+    Count the planned objectives under each skip limit, before any of them finished.
 
     Args:
         atomic_attacks (Sequence[AtomicAttack]): All of the run's attacks.
 
     Returns:
-        Counter[str | None]: The counts. None has the attacks that combine several techniques.
+        Counter[_LimitKey]: The counts.
     """
-    planned: Counter[str | None] = Counter()
+    planned: Counter[_LimitKey] = Counter()
     for attack in atomic_attacks:
-        planned[_get_technique_key(attack)] += len(attack.seed_groups) + len(attack.cached_seed_groups)
+        planned[_get_limit_key(attack)] += len(attack.seed_groups) + len(attack.cached_seed_groups)
     return planned
 
 
@@ -40,27 +48,25 @@ class _ErrorLimits:
     """The errors of one call to run, or continue, a scenario run."""
 
     def __init__(
-        self, *, policy: ScenarioErrorPolicy, planned: Counter[str | None], unfinished: Sequence[AtomicAttack]
+        self, *, policy: ScenarioErrorPolicy, planned: Counter[_LimitKey], unfinished: Sequence[AtomicAttack]
     ) -> None:
         """
         Start counting from zero.
 
         Args:
             policy (ScenarioErrorPolicy): The run's policy.
-            planned (Counter[str | None]): The whole run's ``count_planned_objectives``.
+            planned (Counter[_LimitKey]): The whole run's ``count_planned_objectives``.
             unfinished (Sequence[AtomicAttack]): The attacks this call still has to run.
         """
         self._policy = policy
         self._planned = planned
-        # The names are only for messages. Reading a key can hash the whole technique, so read each one once.
-        self._keys = {id(attack): _get_technique_key(attack) for attack in unfinished}
-        self._names = {
-            self._keys[id(attack)]: attack.technique_name or attack.atomic_attack_name
-            for attack in reversed(unfinished)
-        }
-        self._errors: Counter[str | None] = Counter()
+        # Reading a key can hash the whole technique, so read each one once.
+        self._keys = {id(attack): _get_limit_key(attack) for attack in unfinished}
+        # The first attack under each limit, which names it in messages.
+        self._attacks = {self._keys[id(attack)]: attack for attack in reversed(unfinished)}
+        self._errors: Counter[_LimitKey] = Counter()
         self._finished_any = False
-        self._skip_reasons: dict[str | None, str] = {}
+        self._skip_reasons: dict[_LimitKey, str] = {}
         #: Why the run has to stop, or None.
         self.stop_reason: str | None = None
 
@@ -100,17 +106,27 @@ class _ErrorLimits:
         self._check_technique(key)
         self._check_start()
 
-    def _check_technique(self, key: str | None) -> None:
+    def _check_technique(self, key: _LimitKey) -> None:
         percent = self._policy.skip_technique_if_errors_over_percent
-        if self.stop_reason is not None or key is None or key in self._skip_reasons or percent is None:
+        if self.stop_reason is not None or key.technique is None or key in self._skip_reasons or percent is None:
             return
         errors, planned = self._errors[key], self._planned[key]
         if not _is_over_limit(errors, planned=planned, percent=percent):
             return
         self._skip_reasons[key] = (
-            f"Skipped technique '{self._names[key]}': {errors} of its {planned} attacks had errors "
+            f"Skipped technique {self._describe(key)}: {errors} of its {planned} attacks had errors "
             f"(skip_technique_if_errors_over_percent={percent})."
         )
+
+    def _describe(self, key: _LimitKey) -> str:
+        attack = self._attacks[key]
+        name = f"'{attack.technique_name or attack.atomic_attack_name}'"
+        has_other_targets = any(
+            other.technique == key.technique and other.adversarial_target != key.adversarial_target
+            for other in self._planned
+        )
+        # A run that compares adversarial targets groups its results by them.
+        return f"{name} for '{attack.display_group}'" if has_other_targets else name
 
     def _check_run(self) -> None:
         percent = self._policy.max_error_percent
@@ -124,13 +140,22 @@ class _ErrorLimits:
             or self._finished_any
             or self._policy.max_starting_errors is None
             or self._errors.total() < self._policy.max_starting_errors
-            # One broken technique says little about the others. Its own limit covers it.
-            or len(self._errors) < min(2, len(self._names))
+            or self._only_one_part_has_errors()
         ):
             return
         self.stop_reason = (
             f"Stopped: {self._errors.total()} attacks had errors before any finished "
             f"(max_starting_errors={self._policy.max_starting_errors})."
+        )
+
+    def _only_one_part_has_errors(self) -> bool:
+        # One broken technique, or adversarial target, says little about the run's others. Its own limits cover it.
+        broken_techniques = {key.technique for key in self._errors}
+        techniques = {key.technique for key in self._attacks}
+        broken_targets = {key.adversarial_target for key in self._errors}
+        targets = {key.adversarial_target for key in self._attacks} - {None}
+        return (len(broken_techniques) == 1 and len(techniques) > 1) or (
+            len(broken_targets) == 1 and None not in broken_targets and len(targets) > 1
         )
 
 
@@ -204,24 +229,15 @@ class _AttackErrorCounter:
             self._limits.record_error(self._attack)
 
 
-def _get_technique_key(attack: AtomicAttack) -> str | None:
-    """
-    Identify the technique whose limit an attack counts toward.
-
-    Args:
-        attack (AtomicAttack): The attack.
-
-    Returns:
-        str | None: The key, or None for an unnamed attack that combines techniques. Those errors can't be blamed on
-            one technique, so they only count toward the run.
-    """
+def _get_limit_key(attack: AtomicAttack) -> _LimitKey:
     if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE:
-        return _BASELINE_KEY
-    if attack.technique_name:
-        return attack.technique_name
-    if attack.attack_technique.attack.IS_COMPOUND:
-        return None
-    return attack.technique_eval_hash
+        return _LimitKey(technique="baseline")
+    technique = attack.technique_name
+    if technique is None and not attack.attack_technique.attack.IS_COMPOUND:
+        technique = attack.technique_eval_hash
+    target = attack.adversarial_chat
+    target_hash = None if target is None else target.get_identifier().hash
+    return _LimitKey(technique=technique, adversarial_target=target_hash)
 
 
 def _is_over_limit(errors: int, *, planned: int, percent: int) -> bool:

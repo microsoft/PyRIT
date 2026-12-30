@@ -99,7 +99,7 @@ pyrit> run technique.sweep --target my_target --initializers target scorer --dat
 
 ```bash
 # Set concurrency, and allow more errors before the run stops
-pyrit> run foundry.red_team_agent --target my_target --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=10
+pyrit> run foundry.red_team_agent --target my_target --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=30
 
 # Add memory labels for tracking
 pyrit> run garak.encoding --target my_target --initializers target --memory-labels '{"experiment":"test1","version":"v2"}'

@@ -71,7 +71,6 @@ from pyrit.memory import (
 )
 from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
-    SCENARIO_ERROR_POLICY_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     SCENARIO_RUN_STARTED_AT_METADATA_KEY,
     SEED_GROUP_DRAW_METADATA_KEY,
@@ -793,9 +792,6 @@ class ScenarioRunService:
             self._reject_pre_rename_selection(raw_request)
             # Launch records from before per-run target selection used the server default.
             raw_request = {"adversarial_target_name": None, **raw_request}
-            # The run's own policy, which the request may have left to a default.
-            if (saved_scenario_error_policy := stored.metadata.get(SCENARIO_ERROR_POLICY_METADATA_KEY)) is not None:
-                raw_request["scenario_error_policy"] = saved_scenario_error_policy
         if not isinstance(raw_request, dict) or any(
             name not in raw_request for name in _LAUNCH_REQUEST_FIELDS if name not in _OPTIONAL_LAUNCH_FIELDS
         ):
@@ -812,6 +808,7 @@ class ScenarioRunService:
                 ),
                 strict=True,
             )
+            saved_error_policy = ScenarioErrorPolicy.from_metadata(metadata=stored.metadata)
         except ValidationError as exc:
             raise ScenarioRunConflictError(
                 "The saved launch configuration is invalid; resume was not started."
@@ -860,7 +857,8 @@ class ScenarioRunService:
             # The identity sorts the names, but a run that stops on success depends on the order it tries them in.
             order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
             techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
-        scenario_error_policy = request.scenario_error_policy
+        # The run's own policy, which the request may have left to a default.
+        scenario_error_policy = saved_error_policy or request.scenario_error_policy
         max_retries = request.max_retries if scenario_error_policy is None else None
         if max_retries is not None and (plan := self._load_run_plan(scenario_result=stored)) is not None:
             # Runs saved before there was a policy only have max_retries. A run that was never planned keeps it, because
