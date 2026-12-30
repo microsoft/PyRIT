@@ -33,7 +33,7 @@
 # If any scoring trial returns no verdict for a response, the evaluator excludes that response from
 # accuracy and error calculations. `num_responses` counts rows used; `num_input_responses` counts
 # rows supplied. Compare them before interpreting the metrics. Older saved results may have no
-# input count, so their coverage cannot be recovered from the metrics alone. When PyRIT ranks objective scorers by F1 to choose the default, it counts only results that cover every input.
+# input count, so their coverage cannot be recovered from the metrics alone.
 
 # %%
 from pyrit.prompt_target import OpenAIChatTarget

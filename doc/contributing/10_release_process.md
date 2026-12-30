@@ -22,10 +22,10 @@ In the steps below, `X.Y.Z` is the version you release.
 
 - **Pending changes.** Ask the other maintainers what has to land first.
 - **Tests on `main`.** Check that the latest integration, end-to-end, and partner integration runs pass. Fix what fails before you go on, together with the partner team if one of their tests is affected.
-- **Removals.** Remove what was announced for removal in `X.Y.Z`, in its own PR. This lists it; use the real version, for example `1\.4\.0`:
+- **Removals.** Remove what was announced for removal in `X.Y.Z`, in its own PR. This lists it:
 
   ```bash
-  git grep -niE '(removed_in|removal_version)\w* *= *"X\.Y\.Z"' -- pyrit
+  git grep -nF 'X.Y.Z' -- 'pyrit/*.py' .env_example
   ```
 
 - **Scorer metrics.** Check that the metrics are current:
@@ -37,6 +37,8 @@ In the steps below, `X.Y.Z` is the version you release.
   This reuses the saved metrics of scorers that haven't changed and measures the others, which can take hours. Check the coverage it reports, as [Scorer Metrics](../code/scoring/4_scorer_metrics.ipynb) explains, and merge any new results.
 
 ## 2. Cut the release branch
+
+Start from a clean checkout:
 
 ```bash
 git fetch origin
@@ -54,13 +56,13 @@ All of these have to pass on the branch's last commit before you tag it:
 
 - **GitHub checks.** They include a check that nothing is left past its announced removal version.
 - **Integration, end-to-end, and partner integration pipelines.** A push to a release branch starts all three. They are heavy, so push several fixes together.
-- **The notebooks that the integration tests skip.** Run them by hand. This lists them, with the reason for each:
+- **The notebooks that the integration tests skip.** Run them by hand. This lists them, most with the reason:
 
   ```bash
   git grep '\.ipynb",' -- 'tests/integration/*notebooks*.py'
   ```
 
-Run the notebooks against an installed package and outside the repository. Otherwise Python can pick up files from your checkout and hide that the package lacks them. Building the package needs Node.js 24.
+Run the notebooks against an installed package and outside the repository. Otherwise Python can pick up files from your checkout and hide that the package lacks them. Building the package needs Node.js 22.18 or later.
 
 ```bash
 mkdir ../pyrit-X.Y.Z
@@ -72,12 +74,15 @@ uv pip install "pyrit[all] @ git+https://github.com/microsoft/PyRIT@releases/vX.
 
 [Jupyter setup](../getting_started/troubleshooting/jupyter_setup.md) explains how to select this environment in a notebook.
 
-If something fails, fix it on `main` first. Then bring the fix to the release branch and wait for the tests again:
+If something fails, fix it on `main` first. Then go back to the repository, bring the fix to the release branch, and wait for the tests again:
 
 ```bash
+git fetch origin
 git cherry-pick -x <commit>
 git push origin releases/vX.Y.Z
 ```
+
+Install the package again in a new environment, and rerun the notebooks that the fix could affect.
 
 ## 4. Write and review the release notes
 
@@ -88,7 +93,7 @@ gh release create vX.Y.Z --draft --title vX.Y.Z --target releases/vX.Y.Z \
   --generate-notes --notes-start-tag vPREVIOUS
 ```
 
-Above that list, summarize what matters to users under `## What's changed`:
+Rename the heading of the generated list to `## Full list of changes`. Above it, summarize what matters to users under `## What's changed`:
 
 - The important features and bug fixes.
 - **Security:** security fixes and known high-priority security issues, with the affected versions and what users should do. If there are none, write `No known high-priority security issues.`
@@ -124,7 +129,7 @@ A version on PyPI is permanent. If you find a problem before the pipeline publis
 2. **Test the Docker image** that installs the published package:
 
    ```bash
-   gh workflow run docker_build.yml --field pypiVersion=X.Y.Z
+   gh workflow run docker_build.yml --ref releases/vX.Y.Z --field pypiVersion=X.Y.Z
    ```
 
 3. **Update `main`** in one PR:
