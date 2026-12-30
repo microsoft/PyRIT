@@ -78,6 +78,7 @@ If something fails, fix it on `main` first. Then go back to the repository, brin
 
 ```bash
 git fetch origin
+git switch releases/vX.Y.Z
 git cherry-pick -x <commit>
 git push origin releases/vX.Y.Z
 ```
