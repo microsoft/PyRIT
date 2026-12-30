@@ -29,7 +29,7 @@ import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ConversationEditor, { type ConversationEditorHandle } from '@/components/Chat/ConversationEditor'
 import { defaultTargetSelection } from '@/components/PromptGeneration/generationFormHelpers'
-import type { ExactSeedGroup } from '@/components/Datasets/exactSeedGroups'
+import { techniqueSeedGroupNotes, type ExactSeedGroup } from '@/components/Datasets/exactSeedGroups'
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
@@ -767,6 +767,12 @@ function ScenarioLaunchForm({
   const rejection = readinessAnswered ? answeredRejection : lastRejection
   const readinessRejection = rejection === null ? null : readinessErrorMessage(rejection, 'this scan')
   const exactListProblems = useExactSeedGroupProblems(readiness, exactList)
+  // Each technique says how much of the exact list it won't run, beside the technique itself.
+  const techniqueSeedGroupProblems = useMemo(
+    () => (exactList === null ? undefined
+      : techniqueSeedGroupNotes(shownReadiness?.seed_group_issues ?? [], exactList.length)),
+    [shownReadiness, exactList],
+  )
   // A refusal of the exact seed groups belongs to their list, and goes with it once the scan uses datasets.
   const selectionProblems = rejection?.selectionProblems
   const selectionRejection = seedGroupList !== null && selectionProblems
@@ -1219,6 +1225,7 @@ function ScenarioLaunchForm({
                 selectionOverLimit={techniqueSelectionOverLimit}
                 selectionError={techniqueSelectionError}
                 issues={techniqueIssues}
+                seedGroupNotes={techniqueSeedGroupProblems}
                 sectionRef={techniqueSectionRef}
                 focusRef={firstTechniqueRef}
                 disabled={submitting}
@@ -1367,6 +1374,7 @@ function ScenarioLaunchForm({
                   onRetryDifferenceCheck={datasetDifferences.retry}
                   {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                   incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
+                  loadsAtLaunch={prepareDatasetsInBackground}
                   required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
                   onReload={datasetMetadata.reload} onChange={setSeedGroupEdits} onValidationChange={setDatasetProblems}
                 />}

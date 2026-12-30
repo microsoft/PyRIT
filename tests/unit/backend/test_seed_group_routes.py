@@ -407,6 +407,8 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
     assert preview_media["value_url"].startswith(f"/api/media?path={quote(str(first))}&")
     # The picture shows with the row's prompt, so only the next turn's image is attached.
     assert (prompt_row["piece_count"], prompt_row["attached_prompts"]) == (3, 1)
+    # Seeds of one turn share a sequence, and an objective is not sent as a turn of its own.
+    assert (prompt_row["turn_count"], objective_row["turn_count"]) == (2, 1)
     assert (objective_row["preview_seed_id"], objective_row["preview_media"]) == (str(objective.id), [])
     assert objective_row["attached_prompts"] == 1
     # The dataset counts attached prompts the same way its rows do.

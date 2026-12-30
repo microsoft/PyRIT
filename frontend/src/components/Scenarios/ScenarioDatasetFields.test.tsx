@@ -60,12 +60,14 @@ interface HarnessProps {
   selectionError?: string | null
   onValidation?: jest.Mock
   scenarioName?: string
+  loadsAtLaunch?: boolean
 }
 function Harness({
   options = OPTIONS, defaults = DEFAULTS, datasets = DATASETS, initialRequest = {}, onChange = jest.fn(),
   loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), differingNames = [],
   differenceCheckFailed = false, onRetryDifferenceCheck = jest.fn(), scenarioName,
   metadataError = null, onReload = jest.fn(), required = false, selectionError = null, onValidation, incompatibleDatasetNames,
+  loadsAtLaunch = false,
 }: HarnessProps) {
   const [request, setRequest] = useState<SeedGroupQuery>(initialRequest)
   const [validation, setValidation] = useState<DatasetSettingProblem[]>([])
@@ -80,7 +82,7 @@ function Harness({
       loadingNames={loadingNames} loadErrors={loadErrors} onRetryLoad={onRetryLoad}
       differingNames={differingNames} differenceCheckFailed={differenceCheckFailed}
       onRetryDifferenceCheck={onRetryDifferenceCheck}
-      required={required} selectionError={selectionError}
+      required={required} selectionError={selectionError} loadsAtLaunch={loadsAtLaunch}
       onReload={onReload} onValidationChange={reportValidation}
       onChange={(next) => { setRequest(next); onChange(next) }} />
     <button disabled={validation.length > 0}>Launch</button>
@@ -159,6 +161,14 @@ describe('ScenarioDatasetFields', () => {
 
     view.rerender(<Harness defaults={defaults} />)
     expect(within(chip('remote')).getByText('Not loaded')).toBeInTheDocument()
+
+    // Launching reads the scan's datasets, so one with a provider is fetched then.
+    view.rerender(<Harness defaults={defaults} loadsAtLaunch />)
+    expect(within(chip('remote')).getByText('Loads at launch')).toBeInTheDocument()
+    // A dataset no provider can fetch is not one of them; the section says to import it.
+    view.rerender(<Harness defaults={{ ...DEFAULTS, dataset_names: ['stored', 'local_only'] }} loadsAtLaunch
+      datasets={[...DATASETS, { ...REMOTE, name: 'local_only', dataset_name: 'local_only', provider_available: false }]} />)
+    expect(within(chip('local_only')).getByText('Not loaded')).toBeInTheDocument()
   })
 
   it('says a dataset the scenario rules out can\'t be used by it', () => {
@@ -332,6 +342,17 @@ describe('ScenarioDatasetFields', () => {
     expect(screen.getByText('No compatible datasets available.', { exact: false })).toBeInTheDocument()
   })
 
+  it('says nothing can be added only while the scan has nothing to draw from', () => {
+    // The scenario's own dataset isn't loaded, so there is nothing to add; the scan still draws from it.
+    const view = render(<Harness datasets={[REMOTE]} loadsAtLaunch
+      defaults={{ ...DEFAULTS, dataset_names: ['remote'] }} />)
+    expect(screen.queryByText("None of this scenario's datasets is loaded.", { exact: false })).not.toBeInTheDocument()
+    expect(within(chip('remote')).getByText('Loads at launch')).toBeInTheDocument()
+
+    view.rerender(<Harness datasets={[REMOTE]} defaults={{ ...DEFAULTS, dataset_names: [] }} />)
+    expect(screen.getByText("None of this scenario's datasets is loaded.", { exact: false })).toBeInTheDocument()
+  })
+
   it('says a failed listing is about this scenario\'s datasets, with Retry in the bar', async () => {
     const user = userEvent.setup()
     const reload = jest.fn()
@@ -446,6 +467,23 @@ describe('ScenarioDatasetFields', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Checking dataset details...')
     view.rerender(<Harness />)
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('takes what is typed into the picker while the listing is read again', async () => {
+    const user = userEvent.setup()
+    // Opening the picker reads the listing again, so a picker disabled meanwhile would lose the typing.
+    render(<Harness loading datasets={[STORED, OTHER]} />)
+
+    await user.type(screen.getByRole('combobox', { name: 'Add dataset' }), 'oth')
+
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toHaveValue('oth')
+    expect(screen.getByRole('option', { name: 'other (Local files)' })).toBeInTheDocument()
+  })
+
+  it('waits for the listing a compatible-only scenario reads once', () => {
+    render(<Harness loading options={{ ...OPTIONS, compatible_only: true }} />)
+
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeDisabled()
   })
 
   it('names a chip by its dataset and shows where each choice came from in the picker', async () => {

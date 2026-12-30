@@ -589,6 +589,8 @@ class DatasetService:
             piece_count=len(seeds),
             objective_count=sum(seed.seed_type == "objective" for seed in seeds),
             attached_prompts=SeedDatasetSummary.count_row_attached_prompts(seeds),
+            # Seeds of one turn share a sequence, and an objective is not sent as a turn of its own.
+            turn_count=len({seed.sequence or 0 for seed in seeds if seed.seed_type == "prompt"}),
             harm_categories=sorted({category for seed in seeds for category in seed.harm_categories or []}),
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
             fingerprint=seed_group_fingerprint(

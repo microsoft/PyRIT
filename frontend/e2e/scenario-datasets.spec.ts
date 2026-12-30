@@ -94,6 +94,11 @@ function seedGroupLimit(page: Page): Locator {
   return page.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
 }
 
+/** The chip of a chosen dataset, which keeps its own name and says how many seed groups it holds. */
+function datasetChip(page: Page, name: string): Locator {
+  return page.getByRole('toolbar', { name: 'Selected datasets' }).getByRole('button').filter({ hasText: name })
+}
+
 async function setLimit(page: Page, value: string): Promise<void> {
   const input = seedGroupLimit(page)
   await input.focus()
@@ -449,7 +454,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   // The new preset opens on its own, so its scenario's Edit is ready.
   await page.getByRole('button', { name: `Edit ${scenarioName}`, exact: true }).click()
   await expect(page).toHaveURL(presetEditorRoutePath(scenarioName))
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_secondary' })).toContainText('6 seed groups')
+  await expect(datasetChip(page, 'acceptance_secondary')).toContainText('6')
   await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
 
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
@@ -459,7 +464,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await capture(page, testInfo, 'dataset-search-keyboard', search)
   await search.press('ArrowDown')
   await search.press('Enter')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable (Local files)' })).toBeVisible()
+  await expect(datasetChip(page, 'acceptance_searchable')).toBeVisible()
   await setLimit(page, '4')
   await expect(seedGroupLimit(page)).toHaveValue('4')
 
@@ -480,7 +485,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await page.goto(presetEditorRoutePath(scenarioName))
   await page.reload()
   await expect(seedGroupLimit(page)).toHaveValue('4')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable' })).toContainText('3 seed groups')
+  await expect(datasetChip(page, 'acceptance_searchable')).toContainText('3')
 
   const estimating = nextEstimate(page)
   await page.goto(presetScannerRoutePath(SCENARIO, scenarioName))
@@ -626,7 +631,7 @@ test('retains configured limits through deliberately held and failed estimates a
   await capture(page, testInfo, 'dataset-metadata-deliberate-error', page.getByRole('region', { name: 'Datasets', exact: true }))
   await page.getByRole('button', { name: "Retry loading this scenario's datasets", exact: true }).focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_primary' })).toContainText('8 seed groups')
+  await expect(datasetChip(page, 'acceptance_primary')).toContainText('8')
   await assertNoPreparation(request)
 })
 

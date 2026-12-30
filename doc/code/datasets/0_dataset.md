@@ -198,7 +198,9 @@ seed's type, `preview_seed_type`. It previews that main seed, named by `preview_
 objective, or else the first prompt, preferring text. The preview has at most 500 characters, with `...`
 and `preview_truncated` when it is shortened. `preview_media` lists the images, audio, and
 video in the same turn as a previewed prompt, and `attached_prompts` counts the members
-beyond the previewed one and `preview_media`. A media main seed shows only its file name.
+beyond the previewed one and `preview_media`. `turn_count` says how many turns the seed
+group sends: the distinct sequences of its prompt seeds, which is 0 for an objective
+alone. A media main seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

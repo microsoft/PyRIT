@@ -164,9 +164,8 @@ techniques, dataset selection, and concurrency.
 
 Each dataset the scan draws from is a chip with how many seed groups it holds, and
 **Add dataset** offers the scenario's datasets that are in memory. Load another one
-from Datasets first. **Reset datasets** returns the datasets to the
-scenario's defaults, and appears once you change them, except for a scenario
-that offers only the datasets it can use. To open a scanner with
+from Datasets first; a dataset you remove can be added again from the same picker.
+To open a scanner with
 datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
@@ -183,10 +182,12 @@ The Datasets section has up to three tabs, and the scan uses the one that is ope
 every seed group you put in it, up to 1,000. **Add from datasets** searches the stored
 datasets the scenario can use, and says when a technique can't run a seed group; you can
 still add it. **New seed group** takes an objective, and turns with text or media files if
-you want them. It is saved with the run, not in Datasets. If the scan can't run a seed group
-in the list, its row says why and the scan won't launch until you fix or remove it. If a
-stored seed group changed after you added it, use its latest version or remove it. You can
-collapse a list of more than 10. **Generate** has a target write new seed groups each time you
+you want them. It is saved with the run, not in Datasets. Each row says where its seed group
+came from, how many turns it has and what it sends besides text, and opens on those turns.
+A row some techniques leave out says which ones, and opening it gives their reasons. If the
+scan can't run a seed group at all, its row says why and the scan won't launch until you fix
+or remove it. If a stored seed group changed after you added it, use its latest version or
+remove it. You can collapse a list of more than 10. **Generate** has a target write new seed groups each time you
 launch: objectives from your instructions, or ASSERT tests of a policy you describe. They are saved
 with the run too. **Rerun with changes** opens the objectives in **Exact list**, and shows the
 policy again on **Generate**. A scenario shows only the tabs it can use, and no tabs if it only draws from
