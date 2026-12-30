@@ -447,9 +447,9 @@ class PyRITShell(cmd.Cmd):
                                             role_play_movie_script:converter.translation_spanish.
                                             Use list-converters to see names.
             --max-concurrency <N>           Maximum concurrent operations
-            --max-retries <N>               Budget of unplanned failures before the run fails
-            --error-policy <policy>         continue (default) keeps starting independent attacks after
-                                            an error; fail_fast stops once failures exceed --max-retries
+            --error-policy <KEY=VALUE> ...  How many errors the run may have, and what happens after
+                                            that (e.g., max_error_percent=0 to stop at the first)
+            --max-retries <N>               Deprecated: use --error-policy
             --memory-labels <JSON>          JSON string of labels
             --operation-id <UUID>           Saved Operation ID (see list-operations)
             --datasets <name> ...           Datasets to draw objectives from
@@ -473,6 +473,7 @@ class PyRITShell(cmd.Cmd):
             return
 
         from pyrit.cli._cli_args import (
+            build_error_policy_fields,
             build_parameters_from_api,
             build_seed_group_query_fields,
             extract_scenario_args,
@@ -545,6 +546,7 @@ class PyRITShell(cmd.Cmd):
         if args.get("max_retries") is not None:
             request_kwargs["max_retries"] = args["max_retries"]
         try:
+            request_kwargs.update(build_error_policy_fields(args))
             request_kwargs.update(build_seed_group_query_fields(args))
         except ValueError as exc:
             print(f"Error: {exc}")

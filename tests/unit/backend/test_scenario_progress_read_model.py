@@ -43,6 +43,7 @@ from pyrit.models import (
     AttackResultRole,
     AttackSeedGroup,
     ComponentIdentifier,
+    ErrorPolicy,
     Message,
     ScenarioAttackResultDelta,
     ScenarioObjectiveScorerMetrics,
@@ -1597,7 +1598,7 @@ async def _run_and_read_progress_async(
 ) -> tuple[ScenarioProgressSnapshot, ScenarioRunPlan, str]:
     """Initialize and run a real scenario, then read its persisted plan and rows through the read model."""
     scenario = _RoleScenario(build_atomic_attacks=build_atomic_attacks)
-    scenario.set_params_from_args(args={"objective_target": target})
+    scenario.set_params_from_args(args={"objective_target": target, "error_policy": ErrorPolicy(max_error_percent=0)})
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     if expect_partial_failure:

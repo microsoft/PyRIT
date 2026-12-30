@@ -52,8 +52,11 @@ from pyrit.scenario.core.default_objective_scorer import (
     get_registered_default_objective_scorer,
 )
 from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
-from pyrit.scenario.core.scenario_error_policy import ScenarioErrorPolicy
-from pyrit.scenario.core.scenario_parameters import _resolve_objective_target, get_common_parameters
+from pyrit.scenario.core.scenario_parameters import (
+    _resolve_error_policy,
+    _resolve_objective_target,
+    get_common_parameters,
+)
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_settings import ScenarioSettings, _describe_seed_groups, _resolve_seed_groups
 from pyrit.scenario.core.scenario_target_defaults import get_default_scorer_target
@@ -166,9 +169,6 @@ class Scenario(ABC):
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     INCOMPATIBLE_TECHNIQUE_POLICY: ClassVar[IncompatibleTechniquePolicy] = IncompatibleTechniquePolicy.SKIP
-
-    #: What a failed attack does to the rest of the run by default.
-    ERROR_POLICY: ClassVar[ScenarioErrorPolicy] = ScenarioErrorPolicy.CONTINUE
 
     #: The most techniques a run can select. None for no limit.
     MAX_CONCRETE_TECHNIQUES: ClassVar[int | None] = None
@@ -706,7 +706,7 @@ class Scenario(ABC):
         Returns:
             list[Parameter]: The parameters.
         """
-        common = get_common_parameters(default_trials=cls.TRIALS_PER_OBJECTIVE, default_error_policy=cls.ERROR_POLICY)
+        common = get_common_parameters(default_trials=cls.TRIALS_PER_OBJECTIVE)
         supported = [parameter for parameter in common if parameter.name not in cls.UNSUPPORTED_PARAMETERS]
         return [*supported, *cls.additional_parameters()]
 
@@ -907,8 +907,7 @@ class Scenario(ABC):
             stop_on_success=params.get("stop_on_success", False),
             trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
-            max_retries=params.get("max_retries", 0),
-            error_policy=ScenarioErrorPolicy(params.get("error_policy") or self.ERROR_POLICY),
+            error_policy=_resolve_error_policy(params, scenario_class=type(self)),
         )
         # The scenario's default and its options may depend on the settings above.
         requested = params.get("seed_groups")

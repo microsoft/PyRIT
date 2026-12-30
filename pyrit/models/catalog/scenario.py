@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.models.error_policy import ErrorPolicy
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.literals import PromptDataType, SeedType
 from pyrit.models.parameter import Parameter
@@ -110,11 +111,15 @@ class _ScenarioLaunchOptions(BaseModel):
         None,
         description="Maximum concurrent operations; omit to use the run default",
     )
+    error_policy: ErrorPolicy | None = Field(
+        None,
+        description="How many errors the run may have, and what happens after that; omit to use the run default",
+    )
     max_retries: _RequestMaxRetries | None = Field(
         None,
         description=(
-            "Budget of unplanned failures: objectives that may end incomplete "
-            "(each trial counts separately) before the run fails; omit to use the run default"
+            "Deprecated: use error_policy. 0 stops the run at the first error; any other number uses the default "
+            "error_policy"
         ),
     )
     operation_id: UUID | None = Field(None, description="Saved Operation reference, or unassigned")
@@ -629,13 +634,6 @@ class RunScenarioRequest(_RequestWithSeedGroups, _ScenarioLaunchOptions):
         None, description="Technique names to use (uses scenario default if omitted)"
     )
     max_concurrency: _RequestMaxConcurrency | None = Field(10, description="Maximum concurrent operations")
-    max_retries: _RequestMaxRetries | None = Field(
-        0,
-        description=(
-            "Budget of unplanned failures: objectives that may end incomplete (each trial counts "
-            "separately) before the run fails"
-        ),
-    )
     include_baseline: bool | None = Field(
         None, description="Override the scenario baseline default; forbidden scenarios reject true"
     )

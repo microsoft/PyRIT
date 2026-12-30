@@ -962,7 +962,6 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
         if supports_common_inputs:
             assert resolve_target.call_count == 2
             assert kwargs["max_concurrency"] == restored.max_concurrency == 10
-            assert kwargs["max_retries"] == restored.max_retries == 0
             assert restored.target_name == "my_target"
             assert restored.include_baseline is True
         else:
@@ -1670,7 +1669,6 @@ class TestScenarioRunServiceStartRun:
             },
             objective_target=objective_target,
             max_concurrency=10,
-            max_retries=0,
             include_baseline=False,
             scenario_techniques=[_JailbreakTechnique.PROMPT_SENDING],
             operation_id=None,

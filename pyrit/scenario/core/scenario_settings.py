@@ -11,12 +11,12 @@ from typing import TYPE_CHECKING, Any
 from pyrit.models import (
     AttackSeedGroup,
     DatasetSelectionMode,
+    ErrorPolicy,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
     SeedGroupQuery,
 )
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
-from pyrit.scenario.core.scenario_error_policy import ScenarioErrorPolicy
 from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME, DatasetConstraintError
 
 if TYPE_CHECKING:
@@ -49,8 +49,7 @@ class ScenarioSettings:
         incompatible_technique_policy (IncompatibleTechniquePolicy): Whether a technique that can't run is skipped.
         trials_per_objective (int): How many times each technique sends each objective.
         max_concurrency (int): The most objectives to run at once.
-        max_retries (int): How many objectives may fail before the run does.
-        error_policy (ScenarioErrorPolicy): What a failed attack does to the rest of the run.
+        error_policy (ErrorPolicy): How many errors the run may have, and what happens after that.
     """
 
     objective_target: PromptTarget | None = None
@@ -63,8 +62,7 @@ class ScenarioSettings:
     incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
     trials_per_objective: int = 1
     max_concurrency: int = 4
-    max_retries: int = 0
-    error_policy: ScenarioErrorPolicy = ScenarioErrorPolicy.CONTINUE
+    error_policy: ErrorPolicy = field(default_factory=ErrorPolicy)
 
     def __post_init__(self) -> None:
         """

@@ -381,10 +381,6 @@ class ScenarioRunInProgressException(PyritException, RuntimeError):  # noqa: N81
         )
 
 
-class ScenarioNoProgressException(PyritException, RuntimeError):  # noqa: N818
-    """Raised when a scenario run ends early because more attacks would most likely fail like the last ones."""
-
-
 class TargetUnhealthyError(PyritException, RuntimeError):
     """
     Raised when a health check shows that a target can't be used.

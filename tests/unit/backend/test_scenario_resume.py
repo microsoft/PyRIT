@@ -26,6 +26,7 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunNotFoundError,
     _PreparedRun,
 )
+from pyrit.common.apply_defaults import reset_default_values, set_default_value
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     AttackScoringConfig,
@@ -38,12 +39,14 @@ from pyrit.executor.attack import (
 from pyrit.executor.attack.single_turn import many_shot_jailbreak
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
+    ERROR_POLICY_METADATA_KEY,
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackSeedGroup,
     ComponentIdentifier,
+    ErrorPolicy,
     Message,
     MessagePiece,
     Operation,
@@ -915,19 +918,18 @@ async def _create_failed_run_async(*, target: MockPromptTarget, legacy: bool) ->
     return result
 
 
-@pytest.mark.parametrize("field", ["max_concurrency", "max_retries"])
 @pytest.mark.parametrize("input_kind", ["omitted", "null", "explicit", "scenario_param", "top_level_wins"])
-async def test_numeric_launch_values_survive_failure_and_default_changes_async(
+async def test_max_concurrency_survives_failure_and_default_changes_async(
     *,
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
     sqlite_instance: SQLiteMemory,
-    field: str,
     input_kind: str,
 ) -> None:
     service, target = resume_environment
-    scenario_default = 4 if field == "max_concurrency" else 0
-    api_default = 10 if field == "max_concurrency" else 0
-    explicit_value = 2 if field == "max_concurrency" else 1
+    field = "max_concurrency"
+    scenario_default = 4
+    api_default = 10
+    explicit_value = 2
     request_values: dict[str, Any] = {}
     expected = api_default
     if input_kind == "null":
@@ -1080,12 +1082,11 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
         await _wait_for_run_completion_async(service=service, scenario_result_id=response.scenario_result_id)
     request = start.await_args.kwargs["request"]
     assert request.max_concurrency == 1
-    assert request.max_retries == 0
+    assert request.error_policy == ErrorPolicy(max_error_percent=0)
     assert request.include_baseline is False
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        "error_policy": "continue",
         # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
         "stop_on_success": False,
@@ -1569,26 +1570,18 @@ async def test_fresh_launch_saves_only_nonsecret_resume_inputs_async(
     assert saved["include_baseline"] is False
     assert saved["incompatible_technique_policy"] == "raise"
     assert stored.metadata["incompatible_technique_policy"] == "raise"
-    assert saved["error_policy"] == "continue"
     assert not {"initializer_args", "initializers", "scenario_params", "labels"} & saved.keys()
     assert "never-persist-this" not in str(stored.metadata)
 
 
-@pytest.mark.parametrize(
-    ("name", "message"),
-    [
-        ("incompatible_technique_policy", "saved incompatible-technique policy is invalid"),
-        ("error_policy", "saved error policy is invalid"),
-    ],
-)
-async def test_invalid_saved_policy_is_rejected_async(
-    resume_environment: tuple[ScenarioRunService, MockPromptTarget], name: str, message: str
+async def test_invalid_saved_compatibility_policy_is_rejected_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
 ) -> None:
     service, target = resume_environment
     stored = await _create_failed_run_async(target=target, legacy=False)
-    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY][name] = "unknown"
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["incompatible_technique_policy"] = "unknown"
 
-    with pytest.raises(ScenarioRunConflictError, match=message):
+    with pytest.raises(ScenarioRunConflictError, match="saved incompatible-technique policy is invalid"):
         service._restore_launch_request(stored=stored)
 
 
@@ -1779,7 +1772,6 @@ async def test_the_launch_configuration_returns_the_parameters_that_the_run_star
     launched = {
         "marker": "launched",
         "incompatible_technique_policy": "skip",
-        "error_policy": "fail_fast",
         "stop_on_success": stop_on_success,
         "trials_per_objective": 1,
     }
@@ -2099,7 +2091,6 @@ async def test_resume_restores_selected_adversarial_target_async(
         ("max_concurrency", None),
         ("max_concurrency", 0),
         ("max_concurrency", "1"),
-        ("max_retries", None),
         ("max_retries", -1),
         ("include_baseline", None),
         ("include_baseline", "false"),
@@ -2190,14 +2181,15 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.seed_groups == SeedGroupQuery(
         dataset_names=["saved-dataset"], max_seed_groups=7, harm_categories=["test"]
     )
-    fields = [name for name in _LAUNCH_REQUEST_FIELDS if name != "seed_groups"]
+    # The run saved its policy, so the deprecated request field no longer matters.
+    assert (request.error_policy, request.max_retries) == (ErrorPolicy(max_error_percent=0), None)
+    fields = [name for name in _LAUNCH_REQUEST_FIELDS if name not in ("seed_groups", "error_policy", "max_retries")]
     assert {name: getattr(request, name) for name in fields} == {name: saved[name] for name in fields}
     assert request.operation_id == _OPERATION_ID
     assert request.scenario_result_id == str(stored.id)
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        "error_policy": "continue",
         # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
         "stop_on_success": False,
@@ -2205,6 +2197,44 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.labels == _LABELS
     assert request.initializers is None
     assert request.initializer_args is None
+
+
+@pytest.mark.parametrize(("max_retries", "expected"), [(0, ErrorPolicy(max_error_percent=0)), (2, ErrorPolicy())])
+async def test_restore_reads_a_run_saved_before_error_policies_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], max_retries: int, expected: ErrorPolicy
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    del stored.metadata[ERROR_POLICY_METADATA_KEY]
+    saved = stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]
+    del saved["error_policy"]
+    saved["max_retries"] = max_retries
+
+    request = service._restore_launch_request(stored=stored)
+
+    assert (request.error_policy, request.max_retries) == (expected, None)
+
+
+@pytest.mark.parametrize("requested", [None, ErrorPolicy(max_error_percent=0, max_starting_errors=2)])
+async def test_a_run_resumes_with_its_own_error_policy_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], requested: ErrorPolicy | None
+) -> None:
+    service, _ = resume_environment
+    prepared = await service._prepare_run_async(
+        request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, error_policy=requested)
+    )
+    expected = requested or ErrorPolicy()
+    assert prepared.runner.scenario.settings.error_policy == expected
+    run_id = str(prepared.runner.scenario_result_id)
+    stored = await service._memory.get_scenario_result_header_async(scenario_result_id=run_id)
+    assert stored is not None
+
+    # A default set later doesn't change the run, or a new run that copies it.
+    set_default_value(class_type=Scenario, parameter_name="error_policy", value=ErrorPolicy(max_error_percent=50))
+    try:
+        assert service._restore_launch_request(stored=stored).error_policy == expected
+    finally:
+        reset_default_values()
 
 
 async def test_explicit_start_still_resumes_older_runs_async(

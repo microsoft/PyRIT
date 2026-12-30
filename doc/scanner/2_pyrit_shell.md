@@ -127,7 +127,6 @@ and is otherwise kept as a plain name.
 --techniques, -t <t1> <t2> ...            Technique names (append ':converter.<name>' to attach converters)
 --max-concurrency <N>                     Maximum concurrent operations
 --max-retries <N>                         Budget of unplanned failures before the run fails
---error-policy <policy>                   continue (default) keeps starting the other attacks after one fails; fail_fast stops once failures exceed --max-retries
 --memory-labels <JSON>                    JSON string of labels
 --operation-id <UUID>                     Saved Operation ID (see list-operations)
 --datasets <name> ...                     Datasets to draw objectives from

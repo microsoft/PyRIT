@@ -70,6 +70,7 @@ from pyrit.memory import (
     SQLiteMemory,
 )
 from pyrit.models import (
+    ERROR_POLICY_METADATA_KEY,
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     SCENARIO_RUN_STARTED_AT_METADATA_KEY,
@@ -78,6 +79,7 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     ComponentIdentifier,
+    ErrorPolicy,
     ScenarioActiveConversation,
     ScenarioAttackResultDelta,
     ScenarioDatasetPreparation,
@@ -136,7 +138,6 @@ from pyrit.registry.resolution import reject_non_external_params, resolve_declar
 from pyrit.scenario import (
     IncompatibleTechniquePolicy,
     Scenario,
-    ScenarioErrorPolicy,
     ScenarioRunner,
     get_default_adversarial_target,
     override_default_adversarial_target,
@@ -195,6 +196,7 @@ _LAUNCH_REQUEST_FIELDS = (
     "objective_scorer",
     "seed_groups",
     "max_concurrency",
+    "error_policy",
     "max_retries",
     "include_baseline",
 )
@@ -206,6 +208,7 @@ _OPTIONAL_LAUNCH_FIELDS = frozenset(
         "seed_groups",
         "technique_override",
         "objective_scorer",
+        "error_policy",
     }
 )
 
@@ -790,6 +793,9 @@ class ScenarioRunService:
             self._reject_pre_rename_selection(raw_request)
             # Launch records from before per-run target selection used the server default.
             raw_request = {"adversarial_target_name": None, **raw_request}
+            # The run's own policy, which the request may have left to a default.
+            if (saved_error_policy := stored.metadata.get(ERROR_POLICY_METADATA_KEY)) is not None:
+                raw_request["error_policy"] = saved_error_policy
         if not isinstance(raw_request, dict) or any(
             name not in raw_request for name in _LAUNCH_REQUEST_FIELDS if name not in _OPTIONAL_LAUNCH_FIELDS
         ):
@@ -820,7 +826,6 @@ class ScenarioRunService:
                 ("objective_target", "target_name"),
                 ("include_baseline", "include_baseline"),
                 ("max_concurrency", "max_concurrency"),
-                ("max_retries", "max_retries"),
             )
         ):
             raise ScenarioRunConflictError("The saved launch configuration is incomplete; resume was not started.")
@@ -833,17 +838,16 @@ class ScenarioRunService:
                 if name not in {"version", "techniques", "datasets"}
             },
         )
-        for name, policy_class, label in (
-            ("incompatible_technique_policy", IncompatibleTechniquePolicy, "incompatible-technique policy"),
-            ("error_policy", ScenarioErrorPolicy, "error policy"),
-        ):
-            saved_policy = raw_request.get(name, stored.metadata.get(name))
-            if saved_policy is None or name not in declared_names:
-                continue
+        saved_policy = raw_request.get(
+            "incompatible_technique_policy", stored.metadata.get("incompatible_technique_policy")
+        )
+        if saved_policy is not None:
             try:
-                custom_params[name] = policy_class(saved_policy).value
+                custom_params["incompatible_technique_policy"] = IncompatibleTechniquePolicy(saved_policy).value
             except ValueError as exc:
-                raise ScenarioRunConflictError(f"The saved {label} is invalid; resume was not started.") from exc
+                raise ScenarioRunConflictError(
+                    "The saved incompatible-technique policy is invalid; resume was not started."
+                ) from exc
         seed_groups = self._restore_seed_groups(
             raw_request=raw_request, scenario_name=request.scenario_name, scenario_params=custom_params
         )
@@ -866,6 +870,10 @@ class ScenarioRunService:
                 "techniques": techniques,
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
+                # Runs saved before there was a policy only have max_retries.
+                "error_policy": request.error_policy
+                or (ErrorPolicy.from_max_retries(request.max_retries) if request.max_retries is not None else None),
+                "max_retries": None,
             },
             deep=True,
         )
@@ -1222,9 +1230,8 @@ class ScenarioRunService:
                     max_concurrency=request.max_concurrency
                     if "max_concurrency" in declared_names or "max_concurrency" in request.model_fields_set
                     else None,
-                    max_retries=request.max_retries
-                    if "max_retries" in declared_names or "max_retries" in request.model_fields_set
-                    else None,
+                    error_policy=request.error_policy,
+                    max_retries=request.max_retries,
                     memory_labels=request.labels,
                     scenario_params=request.scenario_params,
                     scenario_result_id=request.scenario_result_id,
@@ -2051,8 +2058,8 @@ class ScenarioRunService:
         ``ScenarioRegistry.create_and_prepare_runner_async`` so the registry owns
         scenario creation and preparation. The run-specific common parameters
         are resolved before this method and forwarded as ``init_kwargs``.
-        The saved launch record retains effective numeric values so resume does
-        not depend on current parameter defaults.
+        The saved launch record retains the effective concurrency so resume does
+        not depend on its current default.
 
         Args:
             request: The run request (for scenario_name, scenario_params, and
@@ -2069,34 +2076,36 @@ class ScenarioRunService:
         declared = scenario_class.supported_parameters()
         declared_names = {parameter.name for parameter in declared}
         launch_request = request.model_dump(mode="json", include=set(_LAUNCH_REQUEST_FIELDS))
-        default_policies = {
-            "incompatible_technique_policy": scenario_class.INCOMPATIBLE_TECHNIQUE_POLICY,
-            "error_policy": scenario_class.ERROR_POLICY,
-        }
-        policy_parameters = [parameter for parameter in declared if parameter.name in default_policies]
-        policies = resolve_declared_params(
-            declared=policy_parameters,
-            raw_args={
-                parameter.name: (request.scenario_params or {}).get(parameter.name) for parameter in policy_parameters
-            },
-            owner=f"Scenario '{request.scenario_name}'",
+        policy_parameter = next(
+            (parameter for parameter in declared if parameter.name == "incompatible_technique_policy"),
+            None,
         )
-        for parameter in policy_parameters:
-            launch_request[parameter.name] = (policies[parameter.name] or default_policies[parameter.name]).value
-        numeric_parameters = [
-            parameter for parameter in declared if parameter.name in {"max_concurrency", "max_retries"}
-        ]
-        merged_args = {**(request.scenario_params or {}), **init_kwargs}
-        resolved_numeric = resolve_declared_params(
-            declared=numeric_parameters,
-            raw_args={parameter.name: merged_args.get(parameter.name) for parameter in numeric_parameters},
-            owner=f"Scenario '{request.scenario_name}'",
+        policy = (
+            resolve_declared_params(
+                declared=[policy_parameter],
+                raw_args={
+                    "incompatible_technique_policy": (request.scenario_params or {}).get(
+                        "incompatible_technique_policy"
+                    )
+                },
+                owner=f"Scenario '{request.scenario_name}'",
+            )["incompatible_technique_policy"]
+            if policy_parameter is not None
+            else None
         )
-        for name in ("max_concurrency", "max_retries"):
-            if name in declared_names:
-                launch_request[name] = resolved_numeric[name]
-            elif name not in request.model_fields_set:
-                launch_request[name] = None
+        if policy_parameter is not None:
+            launch_request["incompatible_technique_policy"] = (
+                policy or scenario_class.INCOMPATIBLE_TECHNIQUE_POLICY
+            ).value
+        if "max_concurrency" in declared_names:
+            merged_args = {**(request.scenario_params or {}), **init_kwargs}
+            launch_request["max_concurrency"] = resolve_declared_params(
+                declared=[parameter for parameter in declared if parameter.name == "max_concurrency"],
+                raw_args={"max_concurrency": merged_args.get("max_concurrency")},
+                owner=f"Scenario '{request.scenario_name}'",
+            )["max_concurrency"]
+        elif "max_concurrency" not in request.model_fields_set:
+            launch_request["max_concurrency"] = None
         if launch_request["include_baseline"] is None and "include_baseline" in declared_names:
             baseline_parameter = next(
                 (parameter for parameter in declared if parameter.name == "include_baseline"),

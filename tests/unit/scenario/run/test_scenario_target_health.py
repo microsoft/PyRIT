@@ -240,11 +240,11 @@ class TestScenarioTargetHealth:
         # the judge is used, so that test request is all the second attempt has about the judge.
         target.attack_errors = [None, _transient_error()]
         judge.attack_errors = [_transient_error()]
-        runner = await _initialized_scenario_async(objective_target=target, max_retries=2, judge=judge)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=1, judge=judge)
 
-        result = await runner.run_async()
+        with pytest.raises(ScenarioPartialFailureException):
+            await runner.run_async()
 
-        assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert (target.probes, judge.probes) == (2, 3)
 
     @pytest.mark.parametrize("cancelled_check", [1, 2], ids=["before-the-run", "before-a-retry"])

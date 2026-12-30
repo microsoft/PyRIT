@@ -385,6 +385,64 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
     return validated_labels
 
 
+def parse_error_policy_setting(arg: str) -> tuple[str, str]:
+    """
+    Parse a single ``KEY=VALUE`` error-policy token from the CLI, and check it.
+
+    ``arg`` is positional for the same reason as in ``parse_dataset_filter``.
+
+    Args:
+        arg (str): The raw ``KEY=VALUE`` token.
+
+    Returns:
+        tuple[str, str]: The setting's name and its value.
+
+    Raises:
+        ValueError: If the token is not in ``KEY=VALUE`` form, or ``ErrorPolicy`` doesn't accept it.
+    """
+    from pydantic import ValidationError
+
+    from pyrit.models import ErrorPolicy
+
+    key, separator, value = arg.partition("=")
+    key = key.strip()
+    if not separator:
+        raise ValueError(f"An error policy setting must be in KEY=VALUE form, got: {arg!r}")
+    if key not in ErrorPolicy.model_fields:
+        raise ValueError(
+            f"Unknown error policy setting {key!r} in {arg!r}. Use one of: {', '.join(ErrorPolicy.model_fields)}."
+        )
+    try:
+        ErrorPolicy.model_validate({key: value})
+    except ValidationError as error:
+        raise ValueError(f"Invalid error policy setting {arg!r}: {error.errors()[0]['msg']}") from error
+    return key, value
+
+
+def build_error_policy_fields(args: dict[str, Any]) -> dict[str, Any]:
+    """
+    Build the ``error_policy`` field of a run request for scanner and shell.
+
+    Args:
+        args (dict[str, Any]): The parsed arguments.
+
+    Returns:
+        dict[str, Any]: The policy, or nothing when the flag wasn't used.
+
+    Raises:
+        ValueError: If a setting appears more than once.
+    """
+    from pyrit.models import ErrorPolicy
+
+    settings: list[tuple[str, str]] = args.get("error_policy") or []
+    if not settings:
+        return {}
+    names = [name for name, _ in settings]
+    if repeated := sorted({name for name in names if names.count(name) > 1}):
+        raise ValueError(f"Error policy settings given more than once: {', '.join(repeated)}")
+    return {"error_policy": ErrorPolicy.model_validate(dict(settings))}
+
+
 _DATASET_FILTERS = ("harm_categories", "data_types")
 
 
@@ -480,10 +538,16 @@ ARG_HELP = {
     "role_play_movie_script:converter.translation_spanish:converter.leetspeak. The converter is appended on top of "
     "the technique's built-in converters. Use the list-converters command to see registered converter names",
     "max_concurrency": "Maximum number of concurrent attack executions (must be >= 1)",
+    "error_policy": (
+        "How many errors the run may have, and what happens after that, as KEY=VALUE tokens "
+        "(e.g., max_error_percent=0 to stop at the first error). Settings: max_error_percent, "
+        "max_error_per_technique_percent, max_error_per_technique_behavior (skip_technique or stop_run), "
+        "max_starting_errors, max_starting_errors_behavior (stop_run or continue). Settings you leave out use "
+        "ErrorPolicy's defaults"
+    ),
     "max_retries": (
-        "Budget of unplanned failures: how many objectives may end incomplete "
-        "(each trial counts separately) before the run fails (must be >= 0). Retries rerun only unfinished "
-        "work; --error-policy decides when a run stops starting attacks"
+        "Deprecated: use --error-policy. 0 stops at the first error, like max_error_percent=0; any other number "
+        "uses the default error policy"
     ),
     "memory_labels": 'Additional labels as JSON string (e.g., \'{"experiment": "test1"}\')',
     "database": "Database type to use for memory storage",
@@ -682,6 +746,12 @@ _MAX_RETRIES_ARG = _ArgSpec(
     result_key="max_retries",
     parser=lambda v: validate_integer(v, name="--max-retries", min_value=0),
 )
+_ERROR_POLICY_ARG = _ArgSpec(
+    flags=["--error-policy"],
+    result_key="error_policy",
+    multi_value=True,
+    parser=parse_error_policy_setting,
+)
 _MEMORY_LABELS_ARG = _ArgSpec(
     flags=["--memory-labels"],
     result_key="memory_labels",
@@ -714,6 +784,7 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _INITIALIZERS_ARG,
     _TECHNIQUES_ARG,
     _MAX_CONCURRENCY_ARG,
+    _ERROR_POLICY_ARG,
     _MAX_RETRIES_ARG,
     _MEMORY_LABELS_ARG,
     _OPERATION_ID_ARG,
@@ -913,7 +984,7 @@ def _resolve_scenario_flag_collisions(*, scenario_specs: list[_ArgSpec], base_sp
     Drop scenario specs whose flag is already taken; first declaration wins.
 
     A scenario's ``supported_parameters`` (fetched from the API) include the framework's common
-    parameters — e.g. ``memory_labels``, ``max_concurrency``, ``max_retries`` — which normalize to
+    parameters — e.g. ``memory_labels``, ``max_concurrency``, ``error_policy`` — which normalize to
     flags already provided as built-ins. A scenario could also declare two params that normalize to
     the same flag. In both cases the colliding spec is silently dropped and the earlier owner (the
     built-in, or the first-declared scenario param) keeps the flag. This mirrors

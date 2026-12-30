@@ -33,6 +33,7 @@ These tests cover the new contract:
 
 import logging
 import uuid
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -291,6 +292,8 @@ def _prepared_runner(
     """Return a runner as ``prepare_async`` leaves it, for a test of the run alone."""
     runner = ScenarioRunner(bench)
     runner._prepared = True
+    runner._error_policy = bench.settings.error_policy
+    runner._planned_objectives = Counter()
     runner.scenario_result_id = scenario_result_id or str(uuid.uuid4())
     runner.atomic_attacks = list(atomic_attacks)
     runner._components = SimpleNamespace(
