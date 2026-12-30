@@ -30,7 +30,6 @@ from pyrit.models import (
     AssertGenerationCheckpoint,
     AssertGenerationConfig,
     AssertGenerationStage,
-    AssertGroupMetadata,
     AssertTaxonomy,
     PromptGenerationEstimate,
     PromptGenerationProgress,
@@ -392,17 +391,12 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
 
     def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
         """
-        Say why a scenario can't use ASSERT's seed groups: only a judge that reads each one's policy can score them.
+        Say why a scenario can't use ASSERT's seed groups, as the provider does for a scan from Python.
 
         Returns:
-            str | None: The reason, or None when the scenario requires that policy.
+            str | None: The reason, or None when it can.
         """
-        if any(check.objective_metadata_key == AssertGroupMetadata.METADATA_KEY for check in requirements.checks):
-            return None
-        return (
-            "ASSERT also tests what its policy allows, so only a scan that judges by the policy can use it. "
-            f"Use {self.descriptor.follow_up_scenario}."
-        )
+        return AssertProvider.find_unsupported_reason(requirements)
 
     def create_seed_group_generator(
         self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]

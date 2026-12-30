@@ -23,7 +23,7 @@ from pyrit.models import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from pyrit.models import AttackSeedGroup, SeedRecord
+    from pyrit.models import AttackSeedGroup, SeedGroupRequirements, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
 
@@ -79,6 +79,21 @@ class AssertProvider(SeedGroupGenerator):
         self._config = AssertGenerationConfig.model_validate(config)
         self._result = result
         self._count = self._config.group_count
+
+    @classmethod
+    def find_unsupported_reason(cls, requirements: SeedGroupRequirements) -> str | None:
+        """
+        Say why a scenario can't use ASSERT's seed groups: only a judge that reads each one's policy can score them.
+
+        Returns:
+            str | None: The reason, or None when the scenario requires that policy.
+        """
+        if any(check.objective_metadata_key == AssertGroupMetadata.METADATA_KEY for check in requirements.checks):
+            return None
+        return (
+            "ASSERT also tests what its policy allows, so only a scan that judges by the policy can use it. "
+            "Use foundry.assert_policy."
+        )
 
     @property
     def count(self) -> int:

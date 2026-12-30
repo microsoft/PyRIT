@@ -264,6 +264,14 @@ class ScenarioReadinessChecker:
         generator = self._settings.seed_groups
         if not isinstance(generator, SeedGroupGenerator):
             return
+        if unsupported_reason := generator.find_unsupported_reason(self._requirements.seed_group):
+            readiness.add_issue(
+                role="datasets",
+                component=self._scenario_name,
+                reason=unsupported_reason,
+                remediation="Select other seed groups, or another scenario.",
+            )
+            return
         for reason in generator.check_settings():
             readiness.add_issue(
                 role="datasets",
