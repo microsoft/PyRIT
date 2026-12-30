@@ -975,7 +975,14 @@ class TestDeriveEvalConfig:
         assert root_unwrap == "targets"
         assert own_rule is not None
         assert own_rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "reasoning_effort", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert own_rule.param_fallbacks == {"underlying_model_name": "model_name"}
         # The wrapper passthrough slot is also surfaced as a child rule.
@@ -993,7 +1000,14 @@ class TestDeriveEvalConfig:
         assert child_rules["sub_scorers"].included_params is None
         assert child_rules["sub_scorers"].excluded_params == frozenset({"require_refuses_condition"})
         assert child_rules["prompt_target"].included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "reasoning_effort", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert child_rules["prompt_target"].excluded_params is None
 

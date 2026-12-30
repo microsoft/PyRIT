@@ -1881,7 +1881,14 @@ class TestFrontendBackendCompatibilitySync:
         """
         from pyrit.models import TARGET_EVAL_PARAMS
 
-        expected = {"underlying_model_name", "temperature", "top_p", "reasoning_effort", "http_request_fingerprint"}
+        expected = {
+            "underlying_model_name",
+            "temperature",
+            "top_p",
+            "reasoning_effort",
+            "http_request_fingerprint",
+            "error_status_version",
+        }
         assert expected == TARGET_EVAL_PARAMS, (
             f"TARGET_EVAL_PARAMS changed to {TARGET_EVAL_PARAMS}. "
             f"Update the frontend isCompatible() in CreateTargetDialog.tsx to match, "

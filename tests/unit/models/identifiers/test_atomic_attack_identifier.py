@@ -263,7 +263,14 @@ class TestAtomicAttackEvaluationIdentifier:
     def test_adversarial_chat_rule(self):
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["adversarial_chat"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "reasoning_effort", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
         assert rule.inner_child_name == "targets"
@@ -282,7 +289,14 @@ class TestAtomicAttackEvaluationIdentifier:
         """
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["converter_target"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "reasoning_effort", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
         assert rule.inner_child_name == "targets"

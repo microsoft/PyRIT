@@ -7,7 +7,7 @@ Record the order of the seeds in a seed group.
 The pieces of one message share a sequence and their IDs are random, so nothing stored said which came first.
 
 Revision ID: b4e7c1a9d2f6
-Revises: c2e4a6b8d0f3
+Revises: a9d3f7c1e5b2
 Create Date: 2026-12-29 20:30:00.000000
 """
 
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b4e7c1a9d2f6"
-down_revision: str | Sequence[str] | None = "c2e4a6b8d0f3"
+down_revision: str | Sequence[str] | None = "a9d3f7c1e5b2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
