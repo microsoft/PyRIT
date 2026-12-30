@@ -500,7 +500,7 @@ async def commit_upload_async(
         await _finish_storage_write_async(write_media())
         if any(not seed.value_sha256 for seed in seeds):
             raise ValueError("Uploaded seed checksums must be computed before persistence.")
-        session.add_all(SeedEntry(entry=seed) for seed in seeds)
+        session.add_all(SeedEntry.from_seeds(seeds))
         assets = (
             await session.scalars(select(DatasetMediaEntry).where(DatasetMediaEntry.upload_id == upload_id))
         ).all()

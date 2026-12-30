@@ -42,7 +42,7 @@ export function rowMainMember(members: readonly SeedRecord[], previewSeedId: str
 /**
  * Split a row's seeds into objectives, then any simulated conversation, then each turn numbered by
  * its place among the row's prompt sequences, then prompts without a sequence. Media go above a
- * turn's text, as in the row itself; stored order within a turn follows random IDs.
+ * turn's text, as in the row itself.
  */
 export function rowSections<T extends SectionSeed>(members: readonly T[]): RowSection<T>[] {
   const prompts = members.filter((member) => member.seed_type === 'prompt')

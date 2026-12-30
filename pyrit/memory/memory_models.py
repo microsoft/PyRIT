@@ -6,7 +6,7 @@ import json
 import logging
 import uuid
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Generic, Literal, Self, TypeVar, get_args, get_origin
@@ -2185,6 +2185,8 @@ class SeedEntry(Base):
             Groups are used to organize prompts for multi-turn conversations or multi-modal prompts.
         sequence (int): The turn of the seed prompt in a group. When entire multi-turn conversations
             are stored, this is used to order the prompts.
+        position (int | None): The order the group's seeds were stored in. It orders the pieces of one message,
+            which share a sequence. None if SQL Server stored the seed before PyRIT recorded this.
         role (str): The role of the prompt (e.g., user, system, assistant).
         seed_type (SeedType): The type of seed - "prompt", "objective", or "simulated_conversation".
         conditions (list[dict[str, Any]] | None): Serialized objective criteria, absent for other seeds.
@@ -2231,6 +2233,7 @@ class SeedEntry(Base):
     parameters: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     prompt_group_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     sequence: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
+    position: Mapped[int | None] = mapped_column(INTEGER, nullable=True, index=True)
     role: Mapped[ChatMessageRole | None] = mapped_column(String, nullable=True)
     seed_type: Mapped[SeedType] = mapped_column(String, nullable=False, default="prompt")
     origin: Mapped[str] = mapped_column(
@@ -2307,6 +2310,39 @@ class SeedEntry(Base):
             self.parameters = None
             self.sequence = None
             self.role = None
+
+    @classmethod
+    def from_seeds(cls, seeds: Iterable[Seed[Any]]) -> list[Self]:
+        """
+        Convert new seeds to entries that record the order of the seeds.
+
+        Args:
+            seeds (Iterable[Seed]): The seeds, with each group's seeds in order.
+
+        Returns:
+            list[SeedEntry]: One entry for each seed.
+        """
+        entries = [cls(entry=seed) for seed in seeds]
+        for position, entry in enumerate(entries):
+            entry.position = position
+        return entries
+
+    def get_group_order(self) -> tuple[bool, int, int, str]:
+        """
+        Get the key that sorts the seeds of one group.
+
+        Every reader of a seed group's members uses this order, so a seed group's fingerprint is the same
+        whichever reader built it.
+
+        Returns:
+            tuple[bool, int, int, str]: Objectives first, then by sequence, position, and ID.
+        """
+        return (
+            self.seed_type != "objective",
+            -1 if self.sequence is None else self.sequence,
+            -1 if self.position is None else self.position,
+            str(self.id),
+        )
 
     @staticmethod
     def _pack_seed_metadata(entry: Seed[Any]) -> dict[str, str | int] | None:

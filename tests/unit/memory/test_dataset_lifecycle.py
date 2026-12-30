@@ -210,6 +210,30 @@ async def test_editing_snapshot_waits_for_sdk_write_and_matches_its_committed_ro
         await _mutate_async(second, version=original.version, raw=[{"data_type": "text", "value": "stale"}])
 
 
+async def test_mutation_adds_seeds_after_the_stored_ones_and_keeps_an_edited_seeds_place(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    memory, _ = memories
+    group_id = uuid4()
+    # Each ID sorts before the last one, so sorting by ID would reverse the turn.
+    pieces = [
+        SeedPrompt(id=UUID(int=9 - index), value=value, dataset_name="owned", prompt_group_id=group_id, sequence=0)
+        for index, value in enumerate(["first", "second"])
+    ]
+    await memory.add_seeds_to_memory_async(seeds=pieces, added_by="sdk")
+    snapshot = await memory.get_dataset_editing_snapshot_async("owned")
+    added = [
+        {"data_type": "text", "value": value, "prompt_group_id": str(group_id), "sequence": 0}
+        for value in ("third", "fourth", "fifth", "sixth")
+    ]
+    edited = {"id": str(pieces[0].id), "data_type": "text", "value": "edited first", "sequence": 0}
+
+    await _mutate_async(memory, version=snapshot.version, raw=[*added, edited])
+
+    stored = await memory.get_seed_group_members_async(dataset_name="owned", group_id=group_id)
+    assert [seed.value for seed in stored] == ["edited first", "second", "third", "fourth", "fifth", "sixth"]
+
+
 async def test_mutation_and_exact_dataset_delete_race_cannot_resurrect_population(
     memories: tuple[SQLiteMemory, SQLiteMemory],
 ) -> None:

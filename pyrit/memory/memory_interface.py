@@ -1396,7 +1396,7 @@ class MemoryInterface(abc.ABC):
             ):
                 await session.rollback()
                 _raise_dataset_name_taken(generation.dataset_name)
-            session.add_all(SeedEntry(entry=seed) for seed in seeds)
+            session.add_all(SeedEntry.from_seeds(seeds))
             await session.commit()
         return True
 
@@ -5971,10 +5971,33 @@ class MemoryInterface(abc.ABC):
                 # Reads by hash or group ID come in batches of thousands of values, which are slow to plan.
                 plan_for_dataset=bool(dataset_name) and value_sha256 is None and prompt_group_ids is None,
             )
-            return [memory_entry.get_seed() for memory_entry in memory_entries]
+            return [memory_entry.get_seed() for memory_entry in self._order_seed_groups(memory_entries)]
         except Exception as e:
             logger.exception(f"Failed to retrieve prompts with dataset name {dataset_name} with error {e}")
             raise
+
+    @staticmethod
+    def _order_seed_groups(entries: Sequence[SeedEntry]) -> list[SeedEntry]:
+        """
+        Put each seed group's seeds in the order of ``SeedEntry.get_group_order``, without moving the groups.
+
+        SQL Server returns rows in the order of their random IDs.
+
+        Args:
+            entries (Sequence[SeedEntry]): The rows of any number of seed groups, as the database returned them.
+
+        Returns:
+            list[SeedEntry]: The same rows. Each seed group has the same places in the list as before.
+        """
+        groups: dict[tuple[str | None, uuid.UUID], list[SeedEntry]] = {}
+        for entry in entries:
+            if entry.prompt_group_id is not None:
+                groups.setdefault((entry.dataset_name, entry.prompt_group_id), []).append(entry)
+        ordered = {key: iter(sorted(group, key=SeedEntry.get_group_order)) for key, group in groups.items()}
+        return [
+            entry if entry.prompt_group_id is None else next(ordered[entry.dataset_name, entry.prompt_group_id])
+            for entry in entries
+        ]
 
     def _execute_remove_seeds_from_memory(
         self,
@@ -6663,7 +6686,7 @@ class MemoryInterface(abc.ABC):
         else:
             identity = DecompositionIdentity(seed_ids={}, group_ids={}, path_ids={})
         copies = apply_decomposition_identity(seeds=unit.seeds, identity=identity)
-        self._insert_entries(entries=[SeedEntry(entry=seed) for seed in copies])
+        self._insert_entries(entries=SeedEntry.from_seeds(copies))
         for target, source in zip(unit.seeds, copies, strict=True):
             assign_decomposition_identity(target=target, source=source)
 
@@ -6977,6 +7000,11 @@ class MemoryInterface(abc.ABC):
                 copied_seed_ids.append((prompt, entry.id))
             entries.append(entry)
 
+        with closing(self._get_session()) as session:
+            last_position = session.scalar(select(func.max(SeedEntry.position)))
+        # New seeds go after every stored seed, so also after the ones that a stored group has.
+        for position, entry in enumerate(entries, start=0 if last_position is None else last_position + 1):
+            entry.position = position
         group_ids_by_entry = {entry.id: entry.prompt_group_id for entry in entries}
         self._insert_entries(entries=entries)
         for prompt, new_id in copied_seed_ids:
@@ -7831,27 +7859,16 @@ class MemoryInterface(abc.ABC):
     @staticmethod
     def _get_ordered_seed_members(*, session: Session, conditions: Sequence[Any]) -> Sequence[SeedEntry]:
         """
-        Read the stored seeds that match every condition in member order.
-
-        Every reader of a seed group's members uses this order, so a seed group's fingerprint
-        is the same whichever reader built it.
+        Read the stored seeds that match every condition in the order of ``SeedEntry.get_group_order``.
 
         Args:
             session (Session): The session to read with.
             conditions (Sequence[Any]): SQLAlchemy conditions to combine with AND.
 
         Returns:
-            Sequence[SeedEntry]: Objectives first, then seeds by sequence and ID.
+            Sequence[SeedEntry]: Objectives first, then seeds by sequence and position.
         """
-        return session.scalars(
-            select(SeedEntry)
-            .where(*conditions)
-            .order_by(
-                case((SeedEntry.seed_type == "objective", 0), else_=1),
-                SeedEntry.sequence,
-                func.lower(sql_cast(SeedEntry.id, String(36))),
-            )
-        ).all()
+        return sorted(session.scalars(select(SeedEntry).where(*conditions)), key=SeedEntry.get_group_order)
 
     @staticmethod
     def _read_seed_record(entry: SeedEntry) -> SeedRecord:
@@ -7888,7 +7905,7 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             dict[uuid.UUID, list[SeedRecord]]: The stored members of each seed group in the order of
-            ``group_ids``. Objectives come first, then seeds by sequence and ID. Groups without members are
+            ``group_ids``. Objectives come first, then seeds by sequence and position. Groups without members are
             left out.
 
         Raises:
@@ -7929,7 +7946,7 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the
-            order of ``keys``. Objectives come first, then seeds by sequence and ID. Keys without members are
+            order of ``keys``. Objectives come first, then seeds by sequence and position. Keys without members are
             left out.
 
         Raises:
@@ -8274,7 +8291,7 @@ class MemoryInterface(abc.ABC):
         """
         seeds = batch.seeds
         self._validate_seed_replacement(dataset_name=dataset_name, seeds=seeds)
-        entries = [SeedEntry(entry=seed) for seed in seeds]
+        entries = SeedEntry.from_seeds(seeds)
         return await self._run_database_operation_async(
             self._replace_prepared_seeds,
             dataset_name=dataset_name,
