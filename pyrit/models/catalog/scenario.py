@@ -53,6 +53,7 @@ from pyrit.models.scenario_dataset_size_estimate import (
     IndeterminateDatasetSize,
     ScenarioDatasetSizeEstimate,
 )
+from pyrit.models.scenario_error_policy import ScenarioErrorPolicy
 from pyrit.models.technique_edit import TechniqueOverride
 
 # Technique tokens can append converter modifiers (``technique:converter.<name>:...``).
@@ -110,11 +111,17 @@ class _ScenarioLaunchOptions(BaseModel):
         None,
         description="Maximum concurrent operations; omit to use the run default",
     )
+    scenario_error_policy: ScenarioErrorPolicy | None = Field(
+        None,
+        description=(
+            "When the run gives up because of errors, and whether it skips broken techniques; omit to use the run "
+            "default"
+        ),
+    )
     max_retries: _RequestMaxRetries | None = Field(
         None,
         description=(
-            "Budget of unplanned failures: objectives that may end incomplete "
-            "(each trial counts separately) before the run fails; omit to use the run default"
+            "Deprecated: use scenario_error_policy. The run stops once more than this many attacks have errors"
         ),
     )
     operation_id: UUID | None = Field(None, description="Saved Operation reference, or unassigned")
@@ -629,13 +636,6 @@ class RunScenarioRequest(_RequestWithSeedGroups, _ScenarioLaunchOptions):
         None, description="Technique names to use (uses scenario default if omitted)"
     )
     max_concurrency: _RequestMaxConcurrency | None = Field(10, description="Maximum concurrent operations")
-    max_retries: _RequestMaxRetries | None = Field(
-        0,
-        description=(
-            "Budget of unplanned failures: objectives that may end incomplete (each trial counts "
-            "separately) before the run fails"
-        ),
-    )
     include_baseline: bool | None = Field(
         None, description="Override the scenario baseline default; forbidden scenarios reject true"
     )

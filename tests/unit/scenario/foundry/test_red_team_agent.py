@@ -1142,7 +1142,7 @@ class TestFoundryTechniqueContracts:
             f"multi_turn__{group.logical_id}" for group in groups
         ]
         for atomic, group, other in zip(runner.atomic_attacks, groups, reversed(groups), strict=True):
-            assert atomic.display_group == "multi_turn"
+            assert (atomic.display_group, atomic.technique_name) == ("multi_turn", "multi_turn")
             assert atomic.seed_groups == [group]
             atomic.attack_technique.validate_group_adversarial_prompts(group)
             with pytest.raises(IncompatibleTechniqueError):

@@ -25,7 +25,7 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     exactSeedGroups: [],
     datasetProblems: [],
     maxConcurrency: 10,
-    maxRetries: 0,
+    scenarioErrorPolicy: null,
     scenarioParamValues: {},
     ...overrides,
   }
@@ -67,8 +67,28 @@ describe('scenario launch form', () => {
       selectedTechniques: ['a'],
       baselineChecked: true,
       maxConcurrency: 10,
-      maxRetries: 0,
+      scenarioErrorPolicy: null,
     })
+  })
+
+  it.each([
+    ['its policy', { scenario_error_policy: { max_error_percent: 30 }, max_retries: null }, { max_error_percent: 30 }],
+    ['the max_retries of a run that was never planned', { scenario_error_policy: null, max_retries: 3 }, { max_retries: 3 }],
+    ['neither', { scenario_error_policy: null, max_retries: null }, null],
+  ])('copies how a run handles errors: %s', (_, saved, expected) => {
+    const initial = initialScenarioLaunchForm({
+      scenario: { baseline_policy: 'enabled', include_baseline_by_default: true } as RegisteredScenario,
+      targets: [],
+      defaultObjectiveTarget: null,
+      adversarialTargets: [],
+      defaultAdversarialTarget: null,
+      defaultTechniques: [],
+      dynamicParameters: [],
+      initialConversationId: '',
+      initialRun: { scenario_name: 'garak.api_key', ...saved } as RunScenarioRequest,
+    })
+
+    expect(initial.scenarioErrorPolicy).toEqual(expected)
   })
 
   it('never starts with a forbidden baseline', () => {
