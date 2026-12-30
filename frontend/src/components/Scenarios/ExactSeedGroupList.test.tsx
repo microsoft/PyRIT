@@ -116,6 +116,73 @@ describe('ExactSeedGroupList', () => {
     expect(rows.slice(1).map((row) => row.textContent)).toEqual(['Objective 2Dataset: ds_a'])
   })
 
+  it('says what each row holds with the badges a selected row has, and marks the searched words', async () => {
+    const user = userEvent.setup()
+    mockSearch.mockResolvedValue(searchPage([
+      summary('1', { turn_count: 3, modalities: ['text', 'image_path'], harm_categories: ['cyber'], attached_prompts: 4 }),
+      summary('2', { turn_count: 1, attached_prompts: 2 }),
+    ]))
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+
+    const conversation = await screen.findByRole('row', { name: /Objective 1/ })
+    expect(conversation).toHaveTextContent('3 turns')
+    expect(conversation).toHaveTextContent('Image')
+    expect(conversation).toHaveTextContent('cyber')
+    // The badges say what it holds beyond the objective, so the count of attached prompts is left out.
+    expect(conversation).not.toHaveTextContent('attached prompts')
+    // A row whose attached seeds no badge shows keeps the line.
+    expect(screen.getByRole('row', { name: /Objective 2/ })).toHaveTextContent('2 attached prompts')
+    expect(screen.queryByText('Dataset: ds_a')).not.toBeInTheDocument()
+
+    await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'ective 1')
+    expect((await within(conversation).findByText('ective 1')).tagName).toBe('MARK')
+  })
+
+  it("leaves out the rows the scan can't run until the option asks for them", async () => {
+    const user = userEvent.setup()
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+    expect(mockSearch.mock.calls.at(-1)?.[1].include_rejected).toBe(false)
+
+    await user.click(screen.getByRole('checkbox', { name: "Show rows this scan can't run" }))
+
+    await waitFor(() => expect(mockSearch.mock.calls.at(-1)?.[1].include_rejected).toBe(true))
+    expect(mockSearch.mock.calls.at(-1)?.[1]).not.toHaveProperty('cursor')
+  })
+
+  it('says only what a page of left-out rows knows, and keeps the next page while matches remain', async () => {
+    const user = userEvent.setup()
+    mockSearch.mockResolvedValue(searchPage([], {
+      total: 500, pagination: { limit: 20, has_more: true, next_cursor: 'second', prev_cursor: null },
+    }))
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+
+    // The search stopped before the last match, so it can only say what it read.
+    expect(await screen.findByText('No row this scan can run was among the rows read. The next page reads on.'))
+      .toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled()
+
+    mockSearch.mockResolvedValue(searchPage([], {
+      total: 500, pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
+    }))
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+
+    expect(await screen.findByText('No row in these datasets is one this scan can run.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  })
+
+  it('offers no such option while the scan settings mark no row', async () => {
+    const user = userEvent.setup()
+    renderList([], { scan: null })
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+
+    expect(screen.queryByRole('checkbox', { name: "Show rows this scan can't run" })).not.toBeInTheDocument()
+  })
+
   it('pages through the search and starts over when a filter changes', async () => {
     const user = userEvent.setup()
     mockSearch.mockResolvedValueOnce(searchPage([summary('1')], {
@@ -310,7 +377,10 @@ describe('ExactSeedGroupList', () => {
     expect(await screen.findByText('Objective 1')).toBeInTheDocument()
     expect(mockSearch).toHaveBeenLastCalledWith(
       'foundry.red_team_agent',
-      { dataset_names: ['ds_a'], seed_types: ['objective'], limit: 20, data_types: [], harm_categories: [] },
+      {
+        dataset_names: ['ds_a'], seed_types: ['objective'], limit: 20, data_types: [], harm_categories: [],
+        include_rejected: false,
+      },
       expect.any(AbortSignal),
     )
     expect(screen.queryByText(/Can't run with/)).not.toBeInTheDocument()

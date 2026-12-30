@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
 
-import { Button, Input, mergeClasses } from '@fluentui/react-components'
+import { Button, Checkbox, Input, mergeClasses } from '@fluentui/react-components'
 import { DismissRegular, SearchRegular } from '@fluentui/react-icons'
 
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
@@ -27,6 +27,9 @@ interface SeedGroupFiltersProps {
   readonly searchInputRef?: RefObject<HTMLInputElement | null>
   readonly className?: string
   readonly onChange: (query: SeedBrowserQuery) => void
+  /** Whether the rows this scan can't run are listed. Left out where no scan marks the rows. */
+  readonly includeRejected?: boolean
+  readonly onIncludeRejectedChange?: (includeRejected: boolean) => void
 }
 
 function toOptions(values: readonly string[]): FilterOption[] {
@@ -39,6 +42,7 @@ function toOptions(values: readonly string[]): FilterOption[] {
 /** The search box and filters above a table of seed groups. */
 export default function SeedGroupFilters({
   query, searchLabel, seedTypes, harmCategories, modalities, searchInputRef, className, onChange,
+  includeRejected, onIncludeRejectedChange,
 }: SeedGroupFiltersProps) {
   const styles = useSeedGroupBrowserStyles()
   const modalityOptions = toOptions(modalities)
@@ -93,6 +97,14 @@ export default function SeedGroupFilters({
           testId="seed-group-modality-filter"
         />
       ) : null}
+      {onIncludeRejectedChange && (
+        <Checkbox
+          className={styles.touchTarget}
+          label="Show rows this scan can't run"
+          checked={includeRejected === true}
+          onChange={(_event, data) => { onIncludeRejectedChange(data.checked === true) }}
+        />
+      )}
       {seedFiltersActive(query) && (
         <Button
           className={styles.touchTarget}

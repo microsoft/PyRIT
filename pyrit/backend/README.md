@@ -333,17 +333,23 @@ with rows for the scenario. An exact list can hold rows from any dataset.
 
 The request takes the estimate's scan settings (`techniques`, `technique_override`,
 `include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
-`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
-Rows come newest first.
+`seed_types`, `harm_categories`, and `data_types`, `limit` and `cursor` for paging, and
+`include_rejected`. Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
 `seed_group_issues`. Each row is one stored seed group with its `dataset_name`, `group_id`,
-and `fingerprint`. `total` counts every match. Rows are marked,
-not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
-page's rows under the same settings, by position in `items`, and a row that can't be a seed
+and `fingerprint`. `seed_group_issues` gives the issues readiness reports for an exact list of
+the page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
 that depend on the objective target appear when `target_name` is sent or a default objective
 target is set, as at launch.
+
+A row marked `rejected` is one this scan won't send at all: the scenario's own rules refuse it,
+or no selected technique can use it. Such a row is left out of the page, and the search reads on
+until the page is full, the matches end, or it has read 200 rows; a page can be short. Send
+`include_rejected` to list those rows with their reasons instead. `total` counts every match
+before any row is left out, so it is larger than the rows a caller can page through, and the next
+cursor starts after every row read, left out or not.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the

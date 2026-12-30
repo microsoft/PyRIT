@@ -2093,6 +2093,8 @@ export interface ScenarioSeedGroupSearchRequest extends Omit<ScenarioRunSizeEsti
   data_types?: string[]
   limit?: number
   cursor?: string
+  /** List the rows this scan rejects, which the page leaves out by default. */
+  include_rejected?: boolean
 }
 
 /** A page of stored seed groups, with the issues an exact list of them has. */

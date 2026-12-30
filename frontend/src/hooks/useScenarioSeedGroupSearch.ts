@@ -20,15 +20,16 @@ interface ScenarioSeedGroupSearch {
  * Searches the datasets for seed groups an exact list can hold. Each comes with what the scan would do with it.
  *
  * @param scan - The scan settings and the datasets to search; keep the object the same while they are.
+ * @param includeRejected - Also find the rows the scan can't run, which the server otherwise leaves out.
  */
 export function useScenarioSeedGroupSearch(
-  scenarioName: string, scan: ScenarioSeedGroupSearchRequest, query: SeedBrowserQuery,
+  scenarioName: string, scan: ScenarioSeedGroupSearchRequest, query: SeedBrowserQuery, includeRejected = false,
 ): ScenarioSeedGroupSearch {
   const [page, setPage] = useState<ScenarioSeedGroupSearchResponse | null>(null)
   const [answer, setAnswer] = useState<{ asked: unknown; error: string | null } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const { search, harmCategories, modalities, limit, cursor } = query
-  const asked = JSON.stringify([search, harmCategories, modalities, limit, cursor, attempt])
+  const asked = JSON.stringify([search, harmCategories, modalities, limit, cursor, includeRejected, attempt])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -39,6 +40,7 @@ export function useScenarioSeedGroupSearch(
         harm_categories: [...harmCategories],
         data_types: [...modalities],
         limit,
+        include_rejected: includeRejected,
         ...(search ? { search } : {}),
         ...(cursor ? { cursor } : {}),
       }, controller.signal).then(
