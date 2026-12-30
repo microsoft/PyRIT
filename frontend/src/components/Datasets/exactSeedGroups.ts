@@ -125,7 +125,7 @@ export function techniqueSeedGroupNotes(issues: readonly SeedGroupIssue[], total
     unrunnable.set(technique, (unrunnable.get(technique) ?? new Set<number>()).add(index))
   }
   return new Map([...unrunnable].map(([technique, indexes]) => [
-    technique, total === null ? "Can't run the seed groups this generates."
+    technique, total === null ? "Can't run the generated seed groups."
       : `Can't run ${indexes.size} (of ${total}) seed group${total === 1 ? '' : 's'}.`,
   ]))
 }

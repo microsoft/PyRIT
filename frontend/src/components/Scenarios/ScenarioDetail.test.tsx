@@ -881,10 +881,10 @@ describe('ScenarioDetail', () => {
       })
 
       expect(await screen.findByTestId('technique-seed-groups-crescendo'))
-        .toHaveTextContent("Can't run the seed groups this generates.")
-      expect(screen.getAllByText("Can't run the seed groups this generates.")).toHaveLength(1)
+        .toHaveTextContent("Can't run the generated seed groups.")
+      expect(screen.getAllByText("Can't run the generated seed groups.")).toHaveLength(1)
       await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
-      expect(screen.queryByText("Can't run the seed groups this generates.")).not.toBeInTheDocument()
+      expect(screen.queryByText("Can't run the generated seed groups.")).not.toBeInTheDocument()
     })
 
     it('says when the generators could not be loaded, and loads them again', async () => {
