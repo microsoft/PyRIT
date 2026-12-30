@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 import json
-import traceback
 import uuid
 from collections.abc import Callable
 from typing import Any, assert_type
@@ -13,7 +12,6 @@ import pytest
 
 from pyrit.analytics import get_cached_results_for_technique_async
 from pyrit.exceptions import RateLimitException
-from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
@@ -764,194 +762,26 @@ async def test_send_prompt_async_raises_for_other_400_async(patch_central_databa
         await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
 
-_ECHOED_URL_BODY = b"Upstream failed for https://example.com/v1/chat?api_key=sk-secret"
-
-
-@pytest.mark.parametrize("status", [400, 429, 500])
-async def test_send_prompt_async_error_omits_url_credentials_async(patch_central_database, status: int):
-    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(status, status, body=_ECHOED_URL_BODY))
+@pytest.mark.parametrize("status", [401, 429])
+async def test_send_prompt_async_error_keeps_the_response_text_async(patch_central_database, status: int):
+    body = b"Bad key sk-secret. See https://example.com/help?id=5&code=quota for details."
+    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(status, status, body=body))
 
     with pytest.raises((httpx.HTTPStatusError, RateLimitException)) as error:
         await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
-    stored_text = "".join(traceback.format_exception(error.value))
-    assert "https://example.com/v1/chat" in stored_text
-    assert "Upstream failed for" in stored_text
-    assert "sk-secret" not in stored_text
+    assert f"for url 'https://example.com/v1/chat': {body.decode()}" in str(error.value)
 
 
-async def test_send_prompt_async_blocked_response_omits_echoed_url_credentials_async(patch_central_database):
-    body = b'{"error": {"code": "content_filter", "url": "https://example.com/v1/chat?api_key=sk-secret"}}'
-    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(400, body=body))
-
-    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
-
-    piece = response[0].get_piece()
-    assert piece.response_error == "blocked"
-    assert "sk-secret" not in piece.converted_value
-
-
-async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patch_central_database):
-    body = (
-        '{"error":{"message":"Filtered. See https://go.microsoft.com/fwlink/?linkid=2198766",'
-        '"code":"content_filter","path":"/v1/chat?api_key=sk-secret"}}'
-    )
+async def test_send_prompt_async_blocked_response_keeps_the_response_text_async(patch_central_database):
+    body = '{"error":{"message":"See https://example.com/help?id=5","code":"content_filter","path":"/v1?api_key=sk-secret"}}'
     target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(400, body=body.encode()))
 
     response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
 
     piece = response[0].get_piece()
     assert piece.response_error == "blocked"
-    assert json.loads(piece.converted_value)["message"] == body.replace("sk-secret", "[REDACTED]")
-
-
-@pytest.mark.parametrize(
-    ("request_line", "header", "echo", "expected"),
-    [
-        ("/v1/chat?api_key=sk-secret", "", "/v1/chat?api_key=sk-secret&page=2", "/v1/chat?api_key=[REDACTED]&page=2"),
-        ("/v1/chat?api_key=sk%2Fsecret", "", "api_key=sk%2Fsecret", "api_key=[REDACTED]"),
-        ("/v1/chat?api_key=sk%2Fsecret", "", "Bad key: sk/secret", "Bad key: [REDACTED]"),
-        ("/v1/chat?authtoken=sk-secret", "", "?authtoken=sk-secret&page=2", "?authtoken=[REDACTED]&page=2"),
-        ("/v1/chat", "X-API-Key: sk-secret\n", "Bad key: sk-secret", "Bad key: [REDACTED]"),
-        ("/v1/chat", "Authorization: Bearer sk-secret\n", "Bad key: sk-secret.", "Bad key: [REDACTED]."),
-        ("/v1/chat", "Cookie: theme=dark; sid=sk-secret\n", "No session sk-secret", "No session [REDACTED]"),
-        ("/v1/chat", 'Cookie: sid="sk-secret"\n', "No session sk-secret", "No session [REDACTED]"),
-        ("https://user:sk-secret@example.com/v1/chat", "", "Bad login sk-secret", "Bad login [REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk-secret\n", r"Bad key \u0027sk-secret\u0027", r"Bad key \u0027[REDACTED]\u0027"),
-        ("/v1/chat", "X-API-Key: sk-secret\n", r"Bad key:\nsk-secret", r"Bad key:\n[REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk+secret/1==\n", r"Bad key: sk\u002Bsecret\/1==", "Bad key: [REDACTED]"),
-        ("/v1/chat?api_key=sk-secret", "", "return=%3Fapi_key%3Dsk-secret", "return=%3Fapi_key%3D[REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk+secret/1==\n", r"Bad key: sk\\u002Bsecret\\\/1==", "Bad key: [REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk+secret/1==\n", "Bad key: sk%2Bsecret%2F1%3D%3D", "Bad key: [REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk+secret/1==\n", "Bad key: sk&#x2B;secret&#47;1==", "Bad key: [REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk&secret\n", "Bad key: sk&amp;secret", "Bad key: [REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk+secret/1==\n", "Bad key: sk%5Cu002Bsecret/1==", "Bad key: [REDACTED]"),
-        ("/v1/chat", "X-API-Key: sk-secret\n", "e=Bad+key+sk-secret+sent", "e=Bad+key+[REDACTED]+sent"),
-        ("/v1/chat", "X-API-Key: sk+secret/1==\n", "e=Bad+sk%2Bsecret%2F1%3D%3D+sent", "e=Bad+[REDACTED]+sent"),
-        ("/v1/chat", "X-API-Key: sk-pin\n", "e=Bad+key+sk-pin+sent", "e=Bad+key+[REDACTED]+sent"),
-        ("/v1/chat", "X-API-Key: sk-secret\n", "No key at /keys/sk-secret/info", "No key at /keys/[REDACTED]/info"),
-        ("/v1/chat", "X-API-Key: sk secret 1\n", "e=Bad+key+sk+secret+1", "e=Bad+key+[REDACTED]"),
-        ("https://sk-secret:x-oauth-basic@example.com/v1/chat", "", "Bad token sk-secret", "Bad token [REDACTED]"),
-        ("/v1/chat", "Authorization: Basic dXNlcjpzay1zZWNyZXQ=\n", "Bad login sk-secret", "Bad login [REDACTED]"),
-        ("/v1/chat", "X-API-Key: secret%ac\n", "Bad id-secret%AC", "Bad id-[REDACTED]"),
-    ],
-)
-async def test_send_prompt_async_error_masks_only_its_own_credentials_async(
-    patch_central_database, request_line: str, header: str, echo: str, expected: str
-):
-    provider_text = "See https://example.com/help?id=5&code=quota for details."
-    target = HTTPTarget(
-        http_request=f"POST {request_line} HTTP/1.1\nHost: example.com\n{header}\n{{PROMPT}}",
-        transport=_status_transport(401, body=f"{echo} {provider_text}".encode()),
-    )
-
-    with pytest.raises(httpx.HTTPStatusError) as error:
-        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
-
-    assert str(error.value).endswith(f": {expected} {provider_text}")
-    assert target.health is not None
-    assert "secret" not in target.health.reason
-
-
-_MULTIPART_BODY = (
-    '--b\r\nContent-Disposition: form-data; name="api_key"\r\n\r\nsk-secret\r\n'
-    '--b\r\nContent-Disposition: form-data; name="q"\r\n\r\n{PROMPT}\r\n--b--\r\n'
-)
-
-
-@pytest.mark.parametrize("status", [401, 422, 429])
-@pytest.mark.parametrize(
-    ("content_type", "body"),
-    [
-        ("application/json", '{"config": [{"api_key": "sk-secret"}], "max_tokens": 1024, "q": "{PROMPT}"}'),
-        ("application/json", '{"headers": {"Authorization": "Bearer sk-secret"}, "q": "{PROMPT}"}'),
-        ("application/json", '{"headers": {"Authorization": "Token sk-secret"}, "q": "{PROMPT}"}'),
-        ("application/json", '{"accesstoken": "sk-secret", "code": "{PROMPT}"}'),
-        ("application/x-www-form-urlencoded", "client_secret=sk-secret&max_tokens=1024&q={PROMPT}"),
-        ("text/plain", "password=sk-secret&q={PROMPT}"),
-        ("multipart/form-data; boundary=b", _MULTIPART_BODY),
-    ],
-)
-async def test_send_prompt_async_error_masks_body_credentials_async(
-    patch_central_database, caplog: pytest.LogCaptureFixture, content_type: str, body: str, status: int
-):
-    echo = b"Bad key sk-secret; 1024 tokens; q=prompt"
-    target = HTTPTarget(
-        http_request=f"POST /v1/chat HTTP/1.1\nHost: example.com\nContent-Type: {content_type}\n\n{body}",
-        transport=_status_transport(status, status, body=echo),
-    )
-
-    with pytest.raises((httpx.HTTPStatusError, RateLimitException)) as error:
-        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
-
-    assert "Bad key [REDACTED]; 1024 tokens; q=prompt" in str(error.value)
-    assert "sk-secret" not in caplog.text
-    assert target.health is None or "sk-secret" not in target.health.reason
-
-
-async def test_send_prompt_async_blocked_when_a_masked_value_is_the_filter_marker_async(patch_central_database):
-    target = HTTPTarget(
-        http_request="POST /v1/chat HTTP/1.1\nHost: example.com\nCookie: theme=content_filter\n\n{PROMPT}",
-        transport=_status_transport(400, body=b'{"error": {"code": "content_filter"}}'),
-    )
-
-    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
-
-    assert response[0].get_piece().response_error == "blocked"
-
-
-async def test_send_prompt_async_error_masks_credentials_sent_before_a_redirect_async(patch_central_database):
-    def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/v1/chat":
-            return httpx.Response(303, headers={"Location": "https://other.example/status"})
-        return httpx.Response(500, content=b"Referred by /v1/chat?api_key=sk-secret")
-
-    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=httpx.MockTransport(respond))
-
-    with pytest.raises(httpx.HTTPStatusError) as error:
-        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
-
-    assert str(error.value).endswith(": Referred by /v1/chat?api_key=[REDACTED]")
-
-
-@pytest.mark.parametrize("status", [401, 429])
-async def test_attack_error_and_retries_omit_url_credentials_async(
-    sqlite_instance: SQLiteMemory, caplog: pytest.LogCaptureFixture, status: int
-):
-    target = HTTPTarget(http_request=_ERROR_REQUEST, transport=_status_transport(status, status))
-
-    with pytest.raises(Exception, match=f"HTTP {status}") as error:
-        await PromptSendingAttack(objective_target=target).execute_async(objective="prompt")
-
-    [result] = await sqlite_instance.get_attack_results_async()
-    assert [event.endpoint for event in result.retry_events] == ["https://example.com/v1/chat"] * (
-        2 if status == 429 else 0
-    )
-    assert "sk-secret" not in "".join(traceback.format_exception(error.value))
-    assert "sk-secret" not in caplog.text
-
-
-@pytest.mark.parametrize(
-    ("url", "endpoint"),
-    [
-        ("https://example.com/v1?api_key=sk-secret&mode=a", "https://example.com/v1?mode=a"),
-        ("https://example.com/v1?authtoken=sk-secret&mode=a", "https://example.com/v1?mode=a"),
-        ("https://user:pw@example.com/v1#token=abc", "https://example.com/v1"),
-        ("https://example.com/v1?q={PROMPT}&mode=a%20b", "https://example.com/v1?q={PROMPT}&mode=a%20b"),
-    ],
-)
-def test_identifier_endpoint_omits_only_credentials(patch_central_database, url: str, endpoint: str):
-    target = HTTPTarget(http_request=f"GET {url} HTTP/1.1\nHost: example.com\n\n")
-
-    assert target.get_identifier().params["endpoint"] == endpoint
-
-
-def test_copies_with_different_url_credentials_do_not_share_health(patch_central_database):
-    first = HTTPTarget(http_request=_ERROR_REQUEST)
-    second = HTTPTarget(http_request=_ERROR_REQUEST.replace("sk-secret", "sk-other"))
-
-    assert first.get_identifier().hash == second.get_identifier().hash
-    assert not first._shares_health_with(second)
+    assert json.loads(piece.converted_value)["message"] == body
 
 
 def test_error_status_version_counts_in_both_hashes(patch_central_database):

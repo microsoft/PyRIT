@@ -185,8 +185,7 @@ def is_sensitive_query_param(*, key: str) -> bool:
 
     Matches credential terms by word rather than arbitrary substring so unrelated names
     such as ``design`` or ``author`` are kept while compound names like ``api_key``,
-    ``client_secret``, and ``accessToken`` are flagged. A word that ends in a credential term
-    counts too, since names such as ``authtoken`` have no boundary.
+    ``client_secret``, and ``accessToken`` are flagged.
 
     Args:
         key (str): The query parameter name.
@@ -194,8 +193,8 @@ def is_sensitive_query_param(*, key: str) -> bool:
     Returns:
         bool: True if the parameter name denotes a credential.
     """
-    words = _SENSITIVE_QUERY_TOKEN_SPLIT.split(key)
-    if any(word.lower().endswith(tuple(CREDENTIAL_NAME_TOKENS)) for word in words):
+    tokens = {token.lower() for token in _SENSITIVE_QUERY_TOKEN_SPLIT.split(key) if token}
+    if not tokens.isdisjoint(CREDENTIAL_NAME_TOKENS):
         return True
     return key.lower() in {"code", "pass"}
 

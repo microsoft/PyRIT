@@ -10,7 +10,6 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from pyrit.exceptions import RateLimitException
 from pyrit.models import (
     ComponentIdentifier,
     Message,
@@ -680,30 +679,6 @@ async def test_send_prompt_async_raises_for_error_status_async(
     assert (target.health.problem if target.health else None) is health_problem
 
 
-@pytest.mark.parametrize("status", [401, 422, 429])
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"json_data": {"auth": {"api_key": "sk-secret"}, "max_tokens": 1024}},
-        {"form_data": {"client_secret": "sk-secret", "max_tokens": "1024"}},
-    ],
-)
-async def test_send_prompt_async_error_masks_body_credentials_async(patch_central_database, caplog, body, status: int):
-    echo = b"Bad key sk-secret; 1024 tokens"
-    target = HTTPXAPITarget(
-        http_url="https://example.com/v1",
-        transport=httpx.MockTransport(lambda request: httpx.Response(status, content=echo)),
-        **body,
-    )
-
-    with pytest.raises((httpx.HTTPStatusError, RateLimitException)) as error:
-        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
-
-    assert "Bad key [REDACTED]; 1024 tokens" in str(error.value)
-    assert "sk-secret" not in caplog.text
-    assert target.health is None or "sk-secret" not in target.health.reason
-
-
 async def test_send_prompt_async_retries_rate_limit_async(patch_central_database):
     requests: list[httpx.Request] = []
 
@@ -723,7 +698,7 @@ async def test_send_prompt_async_retries_rate_limit_async(patch_central_database
     assert len(requests) == 2
 
 
-async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patch_central_database):
+async def test_send_prompt_async_blocked_response_keeps_the_response_text_async(patch_central_database):
     body = (
         '{"error":{"message":"See https://go.microsoft.com/fwlink/?linkid=2198766",'
         '"code":"content_filter","key":"sk-secret"}}'
@@ -739,7 +714,7 @@ async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patc
 
     piece = response[0].get_piece()
     assert piece.response_error == "blocked"
-    assert json.loads(piece.converted_value)["message"] == body.replace("sk-secret", "[REDACTED]")
+    assert json.loads(piece.converted_value)["message"] == body
 
 
 def test_error_status_version_counts_in_both_hashes(patch_central_database):

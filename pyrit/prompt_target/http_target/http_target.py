@@ -2,9 +2,6 @@
 # Licensed under the MIT license.
 
 
-import base64
-import contextlib
-import email
 import functools
 import hashlib
 import json
@@ -12,7 +9,7 @@ import logging
 import re
 from collections.abc import Callable
 from typing import Any, ClassVar, Self
-from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -28,7 +25,6 @@ from pyrit.models import (
     MessagePiece,
     construct_response_from_request,
 )
-from pyrit.prompt_target.common.discover_target_capabilities import _redact_secret_values
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, request_trace_headers
@@ -93,103 +89,6 @@ class HTTPTarget(PromptTarget):
     @classmethod
     def _is_credential_header(cls, name: str) -> bool:
         return is_credential_header(name=name)
-
-    @classmethod
-    def _redact_url_for_identifier(cls, url: httpx.URL | str) -> str:
-        parsed_url = httpx.URL(url) if not isinstance(url, httpx.URL) else url
-        # The fragment is never part of the HTTP request target, and can carry
-        # credentials (e.g. '#access_token=...'), so it is dropped entirely.
-        cleaned_url = parsed_url.copy_with(username=None, password=None, fragment=None)
-        if cleaned_url.query:
-            query_items = [(k, v) for k, v in cleaned_url.params.multi_items() if not cls._is_sensitive_query_param(k)]
-            new_query = urlencode(query_items) if query_items else None
-            cleaned_url = cleaned_url.copy_with(query=new_query.encode("ascii") if new_query else None)
-        return str(cleaned_url)
-
-    @classmethod
-    def _sent_credentials(cls, request: httpx.Request) -> list[str]:
-        """
-        Get the credential values a request carries in its URL, headers and body.
-
-        Args:
-            request (httpx.Request): The request.
-
-        Returns:
-            list[str]: The values, both as sent and URL-decoded.
-        """
-        # Either half can be the key, as in `https://key:x-oauth-basic@host`.
-        url_values = request.url.userinfo.decode("ascii").split(":", 1)
-        for parameter in request.url.query.decode("ascii").split("&"):
-            name, _, value = parameter.partition("=")
-            if cls._is_sensitive_query_param(unquote_plus(name)):
-                url_values.append(value)
-
-        header_values: list[str] = []
-        for name, value in request.headers.multi_items():
-            if name == "cookie":
-                header_values += [cookie.partition("=")[2].strip(' "') for cookie in value.split(";")]
-            elif cls._is_credential_header(name):
-                # `Bearer <token>` can be echoed without its scheme.
-                header_values += [value, *value.split()[-1:]]
-                scheme, _, encoded = value.partition(" ")
-                if scheme.lower() == "basic":
-                    with contextlib.suppress(ValueError):
-                        header_values += base64.b64decode(encoded).decode("utf-8").split(":", 1)
-        return [
-            *url_values,
-            *(unquote_plus(value) for value in url_values),
-            *header_values,
-            *cls._sent_body_credentials(request),
-        ]
-
-    @classmethod
-    def _sent_body_credentials(cls, request: httpx.Request) -> list[str]:
-        """
-        Get the text values a JSON, form or multipart body sends under a credential name, at any depth.
-
-        Args:
-            request (httpx.Request): The request.
-
-        Returns:
-            list[str]: The values. Empty for any other body, and for a streamed one, which is only a file upload.
-        """
-        try:
-            content = request.content
-        except httpx.RequestNotRead:
-            return []
-        content_type = request.headers.get("content-type", "")
-        fields: list[tuple[str, Any]] = []
-        if content_type.lower().startswith("multipart/"):
-            form = email.message_from_bytes(f"Content-Type: {content_type}\n\n".encode() + content)
-            for part in form.walk():
-                payload = part.get_payload(decode=True)
-                if isinstance(payload, bytes):
-                    name = part.get_param("name", failobj="", header="content-disposition")
-                    fields.append((str(name), payload.decode("utf-8", errors="replace")))
-        else:
-            try:
-                fields.append(("", json.loads(content)))
-            except ValueError:
-                fields += parse_qsl(content.decode("utf-8", errors="replace"))
-
-        values: list[str] = []
-        while fields:
-            name, value = fields.pop()
-            if isinstance(value, dict):
-                fields += value.items()
-            elif isinstance(value, list):
-                fields += [(name, item) for item in value]
-            elif (
-                isinstance(value, str)
-                and cls._is_sensitive_query_param(name)
-                # In a body, `code` is usually source code, not an OAuth code.
-                and name.lower() != "code"
-                # In a form, a limit such as `max_tokens=1024` is text too.
-                and not (value.isdecimal() and "tokens" in name.lower())
-            ):
-                # As in a header, the value can be echoed without its scheme.
-                values += [value, *value.split()[-1:]]
-        return values
 
     def __init__(
         self,
@@ -263,18 +162,10 @@ class HTTPTarget(PromptTarget):
         """
         Build the identifier with HTTP target-specific parameters.
 
-        The recorded endpoint leaves out credentials, since retry events and attack errors show it.
-
         Returns:
             ComponentIdentifier: The identifier for this target instance.
         """
-        endpoint = httpx.URL(self._endpoint)
-        has_credentials = (
-            endpoint.userinfo or endpoint.fragment or any(map(self._is_sensitive_query_param, endpoint.params))
-        )
         return self._create_identifier(
-            # Redacting re-encodes the URL, so an endpoint without credentials is recorded unchanged.
-            endpoint=self._redact_url_for_identifier(endpoint) if has_credentials else None,
             params={
                 "use_tls": self.use_tls,
                 "prompt_regex_string": self.prompt_regex_string,
@@ -453,16 +344,15 @@ class HTTPTarget(PromptTarget):
             if cleanup_client:
                 await client.aclose()
 
-    @classmethod
-    def _handle_error_status(cls, *, response: httpx.Response, request_piece: MessagePiece) -> Message | None:
+    @staticmethod
+    def _handle_error_status(*, response: httpx.Response, request_piece: MessagePiece) -> Message | None:
         """
         Raise for an error status, so an error body is never stored as the target's answer.
 
         A 429 raises ``RateLimitException`` so the send is retried, and a 400 caused by a content filter
         comes back as a blocked response, as in ``AzureMLChatTarget``. The error names the request that
         got the response, after any redirects, and leaves out the user info, query and fragment of its URL,
-        since they can carry credentials. Credentials this send used are masked where the body echoes them;
-        the rest of the body is kept, since it says why the request failed.
+        since they can carry credentials. The body is kept as the target sent it.
 
         Args:
             response (httpx.Response): The response to check.
@@ -477,30 +367,20 @@ class HTTPTarget(PromptTarget):
         """
         if not response.is_error:
             return None
+        if response.status_code == 400 and any(marker in response.text for marker in CONTENT_FILTER_MARKERS):
+            return handle_bad_request_exception(
+                response_text=response.text, request=request_piece, is_content_filter=True
+            )
         request = response.request
         url = request.url.copy_with(username=None, password=None, query=None, fragment=None)
-        requests = [request, *(earlier.request for earlier in response.history)]
-        body = _redact_secret_values(
-            response.text, secrets=[value for sent in requests for value in cls._sent_credentials(sent)]
-        )
         error = httpx.HTTPStatusError(
-            f"HTTP {response.status_code} {response.reason_phrase} for url '{url}': {body}",
+            f"HTTP {response.status_code} {response.reason_phrase} for url '{url}': {response.text}",
             request=httpx.Request(request.method, url),
             response=response,
         )
-        try:
-            raise error
-        except httpx.HTTPStatusError:
-            if response.status_code == 400:
-                # Masking can hide a marker that is also a sent value, so the original text decides.
-                return handle_bad_request_exception(
-                    response_text=body,
-                    request=request_piece,
-                    is_content_filter=any(marker in response.text for marker in CONTENT_FILTER_MARKERS),
-                )
-            if response.status_code == 429:
-                raise RateLimitException(message=str(error)) from error
-            raise
+        if response.status_code == 429:
+            raise RateLimitException(message=str(error)) from error
+        raise error
 
     async def _send_following_redirects_async(
         self, *, client: httpx.AsyncClient, request: httpx.Request
