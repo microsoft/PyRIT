@@ -40,9 +40,10 @@ _DEFAULT_RESPONSE_TEMPLATES: dict[str, dict[str, Any]] = {
         "start_anchor": "<|start|>assistant",
         "fields": {
             "reasoning_content": {
-                # A recipient, as in "analysis to=python", makes the message a tool call.
+                # A recipient before or after the channel, such as " to=python", makes the message a tool call.
                 "open_pattern": (
-                    r"(?:<\|start\|>assistant)?<\|channel\|>analysis(?! to=)(?:[^<]|<\|constrain\|>)*<\|message\|>"
+                    r"(?:<\|start\|>assistant)?(?<! to=[^<]*)<\|channel\|>analysis(?! to=)"
+                    r"(?:[^<]|<\|constrain\|>)*<\|message\|>"
                 ),
                 "close": ["<|end|>", "<|return|>", "<|endoftext|>"],
             },
@@ -566,8 +567,11 @@ class HuggingFaceChatTarget(PromptTarget):
         Returns:
             tuple[str, str]: The reasoning, empty when there is none, and the answer.
         """
-        # The target sends no tools, so a tool call is only text, and its arguments don't have to be valid.
-        fields = {name: field for name, field in template["fields"].items() if name != "tool_calls"}
+        # The target sends no tools, so a tool call is only text, and its arguments don't have to be valid. No field is
+        # required, because the reply can be cut off before it, and the prompt is also parsed alone.
+        fields = {
+            name: {**field, "optional": True} for name, field in template["fields"].items() if name != "tool_calls"
+        }
         parser, prompt_parser = (
             self.tokenizer.get_response_parser(  # type: ignore[ty:missing-union-attribute]
                 {**template, "fields": fields}, prefix=input_ids[0], token_ids=True

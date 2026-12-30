@@ -1691,7 +1691,7 @@ _SHIPPED_RESPONSE_TEMPLATE = {
     "fields": {
         "thinking": {"open": "[THINK]", "close": "[/THINK]"},
         "tool_calls": {"open": "[CALL]", "close": "[/CALL]", "repeats": True, "content": "json"},
-        "content": {"close": "<|end|>"},
+        "content": {"close": "<|end|>", "optional": False},
     },
 }
 _GPT_OSS_THOUGHT = "<|channel|>analysis<|message|>plan<|end|>"
@@ -1767,6 +1767,7 @@ async def _target_with_response_template_async(
             "We thinkSorry.",
         ),
         (False, "<|channel|>analysis to=run<|message|>{}<|call|>", None, "to=run{}<|call|>"),
+        (False, " to=run<|channel|>analysis<|message|>{}<|call|>", None, "to=run{}<|call|>"),
     ],
     ids=[
         "shipped",
@@ -1779,6 +1780,7 @@ async def _target_with_response_template_async(
         "gpt-oss-tool-call",
         "gpt-oss-unfinished-header",
         "gpt-oss-analysis-tool-call",
+        "gpt-oss-analysis-tool-call-recipient-first",
     ],
 )
 async def test_response_template_keeps_reasoning_out_of_response_async(
