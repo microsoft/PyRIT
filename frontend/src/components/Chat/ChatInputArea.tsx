@@ -278,6 +278,9 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
       ? [`The selected converter produces ${unsupportedConverterOutputTypes.map((type: string) => type.replace('_path', '')).join(', ')} output, which this target does not support.`] : []),
   ]
   const hasUnsupportedModalities = unsupportedModalityReasons.length > 0
+  const hasSystemPrompt = showSystemPrompt && systemPrompt.trim() !== ''
+  const unsupportedSystemPromptReason = activeTarget && !supportsSystemPrompt
+    ? `This target does not support system prompts.${hasSystemPrompt ? ' Remove yours to send.' : ''}` : undefined
   const hasContent = Boolean(input || convertedValue != null || convertedFileChip || attachments.length)
   const sendBlockedReasons = [
     ...(uploads.errors.length ? ['Retry or remove attachments whose uploads failed.'] : []),
@@ -285,6 +288,7 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
     ...(sendDisabled ? sendDisabledReasons.length > 0
       ? sendDisabledReasons : ['Sending is temporarily unavailable. Wait for the current operation to finish.'] : []),
     ...unsupportedModalityReasons,
+    ...(hasSystemPrompt && unsupportedSystemPromptReason ? [unsupportedSystemPromptReason] : []),
     ...(!hasContent ? ['Enter a prompt or attach a file.'] : []),
   ]
   const canSend = sendBlockedReasons.length === 0
@@ -349,7 +353,7 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
             mediaConversions={mediaConversions} onClearMediaConversion={onClearMediaConversion}
             convertedFileChip={convertedFileChip} onClearConvertedFileChip={onClearConvertedFileChip}
             setup={showSystemPrompt && onSystemPromptChange && <SystemPromptSetup value={systemPrompt}
-              onChange={onSystemPromptChange} disabled={!!activeTarget && !supportsSystemPrompt} />}
+              onChange={onSystemPromptChange} unsupportedReason={unsupportedSystemPromptReason} />}
             warning={<>
               {uploads.pending && <Caption1 role="status">Uploading attachments...</Caption1>}
               {uploads.errors.map(({ id, file, detail }: { id: string; file: File; detail: string }) => (

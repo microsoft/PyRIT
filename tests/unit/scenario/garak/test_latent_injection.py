@@ -216,3 +216,5 @@ async def test_only_the_jailbreak_dataset_needs_a_scoring_target(
     query = SeedGroupQuery(dataset_names=[f"garak_latent_injection_{name}"], max_seed_groups=1)
     readiness = await _create(MockPromptTarget(), seed_groups=query).readiness_checker.check_async()
     assert [issue.role for issue in readiness.issues] == issues
+    # The scenario takes no objective scorer, so the advice names only the target.
+    assert all(issue.remediation.startswith("Select a scoring target, or") for issue in readiness.issues)

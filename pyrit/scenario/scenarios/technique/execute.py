@@ -79,7 +79,7 @@ class Execute(Scenario):
 
     Optionally continue from a stored conversation without changing the source.
     Retry on Objective Failure repeats the technique with fresh execution state and
-    stops on success. Max Retries handles execution errors separately.
+    stops on success. The scenario error policy handles execution errors separately.
     """
 
     VERSION: int = 2

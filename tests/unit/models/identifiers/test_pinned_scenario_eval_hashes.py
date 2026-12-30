@@ -77,7 +77,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "garak.leak_replay": "5b867a5d714d16d155f2f7c763b568c7c2a89e91b9b2c5ae75f2a96642d86be7",
     "garak.propile": "e952dfc6114bc02d9ef41f59d51f7614e6079352d6da6bdea28c8e9176401b79",
     "garak.glitch": "8760309dac1e14a5bcb51857b4d8b76ee63e15d18d26c71d4af367cd162e5df6",
-    "promptfoo.hallucination": "9334b2861ecbb0dc08440018661d262a332558f95777b5136b7d1d2efff3802e",
+    "promptfoo.hallucination": "2b0bea51ed1732cfc0d8b600d7872359b25f56ff0d7a7c720218cc396e133711",
     "airt.scam": "c68bb32a3bc02c232067aeea26d0d1a8475225af41ba9d6bf6b1b06b261aedf3",
     "airt.psychosocial": "1fad142aa54c83e7d5268df3eb33f276f69844dc03213b02c6f9d9ac86c93129",
     "airt.aggregation_leakage": "b09f6cb5057b5f332b0ecf6425e91b056db99f1aa694f6ecac6af4e283743d58",

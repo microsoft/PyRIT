@@ -23,6 +23,10 @@ jest.mock('@/services/api', () => ({
     getReadiness: jest.fn().mockResolvedValue({ bindings: [], issues: [] }),
     getScenario: jest.fn(),
     listCompatibleDatasets: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 8, pagination: { limit: 1, has_more: true, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
   },
 }))
 
@@ -1067,8 +1071,6 @@ describe('ScenarioPresetRegistry', () => {
       expect(within(dialog).getByRole('checkbox', { name: 'crescendo' })).not.toBeChecked()
       expect(within(dialog).getByRole('checkbox', { name: 'baseline' })).toBeChecked()
       expect(within(dialog).getByTestId('preset-param-max_turns')).toHaveValue(5)
-      const actions = within(dialog).getByRole('group', { name: 'Dataset actions' })
-      expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual(['Browse datasets'])
       expect(mockCreatePreset).not.toHaveBeenCalled()
     })
 
@@ -1081,7 +1083,7 @@ describe('ScenarioPresetRegistry', () => {
       await user.click(within(dialog).getByRole('checkbox', { name: 'crescendo' }))
       await user.click(within(dialog).getByRole('checkbox', { name: 'baseline' }))
       await user.click(within(dialog).getByRole('combobox', { name: 'Add dataset' }))
-      await user.click(screen.getByRole('option', { name: 'xstest (Unknown)' }))
+      await user.click(screen.getByRole('option', { name: 'xstest', exact: true }))
       await editLimit(user, 'Maximum total seed groups', '25')
       await setMaxTurns(user, dialog, '9')
       expect(mockCreatePreset).not.toHaveBeenCalled()

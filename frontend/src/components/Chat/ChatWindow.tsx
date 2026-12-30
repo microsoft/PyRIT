@@ -854,13 +854,6 @@ export default function ChatWindow({
     }
   }
 
-  // Clear a retained system prompt when switching to a target that can't use it,
-  // so it isn't silently dropped on send. Preserved across supporting targets to
-  // keep the A/B-testing workflow intact.
-  if (activeTarget && !supportsSystemPrompt && systemPrompt) {
-    setSystemPrompt('')
-  }
-
   const isFindingActionDisabled = Boolean(readConversationById || editDraft !== null || !attackResultId || !activeConversationId
     || isEvidenceUnavailable || isLoadingAttack || isLoadingMessages || awaitingConversationLoad || isTranscriptIncomplete)
 

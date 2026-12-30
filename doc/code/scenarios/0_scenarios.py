@@ -101,8 +101,8 @@
 #    - `objective_target`: The target system being tested (required)
 #    - `scenario_techniques`: List of techniques to execute (optional, uses the catalog's default)
 #    - `max_concurrency`: Number of concurrent operations (default: 4)
-#    - `max_retries`: Budget of unplanned failures: how many objectives may end incomplete
-#      (each trial counts separately) before the run fails (default: 0)
+#    - `scenario_error_policy`: How the run handles errors: when it stops, and when it skips a broken
+#      technique (optional, uses `ScenarioErrorPolicy()`)
 #    - `memory_labels`: Optional labels for tracking (optional)
 #    - `include_baseline`: Whether to prepend a baseline attack (defaults to the scenario type's
 #      `BASELINE_ATTACK_POLICY`; most scenarios, including `Jailbreak`, default it on)
@@ -295,9 +295,13 @@ print_scenario_list(items=response.items)
 #         INCOMPLETE --> EXECUTOR_RESULT
 #         EXECUTOR_RESULT --> HAS_INCOMPLETE{"Any incomplete objectives?"}
 #
-#         HAS_INCOMPLETE -->|Yes| SCENARIO_RETRY{"Scenario retry budget remains?"}
-#         SCENARIO_RETRY -->|Yes; keep going, then<br/>rerun only unfinished work| RESUME["Continue with the next atomic attack;<br/>a later pass repeats the objective flow<br/>for incomplete objectives"]
-#         SCENARIO_RETRY -->|No / exhausted| PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
+#         HAS_INCOMPLETE -->|Yes| ERROR_LIMIT{"ScenarioErrorPolicy limit reached?"}
+#         ERROR_LIMIT -->|No| RESUME["Continue with the next atomic attack,<br/>then repeat the objective flow once<br/>for incomplete objectives"]
+#         ERROR_LIMIT -->|A technique's limit| SKIP["Skip the rest of the technique<br/>and continue with the others"]
+#         ERROR_LIMIT -->|A run limit| STOP["Start no new attacks"]
+#         RESUME -->|Still incomplete| PARTIAL
+#         SKIP --> PARTIAL
+#         STOP --> PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
 #         PARTIAL --> SCENARIO_FAILED["Persist ScenarioRunState.FAILED"]
 #
 #         HAS_INCOMPLETE -->|No| KEEP["Keep every completed AttackResult<br/>SUCCESS, FAILURE, and UNDETERMINED"]
@@ -311,9 +315,9 @@ print_scenario_list(items=response.items)
 #     classDef incomplete fill:#fce8e6,stroke:#d93025,color:#15233a;
 #     classDef retry fill:#fff4e5,stroke:#f9ab00,color:#15233a;
 #     class RESPONSE,REFUSAL model;
-#     class RETRY_TARGET,RETRY_SCORE,RETRY_ATTACK,RESUME,NEXT_ATTACK retry;
+#     class RETRY_TARGET,RETRY_SCORE,RETRY_ATTACK,RESUME,SKIP,NEXT_ATTACK retry;
 #     class SUCCESS,FAILURE,UNDETERMINED,COMPLETE,SCENARIO_COMPLETE complete;
-#     class RUNTIME_ERROR,EXEC_ERROR,ERROR_ROW,INCOMPLETE,PARTIAL,SCENARIO_FAILED incomplete;
+#     class RUNTIME_ERROR,EXEC_ERROR,ERROR_ROW,INCOMPLETE,STOP,PARTIAL,SCENARIO_FAILED incomplete;
 # ```
 
 # %% [markdown]
@@ -322,24 +326,24 @@ print_scenario_list(items=response.items)
 # instead of drawing long return arrows across unrelated branches.
 #
 # A Scenario reaches `ScenarioRunState.COMPLETED` when every objective execution completes, regardless
-# of the mix of successful and unsuccessful attack outcomes. Scenario retries resume only objectives
+# of the mix of successful and unsuccessful attack outcomes. The scenario's retry runs only objectives
 # that have not completed; already-persisted results are preserved.
 #
-# If retry exhaustion leaves any incomplete objectives, `ScenarioPartialFailureException` reports
+# If the run ends with any incomplete objectives, `ScenarioPartialFailureException` reports
 # `completed_count`, `incomplete_count`, and `incomplete_objectives`, and keeps the first objective
 # exception as its cause. This typed exception is also used when **none** of the objectives in the
 # returned `AttackExecutorResult` completed (`completed_count == 0`). If an `AtomicAttack` raises before
-# it can return an `AttackExecutorResult`, the Scenario instead retries and ultimately re-raises that
-# exception; multiple concurrent atomic-attack failures are surfaced as an `ExceptionGroup`. In every
+# it can return an `AttackExecutorResult`, the Scenario handles it by the same policy and re-raises that
+# exception if the work stays unfinished; multiple concurrent atomic-attack failures are surfaced as an `ExceptionGroup`. In every
 # terminal execution-failure case, the persisted Scenario state is `ScenarioRunState.FAILED`.
 #
 # ### Automatic Resume
 #
 # If you call `run_async()` on the same `ScenarioRunner` again, or create the scenario again and give its runner the saved run's ID with `ScenarioRunner(scenario, scenario_result_id=...)`, it starts where it left off. The framework tracks completed attacks and objectives in memory, so you won't lose progress if something interrupts your scenario execution. This means you can safely stop and restart scenarios without duplicating work. An attempt that is cancelled before it finishes, for example when you stop the scenario, keeps the requests it already sent and their conversation but leaves no `AttackResult`, because no outcome was reached. Resume runs that objective again.
 #
-# ### Retry Mechanism
+# ### Error Policy
 #
-# You can utilize the `max_retries` parameter to handle transient failures. It is the run's budget of unplanned failures: each objective that ends incomplete because of an unknown exception or a returned `ERROR` result uses one retry, and each trial of an objective counts separately. While the budget lasts, the scenario keeps starting new work and then reruns only the work that didn't finish. Once the failures exceed `max_retries`, no new work starts and the run fails; the stored work stays resumable.
+# `scenario_error_policy` says how a run handles attacks that couldn't finish, for example because the target timed out or a technique has a bug. By default, a run puts up with some errors, skips a technique that keeps having them, and stops early when it looks misconfigured. If the run didn't stop, it retries the unfinished work once, except that of skipped techniques. A run that still has unfinished work fails, and you can resume it. See [the settings and their defaults](../setup/2_resiliency.ipynb).
 #
 # ### Dynamic Configuration
 #

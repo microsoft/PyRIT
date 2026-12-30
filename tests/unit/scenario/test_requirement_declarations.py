@@ -490,8 +490,6 @@ _REQUIRED_ARGS: dict[str, dict[str, Any]] = {
 _READINESS_EXCEPTIONS: dict[str, set[str]] = {
     # The adversarial models to compare have no default; a run must name them.
     "benchmark.adversarial": {"adversarial_targets"},
-    # Sweep has no built-in objective scorer; a run passes one or registers a default.
-    "technique.sweep": {"objective_scorer"},
 }
 
 

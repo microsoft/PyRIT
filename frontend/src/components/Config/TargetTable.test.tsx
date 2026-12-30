@@ -29,10 +29,11 @@ function TargetTable({
 }
 
 jest.mock('@/services/api', () => ({
-  targetsApi: { detectCapabilities: jest.fn() },
+  targetsApi: { detectCapabilities: jest.fn(), listTargets: jest.fn() },
 }))
 
 const detectCapabilities = jest.mocked(targetsApi.detectCapabilities)
+const listTargets = jest.mocked(targetsApi.listTargets)
 
 jest.mock('./TargetTable.styles', () => ({
   useTargetTableStyles: () => new Proxy({}, { get: () => '' }),
@@ -109,6 +110,9 @@ const sampleTargets: TargetInstance[] = [
   }),
 ]
 
+/** The target as the server returns it once it has been checked. */
+const detected = (target: TargetInstance): TargetInstance => ({ ...target, capabilities_detected: true })
+
 /** Open a filter and toggle one of its choices, as a user would. */
 async function pickFilterOption(user: ReturnType<typeof userEvent.setup>, filterName: string, optionName: string) {
   await user.click(screen.getByRole('combobox', { name: filterName }))
@@ -156,7 +160,7 @@ describe('TargetTable', () => {
 
   it('should use the header checkbox for all, none, and a subset without a selected-count label', async () => {
     const user = userEvent.setup()
-    detectCapabilities.mockResolvedValue(sampleTargets[1])
+    detectCapabilities.mockResolvedValue(detected(sampleTargets[1]))
     const onTargetDetected = jest.fn()
     render(<TestWrapper><TargetTable {...defaultProps} onTargetDetected={onTargetDetected} /></TestWrapper>)
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
@@ -178,12 +182,12 @@ describe('TargetTable', () => {
     expect(await screen.findByText('Saved')).toBeInTheDocument()
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
     expect(detectCapabilities).toHaveBeenCalledWith(sampleTargets[1])
-    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1])
+    expect(onTargetDetected).toHaveBeenCalledWith(detected(sampleTargets[1]), sampleTargets[1], true)
   })
 
   it('should detect only selected shown targets after hiding and filtering rows', async () => {
     const user = userEvent.setup()
-    detectCapabilities.mockResolvedValue(sampleTargets[1])
+    detectCapabilities.mockResolvedValue(detected(sampleTargets[1]))
     render(<TestWrapper><TargetTable {...defaultProps} /></TestWrapper>)
     await user.click(screen.getByRole('button', { name: 'Hide openai_chat_gpt4' }))
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
@@ -199,7 +203,7 @@ describe('TargetTable', () => {
     let rejectFirst: (error: Error) => void = () => {}
     detectCapabilities
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
-      .mockResolvedValue(sampleTargets[1])
+      .mockImplementation((target) => Promise.resolve(detected(target)))
     const onTargetDetected = jest.fn()
     render(
       <TestWrapper>
@@ -208,10 +212,9 @@ describe('TargetTable', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
     await user.click(screen.getByRole('button', { name: 'Begin capability detection' }))
-    expect(await screen.findByText('Checking...')).toBeInTheDocument()
+    expect(await screen.findAllByText('Waiting')).toHaveLength(3)
     expect(screen.getByRole('button', { name: 'Detecting capabilities...' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
-    expect(screen.getAllByText('Waiting')).toHaveLength(2)
     await pickFilterOption(user, 'Filter by type:', 'AzureImageTarget')
     await act(async () => { rejectFirst(new Error('Endpoint unavailable')) })
     expect(await screen.findByText(/openai_chat_gpt4: Endpoint unavailable/)).toBeInTheDocument()
@@ -235,15 +238,18 @@ describe('TargetTable', () => {
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
     await user.click(screen.getByRole('button', { name: 'Begin capability detection' }))
     rerender(<TestWrapper><TargetTable {...props} onTargetDetected={latestCallback} /></TestWrapper>)
-    await act(async () => { finish(sampleTargets[0]) })
+    await act(async () => { finish(detected(sampleTargets[0])) })
     expect(firstCallback).not.toHaveBeenCalled()
-    expect(latestCallback).toHaveBeenCalledWith(sampleTargets[0], sampleTargets[0])
+    expect(latestCallback).toHaveBeenCalledWith(detected(sampleTargets[0]), sampleTargets[0], true)
   })
 
   it('should restore progress and the original selection when the table remounts during detection', async () => {
     const user = userEvent.setup()
     let finish!: (target: TargetInstance) => void
-    detectCapabilities.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    detectCapabilities.mockResolvedValueOnce({ ...sampleTargets[1], capability_detection_state: 'checking' })
+    listTargets.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = (target) => resolve({ items: [target], pagination: { limit: 200, has_more: false } })
+    }))
     const onTargetDetected = jest.fn()
     const props = { ...defaultProps, onTargetDetected }
     const { rerender } = render(<TestWrapper><TargetTable {...props} /></TestWrapper>)
@@ -261,10 +267,50 @@ describe('TargetTable', () => {
     for (const target of [sampleTargets[0], sampleTargets[2]]) {
       expect(screen.getByRole('checkbox', { name: `Select ${target.target_registry_name}` })).not.toBeChecked()
     }
-    await act(async () => finish(sampleTargets[1]))
+    await act(async () => finish(detected(sampleTargets[1])))
     expect(screen.getByText('Saved')).toBeInTheDocument()
-    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1])
+    expect(onTargetDetected).toHaveBeenCalledWith(detected(sampleTargets[1]), sampleTargets[1], true)
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
+  })
+
+  it('should show a detection that startup runs without locking the table', async () => {
+    const running: TargetInstance = { ...sampleTargets[0], capability_detection_state: 'checking' }
+    const detection = {
+      running: false,
+      results: {
+        openai_chat_gpt4: { state: 'Checking...' as const, requested: false },
+      },
+      detectedTargets: {},
+      start: jest.fn(),
+      follow: jest.fn(),
+    }
+    render(
+      <TestWrapper>
+        <TargetTableView {...defaultProps} targets={[running, ...sampleTargets.slice(1)]} detection={detection} />
+      </TestWrapper>,
+    )
+
+    expect(screen.getByText('Checking...')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Auto-detect capabilities' })).toBeEnabled()
+    expect(screen.queryByRole('checkbox', { name: 'Select all shown targets' })).not.toBeInTheDocument()
+  })
+
+  it('should check only the boxes of targets whose detection was started here', () => {
+    const detection = {
+      running: true,
+      results: {
+        openai_chat_gpt4: { state: 'Checking...' as const, requested: false },
+        azure_image_dalle: { state: 'Waiting' as const, requested: true },
+      },
+      detectedTargets: {},
+      start: jest.fn(),
+      follow: jest.fn(),
+    }
+    render(<TestWrapper><TargetTableView {...defaultProps} detection={detection} /></TestWrapper>)
+
+    expect(screen.getByRole('checkbox', { name: 'Select azure_image_dalle' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select openai_chat_gpt4' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select text_target_basic' })).not.toBeChecked()
   })
 
   it('should discard an old runtime batch without resetting table filters', async () => {
@@ -281,7 +327,7 @@ describe('TargetTable', () => {
     rerender(
       <TestWrapper><TargetTable {...defaultProps} generation="second" onTargetDetected={onTargetDetected} /></TestWrapper>,
     )
-    await act(async () => { finish(sampleTargets[0]) })
+    await act(async () => { finish(detected(sampleTargets[0])) })
     expect(onTargetDetected).not.toHaveBeenCalled()
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Auto-detect capabilities' })).toBeEnabled()
@@ -602,6 +648,22 @@ describe('TargetTable', () => {
     )
     await user.selectOptions(screen.getByRole('combobox', { name: 'Default adversarial target' }), 'openai_chat_gpt4')
     expect(defaultProps.onSetDefaultAdversarialTarget).toHaveBeenCalledWith(sampleTargets[0])
+  })
+
+  it.each([
+    ['a target that answers', HEALTHY, true],
+    ['a target with no health', null, true],
+    ['a target whose credentials are rejected', CREDENTIALS_REJECTED, false],
+    ['a target that is unhealthy for another reason', NOT_FOUND, false],
+  ])('should mark failed capability detection for %s only when its health does not explain it', (_, health, shown) => {
+    const target = makeTarget({ target_registry_name: 'broken', target_type: 'OpenAIChatTarget', health })
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[{ ...target, capability_detection_error: 'HTTP 500' }]} />
+      </TestWrapper>
+    )
+
+    expect(screen.queryAllByRole('img', { name: 'Capability detection failed: HTTP 500' })).toHaveLength(shown ? 1 : 0)
   })
 
   it('should show dash when model_name or endpoint is null', () => {

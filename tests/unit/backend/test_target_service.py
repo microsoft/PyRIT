@@ -76,6 +76,7 @@ def _mock_prompt_target(*, identifier: ComponentIdentifier | None = None) -> Mag
     mock_target.capabilities = TargetCapabilities()
     mock_target.generation_ranges = {}
     mock_target.health = None
+    mock_target.capability_detection_error = None
     return mock_target
 
 

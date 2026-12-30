@@ -85,7 +85,7 @@ class MatrixCombo:
 
     Attributes:
         technique_name (str): The technique (technique enum value) for this cell.
-        dataset_name (str): The dataset key from ``DatasetAttackConfiguration.get_attack_groups_by_dataset_async()``.
+        dataset_name (str): The dataset the seed groups come from.
         target_name (str | None): The adversarial-target registry name when an
             adversarial-target axis is in play, else ``None``.
     """
