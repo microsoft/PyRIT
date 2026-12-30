@@ -109,6 +109,7 @@ const catalogScenario = {
   ],
   default_datasets: ["harmbench"],
   exact_selection: { unsupported_reason: "This scenario builds its own prompts.", max_seed_groups: 100 },
+  seed_group_generators: [],
   default_dataset_summaries: [datasetSummary],
   baseline_policy: "enabled",
   include_baseline_by_default: false,
@@ -803,8 +804,8 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     await page.goto(`/scanner/launch/${SCENARIO_NAME}`);
     await configurePromptSendingRun(page);
     // The dataset details load separately from the estimate and resize the form when they arrive.
-    await expect(page.getByRole("table", { name: "Selected datasets" })
-      .getByText("harmbench (Remote provider)", { exact: true })).toBeVisible();
+    await expect(page.getByRole("toolbar", { name: "Selected datasets" })
+      .getByText("harmbench", { exact: true })).toBeVisible();
 
     const form = page.getByRole("form", { name: "Scenario run configuration" });
     const preview = page.getByTestId("run-estimate");
@@ -814,7 +815,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     }).toEqual(CONFIGURED_ESTIMATE_REQUEST);
     await expect(preview.getByText("8", { exact: true })).toBeVisible();
     await expect(preview.getByRole("status")).toHaveCount(0);
-    await expect(form.getByRole("table", { name: "Selected datasets" }).getByRole("row", { name: /harmbench/ })).toBeVisible();
+    await expect(form.getByRole("toolbar", { name: "Selected datasets" }).getByText("harmbench", { exact: true })).toBeVisible();
 
     // Unmocked dataset loads can still add rows above the preview, so read both boxes in one synchronous pass.
     const layout = await preview.evaluate((element) => {

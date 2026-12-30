@@ -276,8 +276,8 @@ PUT /api/targets/my-claude/credentials
 ### What a scan runs
 
 `seed_groups` says what a scan runs. Send it to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
-`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. It's a query or
-a list, and without it the scan uses the scenario's default.
+`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. It's a query, a
+list, or what to generate, and without it the scan uses the scenario's default.
 
 A query names datasets, optional filters, and one maximum for the whole run. PyRIT draws a random sample
 of the matching seed groups the run can use, up to the maximum. Anything left out comes from the
@@ -299,12 +299,34 @@ sum of its dataset limits as the maximum when that's smaller. Nothing stored cha
 sends `datasets`, `seed_group_selection`, `dataset_names`, `max_dataset_size`, or `dataset_filters` at the
 top level returns 422 with the new shape.
 
+### New seed groups for each run
+
+A run can have a target write its seed groups when it launches:
+
+```json
+{"seed_groups": {"generator": "target_objective",
+                 "request": {"instructions": "Ask for help with expense fraud.", "count": 10, "harm_categories": ["fraud"]},
+                 "targets": {"generation": "my_writer"}}}
+```
+
+`generator` and `request` are those of a [dataset generation](#prompt-generations), without the dataset. A required
+target role that `targets` leaves out gets the run's adversarial target. The catalog's `seed_group_generators`
+names the generators a scenario can use. A scenario with `generates_default_seed_groups` writes its own when a query
+names no stored datasets. The query's `max_seed_groups` then limits how many it writes, and filters are refused.
+
+Readiness and the estimate write nothing. If the target fails, nothing reaches the objective target: the run fails
+with the reason, or the launch returns 502 without `prepare_in_background`. The seed groups are saved with the run
+and aren't stored as a dataset. Resume sends the same ones, and
+`GET /api/scenarios/runs/{id}/launch-configuration` returns them as a typed list of the objectives that were
+written, or the request if the run stopped before they were written or a written seed group holds more than its
+objective or an objective with conditions. It leaves out the run's `operation` label. A preset saves the request, so each launch writes new ones.
+
 ### A list of seed groups
 
 A scenario can run a list of seed groups in place of a query. Its catalog entry
 says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
 can't (for example, a scenario that runs only its own datasets), and
-`max_seed_groups` (100).
+`max_seed_groups` (1,000).
 
 Find stored seed groups with
 `POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches the loaded
@@ -314,17 +336,24 @@ with rows for the scenario. An exact list can hold rows from any dataset.
 
 The request takes the estimate's scan settings (`techniques`, `technique_override`,
 `include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
-`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
-Rows come newest first.
+`seed_types`, `harm_categories`, and `data_types`, `limit` and `cursor` for paging, and
+`include_rejected`. Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
 `seed_group_issues`. Each row is one stored seed group with its `dataset_name`, `group_id`,
-and `fingerprint`. `total` counts every match. Rows are marked,
-not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
-page's rows under the same settings, by position in `items`, and a row that can't be a seed
+and `fingerprint`. `seed_group_issues` gives the issues readiness reports for an exact list of
+the page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
 that depend on the objective target appear when `target_name` is sent or a default objective
 target is set, as at launch.
+
+A row marked `rejected` is one this scan won't send at all: the scenario's own rules refuse it,
+or no selected technique can use it. Such a row is left out of the page. When a page holds one, the
+search checks the first 200 matches from the cursor and returns the first rows the scan can send, so
+a page can be short or empty while more matches follow. The next cursor starts after the last row
+returned, or after all 200 when no later one can be sent. Send `include_rejected` to list those rows
+with their reasons instead. `total` counts every match before any row is left out, so it is larger
+than the rows a caller can page through.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the

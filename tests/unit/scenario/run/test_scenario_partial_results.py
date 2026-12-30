@@ -932,7 +932,7 @@ class TestScenarioPartialAttackCompletion:
             ),
             patch.object(
                 runner._memory,
-                "update_scenario_run_state_async",
+                "try_update_scenario_run_state_async",
                 side_effect=RuntimeError("database unavailable"),
             ),
         ):
@@ -1178,7 +1178,6 @@ class TestScenarioPartialAttackCompletion:
         assert len({result.attack_result_id for result in stored_results}) == 5
         assert [call.kwargs["scenario_run_state"] for call in update_state.call_args_list] == [
             ScenarioRunState.IN_PROGRESS,
-            ScenarioRunState.FAILED,
             ScenarioRunState.IN_PROGRESS,
             ScenarioRunState.COMPLETED,
         ]

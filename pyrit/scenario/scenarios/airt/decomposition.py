@@ -48,7 +48,7 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
-from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,

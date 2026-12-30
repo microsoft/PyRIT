@@ -4,7 +4,6 @@
 """Inline seed groups all run, in order, and meet techniques the way dataset groups do."""
 
 import logging
-import random
 import re
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
@@ -34,11 +33,9 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
-    INLINE_DATASET_NAME,
     AtomicAttack,
     AttackTechnique,
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -168,51 +165,6 @@ def _planned(runner: ScenarioRunner) -> list[list[tuple[str, int]]]:
     ]
 
 
-async def test_inline_seed_groups_all_run_in_order_by_default() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES])
-
-    with patch.object(random, "sample", side_effect=AssertionError("an uncapped population is never sampled")):
-        grouped = await config.get_attack_groups_by_dataset_async()
-        repeated = [await config.get_attack_seed_groups_async() for _ in range(3)]
-
-    assert config.max_total == "all"
-    assert {name: [group.objective.value for group in groups] for name, groups in grouped.items()} == {
-        INLINE_DATASET_NAME: VALUES
-    }
-    assert all([group.objective.value for group in groups] == VALUES for groups in repeated)
-
-
-async def test_inline_seeds_all_run_by_default() -> None:
-    config = DatasetAttackConfiguration(seeds=[SeedObjective(value=value) for value in VALUES])
-
-    groups = await config.get_attack_seed_groups_async()
-
-    assert config.max_total == "all"
-    assert sorted(group.objective.value for group in groups) == VALUES
-
-
-async def test_max_total_caps_inline_seed_groups() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES], max_total=3)
-
-    groups = await config.get_attack_seed_groups_async()
-
-    assert len(groups) == 3
-    assert {group.objective.value for group in groups} <= set(VALUES)
-    assert config.get_size_budget() == BoundedDatasetSize(value=3)
-
-
-@pytest.mark.parametrize(
-    "config",
-    [
-        DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES]),
-        DatasetAttackConfiguration(seeds=[SeedObjective(value=value) for value in VALUES]),
-    ],
-    ids=["seed_groups", "seeds"],
-)
-def test_size_budget_counts_every_inline_group(config: DatasetAttackConfiguration) -> None:
-    assert config.get_size_budget() == BoundedDatasetSize(value=7)
-
-
 @pytest.mark.usefixtures("patch_central_database")
 async def test_scenario_runs_and_estimates_every_inline_group_in_order() -> None:
     seed_groups = [_objective(value) for value in VALUES]
@@ -248,7 +200,7 @@ async def test_a_list_with_a_group_no_technique_can_run_is_refused(
 @pytest.mark.parametrize("seed_groups", ["stored", ["goal"], {"dataset_names": ["stored"]}])
 def test_seed_groups_are_a_query_or_a_list_of_seed_groups(seed_groups: object) -> None:
     scenario = _MatrixScenario()
-    with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup"):
+    with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery, a list of AttackSeedGroup"):
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
         scenario.readiness_checker.check_targets_and_scorers()
 

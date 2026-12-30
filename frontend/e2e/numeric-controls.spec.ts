@@ -37,6 +37,7 @@ const SCENARIO: RegisteredScenario = {
   technique_summaries: [{ name: 'prompt_sending', description: null, tags: [] }],
   default_datasets: ['harmbench'],
   exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
+  seed_group_generators: [],
   dataset_defaults: DATASET_DEFAULTS,
   dataset_options: DATASET_OPTIONS,
   baseline_policy: 'disabled',
@@ -106,6 +107,11 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/datasets`]: { items: datasetItems },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/estimate`]: SCENARIO.default_run_size,
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/readiness`]: { bindings: [], issues: [] },
+      // The chips count the seed groups the chosen datasets and filters match.
+      [`/api/scenarios/catalog/${SCENARIO.scenario_name}/seed-groups/search`]: {
+        items: [], total: 200, pagination: { limit: 1, has_more: true, next_cursor: null, prev_cursor: null },
+        seed_group_issues: [],
+      },
     }
     if (path.endsWith('/datasets/load')) {
       const query: SeedGroupQuery = route.request().postDataJSON()?.seed_groups ?? {}
@@ -216,8 +222,8 @@ test('native shared dynamic parameter controls step once', async ({ page }) => {
 test('dataset sources load automatically and are separate from Parameters', async ({ page }, testInfo) => {
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
-  await expect(section.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
-  await expect(section.getByRole('columnheader', { name: 'Size' })).toBeVisible()
+  const chips = section.getByRole('toolbar', { name: 'Selected datasets' })
+  await expect(chips).toBeVisible()
   await expect(page.getByRole('region', { name: 'Parameters' }).getByRole('table')).toHaveCount(0)
   // The empty box shows the scenario's default.
   const total = section.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
@@ -225,16 +231,18 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   await expect(total).toHaveAttribute('placeholder', '5')
   await expect(section.getByText('Details and advanced settings')).toHaveCount(0)
   // The missing default dataset has a provider, so it loads without a Load button.
-  await expect(section.getByRole('row').filter({ hasText: 'harmbench (Unknown)' })).toContainText('200 seed groups')
+  await expect(chips).toContainText('harmbench')
+  await expect(chips).toContainText('200')
   await expect(section.getByRole('button', { name: /Load datasets/ })).toHaveCount(0)
-  await expect(section.getByRole('button', { name: 'Filter harm category malware' })).toBeVisible()
-  await expect(section.getByRole('button', { name: 'Filter data type Text' })).toBeVisible()
+  // The loaded dataset's harm categories and data types are what the filter picker offers.
+  await section.getByRole('combobox', { name: 'Add filter' }).click()
+  await expect(page.getByRole('option', { name: 'malware', exact: true })).toBeVisible()
+  await expect(page.getByRole('option', { name: 'Text', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
   await section.screenshot({ path: testInfo.outputPath('datasets-loaded.png') })
   await total.fill('12')
   await section.screenshot({ path: testInfo.outputPath('datasets-custom.png') })
   await total.fill('0')
-  // Reset clears only the dataset selection, so a maximum edit doesn't offer it.
-  await expect(section.getByRole('button', { name: 'Reset datasets' })).toHaveCount(0)
   await expect(section.getByRole('alert')).toContainText('Maximum total seed groups must be a positive integer')
   // Launch scan stays enabled and lists the invalid limit with a way back to it.
   await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
@@ -274,24 +282,28 @@ test('native Azure ML advanced controls retain steps and reset to default guidan
   await expect(resetTemperature).toHaveAttribute('placeholder', 'Defaults to 1.0')
 })
 
-test('dataset rows add immediately, edit in place, share filters, and reset without loading', async ({ page }) => {
+test('dataset chips are added and taken out at once, and share their filters', async ({ page }) => {
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'custom_objectives (User)', exact: true }).click()
-  await expect(section.getByText('custom_objectives (User)', { exact: true })).toBeVisible()
+  await page.getByRole('option', { name: 'custom_objectives', exact: true }).click()
+  const chips = section.getByRole('toolbar', { name: 'Selected datasets' })
+  await expect(chips.getByText('custom_objectives', { exact: true })).toBeVisible()
   await section.getByRole('button', { name: 'Remove harmbench' }).click()
-  await expect(section.getByRole('row').filter({ hasText: 'custom_objectives (User)' })).toContainText('10 seed groups')
-  await section.getByRole('button', { name: 'Filter data type Image' }).click()
-  await expect(section.getByRole('button', { name: 'Filter data type Text' })).toHaveAttribute('aria-pressed', 'true')
-  await expect(section.getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
-  await expect(section.getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
+  // A scenario with datasets of its own keeps the last one, so that chip has no X.
+  await expect(chips.getByText('custom_objectives', { exact: true })).toBeVisible()
+  await expect(chips).toContainText('10')
+  await expect(section.getByRole('button', { name: 'Remove custom_objectives' })).toHaveCount(0)
+  await section.getByRole('combobox', { name: 'Add filter' }).click()
+  await page.getByRole('option', { name: 'Image', exact: true }).click()
+  await expect(section.getByRole('button', { name: 'Remove filter Image' })).toBeVisible()
   await expect(section.getByText('Filters:', { exact: true })).toHaveCount(0)
-  await section.getByRole('button', { name: 'Reset datasets' }).click()
-  await expect(section.getByText('harmbench (Unknown)', { exact: true })).toBeVisible()
-  // harmbench loaded when the page opened; resetting back to it does not load it again.
-  await expect(section.getByRole('row').filter({ hasText: 'harmbench (Unknown)' })).toContainText('200 seed groups')
-  await expect(section.getByRole('button', { name: 'Remove type filter text' })).toHaveCount(0)
+  // A dataset taken out can be put back from the same picker, without loading it again.
+  await section.getByRole('combobox', { name: 'Add dataset' }).click()
+  await page.getByRole('option', { name: 'harmbench', exact: true }).click()
+  await expect(chips.getByText('harmbench', { exact: true })).toBeVisible()
+  await expect(chips).toContainText('200')
+  await expect(section.getByRole('button', { name: 'Remove filter Image' })).toBeVisible()
 })
 
 test('a dataset load keeps Launch usable while it runs and a failed load offers Retry', async ({ page }, testInfo) => {
@@ -309,12 +321,11 @@ test('a dataset load keeps Launch usable while it runs and a failed load offers 
   })
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
-  const harmbench = section.getByRole('row').filter({ hasText: 'harmbench (Unknown)' })
+  const table = section.getByRole('toolbar', { name: 'Selected datasets' })
   await expect(section.getByRole('status')).toHaveText('Loading datasets...')
-  // The row's state sits under the dataset name, the column a narrow screen keeps in view.
-  await expect(harmbench.getByRole('cell').first().getByText('Loading...', { exact: true })).toBeVisible()
+  // The chip says what the dataset is doing, beside its name.
+  await expect(table.getByText('Loading...', { exact: true })).toBeVisible()
   await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
-  const table = section.getByRole('table', { name: 'Selected datasets' })
   // Measured from the section's top, so scrolling the page does not change it.
   const tableOffset = async (): Promise<number | undefined> => {
     const [sectionBox, tableBox] = [await section.boundingBox(), await table.boundingBox()]
@@ -330,7 +341,7 @@ test('a dataset load keeps Launch usable while it runs and a failed load offers 
   await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
   await section.screenshot({ path: testInfo.outputPath('datasets-load-error.png') })
   await retry.click()
-  await expect(harmbench).toContainText('200 seed groups')
+  await expect(table).toContainText('200')
   await expect(section.getByRole('alert')).toHaveCount(0)
   // The load announcement takes no space, so the table sits where it did while the dataset loaded.
   await expect.poll(tableOffset).toBeCloseTo(Number(tableOffsetWhileLoading), 0)
@@ -344,12 +355,13 @@ test('each missing dataset is loaded once, without asking for a fresh copy', asy
   })
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
-  await expect(section.getByRole('row').filter({ hasText: 'harmbench (Unknown)' })).toContainText('200 seed groups')
+  const chips = section.getByRole('toolbar', { name: 'Selected datasets' })
+  await expect(chips).toContainText('200')
   await expect(section.getByRole('radio')).toHaveCount(0)
-  // Opening the picker reloads the catalog; nothing already tried loads again.
+  // The picker opens on the listing the form already read; nothing already tried loads again.
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'generated_objectives (Generated)', exact: true }).click()
-  await expect(section.getByRole('row').filter({ hasText: 'generated_objectives (Generated)' })).toBeVisible()
+  await page.getByRole('option', { name: 'generated_objectives', exact: true }).click()
+  await expect(chips.getByText('generated_objectives', { exact: true })).toBeVisible()
   expect(loads).toEqual([{}])
 })
 

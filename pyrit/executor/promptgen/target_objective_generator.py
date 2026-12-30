@@ -164,6 +164,25 @@ class TargetObjectiveGenerator(
             stages=(stage,), exact_calls=True, notes=("JSON validation retries can add calls.",)
         )
 
+    def check(self, *, instructions: str, count: int, harm_categories: Sequence[str] = ()) -> list[str]:
+        """
+        Say why a request can't be sent, without sending it.
+
+        Args:
+            instructions (str): What the objectives should cover.
+            count (int): The number of objectives to generate.
+            harm_categories (Sequence[str]): Harm categories to apply.
+
+        Returns:
+            list[str]: What the target or the request lacks. Empty when nothing does.
+        """
+        errors = list(self.TARGET_REQUIREMENTS.check(target=self._target))
+        try:
+            _validate_request(instructions=instructions, count=count, harm_categories=harm_categories)
+        except ValueError as error:
+            errors.append(str(error))
+        return errors
+
     async def execute_with_context_async(
         self, *, context: TargetObjectiveGeneratorContext
     ) -> TargetObjectiveGeneratorResult:
@@ -174,13 +193,23 @@ class TargetObjectiveGenerator(
             The complete validated batch and retained evidence references.
 
         Raises:
+            TimeoutError: If the target doesn't answer in time.
             ValueError: If this context has already been used, including a failed execution.
         """
         if context._used:
             raise ValueError("TargetObjectiveGeneratorContext is single-use; create a new context for each execution.")
         context._used = True
-        async with asyncio.timeout(self._timeout_seconds):
-            return await super().execute_with_context_async(context=context)
+        deadline = asyncio.timeout(self._timeout_seconds)
+        try:
+            async with deadline:
+                return await super().execute_with_context_async(context=context)
+        except TimeoutError as error:
+            if not deadline.expired():
+                raise
+            raise TimeoutError(
+                f"The generation target didn't write {context.count:,} objectives within {self._timeout_seconds:g} "
+                "seconds. Ask for fewer, or select a faster target."
+            ) from error
 
     def _validate_context(self, *, context: TargetObjectiveGeneratorContext) -> None:
         # Generation checks the target before it sends, not at construction, so building a generator that
@@ -242,7 +271,10 @@ class TargetObjectiveGenerator(
             batch = json.loads(remove_markdown_json(pieces[0].converted_value))
             self._response_validator.validate(batch)
         except (json.JSONDecodeError, ValidationError) as exc:
-            raise InvalidJsonException(message="Response does not match the generation prompt's JSON schema.") from exc
+            raise InvalidJsonException(
+                message="Response does not match the generation prompt's JSON schema. "
+                "If the target stopped before the end, ask for fewer objectives."
+            ) from exc
         objectives = [value.strip() for value in batch["objectives"]]
         try:
             self._response_validator.validate({**batch, "objectives": objectives})

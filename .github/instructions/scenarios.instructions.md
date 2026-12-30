@@ -194,7 +194,10 @@ when `_prepare_seed_groups_async` builds the seed groups from a dataset that a p
 A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
-The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.
+The caller passes a `SeedGroupQuery`, a list of `AttackSeedGroup`, or one `SeedGroupGenerator` that writes new seed
+groups when the run launches (such as a `TargetObjectiveProvider`) through the common `seed_groups` parameter. A
+scenario can also return a generator as its default (see `PromptfooScenario`), and a user's maximum then limits how
+many it writes.
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
 refused if it can't use one of its groups; a scenario that can't run a list, or
 rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
@@ -263,10 +266,6 @@ groups.
   populations, `SUBSET` for approved alternatives, `FIXED` for ingredients. Set `min_selected` when a
   scenario has no default datasets and can't run without one, so clients mark the selection required
   instead of checking the scenario name.
-
-`PromptfooScenario` still builds its requests from a `DatasetAttackConfiguration`, so it subclasses
-`DatasetConfigurationScenario`, which has hooks of its own. It is temporary, so don't write a new scenario
-with it.
 
 ### Resume
 
