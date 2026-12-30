@@ -708,6 +708,11 @@ describe('ScenarioPresetEditor edit mode', () => {
     mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: { max_seed_groups: 1 } }, version: 'v1', issues: [] })
     renderEdit()
 
+    await editLimit(user, 'Maximum total seed groups', '0')
+    await user.click(screen.getByTestId('save-preset-btn'))
+    expect((await screen.findAllByText('Maximum total seed groups must be a positive integer.')).length).toBeGreaterThan(1)
+    expect(mockUpdate).not.toHaveBeenCalled()
+
     await editLimit(user, 'Maximum total seed groups', '2')
     await user.click(screen.getByTestId('save-preset-btn'))
 
