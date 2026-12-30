@@ -162,8 +162,9 @@ Each scenario defines a test workflow with its techniques, data, and scoring.
 Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
 
-**Browse datasets** in the Datasets section header opens the dataset catalog in a
-new tab. **Reset datasets** returns the datasets and the maximum to the
+Each dataset the scan draws from is a chip with how many seed groups it holds, and
+**Add dataset** offers the scenario's datasets that are in memory. Load another one
+from Datasets first. **Reset datasets** returns the datasets to the
 scenario's defaults, and appears once you change them, except for a scenario
 that offers only the datasets it can use. To open a scanner with
 datasets already selected, add one `dataset` parameter per name, for example
@@ -519,12 +520,9 @@ generate one again with other settings, choose **Edit & regenerate** and save it
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to
-**Generated**. On the launch page and in the scenario editor, a scanner that accepts
-any named dataset also has **Generate datasets** next to **Browse datasets**
-on the **Random from datasets** tab;
-Generate opens the ASSERT form for `foundry.assert_policy`, which needs at least
-one dataset, and the generator list for other scanners. Scanners with fixed or
-allow-listed datasets show only **Browse datasets**.
+**Generated**. A dataset is generated here, on the Datasets page, and is kept
+until you delete it. The launch page and the scenario editor write seed groups for
+one scan instead, on their **Generate** tab, and keep those with the run.
 
 ## History
 

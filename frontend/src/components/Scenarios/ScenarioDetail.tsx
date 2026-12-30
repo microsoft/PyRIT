@@ -128,9 +128,8 @@ import {
   usesCompatibleDatasetPicker,
   usesScenarioDatasets,
 } from './scenarioLaunchRequest'
-import ScenarioDatasetTable from './ScenarioDatasetTable'
+import ScenarioDatasetFields from './ScenarioDatasetFields'
 import { BACK_TO_LAUNCH_LABEL, launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
-import BrowseDatasetsButton from './BrowseDatasetsButton'
 import { fluentRef } from '@/utils/fluentRef'
 
 function targetOptionLabel(target: TargetInstance): string {
@@ -1332,7 +1331,6 @@ function ScenarioLaunchForm({
               </div>
               <SeedGroupTabs tabs={seedGroupTabs} selected={seedGroupTab} disabled={submitting}
                 onSelect={(tab) => dispatch({ type: 'setSeedGroupTab', tab })}>
-                {drawsFromDatasets && <BrowseDatasetsButton />}
                 {/* Shown beside the selection it changed, like the listing's loading, error and empty states. */}
                 {drawsFromDatasets && omittedLinkedNames !== null && omittedLinkedNames.length > 0 && (
                   <MessageBar intent="warning" data-testid="omitted-linked-datasets">
@@ -1358,8 +1356,8 @@ function ScenarioLaunchForm({
                   value={shownGeneration} generatorNames={scenario.seed_group_generators} generators={generators}
                   targets={targets} disabled={submitting}
                   onChange={(value) => dispatch({ type: 'setGeneration', generation: value })}
-                /> : <ScenarioDatasetTable
-                  request={seedGroupEdits} defaults={datasetDefaults}
+                /> : <ScenarioDatasetFields
+                  scenarioName={scenario.scenario_name} request={seedGroupEdits} defaults={datasetDefaults}
                   options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
                   datasets={datasetMetadata.items} disabled={submitting}
                   loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
@@ -1367,7 +1365,7 @@ function ScenarioLaunchForm({
                   differingNames={datasetDifferences.names} differenceCheckFailed={datasetDifferences.failed}
                   onRetryDifferenceCheck={datasetDifferences.retry}
                   {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
-                  compatibleOnly={compatibleDatasetsOnly} incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
+                  incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
                   required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
                   onReload={datasetMetadata.reload} onChange={setSeedGroupEdits} onValidationChange={setDatasetProblems}
                 />}

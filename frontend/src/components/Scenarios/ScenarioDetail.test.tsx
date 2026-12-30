@@ -57,6 +57,10 @@ jest.mock('@/services/api', () => ({
     getReadiness: jest.fn(),
     getScenario: jest.fn(),
     startRun: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 8, pagination: { limit: 1, has_more: true, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
   },
   targetsApi: {
     listTargets: jest.fn(),
@@ -126,6 +130,7 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
     technique_summaries: techniqueSummaries,
     default_datasets: ['harmbench'],
     exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
+    seed_group_generators: [],
     baseline_policy: 'enabled',
     include_baseline_by_default: true,
     uses_default_adversarial_target: true,
@@ -264,6 +269,12 @@ async function confirmRunPreview(user: ReturnType<typeof userEvent.setup>): Prom
   await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
 }
 
+/** Draws the datasets through one more harm category or data type. */
+async function addSeedGroupFilter(user: ReturnType<typeof userEvent.setup>, label: string): Promise<void> {
+  await user.click(screen.getByRole('combobox', { name: 'Add filter' }))
+  await user.click(await screen.findByRole('option', { name: label, exact: true }))
+}
+
 async function setSeedGroupLimit(user: ReturnType<typeof userEvent.setup>, value: string): Promise<void> {
   const input = await screen.findByRole('textbox', { name: 'Maximum total seed groups' })
   await user.clear(input)
@@ -358,8 +369,8 @@ describe('ScenarioDetail', () => {
     const none = { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 35 }
     mockEstimateRun.mockResolvedValue({ ...makeEstimate(35), dataset_defaults: none, effective_datasets: none })
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await screen.findByRole('row', { name: /harmbench/ })
-    await waitFor(() => expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument())
+    await screen.findByText('harmbench')
+    await waitFor(() => expect(screen.queryByText('harmbench')).not.toBeInTheDocument())
     const dialog = await openRunPreview(user)
     expect(within(dialog).getByText('No named datasets')).toBeVisible()
     expect(within(dialog).queryByText('harmbench')).not.toBeInTheDocument()
@@ -462,8 +473,8 @@ describe('ScenarioDetail', () => {
     jest.mocked(datasetsApi.listDifferingFromPackaged).mockResolvedValue({ names: ['harmbench'] })
     renderDetail('/scanner/launch/foundry.red_team_agent')
     const datasets = await screen.findByRole('region', { name: 'Datasets' })
-    expect(await within(datasets).findByText('Differs from this PyRIT build')).toBeInTheDocument()
-    expect(within(datasets).getByText(/^Some stored copies differ from this PyRIT build\./)).toBeInTheDocument()
+    expect(await within(datasets).findByText(/^The stored copy of harmbench differs from this PyRIT build\./))
+      .toBeInTheDocument()
     expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledWith(['harmbench'], expect.any(AbortSignal))
   })
 
@@ -476,9 +487,9 @@ describe('ScenarioDetail', () => {
     const datasets = await screen.findByRole('region', { name: 'Datasets' })
     expect(await within(datasets).findByText("Couldn't check the stored datasets against this PyRIT build."))
       .toBeInTheDocument()
-    expect(within(datasets).queryByText('Differs from this PyRIT build')).not.toBeInTheDocument()
+    expect(within(datasets).queryByText(/differs from this PyRIT build/)).not.toBeInTheDocument()
     await user.click(within(datasets).getByRole('button', { name: 'Retry checking datasets' }))
-    expect(await within(datasets).findByText('Differs from this PyRIT build')).toBeInTheDocument()
+    expect(await within(datasets).findByText(/^The stored copy of harmbench differs from this PyRIT build\./)).toBeInTheDocument()
     expect(within(datasets).queryByText(/^Couldn't check the stored datasets/)).not.toBeInTheDocument()
     expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledTimes(2)
   })
@@ -530,21 +541,6 @@ describe('ScenarioDetail', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  it('loads a dataset selected while another load is running', async () => {
-    const user = userEvent.setup()
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', dataset_name: 'remote' },
-    ] })
-    jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'remote (Unknown)' }))
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
-    expect(jest.mocked(scenariosApi.loadDatasets).mock.calls[1]?.[1].seed_groups)
-      .toEqual({ dataset_names: ['harmbench', 'remote'] })
-  })
-
   it('shows and loads only the required datasets that the selection needs', async () => {
     const user = userEvent.setup()
     const missing = (name: string): DatasetInfo => ({ ...MISSING_HARMBENCH, name, dataset_name: name })
@@ -563,7 +559,8 @@ describe('ScenarioDetail', () => {
       estimateThatReads(request.seed_groups ? settings.required_datasets : ['rust_names']),
     ))
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({
-      items: ['python_names', 'rust_names', 'ask_python', 'ask_rust'].map(missing),
+      items: ['python_names', 'rust_names', 'ask_rust'].map(missing)
+        .concat({ ...missing('ask_python'), loaded: true }),
     })
     jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
     renderDetail('/scanner/launch/foundry.red_team_agent')
@@ -571,35 +568,39 @@ describe('ScenarioDetail', () => {
     const datasets = await screen.findByRole('region', { name: 'Datasets' })
     await waitFor(() => expect(within(datasets).getAllByText('Loading...')).toHaveLength(2))
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
-    expect(within(datasets).queryByRole('row', { name: /python_names/ })).not.toBeInTheDocument()
+    expect(within(datasets).queryByText('python_names')).not.toBeInTheDocument()
 
+    // Only a stored dataset can be chosen; the datasets it needs are loaded after it is.
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     await user.click(await screen.findByRole('option', { name: 'ask_python (Unknown)' }))
-    const added = await within(datasets).findByRole('row', { name: /python_names/ })
+    const added = (await within(datasets).findByText('python_names')).parentElement as HTMLElement
     expect(await within(added).findByText('Loading...')).toBeInTheDocument()
   })
 
-  it('shows a failed load with a Retry that loads only the failed dataset again', async () => {
+  it('shows a failed load with a Retry that loads the failed datasets again', async () => {
     const user = userEvent.setup()
+    const both = {
+      required_datasets: [], dataset_names: ['harmbench', 'remote'], harm_categories: [], data_types: [],
+      max_seed_groups: 'all' as const,
+    }
+    mockGetScenario.mockResolvedValue(makeScenario({
+      default_datasets: ['harmbench', 'remote'], dataset_defaults: both,
+    }))
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
       MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', dataset_name: 'remote' },
     ] })
-    jest.mocked(scenariosApi.loadDatasets).mockReturnValueOnce(new Promise(() => {}))
-      .mockRejectedValueOnce(new Error('Provider offline.'))
+    jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
       .mockReturnValueOnce(new Promise(() => {}))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'remote (Unknown)' }))
-    const datasets = screen.getByRole('region', { name: 'Datasets' })
-    const failure = await within(datasets).findByText("Couldn't load remote: Provider offline.")
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    const failure = await within(datasets).findByText("Couldn't load harmbench, remote: Provider offline.")
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled()
-    await user.click(within(failure.parentElement as HTMLElement).getByRole('button', { name: 'Retry loading remote' }))
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(3))
+    await user.click(within(failure.parentElement as HTMLElement)
+      .getByRole('button', { name: 'Retry loading harmbench, remote' }))
+    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
     expect(within(datasets).queryByText(/Provider offline\./)).not.toBeInTheDocument()
-    // harmbench's first load is still running, so only remote was re-armed.
-    const remoteRow = within(datasets).getByRole('row', { name: /remote \(Unknown\)/ })
-    expect(within(remoteRow).getByText('Loading...')).toBeInTheDocument()
+    const remoteChip = within(datasets).getByText('remote').parentElement as HTMLElement
+    expect(within(remoteChip).getByText('Loading...')).toBeInTheDocument()
   })
 
   it('loads nothing and offers no Retry while a selected dataset must be imported first', async () => {
@@ -609,22 +610,20 @@ describe('ScenarioDetail', () => {
       { ...MISSING_HARMBENCH, name: 'local_only', dataset_name: 'local_only', provider_available: false },
     ] })
     jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
+    // A link can name a dataset that no provider can fetch; only an import puts it in memory.
+    renderDetail('/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=local_only')
     const datasets = await screen.findByRole('region', { name: 'Datasets' })
-    const failure = await within(datasets).findByText("Couldn't load harmbench: Provider offline.")
-    expect(within(failure.parentElement as HTMLElement).getByRole('button', { name: 'Retry loading harmbench' }))
-      .toBeInTheDocument()
 
-    // The load request plans the whole selection, which fails while local_only has no source.
-    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'local_only (Unknown)' }))
+    // A load plans the whole selection, so none is asked for while local_only has no source.
     expect(await within(datasets).findByText('Import local_only into PyRIT first.')).toBeInTheDocument()
     expect(within(datasets).queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
     await flushRenderedPromises()
-    expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
+    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
 
+    // Without it the rest of the selection loads, and that failure offers its own Retry.
     await user.click(within(datasets).getByRole('button', { name: 'Remove local_only' }))
     expect(await within(datasets).findByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
+    expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
   })
 
   it('keeps a failed load Retry when the dataset listing then fails', async () => {
@@ -654,7 +653,7 @@ describe('ScenarioDetail', () => {
 
   it('does not load selected datasets that are already stored', async () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await screen.findByRole('table', { name: 'Selected datasets' })
+    await screen.findByRole('group', { name: 'Datasets' })
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
     await flushRenderedPromises()
     expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
@@ -722,6 +721,11 @@ describe('ScenarioDetail', () => {
 
       await user.click(await screen.findByRole('tab', { name: 'Generate' }))
       expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+      // The tab says what the generated seed groups are for, and where to keep them instead.
+      expect(screen.getByText(/Launch scan writes these seed groups for this scan only, then runs all of them\./))
+        .toBeInTheDocument()
+      expect(screen.getByText(/To review or keep them, generate a dataset from/)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Datasets' })).toHaveAttribute('href', '/datasets')
       expect(await screen.findByRole('combobox', { name: 'Generator' })).toHaveValue('target_objective')
       expect(screen.getByRole('combobox', { name: 'Generation target' })).toHaveValue('target-b')
       await user.click(screen.getByTestId('launch-scenario-btn'))
@@ -919,12 +923,11 @@ describe('ScenarioDetail', () => {
       await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
 
       expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
-      expect(screen.queryByRole('link', { name: 'Browse datasets' })).not.toBeInTheDocument()
 
       await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
       const tab = screen.getByRole('tabpanel', { name: 'Random from datasets' })
-      expect(within(tab).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
-      expect(within(tab).getByText('Dataset selection limit')).toBeInTheDocument()
+      expect(within(tab).getByRole('textbox', { name: 'Maximum total seed groups' })).toBeInTheDocument()
+      expect(await screen.findByText('Dataset selection limit')).toBeInTheDocument()
     })
 
     it('marks the seed groups the server refuses and lists the refusal under datasets', async () => {
@@ -1580,8 +1583,8 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     await user.click(screen.getByRole('option', { name: 'stale-dataset (Unknown)', exact: true }))
     await setSeedGroupLimit(user, '0')
-    await user.click(screen.getAllByRole('button', { name: 'Filter harm category cyber' })[0])
-    await user.click(screen.getAllByRole('button', { name: 'Filter data type Text' })[0])
+    await addSeedGroupFilter(user, 'cyber')
+    await addSeedGroupFilter(user, 'Text')
     for (const label of ['Max concurrency', 'Max retries']) {
       const input = screen.getByRole('spinbutton', { name: label })
       await user.clear(input)
@@ -1879,7 +1882,7 @@ describe('ScenarioDetail', () => {
       'combobox', { name: 'Adversarial Target' },
     )).not.toBeInTheDocument()
     const datasetsSection = screen.getByRole('region', { name: 'Datasets' })
-    expect(within(datasetsSection).getByRole('table', { name: 'Selected datasets' })).toBeInTheDocument()
+    expect(within(datasetsSection).getByRole('group', { name: 'Datasets' })).toBeInTheDocument()
     expect(datasetsSection.compareDocumentPosition(parameters)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(fallback).toHaveAccessibleDescription(/The model used for adversarial chat/)
     expect(fallback).toHaveValue('adversary')
@@ -3092,7 +3095,7 @@ describe('ScenarioDetail', () => {
       },
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await screen.findByRole('table', { name: 'Selected datasets' })
+    await screen.findByRole('group', { name: 'Datasets' })
     expect(screen.queryByRole('textbox', { name: 'Maximum total seed groups' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Use all data' })).not.toBeInTheDocument()
     expect(within(screen.getByTestId('run-estimate')).getByText('Dataset selection limit')).toBeInTheDocument()
@@ -3150,8 +3153,10 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByRole('option', { name: 'ds_b (Unknown)', exact: true }))
     await user.click(screen.getByRole('button', { name: 'Remove harmbench' }))
     await setSeedGroupLimit(user, '25')
-    await user.click(screen.getAllByRole('button', { name: 'Filter harm category other' })[0])
-    await user.click(screen.getAllByRole('button', { name: 'Filter data type Audio' })[0])
+    await addSeedGroupFilter(user, 'cyber')
+    await addSeedGroupFilter(user, 'violence')
+    await addSeedGroupFilter(user, 'Text')
+    await addSeedGroupFilter(user, 'Image')
     await confirmRunPreview(user)
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
@@ -3204,7 +3209,7 @@ describe('ScenarioDetail', () => {
       }
     })
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await screen.findByRole('table', { name: 'Selected datasets' })
+    await screen.findByRole('group', { name: 'Datasets' })
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '5'))
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
     await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
@@ -3217,7 +3222,7 @@ describe('ScenarioDetail', () => {
       call[1].scenario_params?.scope === 'one' && call[1].seed_groups === undefined,
     )).toBe(true)
     await user.click(screen.getByRole('button', { name: 'Reset datasets' }))
-    await screen.findByText('remote (Unknown)', { exact: true })
+    await screen.findByText('remote', { exact: true })
   })
 
   it('lists an invalid maximum, and Go to datasets moves to it rather than Add dataset', async () => {
@@ -4136,8 +4141,8 @@ describe('ScenarioDetail', () => {
       renderDetail(`${PRESET_PATH}&dataset=ds_b`)
 
       expect(await screen.findByTestId('preset-seed-banner')).toBeInTheDocument()
-      expect(screen.getByText('ds_b (Unknown)')).toBeInTheDocument()
-      expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+      expect(screen.getByText('ds_b')).toBeInTheDocument()
+      expect(screen.queryByText('harmbench')).not.toBeInTheDocument()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await confirmRunPreview(user)
 
@@ -4571,7 +4576,7 @@ describe('ScenarioDetail', () => {
       await user.click(picker)
       await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
 
-      expect(within(screen.getByRole('table', { name: 'Selected datasets' })).getByText('ds_a (Unknown)'))
+      expect(within(screen.getByRole('group', { name: 'Datasets' })).getByText('ds_a'))
         .toBeInTheDocument()
       await waitFor(() => expect(mockEstimateRun).toHaveBeenLastCalledWith(
         'foundry.assert_policy',
@@ -4593,7 +4598,7 @@ describe('ScenarioDetail', () => {
       mockGetScenario.mockResolvedValue(policyScenario())
       renderDetail(`${POLICY_PATH}?dataset=ds_b`)
 
-      expect(await screen.findByText('ds_b (Unknown)')).toBeInTheDocument()
+      expect(await screen.findByText('ds_b')).toBeInTheDocument()
       expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
     })
 
@@ -4676,7 +4681,7 @@ describe('ScenarioDetail', () => {
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       renderDetail(`${POLICY_PATH}?dataset=ds_a`)
 
-      expect(await screen.findByText('ds_a (Unknown)')).toBeInTheDocument()
+      expect(await screen.findByText('ds_a')).toBeInTheDocument()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
@@ -4737,12 +4742,12 @@ describe('ScenarioDetail', () => {
           filters: true, compatible_only: true,
         },
       }))
-      // The selected choices are missing and have a provider, so only the compatible-only rule keeps them from loading.
+      // The selected choice is missing and has a provider, so only the compatible-only rule keeps it from loading.
       jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-        MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'ds_a', dataset_name: 'ds_a' },
+        MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'ds_a', dataset_name: 'ds_a', loaded: true },
       ] })
       renderDetail('/scanner/launch/foundry.assert_policy')
-      await screen.findByText('harmbench (Unknown)')
+      await screen.findByText('harmbench')
       const turns = screen.getByTestId('scenario-param-max_turns')
       await user.clear(turns)
       await user.type(turns, '12')
@@ -4802,7 +4807,7 @@ describe('ScenarioDetail', () => {
         expect(await screen.findByTestId('omitted-linked-datasets')).toHaveTextContent(
           "The linked datasets other_a, other_b aren't stored datasets this scenario can use, so they weren't selected.",
         )
-        expect(screen.queryByRole('table', { name: 'Selected datasets' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('toolbar', { name: 'Selected datasets' })).not.toBeInTheDocument()
         expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeEnabled()
       })
 
@@ -4829,7 +4834,7 @@ describe('ScenarioDetail', () => {
         ] })
         renderDetail(`${ASSERT_PATH}?dataset=own_set`)
 
-        expect(await screen.findByText('Not stored in memory')).toBeInTheDocument()
+        expect(await screen.findByText('Not loaded')).toBeInTheDocument()
         expect(screen.queryByTestId('omitted-linked-datasets')).not.toBeInTheDocument()
         await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
         await confirmRunPreview(user)
@@ -4876,8 +4881,8 @@ describe('ScenarioDetail', () => {
       renderDetail(`${SCENARIO_PATH}?dataset=ds_a`)
 
       expect(await screen.findByText(/Catalog offline/)).toBeInTheDocument()
-      expect(screen.getByText('ds_a (Unknown)')).toBeInTheDocument()
-      expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+      expect(screen.getByText('ds_a')).toBeInTheDocument()
+      expect(screen.queryByText('harmbench')).not.toBeInTheDocument()
     })
 
     it('rejects a launch with linked datasets the scenario does not take, and launches without them', async () => {
@@ -4918,7 +4923,7 @@ describe('ScenarioDetail', () => {
       expect(fixed).toHaveTextContent("This scenario can't take the linked datasets: ds_b.")
       expect(within(fixed).getByRole('link', { name: 'Open without the linked datasets' }))
         .toHaveAttribute('href', SCENARIO_PATH)
-      expect(screen.queryByText('ds_b (Unknown)')).not.toBeInTheDocument()
+      expect(screen.queryByText('ds_b')).not.toBeInTheDocument()
       await screen.findByRole('combobox', { name: 'Objective Target' })
       expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
     })
@@ -4927,8 +4932,9 @@ describe('ScenarioDetail', () => {
       const user = userEvent.setup()
       renderDetail(`${SCENARIO_PATH}?dataset=%20returns%20&dataset=returns%20&dataset=%20returns%20`)
 
-      const table = await screen.findByRole('table', { name: 'Selected datasets' })
-      expect(within(table).getAllByRole('row')).toHaveLength(3)
+      const chips = await screen.findByRole('toolbar', { name: 'Selected datasets' })
+      expect(within(chips).getAllByRole('button').map((chip) => chip.getAttribute('aria-label')))
+        .toEqual(['Remove  returns ', 'Remove returns '])
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await confirmRunPreview(user)
 
@@ -4964,7 +4970,7 @@ describe('ScenarioDetail', () => {
       await waitFor(() => expect(within(estimate).getByRole('status'))
         .toHaveTextContent('Request validation failed: seed_groups.dataset_names.0: Dataset names must be non-empty.'))
       expect(screen.queryByTestId('linked-datasets-error')).not.toBeInTheDocument()
-      expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+      expect(screen.queryByText('harmbench')).not.toBeInTheDocument()
     })
     it('starts a fresh form when a link names different datasets', async () => {
       const user = userEvent.setup()
@@ -4978,21 +4984,17 @@ describe('ScenarioDetail', () => {
         </MemoryRouter>
       </UserPreferencesProvider></FluentProvider>)
 
-      expect(await screen.findByText('ds_a (Unknown)')).toBeInTheDocument()
+      expect(await screen.findByText('ds_a')).toBeInTheDocument()
       await user.click(screen.getByRole('link', { name: 'Use ds_b' }))
 
-      expect(await screen.findByText('ds_b (Unknown)')).toBeInTheDocument()
-      expect(screen.queryByText('ds_a (Unknown)')).not.toBeInTheDocument()
+      expect(await screen.findByText('ds_b')).toBeInTheDocument()
+      expect(screen.queryByText('ds_a')).not.toBeInTheDocument()
     })
 
-    it('opens the Datasets page in a new tab, so the form keeps its edits', async () => {
+    it('leaves the dataset picker optional for a scenario with its own datasets', async () => {
       renderDetail(SCENARIO_PATH)
 
-      const browse = await screen.findByRole('link', { name: 'Browse datasets' })
-      expect(browse).toHaveAttribute('href', '/datasets')
-      expect(browse).toHaveAttribute('target', '_blank')
-      expect(browse).toHaveAttribute('rel', 'noopener noreferrer')
-      expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
+      expect(await screen.findByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
     })
   })
 })

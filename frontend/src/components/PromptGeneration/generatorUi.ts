@@ -29,6 +29,8 @@ export interface PromptGenerationFormProps {
 export interface GeneratorFieldsProps<Draft> {
   readonly value: Draft
   readonly disabled: boolean
+  /** How each field puts its label, as Fluent means it. A scenario's tray puts labels to the left. */
+  readonly orientation?: 'horizontal' | 'vertical'
   readonly onChange: (value: Draft) => void
 }
 

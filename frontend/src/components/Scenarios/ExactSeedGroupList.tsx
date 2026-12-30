@@ -18,7 +18,7 @@ import { toApiError, type ApiError } from '@/services/errors'
 import type { DatasetInfo, ScenarioRunSizeEstimateRequest } from '@/types'
 import { fluentRef } from '@/utils/fluentRef'
 
-import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
+import { useScenarioDatasetFieldsStyles } from './ScenarioDatasetFields.styles'
 
 /** A longer list says how many seed groups it holds, and can be collapsed. */
 const SHORT_LIST_LENGTH = 10
@@ -55,7 +55,7 @@ export default function ExactSeedGroupList({
   scenarioName, seedGroups, problems, maxSeedGroups, scan, datasets, searchableDatasetNames, datasetsLoading, datasetsError,
   onReloadDatasets, disabled, onChange, children,
 }: ExactSeedGroupListProps) {
-  const styles = useScenarioDatasetTableStyles()
+  const styles = useScenarioDatasetFieldsStyles()
   const toast = useAppToast()
   const [picking, setPicking] = useState(false)
   const [opening, setOpening] = useState(false)

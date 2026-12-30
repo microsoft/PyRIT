@@ -15,6 +15,8 @@ interface GenerationTargetFieldsProps {
   readonly value: Readonly<Record<string, string>>
   readonly onChange: (value: Record<string, string>) => void
   readonly disabled?: boolean
+  /** How each field puts its label; a scenario's tray puts them to the left. */
+  readonly orientation?: 'horizontal' | 'vertical'
 }
 
 /** One target picker per generator role, chosen from the target registry; the server checks capabilities. */
@@ -26,6 +28,7 @@ export default function GenerationTargetFields({
   value,
   onChange,
   disabled = false,
+  orientation = 'vertical',
 }: GenerationTargetFieldsProps) {
   const styles = usePromptGenerationStyles()
   if (loading) return <Spinner size="tiny" label="Loading targets..." />
@@ -43,6 +46,7 @@ export default function GenerationTargetFields({
             key={role.role}
             label={role.label}
             required={role.required}
+            orientation={orientation}
             hint={role.description}
             validationMessage={validation}
             validationState={validation ? 'error' : 'none'}

@@ -23,6 +23,10 @@ jest.mock('@/services/api', () => ({
     getReadiness: jest.fn().mockResolvedValue({ bindings: [], issues: [] }),
     getScenario: jest.fn(),
     listCompatibleDatasets: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 8, pagination: { limit: 1, has_more: true, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
   },
 }))
 
@@ -1067,7 +1071,6 @@ describe('ScenarioPresetRegistry', () => {
       expect(within(dialog).getByRole('checkbox', { name: 'crescendo' })).not.toBeChecked()
       expect(within(dialog).getByRole('checkbox', { name: 'baseline' })).toBeChecked()
       expect(within(dialog).getByTestId('preset-param-max_turns')).toHaveValue(5)
-      expect(within(dialog).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
       expect(mockCreatePreset).not.toHaveBeenCalled()
     })
 

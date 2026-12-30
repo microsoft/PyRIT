@@ -382,7 +382,7 @@ test('shows every launch problem after the press, scrolling only the form', asyn
   await savePreset(request, { name: preset, scenario_name: SCENARIO, include_baseline: false })
   await page.setViewportSize({ width, height })
   await page.goto(presetScannerRoutePath(SCENARIO, preset))
-  await expect(page.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
+  await expect(page.getByRole('toolbar', { name: 'Selected datasets' })).toBeVisible()
   await expect(page.getByTestId('scenario-target-select')).toHaveValue('')
   for (const technique of await page.getByRole('group', { name: 'Techniques' }).getByRole('checkbox').all()) {
     if (await technique.isChecked()) await technique.uncheck()

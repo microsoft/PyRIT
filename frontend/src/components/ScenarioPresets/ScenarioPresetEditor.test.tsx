@@ -50,6 +50,10 @@ jest.mock('@/services/api', () => ({
     getScenario: jest.fn(),
     estimateRun: jest.fn(),
     getReadiness: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 8, pagination: { limit: 1, has_more: true, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
   },
 }))
 
@@ -683,12 +687,6 @@ describe('ScenarioPresetEditor edit mode', () => {
     expect(screen.queryByRole('tab', { name: 'Generate' })).not.toBeInTheDocument()
   })
 
-  it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
-    renderEdit()
-
-    expect(await screen.findByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
-  })
-
   it('refuses to save while the dataset control reports an invalid limit', async () => {
     const user = userEvent.setup()
     renderEdit()
@@ -994,24 +992,19 @@ describe('ScenarioPresetEditor leave guard', () => {
     try {
       renderEdit()
 
-      const hate = 'Filter harm category hate'
-      await screen.findByRole('button', { name: hate, pressed: true })
-      await user.click(screen.getByRole('button', { name: hate }))
-      await screen.findByRole('button', { name: hate, pressed: false })
-      await user.click(screen.getByRole('button', { name: hate }))
-      await screen.findByRole('button', { name: hate, pressed: true })
+      // A filter taken off and chosen again belongs where it was, however it was clicked.
+      await user.click(await screen.findByRole('button', { name: 'Remove filter hate' }))
+      await user.click(screen.getByRole('combobox', { name: 'Add filter' }))
+      await user.click(await screen.findByRole('option', { name: 'hate', exact: true }))
+      await screen.findByRole('button', { name: 'Remove filter hate' })
 
-      const event = new Event('beforeunload', { cancelable: true })
-      window.dispatchEvent(event)
-      expect(event.defaultPrevented).toBe(false)
-      await user.click(screen.getByRole('button', { name: 'Leave editor' }))
-      expect(await screen.findByRole('heading', { name: 'Other page' })).toBeInTheDocument()
+      await expectToLeaveWithoutPrompt(user)
     } finally {
       listedDatasets.mockImplementation(defaultListing)
     }
   })
 
-  it('does not treat a re-selected filter group as an edit', async () => {
+  it('does not treat a filter that is chosen and taken off again as an edit', async () => {
     const user = userEvent.setup()
     mockUseNavigate.mockImplementation(
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
@@ -1038,44 +1031,33 @@ describe('ScenarioPresetEditor leave guard', () => {
     try {
       renderEdit()
 
-      // Checking the last missing harm category deletes the key, because every
-      // value is selected, and unchecking it adds the key back at the end. The
-      // selection ends where it started, so neither step may read as an edit.
-      const toxicity = 'Filter harm category toxicity'
-      await screen.findByRole('button', { name: toxicity, pressed: false })
-      await user.click(screen.getByRole('button', { name: toxicity }))
-      await screen.findByRole('button', { name: toxicity, pressed: true })
-      await user.click(screen.getByRole('button', { name: toxicity }))
-      await screen.findByRole('button', { name: toxicity, pressed: false })
+      // The third harm category is added at the end and taken off again, which ends
+      // where the preset started, so neither step may read as an edit.
+      await user.click(await screen.findByRole('combobox', { name: 'Add filter' }))
+      await user.click(await screen.findByRole('option', { name: 'toxicity', exact: true }))
+      await user.click(await screen.findByRole('button', { name: 'Remove filter toxicity' }))
 
-      const event = new Event('beforeunload', { cancelable: true })
-      window.dispatchEvent(event)
-      expect(event.defaultPrevented).toBe(false)
-      await user.click(screen.getByRole('button', { name: 'Leave editor' }))
-      expect(await screen.findByRole('heading', { name: 'Other page' })).toBeInTheDocument()
+      await expectToLeaveWithoutPrompt(user)
     } finally {
       listedDatasets.mockImplementation(defaultListing)
     }
   })
 
-  it('does not treat a toggled filter chip as an edit when the stored preset has no filters', async () => {
+  it('does not treat a filter chip as an edit when the stored preset has no filters', async () => {
     const user = userEvent.setup()
     mockUseNavigate.mockImplementation(
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
     const restoreListing = await listThreeHarmCategories()
-    // The API returns null for a preset that stored no filters, and the table drops the
-    // key again once every value is selected, so the request ends without it.
+    // The API returns null for a preset that stored no filters, and the tray drops the
+    // key again once its last value is taken off, so the request ends without it.
     mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: API_SEED_GROUPS }, version: 'v1', issues: [] })
     try {
       renderEdit()
 
-      const hate = 'Filter harm category hate'
-      await screen.findByRole('button', { name: hate, pressed: true })
-      await user.click(screen.getByRole('button', { name: hate }))
-      await screen.findByRole('button', { name: hate, pressed: false })
-      await user.click(screen.getByRole('button', { name: hate }))
-      await screen.findByRole('button', { name: hate, pressed: true })
+      await user.click(await screen.findByRole('combobox', { name: 'Add filter' }))
+      await user.click(await screen.findByRole('option', { name: 'hate', exact: true }))
+      await user.click(await screen.findByRole('button', { name: 'Remove filter hate' }))
 
       await expectToLeaveWithoutPrompt(user)
     } finally {
@@ -1179,8 +1161,8 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     renderEdit()
 
-    expect(await screen.findByRole('row', { name: /xstest/ })).toBeInTheDocument()
-    expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument()
+    expect(await screen.findByText('xstest')).toBeInTheDocument()
+    expect(screen.queryByText('harmbench')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('2')
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
       STORED_PRESET.scenario_name,
@@ -1266,7 +1248,8 @@ describe('ScenarioPresetEditor dataset projection', () => {
 
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledTimes(1))
     const signal: AbortSignal = mockEstimateRun.mock.calls[0][2]
-    await user.click(screen.getByRole('button', { name: 'Reset datasets' }))
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(await screen.findByRole('option', { name: 'harmbench (Unknown)', exact: true }))
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledTimes(2))
     expect(signal.aborted).toBe(true)
 
@@ -1527,8 +1510,10 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     expect(await screen.findByText("Couldn't load this scenario's datasets: Compatible listing unavailable."))
       .toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: "Retry loading this scenario's datasets" }))
-    expect(await screen.findByText('No compatible datasets available.')).toBeInTheDocument()
-    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
+    expect(await screen.findByText('No compatible datasets available.', { exact: false })).toBeInTheDocument()
+    // The picker stays, with nothing to offer, beside the link to the page that stores datasets.
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeEnabled()
+    expect(screen.getByRole('link', { name: 'Datasets' })).toHaveAttribute('href', '/datasets')
   })
 
   it('does not treat adding and removing the only dataset as an edit', async () => {

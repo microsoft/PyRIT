@@ -1,6 +1,8 @@
 import { useId } from 'react'
 
-import { Button, Field, makeStyles, MessageBar, MessageBarBody, Select, Spinner, Text, tokens } from '@fluentui/react-components'
+import {
+  Button, Divider, Field, Link, MessageBar, MessageBarBody, Select, Spinner, Text, makeStyles, tokens,
+} from '@fluentui/react-components'
 import { ArrowSyncRegular } from '@fluentui/react-icons'
 
 import { GeneratorFieldsView } from '@/components/PromptGeneration/generatorRegistry'
@@ -10,15 +12,17 @@ import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTarget
 import type { TargetInstance } from '@/types'
 
 import type { SeedGroupGenerationDraft } from './seedGroupGeneration'
+import { useTrayFieldStyles } from './TrayRow.styles'
 
 const useStyles = makeStyles({
-  generator: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', columnGap: tokens.spacingHorizontalM },
-  field: { width: '20rem', maxWidth: '100%' },
-  select: { ...mobileTouchTargetHeight, minWidth: 0 },
-  // Centered on the dropdown while they share a row.
-  description: { flex: '1 1 16rem', paddingBlock: tokens.spacingVerticalSNudge, color: tokens.colorNeutralForeground3 },
+  generator: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: tokens.spacingHorizontalM },
+  select: { ...mobileTouchTargetHeight, minWidth: 0, width: '16rem', maxWidth: '100%' },
+  description: { flex: '1 1 16rem', color: tokens.colorNeutralForeground3 },
+  footer: { color: tokens.colorNeutralForeground3 },
   retry: { ...mobileTouchTarget },
 })
+
+const DATASETS_PATH = '/datasets'
 
 interface GenerateSeedGroupsTabProps {
   readonly value: SeedGroupGenerationDraft
@@ -36,6 +40,7 @@ export default function GenerateSeedGroupsTab({
   value, generatorNames, generators, targets, disabled, onChange,
 }: GenerateSeedGroupsTabProps) {
   const styles = useStyles()
+  const fieldStyles = useTrayFieldStyles()
   const descriptionId = useId()
   if (generators.loading) return <Spinner size="tiny" label="Loading generators..." />
   if (generators.error) {
@@ -52,23 +57,29 @@ export default function GenerateSeedGroupsTab({
   const options = generators.generators.filter((item) => generatorNames.includes(item.name))
   const chosen = options.find((item) => item.name === generator)
   return (
-    <>
-      <div className={styles.generator}>
-        <Field className={styles.field} label="Generator" required validationState={chosen ? 'none' : 'error'}
-          validationMessage={chosen ? null : `No generator is named "${generator}".`}>
+    <div className={fieldStyles.fields}>
+      <Field label="Generator" required orientation="horizontal" validationState={chosen ? 'none' : 'error'}
+        validationMessage={chosen ? null : `No generator is named "${generator}".`}>
+        <div className={styles.generator}>
           <Select className={styles.select} value={generator} disabled={disabled} aria-describedby={descriptionId}
             onChange={(_, data) => onChange({ ...value, generator: data.value })}>
             {!chosen && <option value={generator} disabled>{generator}</option>}
             {options.map((item) => <option key={item.name} value={item.name}>{item.display_name}</option>)}
           </Select>
-        </Field>
-        {chosen && <Text id={descriptionId} size={200} className={styles.description}>{chosen.description}</Text>}
-      </div>
-      {chosen && <GeneratorFieldsView key={generator} generator={generator} value={value.settings[generator]} disabled={disabled}
+          {chosen && <Text id={descriptionId} size={200} className={styles.description}>{chosen.description}</Text>}
+        </div>
+      </Field>
+      {chosen && <GeneratorFieldsView key={generator} generator={generator} value={value.settings[generator]}
+        disabled={disabled} orientation="horizontal"
         onChange={(settings) => onChange({ ...value, settings: { ...value.settings, [generator]: settings } })} />}
       {chosen && targets && <GenerationTargetFields roles={chosen.target_roles} targets={targets} loading={false}
-        error={null} value={value.targets[generator] ?? {}} disabled={disabled}
+        error={null} value={value.targets[generator] ?? {}} disabled={disabled} orientation="horizontal"
         onChange={(roles) => onChange({ ...value, targets: { ...value.targets, [generator]: roles } })} />}
-    </>
+      <Divider />
+      <Text size={200} className={styles.footer}>
+        Launch scan writes these seed groups for this scan only, then runs all of them. To review or keep them,
+        generate a dataset from <Link href={DATASETS_PATH} target="_blank">Datasets</Link>.
+      </Text>
+    </div>
   )
 }

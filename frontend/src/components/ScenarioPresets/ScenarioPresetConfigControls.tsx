@@ -4,10 +4,9 @@ import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-compo
 
 import ParameterField from '@/components/Parameters/ParameterField'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
-import BrowseDatasetsButton from '@/components/Scenarios/BrowseDatasetsButton'
 import GenerateSeedGroupsTab from '@/components/Scenarios/GenerateSeedGroupsTab'
 import ReadinessMessages from '@/components/Scenarios/ReadinessMessages'
-import ScenarioDatasetTable from '@/components/Scenarios/ScenarioDatasetTable'
+import ScenarioDatasetFields from '@/components/Scenarios/ScenarioDatasetFields'
 import SeedGroupTabs from '@/components/Scenarios/SeedGroupTabs'
 import ScenarioTechniqueSelector from '@/components/Scenarios/ScenarioTechniqueSelector'
 import {
@@ -18,10 +17,7 @@ import {
   type ScenarioConfigFields,
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
-import {
-  scenarioDynamicParameters,
-  usesCompatibleDatasetPicker,
-} from '@/components/Scenarios/scenarioLaunchRequest'
+import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { scenarioSeedGroupTabs } from '@/components/Scenarios/scenarioLaunchForm'
 import { presetReadinessProblems } from '@/components/Scenarios/scenarioReadiness'
 import { generationDraft, type SeedGroupGenerationDraft } from '@/components/Scenarios/seedGroupGeneration'
@@ -223,9 +219,9 @@ export default function ScenarioPresetConfigControls({
                 disabled={disabled}
                 onChange={(generation) => onChange({ generation })}
               />
-            ) : datasetsShown && <>
-              <BrowseDatasetsButton />
-              <ScenarioDatasetTable
+            ) : datasetsShown && (
+              <ScenarioDatasetFields
+                scenarioName={scenario.scenario_name}
                 request={config.seed_groups}
                 defaults={datasetBaseline.defaults}
                 options={datasetBaseline.options}
@@ -233,13 +229,12 @@ export default function ScenarioPresetConfigControls({
                 disabled={disabled}
                 loading={datasetMetadata.loading}
                 metadataError={datasetMetadata.error}
-                compatibleOnly={usesCompatibleDatasetPicker(scenario)}
                 incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
                 onReload={datasetMetadata.reload}
                 onChange={(seedGroups) => onChange({ seed_groups: seedGroups })}
                 onValidationChange={reportDatasetProblems}
               />
-            </>}
+            )}
           </SeedGroupTabs>
         </div>
       </section>
