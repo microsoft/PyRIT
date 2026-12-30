@@ -444,15 +444,7 @@ class DatasetService:
         if editable:
             snapshot = await self._editing_snapshot_async(name)
             version = snapshot.version
-            seeds = sorted(
-                [record for record in snapshot.records if (record.prompt_group_id or record.id) == group_id],
-                key=lambda record: (
-                    record.seed_type != "objective",
-                    record.sequence is not None,
-                    record.sequence or 0,
-                    str(record.id),
-                ),
-            )
+            seeds = [record for record in snapshot.records if (record.prompt_group_id or record.id) == group_id]
         else:
             seeds = await self._memory.get_seed_group_members_async(dataset_name=name, group_id=group_id)
         if not seeds:
@@ -560,16 +552,7 @@ class DatasetService:
         if after is not None:
             ordered = [identifier for identifier in ordered if keys[identifier] < (after.timestamp, after.identifier)]
         page: dict[tuple[str | None, UUID], list[SeedRecord]] = {
-            (dataset_name, identifier): sorted(
-                matched[identifier],
-                key=lambda seed: (
-                    seed.seed_type != "objective",
-                    seed.sequence is not None,
-                    seed.sequence or 0,
-                    str(seed.id),
-                ),
-            )
-            for identifier in ordered[:limit]
+            (dataset_name, identifier): matched[identifier] for identifier in ordered[:limit]
         }
         last = ordered[limit - 1] if len(ordered) > limit else None
         next_after = DecodedKeysetCursor(timestamp=keys[last][0], identifier=str(last)) if last is not None else None
@@ -638,7 +621,6 @@ class DatasetService:
         return SeedGroupSummary(
             dataset_name=dataset_name,
             group_id=group_id,
-            # Members in one turn tie on sequence, so the first named member can change between reads.
             name=(main.name if main else None) or next((seed.name for seed in seeds if seed.name), None),
             preview=preview,
             preview_truncated=truncated,

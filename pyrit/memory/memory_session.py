@@ -203,6 +203,18 @@ class MemorySession(Session):
             self.execute(delete(ObservationEntry).where(ObservationEntry.id == observation_id))
 
 
+@event.listens_for(Session, "before_flush")
+def _set_seed_positions(session: Session, *_: Any) -> None:
+    """Record the order of new seeds, also in the plain session of a custom backend."""
+    from pyrit.memory.dataset_lifecycle import get_next_seed_position
+
+    # The session lists new entries in the order they were added.
+    new_seeds = [entry for entry in session.new if isinstance(entry, SeedEntry)]
+    if new_seeds:
+        for position, seed in enumerate(new_seeds, start=get_next_seed_position(session)):
+            seed.position = position
+
+
 @event.listens_for(MemorySession, "after_transaction_end")
 def _release_dataset_lock_state(session: Session, transaction: SessionTransaction) -> None:
     if transaction.parent is None:

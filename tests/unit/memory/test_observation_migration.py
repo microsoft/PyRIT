@@ -40,7 +40,6 @@ from pyrit.models import (
     Score,
     ScorerTargetResponsePayload,
     ScoringExpectation,
-    SeedPrompt,
     scoring_expectation_fingerprint,
 )
 from pyrit.models.score.observation import _message_piece_digest, _response_piece_digest
@@ -191,17 +190,19 @@ def _seed_parent_observation(engine: sa.Engine) -> tuple[Observation, Score, Mes
             session.add(entry)
             session.add(ObservationSourceIdentifierEntry.from_domain_model(source))
             session.add(ScoreEntry(entry=score))
-            session.add(
-                SeedEntry(
-                    entry=SeedPrompt(
-                        value="acknowledged",
-                        dataset_name="synthetic \u2713",
-                        date_added=observed_at,
-                        added_by="synthetic-migration",
-                    )
+            session.flush()
+            # Names its columns, because this revision doesn't have the ones that later revisions add.
+            session.execute(
+                sa.insert(SeedEntry).values(
+                    id=uuid.uuid4(),
+                    value="acknowledged",
+                    data_type="text",
+                    dataset_name="synthetic \u2713",
+                    date_added=observed_at,
+                    added_by="synthetic-migration",
+                    seed_type="prompt",
                 )
             )
-            session.flush()
             session.refresh(entry)
             canonical_piece = entry.get_message_piece()
             observation = Observation(

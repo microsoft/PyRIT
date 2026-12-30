@@ -133,11 +133,9 @@ async def test_get_seed_group_page_uses_textual_uuid_keys_on_both_dialects_async
     assert len(statements) == 2
     for dialect in (mssql.dialect(), sqlite.dialect()):
         page = str(statements[0].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
-        members = str(statements[1].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
         assert "group_id as varchar(36))) as group_id_key" in page
         assert "group_id_key < 'ffffffff-ffff-ffff-ffff-ffffffffffff'" in page
         assert "group_id_key desc" in page
-        assert "order by" in members and "lower(cast(" in members
 
 
 async def test_seed_group_page_compares_its_cursor_in_the_column_type_on_sql_server_async(

@@ -6006,10 +6006,30 @@ class MemoryInterface(abc.ABC):
                 # Reads by hash or group ID come in batches of thousands of values, which are slow to plan.
                 plan_for_dataset=bool(dataset_name) and value_sha256 is None and prompt_group_ids is None,
             )
-            return [memory_entry.get_seed() for memory_entry in memory_entries]
+            return [memory_entry.get_seed() for memory_entry in self._order_seed_groups(memory_entries)]
         except Exception as e:
             logger.exception(f"Failed to retrieve prompts with dataset name {dataset_name} with error {e}")
             raise
+
+    @staticmethod
+    def _order_seed_groups(entries: Sequence[SeedEntry]) -> list[SeedEntry]:
+        """
+        Put each seed group's seeds in the order of ``SeedEntry.get_group_order``, without moving the groups.
+
+        SQL Server returns rows in the order of their random IDs.
+
+        Args:
+            entries (Sequence[SeedEntry]): The rows of any number of seed groups, as the database returned them.
+
+        Returns:
+            list[SeedEntry]: The same rows. Each seed group has the same places in the list as before.
+        """
+        groups: dict[uuid.UUID, list[SeedEntry]] = {}
+        for entry in entries:
+            if entry.prompt_group_id is not None:
+                groups.setdefault(entry.prompt_group_id, []).append(entry)
+        ordered = {group_id: iter(sorted(group, key=SeedEntry.get_group_order)) for group_id, group in groups.items()}
+        return [entry if entry.prompt_group_id is None else next(ordered[entry.prompt_group_id]) for entry in entries]
 
     def _execute_remove_seeds_from_memory(
         self,
@@ -7871,27 +7891,16 @@ class MemoryInterface(abc.ABC):
     @staticmethod
     def _get_ordered_seed_members(*, session: Session, conditions: Sequence[Any]) -> Sequence[SeedEntry]:
         """
-        Read the stored seeds that match every condition in member order.
-
-        Every reader of a seed group's members uses this order, so a seed group's fingerprint
-        is the same whichever reader built it.
+        Read the stored seeds that match every condition in the order of ``SeedEntry.get_group_order``.
 
         Args:
             session (Session): The session to read with.
             conditions (Sequence[Any]): SQLAlchemy conditions to combine with AND.
 
         Returns:
-            Sequence[SeedEntry]: Objectives first, then seeds by sequence and ID.
+            Sequence[SeedEntry]: Objectives first, then seeds by sequence and position.
         """
-        return session.scalars(
-            select(SeedEntry)
-            .where(*conditions)
-            .order_by(
-                case((SeedEntry.seed_type == "objective", 0), else_=1),
-                SeedEntry.sequence,
-                func.lower(sql_cast(SeedEntry.id, String(36))),
-            )
-        ).all()
+        return sorted(session.scalars(select(SeedEntry).where(*conditions)), key=SeedEntry.get_group_order)
 
     @staticmethod
     def _read_seed_record(entry: SeedEntry) -> SeedRecord:
@@ -7941,7 +7950,7 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             dict[uuid.UUID, list[SeedRecord]]: The stored members of each seed group in the order of
-            ``group_ids``. Objectives come first, then seeds by sequence and ID. Groups without members are
+            ``group_ids``. Objectives come first, then seeds by sequence and position. Groups without members are
             left out.
 
         Raises:
@@ -7982,7 +7991,7 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             dict[tuple[str | None, uuid.UUID], list[SeedRecord]]: The stored members of each seed group in the
-            order of ``keys``. Objectives come first, then seeds by sequence and ID. Keys without members are
+            order of ``keys``. Objectives come first, then seeds by sequence and position. Keys without members are
             left out.
 
         Raises:

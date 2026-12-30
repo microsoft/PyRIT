@@ -30,7 +30,11 @@ from sqlalchemy.util.concurrency import greenlet_spawn
 from pyrit.common import Singleton
 from pyrit.common.path import DB_DATA_PATH
 from pyrit.memory.analytics_sql import UnicodeCaseFold, UnicodeLower, text_match, validate_text_search
-from pyrit.memory.dataset_lifecycle import lock_dataset_lifecycle, validate_dataset_reference_writes
+from pyrit.memory.dataset_lifecycle import (
+    get_next_seed_position,
+    lock_dataset_lifecycle,
+    validate_dataset_reference_writes,
+)
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
     AtomicAttackIdentifierEntry,
@@ -496,6 +500,10 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         # Statements on the connection skip the session's own reference checks, so make them here.
         lock_dataset_lifecycle(session)
         validate_dataset_reference_writes(session=session, entries=entries)
+        # The rows were converted before the lock, and another save may have added seeds since.
+        position_index = SeedEntry.__table__.columns.keys().index("position")
+        for position, row in enumerate(rows, start=get_next_seed_position(session)):
+            row[position_index] = position
         size = dialect.insertmanyvalues_max_parameters // len(converters)
         batches = [rows[start : start + size] for start in range(0, len(rows), size)]
         # The driver runs batches of one size together, so only the last, shorter one needs its own statement.
