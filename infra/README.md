@@ -107,7 +107,7 @@ The existing public, compatibility-neutral `/api/health` endpoint includes readi
 - **Authentication**: [MSAL](https://learn.microsoft.com/en-us/entra/msal/) [PKCE](https://oauth.net/2/pkce/) on the frontend (`@azure/msal-browser`) and public-client device-code authentication for the PyRIT CLI, backed by Microsoft Graph middleware on the backend. Both clients send delegated Graph tokens, and the backend authenticates them through Graph `/me`. These public-client flows require no client secrets or certificates.
 - **Authorization**: Entra group checks use `allowedGroupObjectIds` for application access and `adminGroupObjectId` for backend configuration routes. Requires delegated Graph `User.Read`; the backend calls `/me/checkMemberGroups` and compares the returned transitive memberships with the configured group IDs. Each security group must also be assigned to the enterprise app (see Prerequisites §3). Authenticated deployments require at least one allowed group and fail to start without one. `/api/health` and `/api/auth/config` are intentional public exceptions, and `/api/media` accepts the expiring signed URLs the API returns for stored media; other `/api` routes require authentication when auth is enabled. Successful identity and membership results are cached in-process for 60 seconds, keyed by a SHA-256 token digest, to reduce Graph latency and throttling. Bearer tokens themselves are not stored in the cache.
 - **Identity**: `deploy_instance.py` creates its user-assigned managed identity (UAMI) and grants AcrPull and Storage Blob Data Contributor before deploying Bicep. A direct Bicep deployment can create `<appName>-identity`, but the template creates no role assignments, so its first revision can remain unhealthy until required roles are granted and the revision is restarted. A healthy one-pass direct deployment uses an existing, pre-authorized UAMI. `AZURE_CLIENT_ID` is set to the UAMI's client ID so `DefaultAzureCredential` selects the correct identity.
-- **Network**: `infrastructure.bicep` creates a VNet-integrated external Container Apps environment, one delegated ACA infrastructure subnet, a Standard NAT Gateway, and a static outbound IPv4. ACA supplies the generated HTTPS hostname and trusted certificate. In direct-ACA mode, `allowedCidr` optionally restricts public ingress to one IPv4 CIDR; an empty value permits public ingress. Front Door mode requires `allowedCidr` to be empty because ACA sees Front Door backend addresses, not the original client; Bicep and the team pipeline reject the invalid combination. Entra sign-in, enterprise-app assignment, and backend group checks remain mandatory application access controls.
+- **Network**: `infrastructure.bicep` creates a VNet-integrated external Container Apps environment, one delegated ACA infrastructure subnet, a Standard NAT Gateway, and a static outbound IPv4. `privateEndpointSubnetAddressPrefix` adds a subnet for private endpoints, such as SQL. ACA supplies the generated HTTPS hostname and trusted certificate. In direct-ACA mode, `allowedCidr` optionally restricts public ingress to one IPv4 CIDR; an empty value permits public ingress. Front Door mode requires `allowedCidr` to be empty because ACA sees Front Door backend addresses, not the original client; Bicep and the team pipeline reject the invalid combination. Entra sign-in, enterprise-app assignment, and backend group checks remain mandatory application access controls.
 - **Front Door**: `enableFrontDoor=true` creates a Premium profile, managed `azurefd.net` endpoint, HTTPS ACA origin, `/api/health` probe, uncached catch-all route, and 240-second origin response timeout matching the ACA HTTP ingress limit. `enableFrontDoorPrivateLink=true` targets the ACA managed environment with group ID `managedEnvironments`. The resulting private endpoint connection must be approved before AFD can route privately. `disableContainerAppsPublicAccess=true` disables the ACA environment public endpoint and CORS then permits only the AFD origin. The module does not create a WAF policy; application authentication and authorization remain mandatory.
 - **Routing**: Inbound requests through Front Door do not traverse the NAT Gateway. When ACA public access remains enabled, users can also reach ACA directly. When Private Link is enabled and public access is disabled, all public application traffic enters through Front Door. Outbound connections from the ACA environment that leave the virtual network use the NAT Gateway's static public IPv4.
 - **Response headers**: `SecurityHeadersMiddleware` adds [CSP](https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP), HTTP Strict Transport Security (HSTS, production only), X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, and Cache-Control (`no-store` on API routes). Swagger/OpenAPI disabled in production.
@@ -548,23 +548,34 @@ ALTER ROLE db_ddladmin ADD MEMBER [<managed-identity-name>];
 
 Without this permission, the first migration fails and the app stays stopped.
 
+#### Private endpoint subnet
+
+Private endpoints that the backends use, such as the SQL endpoint below, go in one subnet of the app VNet: `<deploymentAppName>-pe-subnet`. An administrator creates it once for each slot, in an unused range of the VNet such as a `/27`, and records the range with the network IPAM owner:
+
+```bash
+az network vnet subnet create -g <deploymentResourceGroup> --vnet-name <deploymentAppName>-vnet \
+  --name <deploymentAppName>-pe-subnet --address-prefixes <unused-/27> \
+  --default-outbound false --private-endpoint-network-policies Disabled
+```
+
+Infrastructure runs keep this subnet but never create or change it. The template defines the VNet's full subnet list, so a run would delete any other subnet; its preview rejects that, and the run fails. Another deployment that adds a private endpoint here needs only `Microsoft.Network/virtualNetworks/subnets/join/action` on this subnet, plus `Microsoft.Network/virtualNetworks/join/action` on the VNet to link a private DNS zone. Don't give it write access to the VNet.
+
 #### SQL isolation
 
 The shared SQL servers allow public access from IP rules and Azure services. The target is: only the PyRIT backends (ACA app and migration job) reach SQL, through a private endpoint in the app VNet. The pipeline does not change SQL server access. It only shows a warning while public access is enabled.
 
 **Manual steps (an administrator does these once for each slot):**
 
-1. Select an unused `/28` in the app VNet for the SQL subnet. Record it with the network IPAM owner.
-2. Deploy the private endpoint, subnet, and private DNS zone:
+1. Create the [private endpoint subnet](#private-endpoint-subnet) if the slot doesn't have one.
+2. Deploy the private endpoint and private DNS zone:
 
    ```bash
    az deployment group create -g <deploymentResourceGroup> \
      --template-file infra/sql_access.bicep \
-     --parameters appName=<deploymentAppName> sqlServerResourceId=<sql-server-resource-id> \
-       sqlSubnetAddressPrefix=<unused-/28>
+     --parameters appName=<deploymentAppName> sqlServerResourceId=<sql-server-resource-id>
    ```
 
-   Approve the private endpoint connection on the SQL server if it is pending. Later infrastructure runs keep this subnet.
+   Approve the private endpoint connection on the SQL server if it is pending.
 3. Run an app deployment. Make sure that the migration job and `/api/health` succeed through the private endpoint.
 4. Get approval from all owners of other clients of the shared server, or move PyRIT to a dedicated server. Disabling public access stops all public clients, including developer machines.
 5. Disable public access, then deploy again to confirm the backends still work:

@@ -20,6 +20,7 @@ MIGRATION_BICEP = REPO_ROOT / "infra" / "migration.bicep"
 NETWORK_BICEP = REPO_ROOT / "infra" / "modules" / "aca_nat_network.bicep"
 FRONT_DOOR_BICEP = REPO_ROOT / "infra" / "modules" / "aca_front_door.bicep"
 PRIVATE_ENDPOINT_APPROVAL_BICEP = REPO_ROOT / "infra" / "modules" / "aca_private_endpoint_approval.bicep"
+SQL_ACCESS_BICEP = REPO_ROOT / "infra" / "sql_access.bicep"
 BICEP_TOPOLOGY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bicep_topology.yml"
 
 
@@ -257,9 +258,9 @@ class TestBicepTopology(unittest.TestCase):
         assert vnet["properties"]["privateEndpointVNetPolicies"] == "Disabled"
         subnets = vnet["properties"]["subnets"]
         assert "createArray(variables('infrastructureSubnet'))" in subnets
-        assert "if(empty(parameters('sqlSubnetAddressPrefix')), createArray()" in subnets
+        assert "if(empty(parameters('privateEndpointSubnetAddressPrefix')), createArray()" in subnets
         assert "'privateEndpointNetworkPolicies', 'Disabled'" in subnets
-        assert "delegations" not in subnets.split("sql-subnet", 1)[1]
+        assert "delegations" not in subnets.split("pe-subnet", 1)[1]
         subnet = template["variables"]["infrastructureSubnet"]
         assert subnet["properties"]["addressPrefix"] == "[parameters('infrastructureSubnetAddressPrefix')]"
         assert subnet["properties"]["defaultOutboundAccess"] is False
@@ -269,6 +270,13 @@ class TestBicepTopology(unittest.TestCase):
 
         assert not _resources(template, "Microsoft.Network/networkSecurityGroups")
         assert not _resources(template, "Microsoft.Network/networkSecurityGroups/securityRules")
+
+    def test_sql_access_uses_the_private_endpoint_subnet_without_owning_it(self):
+        template = _compile_bicep(SQL_ACCESS_BICEP, self.output_directory / "sql-access.json")
+
+        assert not _resources(template, "Microsoft.Network/virtualNetworks/subnets")
+        endpoint = _resources(template, "Microsoft.Network/privateEndpoints")[0]
+        assert "-pe-subnet" in endpoint["properties"]["subnet"]["id"]
 
     def test_front_door_uses_https_health_probe_without_caching(self):
         template = _compile_bicep(FRONT_DOOR_BICEP, self.output_directory / "front-door.json")
