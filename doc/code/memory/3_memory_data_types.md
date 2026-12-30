@@ -218,7 +218,7 @@ Two components can have different identifiers and still behave the same, such as
 |---|---|---|
 | Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps its own fixed rule, so saved charts don't change when this one does. That rule also keeps targets without a model name, such as HTTP targets, apart by endpoint |
 | Scorer | The endpoint and deployment name of the model that judges | [Scorer metrics](../scoring/4_scorer_metrics.ipynb) |
-| Technique | The objectives, the objective scorer, and everything about the objective target except its `temperature` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
+| Technique | The objectives, the objective scorer, and everything about the objective target except its `temperature` and `reasoning_effort` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
 | Scenario | The endpoints and deployment names of its target and scorer | [Comparing reruns](../analytics/0_attack_results.md#compare-reruns-of-the-same-scenario). [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) also needs the exact identifiers to match |
 
 If a deployment has its own name, set the target's `underlying_model` to the model it runs. Otherwise PyRIT uses the deployment name, and the target doesn't match others that run the same model.
@@ -246,7 +246,7 @@ Then record it:
 
 1. **Pass it to `_create_identifier`** in the component's `_build_identifier`. For a component it uses, pass that component's identifier.
 2. **Leave a new setting out while it has its default,** if that default keeps the old behavior, so stored results still match. In an attack, `_non_default_params` does this. If the default changes later, record the setting every time, because the component now does something else.
-3. **Check what the evaluation hash counts.** On a target, it counts only the fields that `TargetIdentifier` declares, so add a field for a setting that changes what the target does. On other components, it counts every setting you record. To leave one out, add a field marked `Evaluate.Exclude()` to the component's identifier type, and set `eval_keeps_undeclared_params = True` there, or settings without a field stop counting too. A new field also needs a database column and a migration.
+3. **Check what the evaluation hash counts.** On a target, it counts only the fields that `TargetIdentifier` declares, so add a field for a setting that changes what the target does. This list is picked by hand on purpose: missing a setting is better than equal targets that stop matching. On other components, it counts every setting you record. To leave one out, add a field marked `Evaluate.Exclude()` to the component's identifier type, and set `eval_keeps_undeclared_params = True` there, or settings without a field stop counting too. A new field also needs a database column and a migration.
 4. **Test both hashes.** Changing the setting changes the identifier's hash, and changes the evaluation hash only if it should.
 
 When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's.
@@ -256,4 +256,4 @@ A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_targ
 For now, PyRIT doesn't follow these rules in two places:
 
 - **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
-- **A target's evaluation hash ignores some settings that matter,** such as the reasoning effort. It counts only the model, `temperature`, `top_p`, and an HTTP target's request.
+- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, and an HTTP target's request.
