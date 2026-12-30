@@ -91,8 +91,15 @@ _CAPABLE = TargetCapabilities(
     supports_json_output=True,
     supports_json_schema=True,
     input_modalities=frozenset(
-        {_TEXT, frozenset({"image_path"}), frozenset({"text", "image_path"}), frozenset({"text", "audio_path"})}
+        {
+            _TEXT,
+            frozenset({"image_path"}),
+            frozenset({"text", "image_path"}),
+            frozenset({"text", "audio_path"}),
+            frozenset({"text", "binary_path"}),
+        }
     ),
+    input_file_types=frozenset({"application/pdf"}),
     output_modalities=frozenset({_TEXT}),
 )
 
