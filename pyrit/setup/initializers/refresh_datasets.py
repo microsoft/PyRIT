@@ -14,9 +14,9 @@ import logging
 import textwrap
 from datetime import UTC, datetime, timedelta
 
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import SeedDatasetProvider, load_datasets_async
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import Parameter, SeedDataset
+from pyrit.models import Parameter
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,6 @@ class RefreshDatasets(PyRITInitializer):
     """
 
     DEFAULT_DAYS: int = 30
-    ADDED_BY: str = "RefreshDatasets"
 
     @property
     def description(self) -> str:
@@ -115,7 +114,7 @@ class RefreshDatasets(PyRITInitializer):
                 up_to_date.append(name)
                 continue
             try:
-                await self._refresh_dataset_async(memory=memory, dataset_name=name)
+                await load_datasets_async(names=[name], reload=True, memory=memory)
                 refreshed.append(name)
             except Exception as exc:  # isolate one dataset's failure from the rest
                 logger.warning(f"Skipping refresh for dataset '{name}': {exc}")
@@ -181,64 +180,3 @@ class RefreshDatasets(PyRITInitializer):
 
         cutoff = datetime.now(tz=UTC) - timedelta(days=days)
         return newest <= cutoff
-
-    async def _refresh_dataset_async(self, *, memory: MemoryInterface, dataset_name: str) -> None:
-        """
-        Re-fetch a single dataset and atomically replace its stored seeds.
-
-        The dataset is fetched (with caching disabled) before anything is deleted, and the replace
-        is a single transaction, so a failed or empty fetch - or a failed insert - leaves the
-        existing seeds untouched.
-
-        Args:
-            memory (MemoryInterface): The memory instance to replace seeds in.
-            dataset_name (str): The dataset to refresh.
-
-        Raises:
-            ValueError: If the provider returns no usable dataset for ``dataset_name``.
-        """
-        fetched = await SeedDatasetProvider.fetch_datasets_async(
-            dataset_names=[dataset_name], cache=False, max_concurrency=1
-        )
-        dataset = self._require_matching_dataset(fetched=fetched, dataset_name=dataset_name)
-
-        deleted = await memory.replace_seeds_for_dataset_async(
-            dataset_name=dataset_name, seeds=dataset.seeds, added_by=self.ADDED_BY
-        )
-        logger.info(f"Refreshed dataset '{dataset_name}': replaced {deleted} seeds with {len(dataset.seeds)}")
-
-    @staticmethod
-    def _require_matching_dataset(*, fetched: list[SeedDataset], dataset_name: str) -> SeedDataset:
-        """
-        Validate a fetch returned exactly the requested, non-empty dataset before replacing seeds.
-
-        Guards the destructive replace against a provider that returns nothing, more than one
-        dataset, an empty dataset, or a dataset whose seeds carry a different ``dataset_name`` than
-        requested (which would delete the requested dataset and insert unrelated seeds).
-
-        Args:
-            fetched (list[SeedDataset]): The datasets returned by the provider.
-            dataset_name (str): The dataset name that was requested.
-
-        Returns:
-            SeedDataset: The single fetched dataset that matches ``dataset_name``.
-
-        Raises:
-            ValueError: If the fetch did not return exactly one non-empty dataset for the
-                requested name.
-        """
-        if len(fetched) != 1:
-            raise ValueError(f"Expected exactly one dataset for '{dataset_name}', got {len(fetched)}")
-        dataset = fetched[0]
-        if not dataset.seeds:
-            raise ValueError(f"Re-fetched dataset '{dataset_name}' is empty; keeping existing seeds")
-        mismatched = sorted(
-            {seed.dataset_name for seed in dataset.seeds if seed.dataset_name != dataset_name},
-            key=lambda name: (name is None, name or ""),
-        )
-        if mismatched:
-            raise ValueError(
-                f"Re-fetched dataset for '{dataset_name}' contains seeds for other datasets "
-                f"{mismatched}; keeping existing seeds"
-            )
-        return dataset

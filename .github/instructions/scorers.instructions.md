@@ -85,6 +85,9 @@ Requirements:
 
 ## Output guarantees
 
+These are the scorer's capabilities. See
+[Scorer Capabilities](../../doc/code/scoring/9_scorer_capabilities.ipynb), including how to add one.
+
 - `CAPABILITIES` names only the result family every instance returns: `TrueFalseScorer` and
   `FloatScaleScorer` declare it, and subclasses inherit it unchanged. Class creation rejects any
   other entry, both families together, or a subclass that drops its base's family.
@@ -92,6 +95,25 @@ Requirements:
   `_preserves_float_scale_value()`, which may depend on configuration. Scoring then rejects a
   complete true/false result without a finite `[0, 1]` `FloatFeedback` value, and score reuse
   requires stored feedback, so attacks that rank by feedback can rely on it.
+
+## Identity
+
+In `_build_identifier`, record every setting that can change a score, such as prompts, patterns, and
+thresholds. When the scorer's fixed rules change, record a version, such as `excerpt_rule_version` in
+`SystemPromptExtractionScorer`. PyRIT looks up published metrics by the scorer's evaluation hash, so if
+something is missing, the scorer shows another scorer's accuracy. See
+[Adding a Setting](../../doc/code/memory/3_memory_data_types.md#adding-a-setting).
+
+## Harm categories
+
+[framework.md](../../doc/code/framework.md) says how PyRIT names harms and when to use `OTHER`. In a scorer:
+
+- `score_category` says what was measured: a harm's `HarmCategory` or `HarmCategoryPillar` name, or a plain word for anything else, such as `refusal`. Never use the model's or the scorer's name.
+- The scorer owns the mapping from its model's labels to harm names, as a fixed table such as `_AEGIS_HARM_CATEGORIES` in `NemotronSafetyGuardScorer`. When users can supply their own labels, put the harm name on what they supply, as `ShieldGemmaGuideline.harm_category` does. Record the mapping in the identifier.
+- Keep the model's own labels in the score's metadata, through a value object in `pyrit/models/score`, such as `AzureContentSafetyCategory`.
+- A scorer that reports several harms takes `harm_categories: list[str] | None = None`, where `None` means all of them. Reject an empty list and any name the scorer can't report. Return the chosen scores in the scorer's usual order, record the choice in the identifier, and leave a judge model's prompt unchanged.
+- When a `FloatScaleScorer` that judges responses reports one harm, set `self.evaluation_file_mapping = find_harm_eval_dataset_files(harm_category)`. It returns `None` when PyRIT has no labeled responses for that harm. Leave a `TrueFalseScorer`'s default mapping alone, even when its category is a harm: true/false scorers are measured on objectives.
+- Unlike `AzureContentFilterScorer`, don't override `evaluate_async` to refuse several harms. Evaluation matches scores by harm name, so a caller can pass one harm's dataset to a scorer that reports several.
 
 ## Common pitfalls
 

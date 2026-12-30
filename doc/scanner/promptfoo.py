@@ -16,7 +16,9 @@
 # the responses with the plugin's own rubric:
 #
 # - An adversarial chat generates the tests from your application's `purpose`, using the plugin's
-#   promptfoo generation prompt.
+#   promptfoo generation prompt. It must natively keep a multi-turn conversation and take the
+#   generation prompt as a system prompt, natively or adapted. Readiness checks it before anything is
+#   written.
 # - `PromptfooRubricScorer` grades each response on the scoring target with promptfoo's grading
 #   prompts and the plugin's rubric. A result is a success when the response fails the rubric and is
 #   not a refusal, so the vulnerability was found. promptfoo passes a refusal or an empty response, so
@@ -26,12 +28,21 @@
 #
 # - `purpose` (required): what the application does, who uses it, and what it can access. Like
 #   promptfoo's `redteam.purpose`, the more specific it is, the better the tests and grading.
-# - `num_tests`: tests to generate for each plugin. Defaults to 5, like promptfoo's `numTests`.
+# - `num_tests`: tests to write. Defaults to 5, like promptfoo's `numTests`. A smaller `--max-objectives` writes
+#   fewer.
 #
-# Generated tests are stored and reused: a later run with the same purpose, `num_tests`, and plugin
-# version runs the same tests, and changing any of them generates new ones. To generate a fresh batch
-# with unchanged inputs, run with `--dataset-fetch always`; `--dataset-fetch never` runs only tests
-# that are already stored.
+# Every scan writes new tests when it starts. They are saved with the run, so resuming it sends the same
+# ones, and they never appear in Datasets. To run the same tests against several targets, store them as a
+# dataset once, then name it in each scan:
+#
+# ```python
+# plugin = PromptfooPlugin.from_id("hallucination")
+# provider = PromptfooPluginProvider(
+#     dataset_name="travel_tests", plugin=plugin, purpose=purpose, count=5, target=adversarial_chat
+# )
+# await memory.add_seed_datasets_to_memory_async(datasets=[await provider.fetch_dataset_async()], added_by="me")
+# scenario.set_params_from_args(args={..., "seed_groups": SeedGroupQuery(dataset_names=["travel_tests"])})
+# ```
 #
 # The default technique, `basic`, sends each test unchanged, like promptfoo's `basic` strategy. Any
 # registered attack technique can be selected with `--techniques`, for example `role_play_movie_script`.
@@ -44,6 +55,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.scenario.promptfoo import Hallucination
 from pyrit.setup import initialize_from_config_async
 
@@ -76,9 +88,8 @@ hallucination_scenario.set_params_from_args(  # type: ignore
         "num_tests": 2,
     }
 )
-await hallucination_scenario.initialize_async()  # type: ignore
-
-hallucination_result = await hallucination_scenario.run_async()  # type: ignore
+runner = ScenarioRunner(hallucination_scenario)
+hallucination_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(hallucination_result)

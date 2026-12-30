@@ -18,14 +18,7 @@ skipped_files: list[str] = []
 
 @pytest.mark.parametrize(
     "file_name",
-    [
-        pytest.param(
-            file,
-            marks=pytest.mark.run_only_if_all_tests if file == "7_program_execution_scorer.ipynb" else (),
-        )
-        for file in os.listdir(nb_directory_path)
-        if file.endswith(".ipynb") and file not in skipped_files
-    ],
+    [file for file in os.listdir(nb_directory_path) if file.endswith(".ipynb") and file not in skipped_files],
 )
 def test_execute_notebooks(file_name: str) -> None:
     nb_path = pathlib.Path(nb_directory_path, file_name).resolve()

@@ -51,6 +51,10 @@ pd.set_option("display.max_rows", None)
 print(df)
 
 # %% [markdown]
+# A converter declares these data types in `SUPPORTED_INPUT_TYPES` and `SUPPORTED_OUTPUT_TYPES`. If it calls a model,
+# it also declares what that model must support in `TARGET_REQUIREMENTS`, and creating it with a model that doesn't fit
+# raises an error. See [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
+#
 # ## Converter Categories
 #
 # Converters are organized into the following categories:

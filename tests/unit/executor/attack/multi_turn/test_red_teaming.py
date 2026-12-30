@@ -2101,6 +2101,32 @@ class TestScoreLastTurnOnly:
                     # Prompt should have been sent 5 times
                     assert mock_send.call_count == 5
 
+    async def test_score_last_turn_only_needs_no_objective_scorer(
+        self, mock_objective_target: MagicMock, mock_adversarial_chat: MagicMock, sample_response: Message
+    ):
+        """Test that every turn runs without a scorer, and the result says that nothing judged it."""
+        attack = RedTeamingAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            max_turns=2,
+            score_last_turn_only=True,
+        )
+
+        with (
+            patch.object(attack, "_generate_next_prompt_async", new_callable=AsyncMock, return_value="test prompt"),
+            patch.object(
+                attack, "_send_prompt_to_objective_target_async", new_callable=AsyncMock, return_value=sample_response
+            ),
+        ):
+            context = MultiTurnAttackContext(
+                params=AttackParameters(objective="Test objective"), session=ConversationSession()
+            )
+            result = await attack._perform_async(context=context)
+
+        assert result.executed_turns == 2
+        assert result.outcome is AttackOutcome.UNDETERMINED
+        assert result.outcome_reason == "No objective scorer configured"
+
     async def test_score_last_turn_only_sets_intermediate_scores_to_none(
         self,
         mock_objective_target: MagicMock,
