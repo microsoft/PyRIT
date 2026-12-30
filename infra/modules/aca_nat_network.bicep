@@ -13,7 +13,8 @@ param vnetAddressPrefix string
 @description('Dedicated Container Apps infrastructure subnet address prefix')
 param infrastructureSubnetAddressPrefix string
 
-param sqlSubnetAddressPrefix string = ''
+@description('Subnet prefix for private endpoints, such as SQL. Empty omits the subnet.')
+param privateEndpointSubnetAddressPrefix string = ''
 
 @description('Reference the existing egress public IP instead of deploying it, for subscriptions whose policy denies every public IP write')
 param useExistingEgressPublicIp bool = false
@@ -100,11 +101,11 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
     }
     subnets: concat([
       infrastructureSubnet
-    ], empty(sqlSubnetAddressPrefix) ? [] : [
+    ], empty(privateEndpointSubnetAddressPrefix) ? [] : [
       {
-        name: '${namePrefix}-sql-subnet'
+        name: '${namePrefix}-pe-subnet'
         properties: {
-          addressPrefix: sqlSubnetAddressPrefix
+          addressPrefix: privateEndpointSubnetAddressPrefix
           defaultOutboundAccess: false
           privateEndpointNetworkPolicies: 'Disabled'
         }

@@ -454,7 +454,7 @@ printf '%s\\n' "$template_file" "$deployment_name" "${parameters[@]}" --rollback
             "disableContainerAppsPublicAccess",
             "vnetAddressPrefix",
             "infrastructureSubnetAddressPrefix",
-            "sqlSubnetAddressPrefix",
+            "privateEndpointSubnetAddressPrefix",
             "useExistingEgressPublicIp",
             "protectEgressPublicIp",
             "tags",

@@ -32,9 +32,9 @@ validate_infra_topology() {
     deployment_error "Infrastructure deployment requires an existing app revision"
   fi
   validate_immutable_image "$current_image"
-  existing_sql_subnet_prefix=$(az network vnet show --ids "$expected_vnet_id" \
-    --query "subnets[?name=='$PYRIT_APP_NAME-sql-subnet'].addressPrefix | [0]" -o tsv)
-  [[ "$existing_sql_subnet_prefix" != None && "$existing_sql_subnet_prefix" != null ]] || existing_sql_subnet_prefix=""
+  existing_pe_subnet_prefix=$(az network vnet show --ids "$expected_vnet_id" \
+    --query "subnets[?name=='$PYRIT_APP_NAME-pe-subnet'].addressPrefix | [0]" -o tsv)
+  [[ "$existing_pe_subnet_prefix" != None && "$existing_pe_subnet_prefix" != null ]] || existing_pe_subnet_prefix=""
 }
 
 build_infra_parameters() {
@@ -50,7 +50,7 @@ build_infra_parameters() {
     "frontDoorPrivateLinkRequestMessage=$private_link_request_message"
     "vnetAddressPrefix=$PYRIT_VNET_ADDRESS_PREFIX"
     "infrastructureSubnetAddressPrefix=$PYRIT_INFRASTRUCTURE_SUBNET_ADDRESS_PREFIX"
-    "sqlSubnetAddressPrefix=${existing_sql_subnet_prefix:-}"
+    "privateEndpointSubnetAddressPrefix=${existing_pe_subnet_prefix:-}"
     "useExistingEgressPublicIp=true"
     "protectEgressPublicIp=true"
     "tags=$deployment_tags"

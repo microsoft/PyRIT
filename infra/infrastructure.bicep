@@ -14,8 +14,8 @@ param vnetAddressPrefix string = '10.0.0.0/16'
 @description('Dedicated ACA infrastructure subnet prefix')
 param infrastructureSubnetAddressPrefix string = '10.0.1.0/26'
 
-@description('Existing dedicated SQL private endpoint subnet prefix. Empty before the administrator cutover.')
-param sqlSubnetAddressPrefix string = ''
+@description('Subnet prefix for private endpoints, such as SQL. Empty omits the subnet.')
+param privateEndpointSubnetAddressPrefix string = ''
 
 @description('Reference the existing egress public IP instead of deploying it, for subscriptions whose policy denies every public IP write')
 param useExistingEgressPublicIp bool = false
@@ -90,7 +90,7 @@ module acaNatNetwork './modules/aca_nat_network.bicep' = {
     tags: tags
     vnetAddressPrefix: vnetAddressPrefix
     infrastructureSubnetAddressPrefix: infrastructureSubnetAddressPrefix
-    sqlSubnetAddressPrefix: sqlSubnetAddressPrefix
+    privateEndpointSubnetAddressPrefix: privateEndpointSubnetAddressPrefix
     useExistingEgressPublicIp: useExistingEgressPublicIp
     protectEgressPublicIp: protectEgressPublicIp
   }
