@@ -63,6 +63,9 @@ class TargetIdentifier(ComponentIdentifier):
     #: different request policies, such as different judge instructions, do not behave the same,
     #: so the hash is part of evaluation. It is computed by the target, never a constructor argument.
     http_request_fingerprint: Annotated[str | None, Evaluate.Include(), Param.Exclude()] = None
+    #: How an HTTP target handles error statuses. Results saved without it can be error pages that were
+    #: scored as answers, so it is part of evaluation. It is set by the target, never a constructor argument.
+    error_status_version: Annotated[int | None, Evaluate.Include(), Param.Exclude()] = None
     #: Inner targets of a multi-target (e.g., ``RoundRobinTarget``), typed
     #: recursively. An included constructor parameter (the ctor arg is also
     #: ``targets``, a list) resolved by name from the target registry.

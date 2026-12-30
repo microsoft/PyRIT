@@ -665,6 +665,7 @@ export interface TargetIdentifier {
   reasoning_effort?: string | null
   max_requests_per_minute?: number | null
   http_request_fingerprint?: string | null
+  error_status_version?: number | null
   // Promoted + target-specific constructor params are inlined at the top level;
   // inner target identifiers live under `__children__`.
   [key: string]: unknown

@@ -205,6 +205,8 @@ Target identifiers leave out credential headers, whether set in an `HTTPTarget` 
 
 Earlier versions included some of these headers, so after upgrading, a target that uses them gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain credentials passed through `extra_body_parameters` or `LiteLLMDecisionTarget` `headers`, so rotate them. `HTTPTarget` identifiers record request headers only as part of a hash, so they never contained these values.
 
+Every `HTTPTarget` and `HTTPXAPITarget` also gets a new hash after upgrading, because their identifiers now record how they handle error statuses, so register those targets again too. Their evaluation hash changes for the same reason: an earlier result can be an error page that was scored as an answer, so PyRIT doesn't reuse earlier results for these targets, or scorer metrics where one is the judge.
+
 ### Composite Identifiers
 
 For atomic attacks, `AtomicAttackIdentifier.build` composes a tree of identifiers:
@@ -251,11 +253,11 @@ Then record it:
 3. **Check what the evaluation hash counts.** On a target, it counts only the fields that `TargetIdentifier` declares, so add a field for a setting that changes what the target does. This list is picked by hand on purpose: missing a setting is better than equal targets that stop matching. On other components, it counts every setting you record. To leave one out, add a field marked `Evaluate.Exclude()` to the component's identifier type, and set `eval_keeps_undeclared_params = True` there, or settings without a field stop counting too. A new field also needs a database column and a migration.
 4. **Test both hashes.** Changing the setting changes the identifier's hash, and changes the evaluation hash only if it should.
 
-When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's.
+When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's. On a target, also declare the version as a field, as `error_status_version` is, so the evaluation hash counts it.
 
 A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb): what it supports, and how PyRIT adapts messages to it. Adapting isn't the target's job, so it doesn't change which target ran.
 
 For now, PyRIT doesn't follow these rules in two places:
 
 - **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
-- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, and an HTTP target's request.
+- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, and an HTTP target's request and error-status version.

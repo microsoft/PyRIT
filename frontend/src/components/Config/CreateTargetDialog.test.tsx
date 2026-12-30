@@ -2673,7 +2673,7 @@ describe("CreateTargetDialog", () => {
     expect(select.querySelector('option[value="openai_b"]')).not.toBeNull();
   });
 
-  it.each(["reasoning_effort", "http_request_fingerprint"])(
+  it.each(["reasoning_effort", "http_request_fingerprint", "error_status_version"])(
     "only offers round-robin members with the same %s",
     async (param) => {
       const user = userEvent.setup();

@@ -301,8 +301,8 @@ function effectiveUnderlyingModel(t: TargetInstance): string | null {
  *
  * Must match the behavioral params that RoundRobinTarget validates on the backend:
  * same target_type + TARGET_EVAL_PARAMS (underlying_model_name, temperature, top_p,
- * reasoning_effort, http_request_fingerprint), with the underlying_model_name → model_name
- * fallback from TARGET_EVAL_PARAM_FALLBACKS.
+ * reasoning_effort, http_request_fingerprint, error_status_version), with the
+ * underlying_model_name → model_name fallback from TARGET_EVAL_PARAM_FALLBACKS.
  *
  * NOTE: model_name itself is intentionally NOT compared directly — inner targets can
  * have different deployment names as long as the underlying model is the same.
@@ -315,7 +315,8 @@ function isCompatible(a: TargetInstance, b: TargetInstance): boolean {
     (a.identifier.temperature ?? null) === (b.identifier.temperature ?? null) &&
     (a.identifier.top_p ?? null) === (b.identifier.top_p ?? null) &&
     (a.identifier.reasoning_effort ?? null) === (b.identifier.reasoning_effort ?? null) &&
-    (a.identifier.http_request_fingerprint ?? null) === (b.identifier.http_request_fingerprint ?? null)
+    (a.identifier.http_request_fingerprint ?? null) === (b.identifier.http_request_fingerprint ?? null) &&
+    (a.identifier.error_status_version ?? null) === (b.identifier.error_status_version ?? null)
   )
 }
 
