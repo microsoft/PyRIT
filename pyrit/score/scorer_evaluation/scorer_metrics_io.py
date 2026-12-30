@@ -19,6 +19,7 @@ from typing import Any, TypeVar
 from pyrit.common.path import (
     SCORER_EVALS_PATH,
 )
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.models import ComponentIdentifier, ScorerEvaluationIdentifier
 from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 from pyrit.score.scorer_evaluation.scorer_metrics import (
@@ -201,7 +202,7 @@ def find_objective_metrics_by_eval_hash(
         ObjectiveScorerMetrics if found, else None.
 
     Raises:
-        ValueError: If an entry saved under eval_hash has a scorer that can't be read.
+        MemoryDataException: If an entry saved under eval_hash has a scorer that can't be read.
     """
     if file_path is None:
         file_path = SCORER_EVALS_PATH / "objective" / "objective_achieved_metrics.jsonl"
@@ -229,9 +230,9 @@ def find_harm_metrics_by_eval_hash(
         HarmScorerMetrics if found, else None.
 
     Raises:
-        ValueError: If neither harm_category nor file_path is provided, if no bundled harm
-            evaluation exists for harm_category, or if an entry saved under eval_hash has a
-            scorer that can't be read.
+        ValueError: If neither harm_category nor file_path is provided, or if no bundled harm
+            evaluation exists for harm_category.
+        MemoryDataException: If an entry saved under eval_hash has a scorer that can't be read.
     """
     if file_path is None:
         if harm_category is None:
@@ -262,7 +263,7 @@ def _find_metrics_by_eval_hash(
         The metrics instance if found, else None.
 
     Raises:
-        ValueError: If an entry saved under eval_hash has a scorer that can't be read.
+        MemoryDataException: If an entry saved under eval_hash has a scorer that can't be read.
     """
     entries = _load_jsonl(file_path)
 
@@ -272,7 +273,9 @@ def _find_metrics_by_eval_hash(
         try:
             scorer_identifier = _read_scorer_identifier(entry)
         except ValueError as e:
-            raise ValueError(f"Can't read the scorer saved with eval_hash {eval_hash} in {file_path}: {e}") from e
+            raise MemoryDataException(
+                message=f"Can't read the scorer saved with eval_hash {eval_hash} in {file_path}: {e}"
+            ) from e
         if ScorerEvaluationIdentifier(scorer_identifier).eval_hash == eval_hash:
             metrics_dict = entry.get("metrics", {})
             # Filter out internal fields that have init=False (e.g., _harm_definition_obj)

@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.models import ComponentIdentifier, ScorerEvaluationIdentifier
 from pyrit.score import (
     HarmScorerMetrics,
@@ -314,7 +315,7 @@ def test_find_objective_metrics_raises_when_a_matching_entrys_scorer_cannot_be_r
     path = tmp_path / "objective_achieved_metrics.jsonl"
     _write_jsonl(path, [entry])
 
-    with pytest.raises(ValueError, match=f"{_eval_hash(identifier)} in .*objective_achieved_metrics.jsonl"):
+    with pytest.raises(MemoryDataException, match=f"{_eval_hash(identifier)} in .*objective_achieved_metrics.jsonl"):
         find_objective_metrics_by_eval_hash(eval_hash=_eval_hash(identifier), file_path=path)
 
     assert find_objective_metrics_by_eval_hash(eval_hash="another_hash", file_path=path) is None
