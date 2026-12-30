@@ -89,20 +89,23 @@ class _ErrorLimits:
         """
         Count an objective that didn't finish, and apply the limits.
 
+        Once a technique is skipped, its errors no longer count. They come from attacks that were already running, so
+        with enough of those, one broken technique could stop the run.
+
         Args:
             attack (AtomicAttack): The attack it belongs to.
         """
         key = self._keys[id(attack)]
-        self._errors[key] += 1
-        if self.stop_reason is not None:
+        if self.stop_reason is not None or key in self._skip_reasons:
             return
+        self._errors[key] += 1
         self._check_run()
         self._check_technique(key)
         self._check_start()
 
     def _check_technique(self, key: str | None) -> None:
         percent = self._policy.skip_technique_if_errors_over_percent
-        if self.stop_reason is not None or key is None or key in self._skip_reasons or percent is None:
+        if self.stop_reason is not None or key is None or percent is None:
             return
         errors, planned = self._errors[key], self._planned[key]
         if not _is_over_limit(errors, planned=planned, percent=percent):

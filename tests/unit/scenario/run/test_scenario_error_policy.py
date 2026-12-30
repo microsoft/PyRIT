@@ -188,6 +188,24 @@ async def test_a_broken_technique_is_skipped_and_only_the_others_are_retried_asy
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
 
 
+@pytest.mark.parametrize("max_concurrency", [4, 10])
+async def test_a_broken_technique_does_not_stop_the_others_when_many_attacks_run_at_once_async(
+    max_concurrency: int,
+) -> None:
+    runner, target = _make_runner(
+        lambda prompt: "[one]" in prompt, max_concurrency=max_concurrency, scenario_error_policy=ScenarioErrorPolicy()
+    )
+
+    with pytest.raises(ScenarioPartialFailureException):
+        await runner.run_async()
+
+    sent = Counter(prompt.split()[-1] for prompt in target.prompt_sent)
+    # Its attacks that were already running give it more errors than the two the whole run may have.
+    assert sent.pop("[one]") > 2
+    assert sent == {"[two]": 10, "[three]": 10, "[four]": 10}
+    assert "Stopped" not in str((await _get_stored_async(runner)).error_message)
+
+
 async def test_objectives_with_a_reused_result_count_toward_the_whole_run_async() -> None:
     runner, target = _make_runner(
         _fail_first({"objective 8 [one]": 1, "objective 9 [one]": 1}),
