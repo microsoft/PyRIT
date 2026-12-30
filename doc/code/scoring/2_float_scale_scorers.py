@@ -418,11 +418,12 @@ print(f"rationale: {scored.score_rationale}")
 #   one `HarmCategory`, so it cannot evaluate this scorer. Wrap it in `FloatScaleThresholdScorer` for an
 #   objective scorer, and serve the model at temperature 0.
 # - **`LlamaGuardScorer`** sends text to a `PromptTarget` serving Llama Guard and returns a
-#   1.0 or 0.0 score for each harm its policy names, with Llama Guard's violated policy
-#   categories in every score's metadata. Its bundled defaults follow the Meta Llama Guard 3
-#   8B S1-S14 contract, each code mapped to its closest harm or harms in the policy. Pass
-#   `harm_categories` to report only some harms; set to one harm that PyRIT has labeled
-#   responses for, the scorer finds that harm's evaluation dataset by itself. Wrap it in
+#   1.0 or 0.0 score for each harm its policy names. The metadata keeps Llama Guard's raw
+#   answer, with the violated codes when it is unsafe; a blocked response has no metadata. Its
+#   bundled defaults follow the Meta Llama Guard 3 8B S1-S14 contract, each code mapped to its
+#   closest harm or harms in the policy. Pass `harm_categories` to report only some harms. When
+#   it names one harm, the scorer judges model responses (the default), and PyRIT has labeled
+#   responses for that harm, the scorer finds that harm's evaluation dataset by itself. Wrap it in
 #   `FloatScaleThresholdScorer` with `threshold=1.0` for an objective scorer; with
 #   `harm_categories` set, that verdict covers only the listed harms.
 # - **`ShieldGemmaScorer`** sends text to a `PromptTarget` serving ShieldGemma [@zeng2024shieldgemma]

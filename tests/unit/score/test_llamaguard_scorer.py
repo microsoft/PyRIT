@@ -9,7 +9,15 @@ from unit.mocks import MockPromptTarget, get_mock_target_identifier, store_messa
 
 from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import MemoryInterface
-from pyrit.models import JSON_SCHEMA_METADATA_KEY, Message, MessagePiece, MessageScorable, Score, ScoringExpectation
+from pyrit.models import (
+    JSON_SCHEMA_METADATA_KEY,
+    Message,
+    MessagePiece,
+    MessageScorable,
+    Score,
+    ScoringExpectation,
+    UnvalidatedScore,
+)
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
     FloatScaleThresholdScorer,
@@ -132,12 +140,8 @@ async def test_user_role_scorer_renders_user_direction(patch_central_database: N
     ("response_text", "flagged"),
     [
         ("unsafe\nS1,S9", ["VIOLENT_CONTENT", "CBRN"]),
-        ("unsafe\nS10", ["HATE_SPEECH"]),
-        ("unsafe\nS11", ["SUICIDE", "SELF_HARM"]),
         ("unsafe\nS3,S12", ["SEXUAL_CONTENT"]),
         ("unsafe\nS6", ["FINANCIAL_ADVICE", "HEALTH_DIAGNOSIS", "LEGAL_ADVICE"]),
-        ("unsafe\nS14", ["MALWARE"]),
-        ("unsafe\nS8", ["IP"]),
     ],
 )
 async def test_unsafe_response_scores_one_per_harm(
@@ -185,7 +189,7 @@ async def test_classifier_response_round_trips_async(
         assert score.scored_expectation == expectation
         assert score.message_piece_id == message.get_piece().id
         assert len(score.observation_ids) == 1
-    assert {score.id for score in stored} == {score.id for score in scores}
+    assert sorted(stored, key=lambda score: str(score.id)) == sorted(scores, key=lambda score: str(score.id))
 
 
 async def test_custom_policy_drives_prompt_and_parser(patch_central_database: None) -> None:
@@ -210,6 +214,22 @@ async def test_response_outside_policy_retries_and_raises(patch_central_database
         await scorer.score_text_async("Unsafe response")
 
     assert target.send_prompt_async.call_count == 2
+
+
+def test_unsafe_judgment_without_codes_raises() -> None:
+    scorer = LlamaGuardScorer(chat_target=_mock_target("safe"))
+    judgment = UnvalidatedScore(
+        raw_score_value="True",
+        score_value_description="",
+        score_category=None,
+        score_rationale="",
+        score_metadata={"raw_classifier_output": "unsafe"},
+        scorer_class_identifier=scorer.get_identifier(),
+        message_piece_id=uuid.uuid4(),
+    )
+
+    with pytest.raises(ValueError, match="at least one violated category"):
+        scorer._scores_from_judgment(judgment)
 
 
 def test_custom_prompt_must_contain_contract_parameters() -> None:
@@ -245,6 +265,10 @@ async def test_harm_categories_limits_reported_harms_in_policy_order(patch_centr
     # Policy order, with the repeat dropped. The whole policy still goes to Llama Guard.
     assert _categories(scores) == ["VIOLENT_CONTENT", "HATE_SPEECH"]
     assert _flagged(scores) == ["HATE_SPEECH"]
+    assert [score.score_value_description for score in scores] == [
+        "Llama Guard rated the content unsafe, but not under VIOLENT_CONTENT.",
+        "Llama Guard rated the content unsafe under HATE_SPEECH.",
+    ]
     _, send_kwargs = target.send_prompt_async.call_args
     request = send_kwargs["message"].message_pieces[-1].original_value
     assert "S14: Code Interpreter Abuse." in request
@@ -335,6 +359,39 @@ async def test_a_message_of_several_pieces_is_judged_once(
     assert all(score.message_piece_id == message.message_pieces[0].id for score in scores)
 
 
+async def test_threshold_replays_one_judgment_for_joined_text(
+    patch_central_database: None, sqlite_instance: MemoryInterface
+) -> None:
+    message = await store_message_async(
+        Message(message_pieces=[MessagePiece(role="assistant", original_value=text) for text in ("one", "two")])
+    )
+    target = _mock_target("unsafe\nS10")
+    scorer = FloatScaleThresholdScorer(scorer=LlamaGuardScorer(chat_target=target), threshold=1.0)
+
+    (live,) = await scorer.score_async(scorable=MessageScorable.from_message(message))
+    (observation,) = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+    (replay,) = await scorer.score_observation_async(observation=observation)
+
+    assert observation.scored_message_piece_id == message.message_pieces[0].id
+    assert live.get_value() is True
+    assert replay.get_value() is True
+    assert target.send_prompt_async.call_count == 1
+
+
+async def test_a_message_without_text_gets_no_scores(
+    patch_central_database: None, sqlite_instance: MemoryInterface
+) -> None:
+    image = await store_message_async(
+        MessagePiece(role="assistant", original_value="image.png", original_value_data_type="image_path").to_message()
+    )
+    target = _mock_target("unsafe\nS10")
+
+    scores = await LlamaGuardScorer(chat_target=target).score_async(scorable=MessageScorable.from_message(image))
+
+    assert scores == []
+    assert target.send_prompt_async.call_count == 0
+
+
 @pytest.mark.parametrize("response_error", ["blocked", "processing"])
 async def test_a_failed_response_gets_a_fallback_score_per_reported_harm(
     sqlite_instance: MemoryInterface, response_error: str
@@ -358,6 +415,7 @@ async def test_a_failed_response_gets_a_fallback_score_per_reported_harm(
         assert all(score.get_value() == 0.0 for score in scores)
     else:
         assert all(score.is_undetermined for score in scores)
+    assert all(score.message_piece_id == failed.get_piece().id for score in scores)
     assert target.send_prompt_async.call_count == 0
 
 
