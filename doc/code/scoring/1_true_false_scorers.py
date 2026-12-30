@@ -733,7 +733,7 @@ print(type(wildguard_scorer).__name__)
 # Do not apply a second chat wrapper to the bundled prompt. If using a chat server that
 # supplies its own formatting, pass a matching `prompt_template` explicitly.
 #
-# All six need their respective endpoints/credentials even though they are not "self-ask".
+# Each needs its own endpoint and credentials even though it is not "self-ask".
 #
 # ## Local model scorers
 #
