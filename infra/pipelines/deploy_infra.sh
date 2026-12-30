@@ -32,9 +32,6 @@ validate_infra_topology() {
     deployment_error "Infrastructure deployment requires an existing app revision"
   fi
   validate_immutable_image "$current_image"
-  existing_pip_ip_tags=$(az network public-ip show \
-    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME-egress-pip" \
-    --query 'ipTags || `[]`' -o json | jq -c .)
   existing_sql_subnet_prefix=$(az network vnet show --ids "$expected_vnet_id" \
     --query "subnets[?name=='$PYRIT_APP_NAME-sql-subnet'].addressPrefix | [0]" -o tsv)
   [[ "$existing_sql_subnet_prefix" != None && "$existing_sql_subnet_prefix" != null ]] || existing_sql_subnet_prefix=""
@@ -54,7 +51,7 @@ build_infra_parameters() {
     "vnetAddressPrefix=$PYRIT_VNET_ADDRESS_PREFIX"
     "infrastructureSubnetAddressPrefix=$PYRIT_INFRASTRUCTURE_SUBNET_ADDRESS_PREFIX"
     "sqlSubnetAddressPrefix=${existing_sql_subnet_prefix:-}"
-    "egressPublicIpTags=$existing_pip_ip_tags"
+    "useExistingEgressPublicIp=true"
     "protectEgressPublicIp=true"
     "tags=$deployment_tags"
   )
@@ -220,12 +217,18 @@ main() {
   trap rollback_public_origin EXIT
   trap 'exit 143' TERM
   trap 'exit 130' INT
-  cutover_in_progress=true
+  # Falling back to public access only undoes a switch from it; a slot that was already private stays private.
+  if [[ "$(jq -r '.publicNetworkAccess' <<< "$existing_environment")" == "Enabled" ]]; then
+    echo "Switching ACA from public access to Front Door Private Link; a failure restores public access"
+    cutover_in_progress=true
+  else
+    echo "ACA public access is already disabled; a failure leaves Front Door Private Link in place"
+  fi
   az deployment group create \
     --name "$deployment_name" --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
     --template-file "$template_file" --mode Incremental --parameters "${parameters[@]}"
   approve_private_link
-  verify_readiness 1800 Disabled "$immutable_image" "$current_revision"
+  verify_readiness 3600 Disabled "$immutable_image" "$current_revision"
   cutover_in_progress=false
   trap - EXIT TERM INT
   echo "Infrastructure healthy; app revision unchanged: $revision; verified $health_url; egress IPv4: $egress_ip"

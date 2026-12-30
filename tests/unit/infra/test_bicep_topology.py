@@ -234,12 +234,12 @@ class TestBicepTopology(unittest.TestCase):
         public_ips = _resources(template, "Microsoft.Network/publicIPAddresses")
         assert len(public_ips) == 1
         public_ip = public_ips[0]
+        assert public_ip["condition"] == "[not(parameters('useExistingEgressPublicIp'))]"
         assert public_ip["sku"]["name"] == "Standard"
         assert public_ip["sku"]["tier"] == "Regional"
         assert public_ip["properties"]["publicIPAllocationMethod"] == "Static"
         assert public_ip["properties"]["publicIPAddressVersion"] == "IPv4"
         assert public_ip["properties"]["ddosSettings"]["protectionMode"] == "VirtualNetworkInherited"
-        assert public_ip["properties"]["ipTags"] == "[parameters('egressPublicIpTags')]"
 
         locks = _resources(template, "Microsoft.Authorization/locks")
         assert len(locks) == 1

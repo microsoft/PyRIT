@@ -432,7 +432,6 @@ class TestCodeDeployment(unittest.TestCase):
             command="""
 validate_infra_inputs
 deployment_tags='{"owner":"copyrit"}'
-existing_pip_ip_tags='[]'
 build_infra_parameters
 printf '%s\\n' "$template_file" "$deployment_name" "${parameters[@]}" --rollback "${rollback_parameters[@]}"
 """,
@@ -456,11 +455,12 @@ printf '%s\\n' "$template_file" "$deployment_name" "${parameters[@]}" --rollback
             "vnetAddressPrefix",
             "infrastructureSubnetAddressPrefix",
             "sqlSubnetAddressPrefix",
-            "egressPublicIpTags",
+            "useExistingEgressPublicIp",
             "protectEgressPublicIp",
             "tags",
         }
         assert parameters["vnetAddressPrefix"] == INFRA_INPUTS["PYRIT_VNET_ADDRESS_PREFIX"]
+        assert parameters["useExistingEgressPublicIp"] == "true"
         assert parameters["protectEgressPublicIp"] == "true"
         assert parameters["enableFrontDoorPrivateLink"] == "true"
         assert parameters["disableContainerAppsPublicAccess"] == "true"
@@ -1445,6 +1445,42 @@ main
                 assert expected_check in result.stdout
                 assert ("Deployment healthy:" in result.stdout) == (runtime_exit == 0)
 
+    def test_infra_failure_restores_public_access_only_when_switching_from_it(self) -> None:
+        for starting_access, restores_public_access in (("Enabled", True), ("Disabled", False)):
+            with self.subTest(starting_access=starting_access):
+                result = self._run(
+                    script="deploy_infra.sh",
+                    command=f"""
+validate_infra_inputs() {{ :; }}
+initialize_deployment_scope() {{ :; }}
+read_existing_topology() {{ existing_environment='{{"publicNetworkAccess":"{starting_access}"}}'; }}
+validate_infra_topology() {{ :; }}
+build_infra_parameters() {{
+  deployment_name=test
+  template_file=test
+  deployment_tags='{{}}'
+  private_link_request_message=test
+  parameters=("testParameter=testValue")
+  rollback_parameters=("testParameter=rollbackValue")
+}}
+preview_deployment() {{ :; }}
+approve_private_link() {{ :; }}
+verify_readiness() {{ return 1; }}
+az() {{
+  printf 'az:%s\\n' "$*" >&2
+  case "$1 $2" in
+    'containerapp show') echo copyrit-test.example.azurecontainerapps.io ;;
+    'network private-endpoint-connection') echo '[]' ;;
+  esac
+}}
+main
+""",
+                )
+                assert result.returncode == 1, result.stdout + result.stderr
+                deployments = [line for line in result.stderr.splitlines() if line.startswith("az:deployment group")]
+                assert len(deployments) == (3 if restores_public_access else 1)
+                assert ("Public ACA origin rollback completed" in result.stdout) == restores_public_access
+
     def _run_cancellation_rollback(
         self, *, removed: bool, signal: str
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[int]]:
@@ -1474,7 +1510,6 @@ main
             command="""
 validate_infra_inputs
 deployment_tags='{}'
-existing_pip_ip_tags='[]'
 build_infra_parameters
 normalized_expected_environment_id=$(lowercase "$TEST_ENVIRONMENT_ID")
 exec 3<<< "$(

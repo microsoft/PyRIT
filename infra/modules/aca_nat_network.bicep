@@ -15,15 +15,16 @@ param infrastructureSubnetAddressPrefix string
 
 param sqlSubnetAddressPrefix string = ''
 
-@description('Existing Azure Policy IP tags to preserve when adopting a reserved egress public IP')
-param egressPublicIpTags array = []
+@description('Reference the existing egress public IP instead of deploying it, for subscriptions whose policy denies every public IP write')
+param useExistingEgressPublicIp bool = false
 
 @description('Protect the static egress public IP from accidental deletion')
 param protectEgressPublicIp bool = false
 
 var infrastructureSubnetName = '${namePrefix}-aca-subnet'
 
-resource egressPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = {
+// When useExistingEgressPublicIp is true, this symbol still names the existing IP for the lock, NAT Gateway and outputs.
+resource egressPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = if (!useExistingEgressPublicIp) {
   name: '${namePrefix}-egress-pip'
   location: location
   tags: tags
@@ -35,7 +36,6 @@ resource egressPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = {
     ddosSettings: {
       protectionMode: 'VirtualNetworkInherited'
     }
-    ipTags: egressPublicIpTags
     publicIPAllocationMethod: 'Static'
     publicIPAddressVersion: 'IPv4'
     idleTimeoutInMinutes: 4
@@ -118,4 +118,4 @@ output vnetName string = vnet.name
 output infrastructureSubnetId string = resourceId('Microsoft.Network/virtualNetworks/subnets', vnet.name, infrastructureSubnetName)
 output natGatewayId string = natGateway.id
 output egressPublicIpId string = egressPublicIp.id
-output egressPublicIpAddress string = egressPublicIp.properties.ipAddress
+output egressPublicIpAddress string = egressPublicIp!.properties.ipAddress

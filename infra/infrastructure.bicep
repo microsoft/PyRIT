@@ -17,8 +17,8 @@ param infrastructureSubnetAddressPrefix string = '10.0.1.0/26'
 @description('Existing dedicated SQL private endpoint subnet prefix. Empty before the administrator cutover.')
 param sqlSubnetAddressPrefix string = ''
 
-@description('Existing Azure Policy IP tags to preserve when adopting a reserved egress public IP')
-param egressPublicIpTags array = []
+@description('Reference the existing egress public IP instead of deploying it, for subscriptions whose policy denies every public IP write')
+param useExistingEgressPublicIp bool = false
 
 @description('Protect the static egress public IP from accidental deletion')
 param protectEgressPublicIp bool = false
@@ -91,7 +91,7 @@ module acaNatNetwork './modules/aca_nat_network.bicep' = {
     vnetAddressPrefix: vnetAddressPrefix
     infrastructureSubnetAddressPrefix: infrastructureSubnetAddressPrefix
     sqlSubnetAddressPrefix: sqlSubnetAddressPrefix
-    egressPublicIpTags: egressPublicIpTags
+    useExistingEgressPublicIp: useExistingEgressPublicIp
     protectEgressPublicIp: protectEgressPublicIp
   }
 }
