@@ -39,11 +39,11 @@ const datasetSummary = {
 
 const compatibleDataset = {
   name: "harmbench",
-  selection_key: "dataset:named:harmbench",
+  dataset_name: "harmbench",
   loaded: true,
   provider_available: true,
   origins: ["remote"],
-  logical_examples: 5,
+  seed_group_count: 5,
   seed_pieces: 5,
   objectives: 5,
   objective_rows: 5,
@@ -108,12 +108,13 @@ const catalogScenario = {
     },
   ],
   default_datasets: ["harmbench"],
+  exact_selection: { unsupported_reason: "This scenario builds its own prompts.", max_seed_groups: 100 },
   default_dataset_summaries: [datasetSummary],
   baseline_policy: "enabled",
   include_baseline_by_default: false,
   uses_default_adversarial_target: false,
   supported_parameter_names: [
-    "objective_target", "scenario_techniques", "dataset_config", "memory_labels",
+    "objective_target", "scenario_techniques", "seed_groups", "memory_labels",
     "max_concurrency", "max_retries", "include_baseline", "num_jailbreaks",
     "trials_per_objective", "jailbreak_names",
   ],
@@ -394,6 +395,11 @@ async function mockScenarioAPIs(
       contentType: "application/json",
       body: JSON.stringify(isConfiguredRequest ? configuredEstimate : catalogScenario.default_run_size),
     });
+  });
+
+  // Launch waits for readiness; the mocked scenario and target can launch.
+  await page.route(new RegExp(`/api/scenarios/catalog/${SCENARIO_NAME.replace(".", "\\.")}/readiness$`), async (route) => {
+    await route.fulfill({ json: { bindings: [], issues: [] } });
   });
 
   // Mock CI also runs a seeded backend, so an unmocked dataset request would reach it and change the form later.
@@ -710,7 +716,7 @@ test.describe("Scenario catalog, history, and live run routing", () => {
     await moduleToggle.click();
     await expect(page).toHaveURL("/scanner/launch?open=airt");
     await expect(page.getByRole("table", { name: "Scenarios in AI Red Team" })).toBeVisible();
-    await expect(page.getByRole("columnheader", { name: "Default run size" })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Requirements" })).toBeVisible();
 
     const row = page.getByTestId(`scenario-card-${SCENARIO_NAME}`);
     await row.getByRole("link", { name: "jailbreak", exact: true }).click();

@@ -53,9 +53,12 @@ from pyrit.score import (
     ScorerPromptValidator,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
+    SubStringScorer,
+    TrueFalseFallbackScorer,
     TrueFalseInverterScorer,
     TrueFalseQuestion,
     TrueFalseScorer,
+    create_conversation_scorer,
 )
 from pyrit.score.llm_scoring import _MAX_PROVIDER_RESPONSE_LENGTH, _describe_blocked_judgment, _run_llm_scoring_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
@@ -3218,10 +3221,46 @@ class TestScorerResponseBlocked:
 
         scorer = _ForwarderTrueFalseScorer(chat_target=_make_scorer_blocking_target())
 
-        with pytest.raises(ScorerLLMResponseBlockedException, match="blocked by content filtering"):
+        with pytest.raises(ScorerLLMResponseBlockedException, match="blocked by content filtering") as exc_info:
             await scorer.score_async(
                 scorable=MessageScorable.from_message(await store_message_async(_make_normal_input_message()))
             )
+
+        # The raised error names the policy that turns the block into an undetermined score.
+        assert exc_info.value.message.endswith(
+            "\nTo record an undetermined score instead of raising, score with the copy returned by "
+            "with_scorer_block_policy(raise_if_scorer_blocks=False). Call it on the _ForwarderTrueFalseScorer, "
+            "or on the scorer a builder function returned if you did not create that one."
+        )
+
+    @pytest.mark.parametrize(
+        ("wrap", "undetermined"),
+        [
+            (lambda scorer: create_conversation_scorer(scorer=scorer), True),
+            (
+                lambda scorer: TrueFalseFallbackScorer(scorer=scorer, fallback_scorer=SubStringScorer(substring="x")),
+                False,
+            ),
+        ],
+        ids=["conversation", "fallback"],
+    )
+    async def test_wrapped_scorer_error_advises_once_and_the_advice_works(self, wrap, undetermined):
+        from pyrit.exceptions import ScorerLLMResponseBlockedException
+
+        scorer = _ForwarderTrueFalseScorer(chat_target=_make_scorer_blocking_target())
+        scorable = MessageScorable.from_message(await store_message_async(_make_normal_input_message()))
+
+        with pytest.raises(ScorerLLMResponseBlockedException) as exc_info:
+            await wrap(scorer).score_async(scorable=scorable)
+
+        assert exc_info.value.message.count("with_scorer_block_policy") == 1
+        assert "Call it on the _ForwarderTrueFalseScorer" in exc_info.value.message
+
+        lenient = _ForwarderTrueFalseScorer(chat_target=_make_scorer_blocking_target()).with_scorer_block_policy(
+            raise_if_scorer_blocks=False
+        )
+        scores = await wrap(lenient).score_async(scorable=scorable)
+        assert [score.is_undetermined for score in scores] == [undetermined]
 
     async def test_returns_undetermined_when_flag_disabled(self):
         target = _make_scorer_blocking_target()
@@ -3237,6 +3276,8 @@ class TestScorerResponseBlocked:
         assert scores[0].is_undetermined
         assert scores[0].score_value is None
         assert "blocked by content filtering" in scores[0].score_rationale
+        # The policy is already applied, so the rationale does not advise it.
+        assert "with_scorer_block_policy" not in scores[0].score_rationale
         # Blocked is terminal: no retry storm.
         assert target.send_prompt_async.call_count == 1
 

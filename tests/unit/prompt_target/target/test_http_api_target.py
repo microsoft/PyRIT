@@ -1,5 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
+import contextlib
 import os
 import tempfile
 from pathlib import Path
@@ -176,6 +177,38 @@ async def test_send_prompt_async_redirect_keeps_credential_headers_only_on_origi
     assert ("api-key" in requests[1].headers) is keeps_credentials
     assert ("clientsecret" in requests[1].headers) is keeps_credentials
     assert requests[1].headers["x-trace"] == "keep"
+
+
+def _respond_ok(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, content=b"ok")
+
+
+def _raise_timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("timed out", request=request)
+
+
+@pytest.mark.parametrize(
+    ("upload", "handler"),
+    [(False, _respond_ok), (True, _respond_ok), (False, _raise_timeout)],
+)
+async def test_send_prompt_async_logs_redact_url_credentials(patch_central_database, tmp_path, caplog, upload, handler):
+    upload_file = tmp_path / "upload.txt"
+    upload_file.write_text("content")
+    target = HTTPXAPITarget(
+        http_url="https://user:userpass@example.com/data/?api_key=keysecret&sig=sigsecret&q=keep#access_token=fragsecret",
+        method="POST",
+        file_path=str(upload_file) if upload else None,
+        allowed_upload_directory=tmp_path if upload else None,
+        transport=httpx.MockTransport(handler),
+    )
+
+    with caplog.at_level("INFO", logger="pyrit.prompt_target.http_target.httpx_api_target"):
+        with contextlib.suppress(httpx.TimeoutException):
+            await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert "https://example.com/data/?q=keep" in caplog.text
+    for secret in ("userpass", "keysecret", "sigsecret", "fragsecret"):
+        assert secret not in caplog.text
 
 
 @patch("httpx.AsyncClient.send")

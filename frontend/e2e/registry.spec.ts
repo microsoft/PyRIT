@@ -206,6 +206,44 @@ test("saves a converter from the New Converter dialog and still lists it as save
   await expect(await openIdentity(page, name)).toContainText("saved_converter");
 });
 
+test("changes a saved converter from its row and keeps the change after a reload @seeded", async ({ page, request }) => {
+  const headers = compatibilityHeaders();
+  const name = `changed_caesar_${Date.now()}`;
+  const created = await request.post("/api/converters", {
+    headers,
+    data: { name, type: "CaesarConverter", params: { caesar_offset: 5, append_description: true }, persist: true },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+
+  await page.goto("/registry/converters");
+  await page.getByRole("button", { name: `Edit converter ${name}` }).click();
+  const dialog = page.getByRole("dialog");
+  const offset = dialog.getByRole("textbox", { name: "caesar_offset *", exact: true });
+  await expect(offset).toHaveValue("5");
+  await offset.fill("7");
+  // Someone else changes another setting before this change is saved.
+  const read = await request.get(`/api/converters/${name}/recipe`, { headers });
+  const { version, recipe } = await read.json();
+  const other = await request.put(`/api/converters/${name}`, {
+    headers,
+    data: { expected_version: version, recipe: { ...recipe, params: { caesar_offset: 5 } } },
+  });
+  expect(other.ok(), await other.text()).toBe(true);
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await dialog.getByRole("button", { name: "Look again" }).click();
+  await expect(dialog.getByRole("status")).toContainText("These are the latest settings, with your changes on top.");
+  await expect(offset).toHaveValue("7");
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: `Edit converter ${name}` })).toBeFocused();
+
+  await page.reload();
+  await page.getByRole("button", { name: `Edit converter ${name}` }).click();
+  await expect(offset).toHaveValue("7");
+  const after = await request.get(`/api/converters/${name}/recipe`, { headers });
+  expect((await after.json()).recipe.params).toEqual({ caesar_offset: 7 });
+});
+
 test("saves a target from the New Target dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_chat_${Date.now()}`;
   await page.goto("/registry/targets");
@@ -526,15 +564,14 @@ async function installRegistryMocks(page: Page): Promise<void> {
 }
 
 async function submitDuplicateName(page: Page): Promise<() => void> {
-  let releaseCreate: (() => void) | undefined;
+  let releaseCreate: () => void = () => {};
+  const createHeld = new Promise<void>((resolve) => { releaseCreate = resolve; });
   await page.route(/\/api\/converters$/, async (route) => {
     if (route.request().method() !== "POST") {
       await route.fallback();
       return;
     }
-    await new Promise<void>((resolve) => {
-      releaseCreate = resolve;
-    });
+    await createHeld;
     await route.fulfill({
       status: 409,
       contentType: "application/json",
@@ -552,7 +589,7 @@ async function submitDuplicateName(page: Page): Promise<() => void> {
   await page.getByRole("button", { name: "Save Converter" }).click();
   await expect(page.getByRole("button", { name: "Adding..." })).toBeVisible();
 
-  return () => releaseCreate?.();
+  return releaseCreate;
 }
 
 async function createCaesarConverter(page: Page, name: string): Promise<void> {
@@ -572,15 +609,14 @@ async function createTemporaryConverter(page: Page, name: string): Promise<void>
 }
 
 async function submitSlowCreate(page: Page, name: string): Promise<() => void> {
-  let releaseCreate: (() => void) | undefined;
+  let releaseCreate: () => void = () => {};
+  const createHeld = new Promise<void>((resolve) => { releaseCreate = resolve; });
   await page.route(/\/api\/converters$/, async (route) => {
     if (route.request().method() !== "POST") {
       await route.fallback();
       return;
     }
-    await new Promise<void>((resolve) => {
-      releaseCreate = resolve;
-    });
+    await createHeld;
     // Hand the request to the registry mock so the refresh the response
     // triggers has the new converter to show.
     await route.fallback();
@@ -593,7 +629,7 @@ async function submitSlowCreate(page: Page, name: string): Promise<() => void> {
   // after it is disabled, so give it time to land before pressing Escape.
   await page.waitForTimeout(250);
 
-  return () => releaseCreate?.();
+  return releaseCreate;
 }
 
 test.describe("Converter Registry", () => {
@@ -776,7 +812,7 @@ test.describe("Converter Registry", () => {
         await expect(lastOption).toBeInViewport();
         await lastOption.click();
         await expect(listbox).toBeHidden();
-        await expect(trigger).toHaveText("ViewportConverter9");
+        await expect(trigger).toHaveValue("ViewportConverter9");
       });
 
       test("keeps Create as Temporary on screen below a long form", async ({ page }) => {
