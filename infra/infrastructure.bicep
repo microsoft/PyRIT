@@ -20,6 +20,9 @@ param privateEndpointSubnetAddressPrefix string = ''
 @description('Reference the existing egress public IP instead of deploying it, for subscriptions whose policy denies every public IP write')
 param useExistingEgressPublicIp bool = false
 
+@description('Reference the existing virtual network instead of deploying it, which would replace its subnet list and remove subnets added outside this template')
+param useExistingVnet bool = false
+
 @description('Protect the static egress public IP from accidental deletion')
 param protectEgressPublicIp bool = false
 
@@ -92,6 +95,7 @@ module acaNatNetwork './modules/aca_nat_network.bicep' = {
     infrastructureSubnetAddressPrefix: infrastructureSubnetAddressPrefix
     privateEndpointSubnetAddressPrefix: privateEndpointSubnetAddressPrefix
     useExistingEgressPublicIp: useExistingEgressPublicIp
+    useExistingVnet: useExistingVnet
     protectEgressPublicIp: protectEgressPublicIp
   }
 }

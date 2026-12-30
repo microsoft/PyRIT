@@ -19,6 +19,9 @@ param privateEndpointSubnetAddressPrefix string = ''
 @description('Reference the existing egress public IP instead of deploying it, for subscriptions whose policy denies every public IP write')
 param useExistingEgressPublicIp bool = false
 
+@description('Reference the existing virtual network instead of deploying it, which would replace its subnet list and remove subnets added outside this template')
+param useExistingVnet bool = false
+
 @description('Protect the static egress public IP from accidental deletion')
 param protectEgressPublicIp bool = false
 
@@ -88,7 +91,8 @@ var infrastructureSubnet = {
   }
 }
 
-resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
+// When useExistingVnet is true, this symbol still names the existing VNet for the outputs.
+resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = if (!useExistingVnet) {
   name: '${namePrefix}-vnet'
   location: location
   tags: tags

@@ -476,7 +476,7 @@ Front Door routes the GUI and its relative `/api` requests on the same origin. I
 2. Capture the exact pushed digest for the app stages; infrastructure reads the current image only to verify that the running app remains healthy.
 3. Require the existing app, environment, VNet, subnet, NAT, and reserved PIP; validate their IDs, prefixes, tags, SKU, allocation, and attachments.
 4. Run a full ARM `what-if` through a fail-closed validator; reject malformed results, deletions, cross-resource-group writes, protected-network deltas other than the documented read-only NAT/PIP normalization, and core network, app, or Log Analytics workspace creates. The expected PIP protection lock may be created.
-5. Reference the reserved PIP without redeploying it, because some subscriptions' policy denies every public IP write, even an unchanged one. Deploy with Front Door Private Link, ACA public access disabled, and PIP protection enabled.
+5. Reference the existing VNet and reserved PIP without redeploying them. Deploying the VNet would replace its subnet list and remove subnets that other deployments added, and some subscriptions' policy denies every public IP write, even an unchanged one. Deploy with Front Door Private Link, ACA public access disabled, and PIP protection enabled.
 6. Validate the AFD origin targets the expected ACA environment, approve only active requests with the deterministic message, and require the ACA-side connection to report `Approved`. AFD can continue to display `Pending` after approval, so successful AFD health is the data-plane readiness signal.
 7. Allow up to 60 minutes for Front Door propagation, then verify ACA public access is disabled, the unchanged app revision and Front Door `/api/health` are healthy, direct ACA access is unavailable, and the PIP resource ID/address is unchanged.
 8. If the run started with ACA public access enabled and cutover validation fails, restore the public AFD origin and re-enable ACA public access without redeploying the app. A run that started with public access disabled fails without changing the access mode. Otherwise print the verified Front Door URL and static egress IPv4. App-stage failures do not trigger infrastructure rollback.
@@ -560,7 +560,7 @@ az network vnet subnet create -g <deploymentResourceGroup> --vnet-name <deployme
   --default-outbound false --private-endpoint-network-policies Disabled
 ```
 
-Infrastructure runs keep this subnet but never create or change it. The template defines the VNet's full subnet list, so a run would delete any other subnet; its preview rejects that, and the run fails. Another deployment that adds a private endpoint here needs only `Microsoft.Network/virtualNetworks/subnets/join/action` on this subnet, plus `Microsoft.Network/virtualNetworks/join/action` on the VNet to link a private DNS zone. Don't give it write access to the VNet.
+Infrastructure runs reference the existing VNet without deploying it, so they never create, change, or remove its subnets. Another deployment that adds a private endpoint here needs only `Microsoft.Network/virtualNetworks/subnets/join/action` on this subnet, plus `Microsoft.Network/virtualNetworks/join/action` on the VNet to link a private DNS zone. Don't give it write access to the VNet.
 
 #### SQL isolation
 
@@ -759,6 +759,7 @@ Supported Azure integrations, including OpenAI, Content Safety, and Speech, can 
 - **Network outputs**: `egressPublicIpAddress`, `natGatewayId`, `acaInfrastructureSubnetId`, and `vnetName` describe the created network.
 - **PIP lock**: `protectEgressPublicIp=true` creates a resource-scoped `CanNotDelete` lock. The internal ADO workflow enables it; community examples leave it disabled unless the operator explicitly opts in.
 - **Existing egress IP**: `useExistingEgressPublicIp=true` references the `<appName>-egress-pip` created by an earlier deployment instead of redeploying it, for subscriptions whose policy denies every public IP write. The internal ADO workflow enables it.
+- **Existing VNet**: `useExistingVnet=true` references the `<appName>-vnet` created by an earlier deployment instead of redeploying it. Deploying a VNet replaces its subnet list, which removes subnets added outside this template. The template's VNet and subnet settings then aren't applied. The internal ADO workflow enables it.
 - **Log Analytics shared key**: `listKeys()` is the standard ACA pattern. The key is used during deployment only, not exposed to the application.
 - **Workload profiles**: Consumption tier. Scenario FIFO admission is process-local, so deployments allow at most 1 active replica and default to 1 (no auto-scale). Supporting multiple replicas requires shared, database-backed admission or lease ownership before raising this limit.
 - **Key Vault**: Bicep requires a supplied vault resource ID. The vault is backup/audit-only for `deploy_instance.py`, but it is the editable runtime source for deployments using `envSecretName`. Those app identities require `Key Vault Secrets Officer` and a permitted network path. AcrPull is still granted separately.

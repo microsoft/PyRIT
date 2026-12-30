@@ -454,12 +454,13 @@ printf '%s\\n' "$template_file" "$deployment_name" "${parameters[@]}" --rollback
             "disableContainerAppsPublicAccess",
             "vnetAddressPrefix",
             "infrastructureSubnetAddressPrefix",
-            "privateEndpointSubnetAddressPrefix",
+            "useExistingVnet",
             "useExistingEgressPublicIp",
             "protectEgressPublicIp",
             "tags",
         }
         assert parameters["vnetAddressPrefix"] == INFRA_INPUTS["PYRIT_VNET_ADDRESS_PREFIX"]
+        assert parameters["useExistingVnet"] == "true"
         assert parameters["useExistingEgressPublicIp"] == "true"
         assert parameters["protectEgressPublicIp"] == "true"
         assert parameters["enableFrontDoorPrivateLink"] == "true"
@@ -1523,11 +1524,10 @@ main
 validate_infra_inputs
 existing_vnet=$(jq -cn --arg prefix "$PYRIT_VNET_ADDRESS_PREFIX" '{{prefix: $prefix}}')
 existing_subnet=$(jq -cn --arg prefix "$PYRIT_INFRASTRUCTURE_SUBNET_ADDRESS_PREFIX" '{{prefix: $prefix}}')
-current_revision=copyrit-test--current current_image={IMAGE} expected_vnet_id=vnet
+current_revision=copyrit-test--current current_image={IMAGE}
 az() {{
   case "$1 $2 $3" in
     'containerapp revision show') printf '%s\\n' "$TEST_REVISION_STATE" ;;
-    'network vnet show') echo None ;;
     *) echo 'Unexpected Azure call' >&2; exit 97 ;;
   esac
 }}

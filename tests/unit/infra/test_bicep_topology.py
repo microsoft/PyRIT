@@ -255,6 +255,7 @@ class TestBicepTopology(unittest.TestCase):
 
         assert not _resources(template, "Microsoft.Network/virtualNetworks/subnets")
         vnet = _resources(template, "Microsoft.Network/virtualNetworks")[0]
+        assert vnet["condition"] == "[not(parameters('useExistingVnet'))]"
         assert vnet["properties"]["privateEndpointVNetPolicies"] == "Disabled"
         subnets = vnet["properties"]["subnets"]
         assert "createArray(variables('infrastructureSubnet'))" in subnets
