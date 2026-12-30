@@ -648,7 +648,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     await user.click(await screen.findByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'xstest (Unknown)', exact: true }))
+    await user.click(screen.getByRole('option', { name: 'xstest', exact: true }))
     await editLimit(user, 'Maximum total seed groups', '25')
     await user.click(screen.getByTestId('save-preset-btn'))
 
@@ -956,7 +956,7 @@ describe('ScenarioPresetEditor leave guard', () => {
     const removeHarmbench = await screen.findByRole('button', { name: 'Remove harmbench' })
     await user.click(removeHarmbench)
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'harmbench (Unknown)', exact: true }))
+    await user.click(await screen.findByRole('option', { name: 'harmbench', exact: true }))
     expect(await screen.findByRole('button', { name: 'Remove harmbench' })).toBeInTheDocument()
 
     const event = new Event('beforeunload', { cancelable: true })
@@ -1249,7 +1249,7 @@ describe('ScenarioPresetEditor dataset projection', () => {
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledTimes(1))
     const signal: AbortSignal = mockEstimateRun.mock.calls[0][2]
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'harmbench (Unknown)', exact: true }))
+    await user.click(await screen.findByRole('option', { name: 'harmbench', exact: true }))
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledTimes(2))
     expect(signal.aborted).toBe(true)
 
@@ -1527,7 +1527,7 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
     await waitFor(() => expect(picker).toBeEnabled())
 
     await user.click(picker)
-    await user.click(await screen.findByRole('option', { name: 'harmbench (Unknown)', exact: true }))
+    await user.click(await screen.findByRole('option', { name: 'harmbench', exact: true }))
     await user.click(await screen.findByRole('button', { name: 'Remove harmbench' }))
 
     // Removing the last dataset leaves an empty list where the stored preset had no dataset names at all.

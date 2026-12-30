@@ -534,7 +534,6 @@ describe('ScenarioDetail', () => {
     // The load finished and reloaded the catalog, which still omits one dataset and reports the other missing.
     await waitFor(() => expect(scenariosApi.listCompatibleDatasets).toHaveBeenCalledTimes(2))
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await waitFor(() => expect(scenariosApi.listCompatibleDatasets).toHaveBeenCalledTimes(3))
     await user.keyboard('{Escape}')
     await flushRenderedPromises()
     expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
@@ -572,7 +571,7 @@ describe('ScenarioDetail', () => {
 
     // Only a stored dataset can be chosen; the datasets it needs are loaded after it is.
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'ask_python (Unknown)' }))
+    await user.click(await screen.findByRole('option', { name: 'ask_python', exact: true }))
     const added = (await within(datasets).findByText('python_names')).parentElement as HTMLElement
     expect(await within(added).findByText('Loading...')).toBeInTheDocument()
   })
@@ -1581,7 +1580,7 @@ describe('ScenarioDetail', () => {
     await user.type(screen.getByLabelText(/^iterations/), '1.5')
     await user.type(screen.getByLabelText(/^note/), 'Keep this value')
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'stale-dataset (Unknown)', exact: true }))
+    await user.click(screen.getByRole('option', { name: 'stale-dataset', exact: true }))
     await setSeedGroupLimit(user, '0')
     await addSeedGroupFilter(user, 'cyber')
     await addSeedGroupFilter(user, 'Text')
@@ -3148,9 +3147,9 @@ describe('ScenarioDetail', () => {
 
     const addDataset = screen.getByRole('combobox', { name: 'Add dataset' })
     await user.click(addDataset)
-    await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+    await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
     await user.click(addDataset)
-    await user.click(screen.getByRole('option', { name: 'ds_b (Unknown)', exact: true }))
+    await user.click(screen.getByRole('option', { name: 'ds_b', exact: true }))
     await user.click(screen.getByRole('button', { name: 'Remove harmbench' }))
     await setSeedGroupLimit(user, '25')
     await addSeedGroupFilter(user, 'cyber')
@@ -3212,7 +3211,7 @@ describe('ScenarioDetail', () => {
     await screen.findByRole('group', { name: 'Datasets' })
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '5'))
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+    await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
     await setSeedGroupLimit(user, '1')
     await user.clear(screen.getByTestId('scenario-param-scope'))
     await user.type(screen.getByTestId('scenario-param-scope'), 'one')
@@ -4576,7 +4575,7 @@ describe('ScenarioDetail', () => {
       expect(screen.getByRole('heading', { name: 'Datasets' })).not.toHaveTextContent('*')
       expect(screen.queryByText('This run uses no named datasets.')).not.toBeInTheDocument()
       await user.click(picker)
-      await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+      await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
 
       expect(within(screen.getByRole('group', { name: 'Datasets' })).getByText('ds_a'))
         .toBeInTheDocument()
@@ -4645,7 +4644,7 @@ describe('ScenarioDetail', () => {
 
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       await user.click(picker)
-      await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+      await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
       expect(picker).not.toHaveAttribute('aria-invalid', 'true')
       expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toHaveAccessibleDescription('Select a dataset.')
     })
@@ -4755,7 +4754,7 @@ describe('ScenarioDetail', () => {
       await user.type(turns, '12')
       await user.click(screen.getByRole('checkbox', { name: 'crescendo', exact: true }))
       await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-      await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+      await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
       expect(scenariosApi.listCompatibleDatasets).toHaveBeenCalledTimes(1)
       expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
       expect(datasetsApi.listDatasets).not.toHaveBeenCalled()

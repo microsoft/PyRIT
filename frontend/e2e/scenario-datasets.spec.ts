@@ -460,7 +460,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
   await search.focus()
   await search.pressSequentially('SEARCHABLE')
-  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable (Local files)'])
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable'])
   await capture(page, testInfo, 'dataset-search-keyboard', search)
   await search.press('ArrowDown')
   await search.press('Enter')

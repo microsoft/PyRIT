@@ -218,57 +218,22 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByRole('button', { name: 'New seed group' })).not.toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('searches the datasets the read it started found, from the first open', async () => {
-    const user = userEvent.setup()
-    // A dataset loaded in the catalog's own tab, which this read is the first to see.
-    function Reloading() {
-      const [datasets, setDatasets] = useState([dataset('ds_a')])
-      const [loading, setLoading] = useState(false)
-      return (
-        <ExactSeedGroupList
-          scenarioName="foundry.red_team_agent" seedGroups={[]} problems={new Map()} maxSeedGroups={100}
-          scan={{ target_name: 'target-a', techniques: ['crescendo'] }}
-          datasets={datasets} searchableDatasetNames={datasets.map(({ name }) => name)} datasetsLoading={loading} datasetsError={null} disabled={false} onChange={jest.fn()}
-          onReloadDatasets={() => {
-            setLoading(true)
-            setTimeout(() => { setDatasets([dataset('ds_a'), dataset('ds_b')]); setLoading(false) }, 0)
-          }}
-        />
-      )
-    }
-    render(<FluentProvider theme={webLightTheme}><Reloading /></FluentProvider>)
-
-    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
-
-    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
-    expect(mockSearch).toHaveBeenCalledTimes(1)
-    expect(mockSearch).toHaveBeenLastCalledWith(
-      'foundry.red_team_agent', expect.objectContaining({ dataset_names: ['ds_a', 'ds_b'] }), expect.any(AbortSignal),
-    )
-  })
-
-  it('reads the scenario\'s datasets again each time the picker opens', async () => {
+  it('opens the picker at once, on the datasets the form holds', async () => {
     const user = userEvent.setup()
     const reload = jest.fn()
     renderList([], { onReloadDatasets: reload })
 
     await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
-    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
-    expect(reload).toHaveBeenCalledTimes(1)
 
-    await user.click(screen.getByRole('button', { name: 'Done' }))
-    await user.click(await screen.findByRole('button', { name: 'Add from datasets' }))
-    expect(reload).toHaveBeenCalledTimes(2)
+    // The form reads the listing when it opens and when the browser tab comes back, not on this click.
+    expect(screen.getByRole('dialog', { name: 'Add from datasets' })).toBeInTheDocument()
+    expect(reload).not.toHaveBeenCalled()
+    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
   })
 
-  it('keeps the picker closed when the read it started fails', async () => {
+  it('keeps the picker closed while the listing has failed', async () => {
     const user = userEvent.setup()
-    const { rerender } = renderList([], { datasetsLoading: true })
-    rerender(
-      <FluentProvider theme={webLightTheme}>
-        <Harness initial={[]} datasetsError="Catalog offline." datasetsLoading={false} />
-      </FluentProvider>,
-    )
+    renderList([], { datasetsError: 'Catalog offline.' })
 
     await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
 

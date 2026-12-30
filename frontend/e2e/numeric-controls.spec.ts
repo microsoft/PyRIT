@@ -302,7 +302,7 @@ test('dataset chips are added and taken out at once, and share their filters', a
   await expect(section.getByText('Filters:', { exact: true })).toHaveCount(0)
   // A dataset taken out can be put back from the same picker, without loading it again.
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'harmbench (Unknown)', exact: true }).click()
+  await page.getByRole('option', { name: 'harmbench', exact: true }).click()
   await expect(chips.getByText('harmbench', { exact: true })).toBeVisible()
   await expect(chips).toContainText('200')
   await expect(section.getByRole('button', { name: 'Remove filter Image' })).toBeVisible()

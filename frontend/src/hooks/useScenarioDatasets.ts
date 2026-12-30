@@ -131,7 +131,16 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
     return () => { ignore = true }
   }, [key, ready, scenarioName, runtime.generation])
 
-  const current = ready && snapshot?.key === key ? snapshot : null
+  // Datasets are loaded on the Datasets page, which is often another tab, so coming back here reads the
+  // listing again. The form keeps what it shows while that runs, so nothing moves under the pointer.
+  useEffect(() => {
+    if (!ready) return undefined
+    const refresh = (): void => { if (document.visibilityState === 'visible') reload() }
+    document.addEventListener('visibilitychange', refresh)
+    return () => { document.removeEventListener('visibilitychange', refresh) }
+  }, [ready, reload])
+
+  // The listing on screen: the latest answer for this scenario and runtime, whatever read is running now.
   const latest = ready && snapshot?.generation === runtime.generation && snapshot.scenarioName === scenarioName
     ? snapshot : null
   return {
@@ -139,8 +148,10 @@ export function useScenarioDatasets(scenarioName: string, enabled = true) {
     incompatibleDatasetNames: latest?.incompatibleDatasetNames ?? NO_DATASET_NAMES,
     /** The items to search for the seed groups of an exact list. */
     searchableDatasetNames: latest?.searchableDatasetNames ?? NO_DATASET_NAMES,
-    error: current?.error ?? null,
-    loading: ready && current === null,
+    /** The failure of the listing on screen. A read that fixes it clears it only when it answers. */
+    error: latest?.error ?? null,
+    /** Whether there is nothing to show yet. A read that refreshes a listing already shown is quiet. */
+    loading: ready && latest === null,
     reload,
     loadSelected,
     /** Dataset names with a load still running in this runtime generation. */

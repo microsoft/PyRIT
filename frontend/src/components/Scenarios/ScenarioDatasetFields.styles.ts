@@ -19,6 +19,11 @@ export const useScenarioDatasetFieldsStyles = makeStyles({
     '& span': { color: tokens.colorNeutralForegroundOnBrand },
   },
   picker: { minWidth: '12rem', maxWidth: '100%', ...mobileTouchTargetHeight },
+  // Keeps a long dataset list inside the window, so it opens below the box instead of over the tabs.
+  listbox: {
+    maxHeight: 'min(20rem, calc(100vh - 10rem))',
+    overflowY: 'auto',
+  },
   limitRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center' },
   limitInput: { maxWidth: '7rem', ...mobileTouchTargetHeight },
   matchingCount: { color: tokens.colorNeutralForeground3, paddingLeft: tokens.spacingHorizontalS },

@@ -56,26 +56,17 @@ export default function ExactSeedGroupList({
   const styles = useScenarioDatasetFieldsStyles()
   const toast = useAppToast()
   const [picking, setPicking] = useState(false)
-  const [opening, setOpening] = useState(false)
   const [expanded, setExpanded] = useState(true)
   useReturnFocus(picking)
   const pickButton = useRef<HTMLButtonElement>(null)
   const newButton = useRef<HTMLButtonElement>(null)
   /** Keeps focus in the list's section when the focused control leaves the page. */
   const focusAddButton = (): void => { (pickButton.current?.disabled ? newButton : pickButton).current?.focus() }
-  // Datasets are loaded in the catalog, which can be open in another tab, so the picker asks for
-  // the scenario's datasets again each time it opens. It searches the datasets it is given when it opens, so
-  // it waits for that answer. The list below asks on its own while it has none to search, because then this
-  // button is disabled and no click would ask.
-  const pick = (): void => {
-    onReloadDatasets()
-    setOpening(true)
-  }
-  if (opening && !datasetsLoading) {
-    setOpening(false)
-    // A failed read shows its own message and Retry, which an empty picker would hide.
-    if (datasetsError === null) setPicking(true)
-  }
+  // The picker opens on the datasets the form already holds, which are read when it opens and again when
+  // the browser tab comes back, so a click waits for nothing. The list below asks on its own while it has
+  // none to search, because then this button is disabled and no click would ask.
+  // A failed read shows its own message and Retry, which an empty picker would hide.
+  const pick = (): void => { if (datasetsError === null) setPicking(true) }
   const add = (seedGroup: ExactSeedGroup): void => {
     onChange((current) => (current.some(({ key }) => key === seedGroup.key) ? current : [...current, seedGroup]))
   }
@@ -154,7 +145,7 @@ export default function ExactSeedGroupList({
       <div className={styles.controls}>
         {/* The buttons keep focus while the read runs or the list is full, so Done comes back to one. */}
         <Button ref={fluentRef(pickButton)} className={styles.button} disabled={disabled || searchable.length === 0}
-          disabledFocusable={opening || fullMessage !== null} onClick={pick}>Add from datasets</Button>
+          disabledFocusable={fullMessage !== null} onClick={pick}>Add from datasets</Button>
         <Button ref={fluentRef(newButton)} className={styles.button} icon={<AddRegular />} disabled={disabled}
           disabledFocusable={fullMessage !== null} onClick={editor.open}>New seed group</Button>
       </div>
