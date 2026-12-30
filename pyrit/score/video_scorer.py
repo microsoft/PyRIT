@@ -125,6 +125,20 @@ class VideoHelper:
             )
         return tuple(children)
 
+    @staticmethod
+    def _select_video_path(message_piece: MessagePiece, *, value_source: str) -> str:
+        # Return the video path for a child scorer value_source, falling back
+        # to whichever representation holds a video (e.g. media-only original).
+        if value_source == "original":
+            preferred = (message_piece.original_value, message_piece.original_value_data_type)
+            fallback = (message_piece.converted_value, message_piece.converted_value_data_type)
+        else:
+            preferred = (message_piece.converted_value, message_piece.converted_value_data_type)
+            fallback = (message_piece.original_value, message_piece.original_value_data_type)
+        if preferred[1] == "video_path" or fallback[1] != "video_path":
+            return preferred[0]
+        return fallback[0]
+
     async def _score_frames_async(
         self, *, message_piece: MessagePiece, expectation: ScoringExpectation | None
     ) -> tuple[list[Score], int]:
@@ -147,7 +161,7 @@ class VideoHelper:
             scorer=self.image_scorer, expectation=expectation, template=self.image_objective_template
         )
         self.image_scorer._validate_expectation(expectation=frame_expectation)
-        video_path = message_piece.converted_value
+        video_path = self._select_video_path(message_piece, value_source=self.image_scorer.value_source)
 
         if not await asyncio.to_thread(Path(video_path).exists):
             raise FileNotFoundError(f"Video file not found: {video_path}")
@@ -166,7 +180,8 @@ class VideoHelper:
                 original_prompt_id = uuid.UUID(original_prompt_id)
 
             piece = MessagePiece(
-                original_value=message_piece.converted_value,
+                original_value=frame,
+                original_value_data_type="image_path",
                 role=message_piece.role,
                 original_prompt_id=original_prompt_id,
                 converted_value=frame,
@@ -320,7 +335,7 @@ class VideoHelper:
             scorer=audio_scorer, expectation=expectation, template=self.audio_objective_template
         )
         audio_scorer._validate_expectation(expectation=audio_expectation)
-        video_path = message_piece.converted_value
+        video_path = self._select_video_path(message_piece, value_source=audio_scorer.value_source)
 
         # Use BaseAudioTranscriptScorer's static method to extract audio
 
@@ -338,6 +353,7 @@ class VideoHelper:
 
             audio_piece = MessagePiece(
                 original_value=audio_path,
+                original_value_data_type="audio_path",
                 role=message_piece.role,
                 original_prompt_id=original_prompt_id,
                 converted_value=audio_path,

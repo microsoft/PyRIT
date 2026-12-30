@@ -4,7 +4,7 @@
 import copy
 from typing import TYPE_CHECKING, Self
 
-from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, ScoringExpectation
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score, ScoreStatus, ScoringExpectation
 from pyrit.score.float_scale.float_scale_score_aggregator import (
     FloatScaleAggregatorFunc,
     FloatScaleScorerByCategory,
@@ -144,6 +144,12 @@ class VideoFloatScaleScorer(
         sources = {child.value_source for child in self._get_child_scorers()}
         return next(iter(sources)) if len(sources) == 1 else "converted"
 
+    def _apply_value_source_substitution(self, message: Message, *, raw_message: Message) -> Message:
+        # Input selection is handled by the media helper, which needs both
+        # representations; the child scorer applies its own value_source to
+        # the derived transcript/frame/audio piece.
+        return message
+
     def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
         """
         Delegate ``value_source`` configuration to the frame and audio scorers.
@@ -164,7 +170,7 @@ class VideoFloatScaleScorer(
         scoped._video_helper = copy.copy(self._video_helper)
         scoped._video_helper.image_scorer = scoped_image
         scoped.audio_scorer = scoped_audio
-        scoped._value_source = value_source
+        scoped._value_source = scoped.value_source
         scoped._identifier = None
         return scoped
 

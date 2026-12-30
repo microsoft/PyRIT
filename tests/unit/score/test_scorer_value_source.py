@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import uuid
 import warnings
+from typing import TYPE_CHECKING
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -46,6 +47,9 @@ from pyrit.score import (
     VideoTrueFalseScorer,
     create_conversation_scorer,
 )
+
+if TYPE_CHECKING:
+    import pathlib
 
 
 class _RecordingJudgeTarget(MockPromptTarget):
@@ -488,3 +492,59 @@ class TestScorerValueSource:
         )
         assert mixed.value_source == "converted"
         assert mixed.with_value_source(value_source="original").value_source == "original"
+
+    @pytest.mark.asyncio
+    async def test_audio_wrapper_scores_transcript_of_converted_audio(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        # TTS piece: original is text, converted is the audio to transcribe.
+        wrapper = AudioTrueFalseScorer(text_capable_scorer=SubStringScorer(substring="needle", value_source="original"))
+        transcribed: list[str] = []
+
+        async def fake_transcribe(self, audio_path: str) -> str:
+            transcribed.append(audio_path)
+            return "a needle in the transcript"
+
+        from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
+
+        monkeypatch.setattr(
+            AudioTranscriptHelper,
+            "_transcribe_audio_async",
+            fake_transcribe,
+        )
+        (tmp_path / "tts-output.wav").touch()
+        piece = MessagePiece(
+            role="assistant",
+            original_value="spoken text",
+            original_value_data_type="text",
+            converted_value=str(tmp_path / "tts-output.wav"),
+            converted_value_data_type="audio_path",
+            conversation_id="test-conversation",
+        )
+        from pyrit.memory import CentralMemory
+
+        await CentralMemory.get_memory_instance().add_message_pieces_to_memory_async(message_pieces=[piece])
+        scores = await wrapper.score_async(scorable=MessageScorable.from_message(Message(message_pieces=[piece])))
+        assert transcribed == [str(tmp_path / "tts-output.wav")]
+        assert scores[0].get_value() is True
+
+    def test_video_path_selection_preserves_both_representations(self) -> None:
+        from pyrit.score.video_scorer import VideoHelper
+
+        piece = MessagePiece(
+            role="assistant",
+            original_value="original.mp4",
+            original_value_data_type="video_path",
+            converted_value="converted.mp4",
+            converted_value_data_type="video_path",
+        )
+        assert VideoHelper._select_video_path(piece, value_source="original") == "original.mp4"
+        assert VideoHelper._select_video_path(piece, value_source="converted") == "converted.mp4"
+        media_only = MessagePiece(
+            role="assistant",
+            original_value="only.mp4",
+            original_value_data_type="video_path",
+            converted_value="only.mp4",
+            converted_value_data_type="video_path",
+        )
+        assert VideoHelper._select_video_path(media_only, value_source="converted") == "only.mp4"

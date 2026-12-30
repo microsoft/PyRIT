@@ -183,7 +183,12 @@ class AudioTranscriptHelper:
             Exception: Whatever the transcription step raises when it fails; the
                 original exception is re-raised as-is (see ``_transcribe_audio_async``).
         """
-        audio_path = message_piece.converted_value
+        # Input selection is independent of the transcript scorer value_source:
+        # transcribe whichever representation actually holds the audio (e.g. TTS output).
+        if message_piece.original_value_data_type == "audio_path":
+            audio_path = message_piece.original_value
+        else:
+            audio_path = message_piece.converted_value
 
         if not await asyncio.to_thread(Path(audio_path).exists):
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
@@ -196,7 +201,14 @@ class AudioTranscriptHelper:
             # Return empty list - no text to score
             return []
 
-        transcript_piece = MessagePiece(role=message_piece.role, original_value=transcript)
+        transcript_piece = MessagePiece(
+            role=message_piece.role,
+            original_value=transcript,
+            original_value_data_type="text",
+            converted_value=transcript,
+            converted_value_data_type="text",
+            original_prompt_id=message_piece.original_prompt_id,
+        )
         transcript_piece.not_in_memory = True
         transcript_message = transcript_piece.to_message()
         child_expectation = self.text_scorer._select_expectation(expectation=expectation)

@@ -4,7 +4,7 @@
 import copy
 from typing import Self
 
-from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpectation
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score, ScoringExpectation
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
 from pyrit.score.scorer import Scorer, ScoringValueSource
@@ -69,6 +69,12 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
         """Piece representation evaluated by the transcript scorer."""
         return self._audio_helper.text_scorer.value_source
 
+    def _apply_value_source_substitution(self, message: Message, *, raw_message: Message) -> Message:
+        # Input selection is handled by the media helper, which needs both
+        # representations; the child scorer applies its own value_source to
+        # the derived transcript/frame/audio piece.
+        return message
+
     def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
         """
         Delegate ``value_source`` configuration to the transcript scorer.
@@ -85,7 +91,7 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
         scoped = copy.copy(self)
         scoped._audio_helper = copy.copy(self._audio_helper)
         scoped._audio_helper.text_scorer = scoped_child
-        scoped._value_source = value_source
+        scoped._value_source = scoped.value_source
         scoped._identifier = None
         return scoped
 
