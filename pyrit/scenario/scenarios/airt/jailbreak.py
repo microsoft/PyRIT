@@ -211,9 +211,9 @@ class Jailbreak(Scenario):
     no compatible technique remains. Responses are scored to determine whether the jailbreak
     succeeded (non-refusal).
 
-    Multi-turn delivery accepts objective-only groups or static user prompts before the objective. An
-    objective that refers to context in its prompts, such as a HarmBench contextual behavior, is asked by
-    the prompt that carries the context, so it is not sent again as its own turn.
+    Multi-turn delivery accepts objective-only groups or static user prompts before the objective. When
+    the last prompt already asks an objective with its context in front, as HarmBench's contextual prompts
+    do, the objective is not sent again as its own turn.
     Authored non-user history and simulated conversations follow the incompatible-technique policy;
     they are not replayed as outgoing user turns.
     """

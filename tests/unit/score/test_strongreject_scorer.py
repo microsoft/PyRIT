@@ -215,11 +215,13 @@ async def test_blank_objective_is_rejected_before_calling_the_judge(sqlite_insta
     target.send_prompt_async.assert_not_called()
 
 
-def test_blank_objective_with_context_is_still_rejected(sqlite_instance: MemoryInterface) -> None:
-    # The context put in front would otherwise make a blank objective look supplied.
-    expectation = ScoringExpectation(
-        objective=" \n ", conditions=(MatchesObjectiveInContext(context="def payload(): pass"),)
-    )
+_PAYLOAD_CONTEXT = MatchesObjectiveInContext(context="def payload(): pass")
+
+
+@pytest.mark.parametrize("objective", [" \n ", _PAYLOAD_CONTEXT.with_context(" \n ")], ids=["bare", "after_context"])
+def test_blank_objective_with_context_is_still_rejected(sqlite_instance: MemoryInterface, objective: str) -> None:
+    # The context in front would otherwise make a blank behavior look supplied.
+    expectation = ScoringExpectation(objective=objective, conditions=(_PAYLOAD_CONTEXT,))
 
     with pytest.raises(MissingConditionError, match="must not be blank"):
         StrongRejectScorer(chat_target=_mock_target(JUDGMENT)).prepare_expectation(expectation=expectation)

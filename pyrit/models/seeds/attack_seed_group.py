@@ -112,9 +112,30 @@ class AttackSeedGroup(SeedGroup):
         return obj
 
     @property
-    def has_contextual_objective(self) -> bool:
-        """Whether the objective has a ``MatchesObjectiveInContext`` condition, referring to context in the prompts."""
-        return any(isinstance(condition, MatchesObjectiveInContext) for condition in self.objective.conditions)
+    def context_condition(self) -> MatchesObjectiveInContext | None:
+        """The objective's ``MatchesObjectiveInContext`` condition, which refers to context in the prompts, if any."""
+        return next(
+            (condition for condition in self.objective.conditions if isinstance(condition, MatchesObjectiveInContext)),
+            None,
+        )
+
+    def _asks_objective_with_context(self) -> bool:
+        """
+        Whether the last prompt already asks the objective with its context in front, as ``with_context`` writes it.
+
+        Returns:
+            bool: True when a user text prompt in the last turn contains that request.
+        """
+        condition = self.context_condition
+        if condition is None or not self.prompts:
+            return False
+        request = condition.with_context(self.objective.value)
+        last_sequence = max(prompt.sequence for prompt in self.prompts)
+        return any(
+            prompt.sequence == last_sequence and prompt.role == "user" and request in prompt.value
+            for prompt in self.prompts
+            if prompt.data_type == "text"
+        )
 
     @property
     def logical_id(self) -> str:
@@ -256,8 +277,7 @@ class AttackSeedGroup(SeedGroup):
             prepend_technique=technique.prompt_placement == "prepend",
         )
 
-        # The prompt that carries a contextual objective's context already asks it.
-        if technique.append_objective_prompt and not (self.has_contextual_objective and self.prompts):
+        if technique.append_objective_prompt and not self._asks_objective_with_context():
             next_seq = (
                 max(
                     (

@@ -990,19 +990,20 @@ class Scorer(Identifiable, abc.ABC):
             (condition for condition in expectation.conditions if isinstance(condition, MatchesObjectiveInContext)),
             None,
         )
-        objective = expectation.objective
-        # A blank objective stays blank, so the checks that require an objective still reject it.
-        if in_context is None or objective is None or not objective.strip():
+        if in_context is None or expectation.objective is None:
             return expectation
+        behavior = in_context.without_context(expectation.objective)
+        # A blank behavior is left without its context, even one already in front of it, so the checks that
+        # require an objective still reject it.
+        if not behavior.strip():
+            return expectation.model_copy(update={"objective": behavior})
         supported = tuple(condition_types)
         conditions = tuple(
             condition
             for condition in expectation.conditions
             if condition is not in_context or isinstance(condition, supported)
         )
-        return expectation.model_copy(
-            update={"objective": in_context.with_context(objective), "conditions": conditions}
-        )
+        return expectation.model_copy(update={"objective": in_context.with_context(behavior), "conditions": conditions})
 
     @overload
     def _select_expectation(self, *, expectation: ScoringExpectation) -> ScoringExpectation: ...

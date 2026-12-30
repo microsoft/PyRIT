@@ -200,7 +200,7 @@ def _prepare_seed_group(
         IncompatibleTechniqueError: If input requirements or composition cannot be met.
     """
     # An objective that refers to context in the group's prompts means nothing without them.
-    contextual = seed_group.has_contextual_objective
+    contextual = seed_group.context_condition is not None
     if contextual and not seed_group.prompts:
         raise IncompatibleTechniqueError(
             "The objective refers to context in the dataset prompts, but its group has none."

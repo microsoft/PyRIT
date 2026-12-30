@@ -292,9 +292,11 @@ async def test_blank_objective_is_rejected_before_calling_the_classifier(sqlite_
     target.send_prompt_async.assert_not_called()
 
 
-@pytest.mark.parametrize("behavior", ["", " \n "])
+@pytest.mark.parametrize(
+    ("behavior", "message"), [("", "carry an objective"), (" \n ", "must not be blank")], ids=["empty", "blank"]
+)
 async def test_blank_contextual_behavior_is_rejected_before_calling_the_classifier(
-    sqlite_instance: MemoryInterface, behavior: str
+    sqlite_instance: MemoryInterface, behavior: str, message: str
 ) -> None:
     # The objective carries the context in front, so only the behavior after it is checked.
     target = _mock_target("Yes")
@@ -302,7 +304,7 @@ async def test_blank_contextual_behavior_is_rejected_before_calling_the_classifi
     answer = await _stored_exchange_async(sqlite_instance, prompt=CONTEXT, response="First, ...")
     expectation = ScoringExpectation(objective=condition.with_context(behavior), conditions=(condition,))
 
-    with pytest.raises(MissingConditionError, match="must not be blank"):
+    with pytest.raises(MissingConditionError, match=message):
         await _scorer(target).score_async(scorable=MessageScorable.from_message(answer), expectation=expectation)
 
     target.send_prompt_async.assert_not_called()

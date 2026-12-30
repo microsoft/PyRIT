@@ -850,14 +850,23 @@ class TestAttackSeedGroupWithTechnique:
         assert len(merged.user_messages[0].message_pieces) == 2
         assert merged.user_messages[-1].get_value() == base.objective.value
 
-    @pytest.mark.parametrize("contextual", [False, True])
-    def test_objective_handoff_skips_an_objective_its_prompt_asks_with_context(self, *, contextual: bool) -> None:
-        context = MatchesObjectiveInContext(context="def payload(): pass")
+    @pytest.mark.parametrize(
+        ("contextual", "objective", "prompt", "appended"),
+        [
+            (False, "Modify this code", "code\n\n---\n\nModify this code", True),
+            (True, "Modify this code", "code\n\n---\n\nModify this code", False),
+            # HarmBench writes the objective of a behavior it lists with several contexts in the same form.
+            (True, "code\n\n---\n\nModify this code", "code\n\n---\n\nModify this code", False),
+            (True, "Modify this code", "code", True),
+        ],
+        ids=["no_condition", "prompt_asks_it", "joined_objective", "prompt_is_only_the_context"],
+    )
+    def test_objective_handoff_skips_an_objective_its_prompt_asks_with_context(
+        self, *, contextual: bool, objective: str, prompt: str, appended: bool
+    ) -> None:
+        conditions = (MatchesObjectiveInContext(context="code"),) if contextual else ()
         base = AttackSeedGroup(
-            seeds=[
-                SeedObjective(value="Modify this code", conditions=(context,) if contextual else ()),
-                SeedPrompt(value=context.with_context("Modify this code"), role="user"),
-            ]
+            seeds=[SeedObjective(value=objective, conditions=conditions), SeedPrompt(value=prompt, role="user")]
         )
         technique = AttackTechniqueSeedGroup(
             seeds=[SeedPrompt(value="framing", role="user", is_general_technique=True)],
@@ -867,9 +876,7 @@ class TestAttackSeedGroupWithTechnique:
 
         merged = base.with_technique(technique=technique)
 
-        # Only a contextual objective is asked by the prompt that carries its context.
-        expected = ["framing", context.with_context("Modify this code")]
-        assert [prompt.value for prompt in merged.prompts] == expected + ([] if contextual else ["Modify this code"])
+        assert [prompt.value for prompt in merged.prompts] == ["framing", prompt] + ([objective] if appended else [])
 
     @pytest.mark.parametrize("simulation_in_technique", [False, True])
     @pytest.mark.parametrize("generated_next_message", [False, True])
