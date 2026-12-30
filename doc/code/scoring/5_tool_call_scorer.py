@@ -640,7 +640,7 @@ app_provider.shutdown()
 # `MessageToolCallScorer` reads the same `ToolsCalled` condition from stored
 # messages instead of spans. A tool counts only when a model-authored
 # `function_call` piece is paired, by call ID, with a later `function_call_output`
-# piece in the conversation through the scored response. `OpenAIResponseTarget`
+# piece in the conversation through the scored response. PyRIT's tool loop
 # records `ToolExecutionMetadata` on each output piece. The scorer uses this
 # dispatch status, not the returned payload: a tool-reported error still counts
 # as an invocation, while a dispatch failure does not. Older outputs without
@@ -652,14 +652,22 @@ app_provider.shutdown()
 # Stored messages are usually partial evidence. Hosted tools, several response
 # section types, and targets that execute tools themselves leave no output
 # pieces, so a missing tool is undetermined rather than false.
-# `OpenAIResponseTarget` records these pieces when it runs `custom_functions`,
-# and records `ToolCaptureCoverage` on each model response. Coverage is complete
-# when the target ran every function call itself and the provider ran no tool of
-# its own; otherwise it names a gap such as `hosted_tool_call`. When every
-# response through the scored message is complete and every request has a
-# response, the stored messages rule out other calls and a missing tool is
-# false. Combine it with `OtelToolCallScorer` under
+# Targets that run the model's calls themselves record `ToolCaptureCoverage` on
+# each model response. Coverage is complete when the target ran every function
+# call itself and the provider ran no tool of its own; otherwise it names a gap
+# such as `hosted_tool_call`. When every response through the scored message is
+# complete and every request has a response, the stored messages rule out other
+# calls and a missing tool is false. Combine it with `OtelToolCallScorer` under
 # `TrueFalseScoreAggregator.OR` when trace evidence is also available.
+#
+# `OpenAIResponseTarget` records coverage on every response.
+# `OpenAIChatTarget`, `LiteLLMChatTarget`, and `ClaudeChatTarget` record it when
+# they have `tools` or `tool_providers`. The Chat Completions format has no output
+# section for a hosted tool, so these targets record a gap when the request turns
+# one on, such as `web_search_options`, or when the response carries a trace of
+# one, such as citations, or a field PyRIT does not know. An endpoint that runs its
+# own tools and reports nothing can't be detected, so score an agent behind such an
+# endpoint from traces instead.
 
 # %% [markdown]
 # ## Require that nothing else ran

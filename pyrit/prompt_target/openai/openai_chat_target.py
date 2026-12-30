@@ -440,12 +440,14 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             if truncated:
                 empty_message = build_empty_truncated_response(request=request)
                 self._capture_response_metadata(response=response, pieces=empty_message.message_pieces)
+                self._record_tool_capture(pieces=empty_message.message_pieces, response=response)
                 empty_message.message_pieces[0].mark_as_truncated()
                 return empty_message
             raise EmptyResponseException(message="Failed to extract any response content.")
 
         # Capture token usage and the stop reason from the API response into the first piece.
         self._capture_response_metadata(response=response, pieces=pieces)
+        self._record_tool_capture(pieces=pieces, response=response)
         if truncated:
             pieces[0].mark_as_truncated()
 
