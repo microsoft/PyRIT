@@ -29,7 +29,7 @@
 #    - Add the obtained endpoint URI to an environment variable named `AZURE_ML_MANAGED_ENDPOINT`. This is the default endpoint URI when the target is instantiated.
 #    - If you'd like, feel free to make additional API key and endpoint URI environment variables in your .env file for different deployed models (e.g. mistralai-Mixtral-8x7B-Instruct-v01,
 #      Phi-3.5-MoE-instruct, Llama-3.2-3B-Instruct, etc.)
-#      and pass them in as arguments to the `_set_env_configuration_vars` function to interact with those models.
+#      and pass them as the `endpoint` and `api_key` arguments of `AzureMLChatTarget` to interact with those models.
 #
 #
 # ## Create a AzureMLChatTarget
