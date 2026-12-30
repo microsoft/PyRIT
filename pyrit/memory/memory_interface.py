@@ -146,7 +146,12 @@ from pyrit.memory.memory_models import (
     _linked_identifier_json,
     _stored_scorer_identifier,
 )
-from pyrit.memory.memory_session import MemorySession, _begin_sqlite_write, _lock_observations
+from pyrit.memory.memory_session import (
+    MemorySession,
+    _begin_sqlite_write,
+    _lock_observations,
+    run_off_event_loop,
+)
 from pyrit.memory.storage import (
     DataTypeSerializer,
     StorageIO,
@@ -6407,12 +6412,10 @@ class MemoryInterface(abc.ABC):
         if prompt.date_added is None:
             prompt.date_added = current_time
 
-        # Only SeedPrompt has set_encoding_metadata for audio/video/image files
-        if isinstance(prompt, SeedPrompt):
-            await asyncio.to_thread(prompt.set_encoding_metadata)
-
-        # Handle serialization for image, audio & video SeedPrompts
+        # Handle encoding metadata and serialization for image, audio & video SeedPrompts
         if prompt.data_type in ["image_path", "audio_path", "video_path"]:
+            if isinstance(prompt, SeedPrompt):
+                await asyncio.to_thread(prompt.set_encoding_metadata)
             prompt.value = await self._serialize_seed_value_async(prompt=prompt)
 
         await set_seed_sha256_async(prompt)
@@ -6871,6 +6874,16 @@ class MemoryInterface(abc.ABC):
             if seed.id not in member_ids and seed.prompt_group_id not in member_groups
         ]
 
+    def _insert_seed_entries(self, *, session: Session, entries: Sequence[SeedEntry]) -> None:
+        """
+        Insert new seeds in the session's transaction, which the caller commits.
+
+        Args:
+            session (Session): The session whose transaction stores the seeds.
+            entries (Sequence[SeedEntry]): The new rows.
+        """
+        session.add_all(entries)
+
     def _insert_independent_seeds(
         self, *, seeds: Sequence[Seed[Any]], input_groups: Mapping[int, int] | None = None
     ) -> None:
@@ -6882,6 +6895,9 @@ class MemoryInterface(abc.ABC):
             input_groups (Mapping[int, int] | None): The caller's seed group index of each seed, by
                 object id, when the seeds came from separate seed groups. Each seed is then a
                 distinct object.
+
+        Raises:
+            SQLAlchemyError: If the insertion fails. No seed is stored.
         """
         existing_seeds = self._exclude_stored_decomposition_seeds(
             existing_seeds=self._get_existing_seed_keys(seeds=seeds)
@@ -6938,47 +6954,58 @@ class MemoryInterface(abc.ABC):
                     stored_standalone_hashes.add((seed.value_sha256, standalone_key))
         entries: MutableSequence[SeedEntry] = []
         copied_seed_ids: list[tuple[Seed[Any], uuid.UUID]] = []
-        for prompt in seeds:
-            if not prompt.value_sha256:
-                continue
-            group_id = target_group_id(prompt)
-            # A seed without a dataset name matches the hash in any dataset, mirroring the
-            # filter that is applied when dataset_name is not supplied.
-            if group_id in retained_group_ids:
-                if prompt.id in stored_groups and stored_groups[prompt.id] == group_id:
+
+        def build_entries() -> None:
+            for prompt in seeds:
+                if not prompt.value_sha256:
                     continue
-                if (
-                    group_id,
-                    prompt.dataset_name or None,
-                    self._seed_group_member_key(prompt),
-                ) in stored_group_members:
+                group_id = target_group_id(prompt)
+                # A seed without a dataset name matches the hash in any dataset, mirroring the
+                # filter that is applied when dataset_name is not supplied.
+                if group_id in retained_group_ids:
+                    if prompt.id in stored_groups and stored_groups[prompt.id] == group_id:
+                        continue
+                    if (
+                        group_id,
+                        prompt.dataset_name or None,
+                        self._seed_group_member_key(prompt),
+                    ) in stored_group_members:
+                        continue
+                    entry = SeedEntry(entry=prompt)
+                    if prompt.id in stored_groups or group_id != prompt.prompt_group_id:
+                        entry.id = uuid.uuid4()
+                        entry.prompt_group_id = group_id
+                        copied_seed_ids.append((prompt, entry.id))
+                    entries.append(entry)
+                    continue
+                standalone_key = self._seed_standalone_key(prompt)
+                if prompt.dataset_name:
+                    if (prompt.value_sha256, prompt.dataset_name, standalone_key) in stored_standalone_pairs:
+                        continue
+                elif (prompt.value_sha256, standalone_key) in stored_standalone_hashes:
                     continue
                 entry = SeedEntry(entry=prompt)
-                if prompt.id in stored_groups or group_id != prompt.prompt_group_id:
+                if prompt.id in stored_groups:
                     entry.id = uuid.uuid4()
-                    entry.prompt_group_id = group_id
+                    # A caller that wraps a stored seed in a new group keeps the stored group ID.
+                    # Move the independent copy to its own group so editing it cannot alter the
+                    # original group's membership.
+                    if prompt.prompt_group_id is not None and stored_groups[prompt.id] == prompt.prompt_group_id:
+                        entry.prompt_group_id = uuid.uuid4()
                     copied_seed_ids.append((prompt, entry.id))
                 entries.append(entry)
-                continue
-            standalone_key = self._seed_standalone_key(prompt)
-            if prompt.dataset_name:
-                if (prompt.value_sha256, prompt.dataset_name, standalone_key) in stored_standalone_pairs:
-                    continue
-            elif (prompt.value_sha256, standalone_key) in stored_standalone_hashes:
-                continue
-            entry = SeedEntry(entry=prompt)
-            if prompt.id in stored_groups:
-                entry.id = uuid.uuid4()
-                # A caller that wraps a stored seed in a new group keeps the stored group ID.
-                # Move the independent copy to its own group so editing it cannot alter the
-                # original group's membership.
-                if prompt.prompt_group_id is not None and stored_groups[prompt.id] == prompt.prompt_group_id:
-                    entry.prompt_group_id = uuid.uuid4()
-                copied_seed_ids.append((prompt, entry.id))
-            entries.append(entry)
 
-        group_ids_by_entry = {entry.id: entry.prompt_group_id for entry in entries}
-        self._insert_entries(entries=entries)
+        with closing(self._get_session()) as session:
+            try:
+                run_off_event_loop(session=session, compute=build_entries)
+                # Read the IDs before the commit, which can expire the entries.
+                group_ids_by_entry = {entry.id: entry.prompt_group_id for entry in entries}
+                self._insert_seed_entries(session=session, entries=entries)
+                session.commit()
+            except SQLAlchemyError as e:
+                session.rollback()
+                logger.exception(f"Error inserting seeds: {e}")
+                raise
         for prompt, new_id in copied_seed_ids:
             prompt.id = new_id
             prompt.prompt_group_id = group_ids_by_entry[new_id]
@@ -7133,13 +7160,13 @@ class MemoryInterface(abc.ABC):
         Returns:
             set[uuid.UUID]: Group IDs whose complete input membership must be retained.
         """
+        group_sizes = Counter(target_group_id(seed) for seed in seeds)
         members_by_group: dict[uuid.UUID, Counter[tuple[str | None, str]]] = {}
         for seed in seeds:
             group_id = target_group_id(seed)
-            if group_id is not None:
+            if group_id is not None and group_sizes[group_id] > 1:
                 dataset = seed.dataset_name or None
                 members_by_group.setdefault(group_id, Counter())[(dataset, self._seed_group_member_key(seed))] += 1
-        members_by_group = {group_id: members for group_id, members in members_by_group.items() if members.total() > 1}
         if not members_by_group:
             return set()
 
@@ -8274,7 +8301,7 @@ class MemoryInterface(abc.ABC):
         """
         seeds = batch.seeds
         self._validate_seed_replacement(dataset_name=dataset_name, seeds=seeds)
-        entries = [SeedEntry(entry=seed) for seed in seeds]
+        entries = await asyncio.to_thread(lambda: [SeedEntry(entry=seed) for seed in seeds])
         return await self._run_database_operation_async(
             self._replace_prepared_seeds,
             dataset_name=dataset_name,
@@ -8335,7 +8362,7 @@ class MemoryInterface(abc.ABC):
                     .filter(SeedEntry.dataset_name == dataset_name)
                     .delete(synchronize_session=False)
                 )
-                session.add_all(entries)
+                self._insert_seed_entries(session=session, entries=entries)
                 session.commit()
                 return deleted
             except SQLAlchemyError as e:
