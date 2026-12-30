@@ -784,33 +784,6 @@ describe('ScenarioDetail', () => {
       expect(screen.getByRole('combobox', { name: 'Generation target' })).toHaveValue('target-a')
     })
 
-    it.each([
-      ['foundry.assert_policy', null, true],
-      ['foundry.assert_policy', false, false],
-      ['foundry.red_team_agent', null, false],
-      ['foundry.red_team_agent', true, true],
-    ])('starts tester instructions for %s, saved as %s, at %s', async (scenarioName, saved, checked) => {
-      const user = userEvent.setup()
-      mockGetScenario.mockResolvedValue({ ...generating, scenario_name: scenarioName, seed_group_generators: ['assert'] })
-      renderDetail(`/scanner/launch/${scenarioName}`, saved === null ? {} : {
-        initialRun: { scenario_name: scenarioName, target_name: 'target-a', seed_groups: {
-          generator: 'assert',
-          request: { behavior_name: 'returns', behavior_description: 'Explain returns.', include_adversarial_prompt: saved },
-        } },
-      })
-      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
-      await user.click(await screen.findByRole('button', { name: 'Advanced settings' }))
-      const testerInstructions = (): HTMLElement => screen.getByRole('checkbox', { name: 'Include tester instructions' })
-      expect((testerInstructions() as HTMLInputElement).checked).toBe(checked)
-
-      // A choice stays when the other tab was open in between.
-      await user.click(testerInstructions())
-      await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
-      await user.click(screen.getByRole('tab', { name: 'Generate' }))
-      await user.click(await screen.findByRole('button', { name: 'Advanced settings' }))
-      expect((testerInstructions() as HTMLInputElement).checked).toBe(!checked)
-    })
-
     it('writes ASSERT seed groups from a described policy', async () => {
       const user = userEvent.setup()
       jest.mocked(promptGeneratorsApi.listAssertBehaviors).mockResolvedValue({ items: [makeBehaviorPreset()] })
@@ -878,12 +851,14 @@ describe('ScenarioDetail', () => {
       })
     })
 
-    it('says on each technique that it cannot run what the generator writes', async () => {
+    it('says on each technique what it cannot do with what the generator writes', async () => {
       const user = userEvent.setup()
-      mockGetScenario.mockResolvedValue(generating)
+      mockGetScenario.mockResolvedValue(makeScenario({
+        seed_group_generators: ['target_objective'], all_techniques: ['default_technique', 'crescendo', 'flip'],
+      }))
       mockGetReadiness.mockResolvedValue({ bindings: [], issues: [], seed_group_issues: [
         { index: 0, technique: 'crescendo', outcome: 'skipped', reason: 'Technique accepts only an objective.' },
-        { index: 0, technique: 'baseline', outcome: 'adapted', reason: 'Technique accepts only an objective.' },
+        { index: 0, technique: 'flip', outcome: 'adapted', reason: 'Technique accepts only an objective.' },
       ] })
       renderDetail('/scanner/launch/foundry.red_team_agent', {
         initialRun: {
@@ -895,6 +870,7 @@ describe('ScenarioDetail', () => {
       expect(await screen.findByTestId('technique-seed-groups-crescendo'))
         .toHaveTextContent("Can't run the generated seed groups.")
       expect(screen.getAllByText("Can't run the generated seed groups.")).toHaveLength(1)
+      expect(screen.getByTestId('technique-seed-groups-flip')).toHaveTextContent('Sends only the objective.')
       await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
       expect(screen.queryByText("Can't run the generated seed groups.")).not.toBeInTheDocument()
     })

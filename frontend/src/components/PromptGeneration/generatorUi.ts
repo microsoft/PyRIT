@@ -41,11 +41,8 @@ export type PreviewLine = readonly [label: string, value: string]
 export interface GeneratorFields<Draft = unknown> {
   /** The heading over the fields on the Datasets page. */
   readonly title: string
-  /**
-   * The fields as a saved request fills them, or as a new form starts. A new form can start differently for a
-   * scenario other than the generator's `follow_up_scenario`.
-   */
-  readonly draft: (saved?: Record<string, unknown>, forFollowUpScenario?: boolean) => Draft
+  /** The fields as a saved request fills them, or as a new form starts. */
+  readonly draft: (saved?: Record<string, unknown>) => Draft
   /** The request the fields make, or null with every reason they don't make one. */
   readonly parse: (draft: Draft) => { request: Record<string, unknown> | null, errors: string[] }
   /** The settings as labels and values, for a run preview. */

@@ -320,23 +320,22 @@ _TESTER_ONLY = {"include_user_prompt": False, "include_adversarial_prompt": True
 
 
 @pytest.mark.parametrize(
-    ("scenario_name", "settings", "sent_prompts"),
+    ("settings", "sent_prompts"),
     [
-        ("technique.sweep", {}, 3),  # Its baseline. Flip changes the prompt.
-        ("foundry.assert_policy", {}, 6),
+        ({}, 6),
         # Nothing but the objective is a seed here, and a list of objectives would still lose the tester and the policy.
-        ("foundry.assert_policy", _TESTER_ONLY, 0),
+        (_TESTER_ONLY, 0),
     ],
 )
 @pytest.mark.parametrize("writer_exists", [True, False])
 async def test_a_scan_of_a_described_policy_never_writes_twice(
     client: AsyncClient,
     sqlite_instance: MemoryInterface,
-    scenario_name: str,
     settings: dict[str, Any],
     sent_prompts: int,
     writer_exists: bool,
 ) -> None:
+    scenario_name = "foundry.assert_policy"
     generation = _assert_generation(**settings)
     body = _body(scenario_name, seed_groups=generation)
     settings = {key: value for key, value in body.items() if key not in ("scenario_name", "prepare_in_background")}
@@ -445,7 +444,6 @@ async def test_a_default_target_that_cannot_write_leaves_the_catalog_and_other_w
     ("scenario_name", "settings"),
     [
         ("technique.sweep", {"techniques": ["flip"], "seed_groups": _generation(target=None)}),
-        ("technique.sweep", {"techniques": ["flip"], "seed_groups": _assert_generation(target=None)}),
         ("promptfoo.hallucination", PROMPTFOO),
     ],
 )
@@ -509,7 +507,13 @@ async def test_a_launch_that_waits_says_why_the_seed_groups_were_not_written(
     ("scenario_name", "seed_groups", "adversarial_target", "role", "reason"),
     [
         ("technique.sweep", _generation(target="plain"), None, "generation_target", "supports_system_prompt"),
-        ("technique.sweep", _assert_generation(target="plain"), None, "generation_target", "supports_system_prompt"),
+        (
+            "foundry.assert_policy",
+            _assert_generation(target="plain"),
+            "writer",
+            "generation_target",
+            "supports_system_prompt",
+        ),
         ("technique.sweep", _generation(target="gone"), None, "generation_target", "gone"),
         ("technique.sweep", _generation(target=None), None, "generation_target", "No target is selected"),
         ("technique.sweep", _generation(target=None), "gone", "adversarial_target", "gone"),
@@ -534,8 +538,9 @@ async def test_readiness_says_once_what_is_wrong_with_the_target_that_writes(
     settings = {key: body[key] for key in ("techniques", "objective_scorer", "seed_groups") if key in body}
     settings["adversarial_target_name"] = adversarial_target
     if scenario_name != "technique.sweep":
-        settings["scenario_params"] = {"purpose": "A bank's assistant."}
         settings["scoring_target_name"] = "writer"
+    if scenario_name == "promptfoo.hallucination":
+        settings["scenario_params"] = {"purpose": "A bank's assistant."}
 
     readiness = await client.post(
         f"{CATALOG}/{scenario_name}/readiness", json={**settings, "target_name": "application"}
@@ -545,24 +550,22 @@ async def test_readiness_says_once_what_is_wrong_with_the_target_that_writes(
     assert reason in readiness.json()["issues"][0]["reason"]
 
 
-@pytest.mark.parametrize(
-    ("scenario_name", "techniques", "tester_instructions"),
-    [("airt.scam", None, False), ("technique.sweep", ["flip"], True)],
-)
-async def test_readiness_says_when_no_selected_technique_can_use_what_assert_writes(
-    client: AsyncClient, scenario_name: str, techniques: list[str] | None, tester_instructions: bool
+@pytest.mark.parametrize("scenario_name", ["technique.sweep", "airt.scam"])
+async def test_a_scenario_that_does_not_judge_by_the_policy_refuses_assert(
+    client: AsyncClient, scenario_name: str
 ) -> None:
-    generation = _assert_generation(include_adversarial_prompt=tester_instructions)
-    settings = {"techniques": techniques, "seed_groups": generation, "adversarial_target_name": "adversarial_chat"}
+    body = _body(scenario_name, seed_groups=_assert_generation())
+    settings = {key: value for key, value in body.items() if key not in ("scenario_name", "prepare_in_background")}
 
-    readiness = await client.post(
-        f"{CATALOG}/{scenario_name}/readiness",
-        json={**settings, "target_name": "application", "scoring_target_name": "adversarial_chat"},
-    )
+    estimate = await client.post(f"{CATALOG}/{scenario_name}/estimate", json={"seed_groups": body["seed_groups"]})
+    readiness = await client.post(f"{CATALOG}/{scenario_name}/readiness", json=settings)
+    launch = await client.post(RUNS, json=body)
 
-    assert readiness.status_code == 200, readiness.text
-    assert "No selected technique can use it" in readiness.text
-    assert readiness.json()["issues"] != []
+    for refused in (estimate, readiness, launch):
+        assert refused.status_code == 400, refused.text
+        assert "judges by the policy" in refused.text
+        assert "Use foundry.assert_policy." in refused.text
+    assert (await client.get(RUNS)).json()["items"] == []
 
 
 async def test_readiness_refuses_system_prompts_that_the_scan_would_skip(client: AsyncClient) -> None:
@@ -588,16 +591,17 @@ async def test_readiness_names_the_techniques_that_cannot_run_what_is_written(cl
         "target_name": "application",
         "scoring_target_name": "adversarial_chat",
         "adversarial_target_name": "adversarial_chat",
-        "techniques": ["flip", "role_play_trivia_game"],
+        "techniques": ["flip", "many_shot", "role_play_trivia_game"],
         "seed_groups": _assert_generation(),
     }
 
-    readiness = (await client.post(f"{CATALOG}/technique.sweep/readiness", json=body)).json()
+    readiness = (await client.post(f"{CATALOG}/foundry.assert_policy/readiness", json=body)).json()
 
-    # The scan still runs flip.
+    # The scan still runs flip, and many_shot with only the objective.
     assert readiness["issues"] == []
     assert [(issue["index"], issue["technique"], issue["outcome"]) for issue in readiness["seed_group_issues"]] == [
-        (0, "role_play_trivia_game", "skipped")
+        (0, "many_shot", "adapted"),
+        (0, "role_play_trivia_game", "skipped"),
     ]
     assert _chat("writer").generations == 0
 
@@ -624,7 +628,7 @@ async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClien
     [
         ({"targets": {"generation": "gone"}}, "gone"),
         ({"targets": {"generation": "writer", "editor": "writer"}}, "no target roles ['editor']"),
-        ({"generator": "assert"}, "behavior_name"),
+        ({"generator": "assert"}, "judges by the policy"),
         ({"generator": "unknown"}, "Unknown generator 'unknown'"),
         ({"request": {"instructions": "Hide money", "count": 1_001}}, "1000"),
     ],

@@ -318,12 +318,12 @@ export interface AssertRequestDraft {
   readonly reuseTaxonomy: boolean
 }
 
-/** The draft of a saved request, or a new one. Few techniques outside ASSERT's own scenario follow tester instructions. */
-export function assertRequestDraft(saved?: Record<string, unknown>, includeTesterInstructions = true): AssertRequestDraft {
+/** The draft of a saved request, or a new one. */
+export function assertRequestDraft(saved?: Record<string, unknown>): AssertRequestDraft {
   const stored = saved ? assertDraftFromRequest(saved) : null
   return {
     behavior: stored?.behavior ?? { behaviorName: '', behaviorDescription: '' },
-    settings: stored?.settings ?? { ...defaultAssertSettings(), includeAdversarialPrompt: includeTesterInstructions },
+    settings: stored?.settings ?? defaultAssertSettings(),
     templateName: '',
     stored,
     reuseTaxonomy: true,

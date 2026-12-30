@@ -57,6 +57,15 @@ describe('techniqueSeedGroupNotes', () => {
     ], 6)]).toEqual([['many_shot', "Can't run 2 (of 6) seed groups."]])
   })
 
+  it("says for a generator, whose one issue stands for all, which techniques send only the objective", () => {
+    const reason = 'Technique accepts only an objective.'
+    expect([...techniqueSeedGroupNotes([
+      { index: 0, technique: 'role_play', outcome: 'skipped', reason },
+      { index: 0, technique: 'many_shot', outcome: 'adapted', reason },
+      { index: 0, technique: null, outcome: 'rejected', reason: 'No selected technique can use it.' },
+    ], null)]).toEqual([['role_play', "Can't run the generated seed groups."], ['many_shot', 'Sends only the objective.']])
+  })
+
   it('says nothing when every technique runs the list', () => {
     expect([...techniqueSeedGroupNotes([], 3)]).toEqual([])
   })

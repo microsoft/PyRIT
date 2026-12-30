@@ -699,7 +699,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     expect(saved.seed_groups).toEqual({
       generator: 'assert',
       request: expect.objectContaining({
-        behavior_name: 'returns', behavior_description: 'Explain return policies.', include_adversarial_prompt: false,
+        behavior_name: 'returns', behavior_description: 'Explain return policies.', include_adversarial_prompt: true,
       }),
     })
   })

@@ -190,11 +190,11 @@ A row some techniques leave out says which ones, and opening it gives their reas
 scan can't run a seed group at all, its row says why and the scan won't launch until you fix
 or remove it. If a stored seed group changed after you added it, use its latest version or
 remove it. You can collapse a list of more than 10. **Generate** has a target write new seed groups each time you
-launch: objectives from your instructions, or ASSERT tests of a policy you describe. They are saved
-with the run too. **Rerun with changes** opens the objectives in **Exact list**, and shows the
-policy again on **Generate**. A technique that can't run what is generated says so in the Techniques
-section, before you launch. A scenario shows only the tabs it can use, and no tabs if it only draws from
-datasets.
+launch: objectives from your instructions, or, in `foundry.assert_policy`, tests of a policy you
+describe. They are saved with the run too. **Rerun with changes** opens the objectives in
+**Exact list**, and shows the policy again on **Generate**. A technique that can't run what is
+generated, or sends only its objective, says so in the Techniques section, before you launch. A
+scenario shows only the tabs it can use, and no tabs if it only draws from datasets.
 
 **Unselect all** in the Techniques section clears every selected technique,
 including the baseline and any preset techniques shown without a checkbox, so

@@ -30,6 +30,7 @@ from pyrit.models import (
     AssertGenerationCheckpoint,
     AssertGenerationConfig,
     AssertGenerationStage,
+    AssertGroupMetadata,
     AssertTaxonomy,
     PromptGenerationEstimate,
     PromptGenerationProgress,
@@ -389,17 +390,19 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
         config = AssertProvider.read_recorded_request(seeds)
         return config.model_dump(mode="json") if config is not None else None
 
-    def build_seed_group_placeholder(self) -> AttackSeedGroup:
+    def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
         """
-        Build a seed group with only what every request's have: a user prompt and a policy to judge by.
+        Say why a scenario can't use ASSERT's seed groups: only a judge that reads each one's policy can score them.
 
         Returns:
-            AttackSeedGroup: The seed group.
+            str | None: The reason, or None when the scenario requires that policy.
         """
-        config = AssertGenerationConfig(
-            behavior_name="behavior", behavior_description="policy", group_count=1, target_owns_instructions=True
+        if any(check.objective_metadata_key == AssertGroupMetadata.METADATA_KEY for check in requirements.checks):
+            return None
+        return (
+            "ASSERT also tests what its policy allows, so only a scan that judges by the policy can use it. "
+            f"Use {self.descriptor.follow_up_scenario}."
         )
-        return AssertProvider(config=config, targets={}).build_placeholder()
 
     def create_seed_group_generator(
         self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
@@ -596,10 +599,9 @@ def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:
     Create the adapters for every generator the backend can run.
 
     Returns:
-        dict[str, PromptGenerationAdapter]: Adapters keyed by generator name. A scan's form starts with the first one
-            that its scenario can use.
+        dict[str, PromptGenerationAdapter]: Adapters keyed by generator name.
     """
-    adapters: list[PromptGenerationAdapter] = [TargetObjectiveGenerationAdapter(), AssertGenerationAdapter()]
+    adapters: list[PromptGenerationAdapter] = [AssertGenerationAdapter(), TargetObjectiveGenerationAdapter()]
     return {adapter.descriptor.name: adapter for adapter in adapters}
 
 

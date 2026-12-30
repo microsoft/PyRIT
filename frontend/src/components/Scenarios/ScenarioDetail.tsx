@@ -771,7 +771,7 @@ function ScenarioLaunchForm({
   const rejection = readinessAnswered ? answeredRejection : lastRejection
   const readinessRejection = rejection === null ? null : readinessErrorMessage(rejection, 'this scan')
   const exactListProblems = useExactSeedGroupProblems(readiness, exactList)
-  // Each technique says what it won't run of the exact list, or of what a generator writes, beside the technique itself.
+  // Each technique says beside itself what it won't run of the exact list, or do with what a generator writes.
   const techniqueSeedGroupProblems = useMemo(
     () => (drawsFromDatasets ? undefined
       : techniqueSeedGroupNotes(shownReadiness?.seed_group_issues ?? [], exactList?.length ?? null)),
@@ -1364,8 +1364,7 @@ function ScenarioLaunchForm({
                   datasetsError={datasetMetadata.error}
                   onReloadDatasets={datasetMetadata.reload} disabled={submitting} onChange={changeExactSeedGroups}
                 >{datasetIssueTexts}</ExactSeedGroupList> : seedGroupGeneration !== null ? <GenerateSeedGroupsTab
-                  value={shownGeneration} scenarioName={scenario.scenario_name}
-                  generatorNames={scenario.seed_group_generators} generators={generators}
+                  value={shownGeneration} generatorNames={scenario.seed_group_generators} generators={generators}
                   targets={targets} disabled={submitting}
                   onChange={(value) => dispatch({ type: 'setGeneration', generation: value })}
                 /> : <ScenarioDatasetFields

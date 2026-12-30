@@ -236,6 +236,11 @@ class AssertPolicy(Scenario):
         return SeedGroupQuery(max_seed_groups="all")
 
     @classmethod
+    def get_generator_unsupported_reason(cls) -> str | None:
+        """Return None: a generator can write a policy with each seed group, which a typed list can't have."""
+        return None
+
+    @classmethod
     def additional_parameters(cls) -> list[Parameter]:
         """
         Declare the ASSERT run settings.

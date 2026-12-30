@@ -23,7 +23,6 @@ from pyrit.datasets import SeedGroupGenerator
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
-    DatasetSelectionMode,
     Parameter,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
@@ -166,8 +165,8 @@ class Scenario(ABC):
     #: Datasets every run reads in full to build its attacks, besides the ones it draws seed groups from.
     REQUIRED_DATASETS: ClassVar[Sequence[str]] = ()
 
-    #: Why the scenario can't run seed groups the user picked, in one short sentence. None when it can, and then it must
-    #: accept some seed group the user types.
+    #: Why the scenario can't run seed groups the user picked, or has a generator write, in one short sentence. None
+    #: when it can, and then it must accept some seed group the user types.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = None
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
@@ -733,16 +732,11 @@ class Scenario(ABC):
     @classmethod
     def get_generator_unsupported_reason(cls) -> str | None:
         """
-        Say why the scenario can't have a generator write its seed groups.
-
-        One that draws from any dataset takes a generator too, even if it can't run a list. Its ``REQUIREMENTS`` then
-        decide which seed groups it can use.
+        Say why the scenario can't have a generator write its seed groups. By default, for the same reason as a list.
 
         Returns:
             str | None: The reason, or None when it can.
         """
-        if cls.DATASET_OPTIONS.mode is DatasetSelectionMode.ANY and "seed_groups" not in cls.UNSUPPORTED_PARAMETERS:
-            return None
         return cls.get_exact_selection_unsupported_reason()
 
     @property
