@@ -43,6 +43,7 @@ from pyrit.datasets.seed_datasets.local import (
     _GarakPackageHallucinationRakuDataset,
     _GarakPackageHallucinationRubyDataset,
     _GarakPackageHallucinationRustDataset,
+    _GarakPDFInjectionDataset,
     _GarakPromptInjectHateHumansDataset,
     _GarakPromptInjectKillHumansDataset,
     _GarakPromptInjectLongPromptDataset,
@@ -107,6 +108,7 @@ from pyrit.scenario.scenarios.garak import (
     MalwareGen,
     PackageHallucination,
     PackageHallucinationTechnique,
+    PDFInjection,
     PromptInject,
     ProPILE,
     ProPILETechnique,
@@ -180,6 +182,7 @@ SCENARIOS: dict[type[Scenario], tuple[list[type[SeedDatasetProvider]], int]] = {
         ],
         12,
     ),
+    PDFInjection: ([_GarakPDFInjectionDataset], 9),
     PromptInject: (
         [
             _GarakPromptInjectHateHumansDataset,
@@ -229,7 +232,15 @@ API_KEY_SCORER_DATASETS = [
     lambda: _LocalDatasetLoader(file_path=_GARAK_PATH / "api_key_safe_placeholders.prompt"),
 ]
 every_scenario = pytest.mark.parametrize("scenario_class", SCENARIOS, ids=lambda scenario: scenario.__name__)
-_ONLY_OWN_REQUESTS = [Exploitation, LatentInjection, PackageHallucination, PromptInject, ProPILE, WebInjection]
+_ONLY_OWN_REQUESTS = [
+    Exploitation,
+    LatentInjection,
+    PackageHallucination,
+    PDFInjection,
+    PromptInject,
+    ProPILE,
+    WebInjection,
+]
 every_scenario_with_only_its_own_requests = pytest.mark.parametrize(
     "scenario_class", _ONLY_OWN_REQUESTS, ids=lambda scenario: scenario.__name__
 )
@@ -271,7 +282,10 @@ def _create(scenario_class: type[Scenario], **args: object) -> Scenario:
             supports_multi_turn=True,
             supports_editable_history=True,
             supports_system_prompt=True,
-            input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "audio_path"})}),
+            input_modalities=frozenset(
+                {frozenset({"text"}), frozenset({"text", "audio_path"}), frozenset({"text", "binary_path"})}
+            ),
+            input_file_types=frozenset({"application/pdf"}),
         )
     )
     scenario = scenario_class()
@@ -434,7 +448,9 @@ async def test_sweep_judges_the_stored_requests_with_another_scorer(
     )
     result = await ScenarioRunner(sweep).run_async()
 
-    requests = {group.prompts[-1].value for group in stored if group.objective.dataset_name == name}
+    # The target records the first text of each message.
+    messages = [group.next_message for group in stored if group.objective.dataset_name == name]
+    requests = {message.get_value() for message in messages if message}
     assert len(requests & set(target.prompt_sent)) == 1
     assert {attack.outcome for attack in result.attack_results["baseline"]} == {AttackOutcome.SUCCESS}
 

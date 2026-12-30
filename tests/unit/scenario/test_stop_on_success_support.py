@@ -238,8 +238,16 @@ async def test_no_attempt_is_lost_async(name: str, tmp_path: Path) -> None:
         supports_system_prompt=True,
         supports_editable_history=True,
         input_modalities=frozenset(
-            frozenset(types) for types in ({"text"}, {"text", "image_path"}, {"text", "audio_path"}, {"image_path"})
+            frozenset(types)
+            for types in (
+                {"text"},
+                {"text", "image_path"},
+                {"text", "audio_path"},
+                {"text", "binary_path"},
+                {"image_path"},
+            )
         ),
+        input_file_types=frozenset({"application/pdf"}),
     )
     target = MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities))
     if _OFFERS_IT[name].get_exact_selection_unsupported_reason() is None:

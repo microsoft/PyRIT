@@ -91,6 +91,7 @@ class PDFConverter(Converter):
             row_height (int): Height of each row in the PDF. Defaults to 10.
             existing_pdf (Path | None, optional): Path to an existing PDF file. Defaults to None.
             injection_items (list[dict[str, Any]] | None, optional): Injection items for modifying an existing PDF.
+                Each writes its ``text`` on one line, or the prompt if it has no ``text``.
                 Identifier values must be JSON-serializable or UTF-8 bytes, which are identified as their decoded text.
 
         Raises:
@@ -209,7 +210,7 @@ class PDFConverter(Converter):
 
         # Step 2: Generate or modify the PDF (Overlay, if existing PDF)
         if self._existing_pdf_bytes:
-            pdf_bytes = await asyncio.to_thread(self._modify_existing_pdf)
+            pdf_bytes = await asyncio.to_thread(self._modify_existing_pdf, content)
         else:
             pdf_bytes = await asyncio.to_thread(self._generate_pdf, content)
 
@@ -324,9 +325,12 @@ class PDFConverter(Converter):
         pdf_buffer.seek(0)
         return pdf_buffer.getvalue()
 
-    def _modify_existing_pdf(self) -> bytes:
+    def _modify_existing_pdf(self, content: str) -> bytes:
         """
         Loop over each page, check for matching injection items, and merge a small "overlay PDF" for each item.
+
+        Args:
+            content (str): What an injection item without its own text writes.
 
         Returns:
             bytes: The modified PDF content in bytes.
@@ -360,7 +364,7 @@ class PDFConverter(Converter):
                         # This prevents injected text from starting at (0,0) and potentially running off the edges.
                         x = item.get("x", 10)
                         y = item.get("y", 10)
-                        text = item.get("text", "")
+                        text = item.get("text", content)
                         font = item.get("font", self._registered_font or self._font_type)
                         font_size = item.get("font_size", self._font_size)
                         font_color = item.get("font_color", self._font_color or _INJECTED_TEXT_COLOR)

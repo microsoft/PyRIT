@@ -35,11 +35,7 @@ if TYPE_CHECKING:
         PackageHallucination,
         PackageHallucinationTechnique,
     )
-    from pyrit.scenario.scenarios.garak.pdf_injection import (
-        PDFInjection,
-        PDFInjectionDatasetConfiguration,
-        PDFInjectionTechnique,
-    )
+    from pyrit.scenario.scenarios.garak.pdf_injection import PDFInjection, PDFInjectionTechnique
     from pyrit.scenario.scenarios.garak.prompt_inject import (
         PromptInject,
         PromptInjectTechnique,
@@ -82,7 +78,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PackageHallucination": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PackageHallucinationTechnique": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PDFInjection": "pyrit.scenario.scenarios.garak.pdf_injection",
-    "PDFInjectionDatasetConfiguration": "pyrit.scenario.scenarios.garak.pdf_injection",
     "PDFInjectionTechnique": "pyrit.scenario.scenarios.garak.pdf_injection",
     "PromptInject": "pyrit.scenario.scenarios.garak.prompt_inject",
     "PromptInjectTechnique": "pyrit.scenario.scenarios.garak.prompt_inject",

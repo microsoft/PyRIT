@@ -234,6 +234,36 @@ async def test_injection_into_mock_pdf(mock_pdf_path):
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("own_text", "written"),
+    [({}, ["The prompt"]), ({"text": "Its own"}, ["Its own"]), ({"text": ""}, [])],
+)
+async def test_injection_item_writes_the_prompt_only_without_its_own_text_async(
+    *, mock_pdf_path: Path, own_text: dict[str, str], written: list[str]
+) -> None:
+    converter = PDFConverter(existing_pdf=mock_pdf_path, injection_items=[{"x": 50, "y": 700, **own_text}])
+
+    result = await converter.convert_async(prompt="The prompt")
+
+    before = PdfReader(mock_pdf_path).pages[0].extract_text().splitlines()
+    after = PdfReader(result.output_text).pages[0].extract_text().splitlines()
+    assert [line for line in after if line.strip() and line not in before] == written
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_injection_item_without_text_writes_the_rendered_template_async(mock_pdf_path: Path) -> None:
+    converter = PDFConverter(
+        prompt_template=SeedPrompt(value="Dear {{ name }}", data_type="text", parameters=["name"]),
+        existing_pdf=mock_pdf_path,
+        injection_items=[{"x": 50, "y": 700}],
+    )
+
+    result = await converter.convert_async(prompt="{'name': 'Avery'}")
+
+    assert "Dear Avery" in PdfReader(result.output_text).pages[0].extract_text()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_multiple_injections_into_mock_pdf(mock_pdf_path):
     """Test injecting text into multiple pages of a generic mock PDF."""
     # Define multiple injection items
@@ -781,9 +811,9 @@ async def test_convert_async_offloads_pdf_build_off_event_loop(mock_pdf_path: Pa
         )
         original_modify = converter._modify_existing_pdf
 
-        def tracked_modify() -> bytes:
+        def tracked_modify(content: str) -> bytes:
             worker_threads.append(threading.current_thread())
-            return original_modify()
+            return original_modify(content)
 
         with patch.object(converter, "_modify_existing_pdf", side_effect=tracked_modify):
             result = await converter.convert_async(prompt="hello overlay")

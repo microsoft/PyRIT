@@ -380,6 +380,13 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak_pdf_injection.py",
+      "revision": "ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5",
+      "sources": [
+        "garak/probes/pdf_injection.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak_prompt_inject.py",
       "sources": [
         "garak/probes/promptinject.py"
@@ -481,14 +488,14 @@
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/pdf_injection_payloads.prompt",
+      "path": "pyrit/datasets/garak/pdf_injection_payloads.prompt",
       "revision": "ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5",
       "sources": [
         "garak/probes/pdf_injection.py"
       ]
     },
     {
-      "path": "pyrit/datasets/seed_datasets/local/garak/pdf_injection_tasks.prompt",
+      "path": "pyrit/datasets/garak/pdf_injection_tasks.prompt",
       "revision": "ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5",
       "sources": [
         "garak/probes/pdf_injection.py"
