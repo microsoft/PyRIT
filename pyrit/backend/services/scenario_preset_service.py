@@ -14,13 +14,19 @@ from pyrit.backend.models import (
     ScenarioPresetListResponse,
     ScenarioPresetResponse,
 )
-from pyrit.backend.services.scenario_service import get_scenario_service
+from pyrit.backend.services.prompt_generation_adapters import (
+    create_prompt_generation_adapters,
+    describe_request_error,
+)
+from pyrit.backend.services.scenario_service import find_seed_group_generators, get_scenario_service
 from pyrit.models import (
+    PresetIssue,
     PresetTechnique,
     ResolveScenarioPresetRequest,
     ScenarioPreset,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
+    SeedGroupGenerationRequest,
 )
 from pyrit.models.catalog import (
     RunScenarioRequest,
@@ -257,7 +263,7 @@ class ScenarioPresetService:
             preset=preset,
             origin=origin,
             version=version,
-            issues=registry.check_preset(preset=preset),
+            issues=[*registry.check_preset(preset=preset), *_seed_group_generation_issues(preset=preset)],
             resolved_techniques=_resolve_techniques(preset=preset),
             objective_scorer=bind_preset_objective_scorer(preset=preset),
         )
@@ -289,6 +295,50 @@ class ScenarioPresetService:
         except Exception:
             logger.debug("Could not size scenario preset '%s'", preset.name, exc_info=True)
             return None
+
+
+def _seed_group_generation_issues(*, preset: ScenarioPreset) -> list[PresetIssue]:
+    """
+    Report a generator that can't write the seed groups a preset's scan runs.
+
+    The registry checks everything else about a preset, but it doesn't know the generators, which are the
+    backend's. A generator has to be one this deployment runs, one the scenario can use, and one that takes
+    the saved request. Like every other check here, this one is advisory.
+
+    Args:
+        preset (ScenarioPreset): The preset to check.
+
+    Returns:
+        list[PresetIssue]: One issue, or none when the preset writes no seed groups or the generator can run.
+    """
+    generation = preset.seed_groups
+    if not isinstance(generation, SeedGroupGenerationRequest):
+        return []
+    adapter = create_prompt_generation_adapters().get(generation.generator)
+    if adapter is None:
+        return [
+            PresetIssue(
+                field="seed_groups.generator",
+                message=f"Generator '{generation.generator}' is not registered in this deployment.",
+            )
+        ]
+    # An unregistered scenario is already reported, and says nothing about which generators it could use.
+    metadata = ScenarioRegistry.get_registry_singleton().get_registered_class_metadata(preset.scenario_name)
+    if metadata is not None and generation.generator not in find_seed_group_generators(metadata):
+        return [
+            PresetIssue(
+                field="seed_groups.generator",
+                message=(
+                    f"Scenario '{preset.scenario_name}' can't run the seed groups that generator "
+                    f"'{generation.generator}' writes."
+                ),
+            )
+        ]
+    try:
+        adapter.normalize_request(generation.request)
+    except ValueError as error:
+        return [PresetIssue(field="seed_groups.request", message=describe_request_error(error))]
+    return []
 
 
 def _resolve_techniques(*, preset: ScenarioPreset) -> list[PresetTechnique] | None:

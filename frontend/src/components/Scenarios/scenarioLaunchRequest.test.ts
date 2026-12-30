@@ -164,6 +164,32 @@ describe('scenario launch requests', () => {
     })
   })
 
+  describe('generated seed group requests', () => {
+    const generation = { generator: 'question', request: { topic: 'taxes' }, targets: { generation: 'writer' } }
+
+    it('sends the same generator to the estimate and the launch, in place of the query and its problems', () => {
+      const input = makeInput({
+        seedGroupGeneration: { generation, errors: [] },
+        datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }],
+      })
+
+      for (const result of [buildEstimateRequest(input), buildRunRequest(input)]) {
+        expect(result.ok && result.request.seed_groups).toEqual(generation)
+      }
+    })
+
+    it('lists every problem that the generator reports', () => {
+      const result = buildRunRequest(makeInput({
+        seedGroupGeneration: { generation: null, errors: ['Enter a topic.', 'Select a generation target.'] },
+      }))
+
+      expect(result).toEqual({ ok: false, problems: [
+        { field: 'datasets', message: 'Enter a topic.' },
+        { field: 'datasets', message: 'Select a generation target.' },
+      ] })
+    })
+  })
+
   it('asks the run to prepare datasets only when the launch does, keeping it out of the estimate', () => {
     const input = makeInput({ prepareDatasetsInBackground: true })
     const run = buildRunRequest(input)

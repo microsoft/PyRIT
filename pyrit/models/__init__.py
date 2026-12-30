@@ -182,6 +182,7 @@ if TYPE_CHECKING:
         PromptGenerationProgress,
         PromptGenerationRecord,
         PromptGenerationStatus,
+        TargetObjectiveCreateRequest,
         TargetObjectiveGenerationRequest,
     )
     from pyrit.models.prompt_generation_estimate import PromptGenerationEstimate, PromptGenerationStageEstimate
@@ -209,6 +210,7 @@ if TYPE_CHECKING:
         SeedGroupDrawDatasetReport,
         SeedGroupDrawReport,
         SeedGroupDrawSkipReason,
+        SeedGroupGenerationRequest,
         SeedGroupInput,
         SeedGroupInputMedia,
         SeedGroupInputTurn,
@@ -560,6 +562,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "PromptGenerationProgress": "pyrit.models.prompt_generation",
     "PromptGenerationRecord": "pyrit.models.prompt_generation",
     "PromptGenerationStatus": "pyrit.models.prompt_generation",
+    "TargetObjectiveCreateRequest": "pyrit.models.prompt_generation",
     "TargetObjectiveGenerationRequest": "pyrit.models.prompt_generation",
     "PromptGenerationEstimate": "pyrit.models.prompt_generation_estimate",
     "PromptGenerationStageEstimate": "pyrit.models.prompt_generation_estimate",
@@ -593,6 +596,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedGroupDrawReport": "pyrit.models.scenario_dataset",
     "SeedGroupDrawSkipReason": "pyrit.models.scenario_dataset",
     "SeedGroupLimit": "pyrit.models.scenario_dataset",
+    "SeedGroupGenerationRequest": "pyrit.models.scenario_dataset",
     "SeedGroupQuery": "pyrit.models.scenario_dataset",
     "SeedGroupInput": "pyrit.models.scenario_dataset",
     "SeedGroupInputMedia": "pyrit.models.scenario_dataset",

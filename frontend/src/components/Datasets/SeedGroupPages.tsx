@@ -15,21 +15,25 @@ interface SeedGroupPagesProps {
   /** The asked page's number, from 1; null when it isn't known. */
   readonly pageNumber: number | null
   readonly loading: boolean
+  /** Whether rows are left out of the pages, which leaves the range nothing exact to count. */
+  readonly rowsLeftOut?: boolean
   readonly onLimitChange: (limit: number) => void
   readonly onPrevious: () => void
   readonly onNext: () => void
 }
 
-function pageRange(page: number | null, limit: number, shown: number, total: number): string {
+function pageRange(page: number | null, limit: number, shown: number, total: number, leftOut: boolean): string {
+  const shownText = shown.toLocaleString('en-US')
+  if (leftOut) return shown === 1 ? '1 row' : `${shownText} rows`
   const totalText = total.toLocaleString('en-US')
-  if (page == null || shown === 0) return `${shown.toLocaleString('en-US')} of ${totalText}`
+  if (page == null || shown === 0) return `${shownText} of ${totalText}`
   const first = (page - 1) * limit + 1
   return `${first.toLocaleString('en-US')}–${(first + shown - 1).toLocaleString('en-US')} of ${totalText}`
 }
 
 /** The page size, range, and page buttons below a table of seed groups. */
 export default function SeedGroupPages({
-  page, limit, pageNumber, loading, onLimitChange, onPrevious, onNext,
+  page, limit, pageNumber, loading, rowsLeftOut = false, onLimitChange, onPrevious, onNext,
 }: SeedGroupPagesProps) {
   const styles = useSeedGroupBrowserStyles()
   const pageSizeId = useId()
@@ -52,7 +56,7 @@ export default function SeedGroupPages({
         </Select>
       </div>
       <div className={styles.pageNav}>
-        <span>{pageRange(shown.number, shown.limit, page.items.length, page.total)}</span>
+        <span>{pageRange(shown.number, shown.limit, page.items.length, page.total, rowsLeftOut)}</span>
         <Button
           className={styles.touchTarget}
           appearance="subtle"

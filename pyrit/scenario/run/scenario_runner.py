@@ -32,7 +32,7 @@ from pyrit.registry import RegistryMetadata
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniqueError
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_target_defaults import override_default_adversarial_target
-from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError, MissingDatasetError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError, MissingDatasetError
 from pyrit.scenario.run._error_limits import _ErrorLimits, _LimitKey, count_planned_objectives
 from pyrit.scenario.run._scenario_run_operation import resolve_run_operation_async
 from pyrit.scenario.run._scenario_run_pass import _AttackFailure, _ScenarioRunPass
@@ -214,8 +214,9 @@ class ScenarioRunner:
             memory=self._memory, params=self.scenario.params, stored_result=stored_result
         )
         self._components = self.scenario._create_components()
+        checker = self._components.readiness_checker
         role_hashes = _hash_role_bindings(
-            await asyncio.to_thread(self._components.readiness_checker.require_targets_and_scorers)
+            await asyncio.to_thread(checker.require_targets_and_scorers, resuming=stored_result is not None)
         )
         if stored_result is None:
             self.metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] = role_hashes
@@ -441,7 +442,7 @@ class ScenarioRunner:
             ScenarioResult: The saved run with every attack result.
 
         Raises:
-            CancelledError: If the run is cancelled. It is saved as cancelled first.
+            CancelledError: If the run is cancelled. It is saved as cancelled first, unless it was already completed.
             ScenarioRunInProgressException: If this run is already in progress in this process.
             ScenarioPartialFailureException: If an attack still has unfinished objectives. Several failed attacks are
                 raised as an ExceptionGroup.
@@ -458,7 +459,7 @@ class ScenarioRunner:
         ):
             try:
                 try:
-                    return await self._run_passes_async()
+                    await self._run_passes_async()
                 except Exception as error:
                     logger.error(f"Scenario '{self.scenario.name}' failed: {str(error)}", exc_info=True)
                     await self._mark_failed_async(error)
@@ -467,6 +468,8 @@ class ScenarioRunner:
                 # Also when the cancel comes while the failure is being saved.
                 await self._mark_cancelled_async()
                 raise
+            # The run is saved as completed, so a cancel or an error from here on doesn't change it.
+            return await self._get_stored_result_async()
 
     @contextmanager
     def _claim_run(self) -> Generator[None, None, None]:
@@ -490,7 +493,7 @@ class ScenarioRunner:
             with self._active_runs_lock:
                 self._active_runs.discard(run_id)
 
-    async def _run_passes_async(self) -> ScenarioResult:
+    async def _run_passes_async(self) -> None:
         self._limits = None
         await copy_cached_results_async(
             memory=self._memory,
@@ -509,7 +512,7 @@ class ScenarioRunner:
             failures = await self._retry_async(failures, limits=limits)
         if failures:
             raise self._combine_errors(failures)
-        return await self._complete_async()
+        await self._complete_async()
 
     async def _retry_async(self, failures: Sequence[_AttackFailure], *, limits: _ErrorLimits) -> list[_AttackFailure]:
         """
@@ -564,10 +567,9 @@ class ScenarioRunner:
             return errors[0]
         return ExceptionGroup(f"Multiple atomic attacks failed in scenario '{self.scenario.name}'", errors)
 
-    async def _complete_async(self) -> ScenarioResult:
+    async def _complete_async(self) -> None:
         await self._set_state_async(ScenarioRunState.COMPLETED)
         logger.info(f"Scenario '{self.scenario.name}' completed successfully")
-        return await self._get_stored_result_async()
 
     async def _drop_finished_objectives_async(self) -> list[AtomicAttack]:
         return await drop_finished_objectives_async(
@@ -603,9 +605,19 @@ class ScenarioRunner:
 
     # ----- Saved state -----
 
-    async def _set_state_async(self, state: ScenarioRunState, **details: Any) -> None:
+    async def _set_state_async(self, state: ScenarioRunState) -> None:
         await self._memory.update_scenario_run_state_async(
-            scenario_result_id=str(self.scenario_result_id), scenario_run_state=state, **details
+            scenario_result_id=str(self.scenario_result_id), scenario_run_state=state
+        )
+
+    async def _set_stopped_async(self, state: ScenarioRunState, *, error_message: str, error_type: str) -> None:
+        # An error or a cancel can come just after the run was saved as completed. It stays completed then.
+        await self._memory.try_update_scenario_run_state_async(
+            scenario_result_id=str(self.scenario_result_id),
+            expected_states=set(ScenarioRunState) - {ScenarioRunState.COMPLETED},
+            scenario_run_state=state,
+            error_message=error_message,
+            error_type=error_type,
         )
 
     async def _mark_failed_async(self, error: Exception) -> None:
@@ -615,11 +627,11 @@ class ScenarioRunner:
         message = " ".join([*reasons, summarize_exception(error)])
         if error.__cause__ is not None:
             message = f"{message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
-        await self._set_state_async(ScenarioRunState.FAILED, error_message=message, error_type=type(error).__name__)
+        await self._set_stopped_async(ScenarioRunState.FAILED, error_message=message, error_type=type(error).__name__)
 
     async def _mark_cancelled_async(self) -> None:
         try:
-            await self._set_state_async(
+            await self._set_stopped_async(
                 ScenarioRunState.CANCELLED, error_message="Scenario run was cancelled", error_type="CancelledError"
             )
         except Exception:
