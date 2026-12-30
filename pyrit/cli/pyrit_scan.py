@@ -1479,6 +1479,20 @@ async def _run_async(*, parsed_args: Namespace) -> int:
     if command == "stop-server":
         return await _handle_stop_server_async(parsed_args=parsed_args)
 
+    # Validate scenario-results format/view/output flags before probing or starting a backend.
+    if command == "scenario-results":
+        from pyrit.cli._results import resolve_output_sink, resolve_view, validate_format_for_view
+
+        try:
+            validate_format_for_view(
+                output_format=parsed_args.format,
+                view=resolve_view(view=parsed_args.view),
+            )
+            resolve_output_sink(output_path=parsed_args.output, output_format=parsed_args.format)
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return 1
+
     # The start-server verb forces an auto-start attempt, then just confirms.
     if command == "start-server":
         parsed_args.start_server = True

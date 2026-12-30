@@ -1792,6 +1792,17 @@ class TestScenarioResults:
         assert "--format markdown is supported only" in capsys.readouterr().out
         client.get_scenario_run_results_async.assert_not_called()
 
+    @pytest.mark.parametrize("view", ["conversations", "full"])
+    def test_run_async_markdown_rejects_unsupported_views_before_connecting(self, view, capsys):
+        import asyncio
+
+        parsed = pyrit_scan.parse_args(["scenario-results", "SID", "--view", view, "--format", "markdown"])
+        with patch("pyrit.cli.pyrit_scan._resolve_server_url_async", new_callable=AsyncMock) as resolve_url:
+            rc = asyncio.run(pyrit_scan._run_async(parsed_args=parsed))
+        assert rc == 1
+        assert "--format markdown is supported only" in capsys.readouterr().out
+        resolve_url.assert_not_called()
+
     def test_handle_results_attacks_prints_table(self, capsys):
         import asyncio
 

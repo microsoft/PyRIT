@@ -223,9 +223,9 @@ def test_resolve_output_sink_html_returns_file_sink(tmp_path):
 
 
 def test_resolve_output_sink_markdown_returns_file_sink(tmp_path):
-    from pyrit.output import FileSink
+    from pyrit.output import FileSink, StdoutSink
 
-    assert resolve_output_sink(output_path=None, output_format="markdown") is None
+    assert isinstance(resolve_output_sink(output_path=None, output_format="markdown"), StdoutSink)
     sink = resolve_output_sink(output_path=str(tmp_path / "report.md"), output_format="markdown")
     assert isinstance(sink, FileSink)
 

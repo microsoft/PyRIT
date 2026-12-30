@@ -146,7 +146,9 @@ def resolve_output_sink(*, output_path: str | None, output_format: str) -> Sink 
         output_format (str): The resolved ``--format`` value.
 
     Returns:
-        Sink | None: A ``FileSink`` for *output_path*, or None to use the default (stdout).
+        Sink | None: A ``FileSink`` for *output_path*, ``StdoutSink`` for ``"markdown"``
+            when *output_path* is None (so CLI output never routes to IPython rich display),
+            or None to use the default (stdout).
 
     Raises:
         ValueError: If ``html`` is requested without ``--output``, a file destination is
@@ -155,6 +157,10 @@ def resolve_output_sink(*, output_path: str | None, output_format: str) -> Sink 
     if output_format == "html" and output_path is None:
         raise ValueError("--format html writes a report file and requires --output PATH.")
     if output_path is None:
+        if output_format == "markdown":
+            from pyrit.output import StdoutSink
+
+            return StdoutSink()
         return None
     if output_format not in _FILE_OUTPUT_FORMATS:
         raise ValueError(

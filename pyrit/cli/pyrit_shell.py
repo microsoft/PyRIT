@@ -705,9 +705,6 @@ class PyRITShell(cmd.Cmd):
         For conversations/full, when neither --attack-result-ids nor --limit is
         given, at most 5 attacks are shown to avoid dumping a whole run.
         """
-        if not self._ensure_client():
-            return
-
         import shlex
 
         from pyrit.cli._cli_args import ScenarioResultView, build_scenario_results_parser
@@ -742,6 +739,16 @@ class PyRITShell(cmd.Cmd):
             return
 
         view = resolve_view(view=parsed.view)
+        try:
+            validate_format_for_view(output_format=parsed.format, view=view)
+            sink = resolve_output_sink(output_path=parsed.output, output_format=parsed.format)
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return
+
+        if not self._ensure_client():
+            return
+
         # html always renders a complete report and ignores the default heavy-view cap,
         # so skip the limit policy (and its warning) for it.
         if parsed.format == "html":
@@ -749,12 +756,6 @@ class PyRITShell(cmd.Cmd):
             limit = parsed.limit
         else:
             limit = apply_view_limit_policy(view=view, limit=parsed.limit, attack_result_ids=parsed.attack_result_ids)
-        try:
-            validate_format_for_view(output_format=parsed.format, view=view)
-            sink = resolve_output_sink(output_path=parsed.output, output_format=parsed.format)
-        except ValueError as exc:
-            print(f"Error: {exc}")
-            return
 
         try:
             result = self._run_async(

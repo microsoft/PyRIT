@@ -1341,6 +1341,16 @@ class TestDoScenarioResults:
         assert "--format markdown is supported only" in capsys.readouterr().out
         client.get_scenario_run_results_async.assert_not_called()
 
+    @pytest.mark.parametrize("view", ["conversations", "full"])
+    def test_markdown_format_rejects_unsupported_views_before_connecting(self, make_shell, view, capsys):
+        s = make_shell()
+        s._ensure_client = MagicMock(side_effect=AssertionError("should not connect"))
+        s.do_scenario_results(f"rid-1 --view {view} --format markdown")
+        captured = capsys.readouterr()
+        assert "--format markdown is supported only" in captured.out
+        assert captured.err == ""
+        s._ensure_client.assert_not_called()
+
     def test_stop_server_close_client_swallows_errors(self, shell):
         s, client = shell
         launcher = MagicMock()
