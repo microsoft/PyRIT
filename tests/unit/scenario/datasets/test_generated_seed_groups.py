@@ -106,6 +106,9 @@ class _Generator(SeedGroupGenerator):
     def count(self) -> int:
         return len(self._objectives)
 
+    def with_count(self, count: int) -> SeedGroupGenerator:
+        raise NotImplementedError
+
     def check(self) -> list[str]:
         return [self._problem] if self._problem else []
 

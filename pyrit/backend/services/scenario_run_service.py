@@ -1320,8 +1320,10 @@ class ScenarioRunService:
         if request.scenario_result_id is None or request.adversarial_target_name is None:
             return request
         metadata = ScenarioRegistry.get_registry_singleton().get_class_metadata(scenario_class)
-        generated = isinstance(request.seed_groups, SeedGroupGenerationRequest) or (
-            request.seed_groups is None and metadata.generates_default_seed_groups
+        seed_groups = request.seed_groups
+        generated = isinstance(seed_groups, SeedGroupGenerationRequest) or (
+            metadata.generates_default_seed_groups
+            and not (isinstance(seed_groups, SeedGroupQuery) and seed_groups.dataset_names)
         )
         stored = await self._memory.get_scenario_result_header_async(scenario_result_id=request.scenario_result_id)
         references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None

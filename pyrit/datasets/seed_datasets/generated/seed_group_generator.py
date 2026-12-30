@@ -57,6 +57,18 @@ class SeedGroupGenerator(SeedDatasetProvider):
         """How many seed groups it writes."""
 
     @abstractmethod
+    def with_count(self, count: int) -> SeedGroupGenerator:
+        """
+        Copy this generator to write another number of seed groups. A scan with a smaller maximum uses the copy.
+
+        Args:
+            count (int): How many seed groups the copy writes.
+
+        Returns:
+            SeedGroupGenerator: The copy.
+        """
+
+    @abstractmethod
     def check(self) -> list[str]:
         """
         Say why it can't write, from its settings and its target.

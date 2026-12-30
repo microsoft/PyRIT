@@ -751,9 +751,11 @@ function ScenarioLaunchForm({
     enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
-  // A scenario that writes its own seed groups takes what it needs under Parameters.
+  // A scenario that writes its own seed groups takes what it needs under Parameters. A maximum that a rerun or a
+  // preset brings along still applies, so it stays visible.
   const datasetsShown = !drawsFromDatasets || (supportsDatasets && !scenario.generates_default_seed_groups)
     || queriedDatasetNames(seedGroupEdits, datasetDefaults).length > 0 || (omittedLinkedNames?.length ?? 0) > 0
+    || seedGroupEdits.max_seed_groups != null
   const datasetQueryShown = supportsDatasets && datasetsShown && drawsFromDatasets
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,

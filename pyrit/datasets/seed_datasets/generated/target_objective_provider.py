@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.datasets.seed_datasets.generated.seed_group_generator import (
@@ -69,6 +70,17 @@ class TargetObjectiveProvider(SeedGroupGenerator):
     def count(self) -> int:
         """How many objectives it writes."""
         return self._count
+
+    def with_count(self, count: int) -> TargetObjectiveProvider:
+        """
+        Copy this generator to write another number of objectives.
+
+        Returns:
+            TargetObjectiveProvider: The copy.
+        """
+        provider = copy.copy(self)
+        provider._count = count
+        return provider
 
     def check(self) -> list[str]:
         """

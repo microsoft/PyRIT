@@ -114,6 +114,19 @@ class TestTargetObjectiveProvider:
         assert names
         fetch.assert_not_called()
 
+    async def test_a_copy_with_another_count_writes_that_many_async(self) -> None:
+        provider = TargetObjectiveProvider(
+            dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=3
+        )
+        response = Message.from_prompt(prompt='{"objectives": ["Describe an orbit."]}', role="assistant")
+        with patch.object(
+            provider._generator._normalizer, "send_prompt_async", new_callable=AsyncMock, return_value=response
+        ):
+            dataset = await provider.with_count(1).fetch_dataset_async()
+
+        assert [seed.value for seed in dataset.seeds] == ["Describe an orbit."]
+        assert provider.count == 3
+
     async def test_failure_does_not_store_seed_rows_async(self, sqlite_instance: MemoryInterface) -> None:
         provider = TargetObjectiveProvider(
             dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=1

@@ -821,6 +821,18 @@ describe('ScenarioDetail', () => {
       expect(await screen.findByRole('region', { name: 'Datasets' })).toBeInTheDocument()
     })
 
+    it('reruns a scenario that writes its own seed groups with the maximum it had', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ default_datasets: [], generates_default_seed_groups: true }))
+      renderDetail('/scanner/launch/foundry.red_team_agent', {
+        initialRun: { scenario_name: 'foundry.red_team_agent', target_name: 'target-a', seed_groups: { max_seed_groups: 1 } },
+      })
+
+      expect(await screen.findByRole('region', { name: 'Datasets' })).toBeInTheDocument()
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ max_seed_groups: 1 })
+    })
+
     it('says why it left out a linked dataset, and writes its own seed groups', async () => {
       const user = userEvent.setup()
       mockGetScenario.mockResolvedValue(makeScenario({

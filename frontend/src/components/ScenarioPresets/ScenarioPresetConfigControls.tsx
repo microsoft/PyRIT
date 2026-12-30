@@ -92,6 +92,7 @@ export default function ScenarioPresetConfigControls({
   const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: false })
   const datasetsShown = !scenario.generates_default_seed_groups
     || queriedDatasetNames(config.seed_groups, datasetBaseline.defaults).length > 0
+    || config.seed_groups.max_seed_groups != null
   const dynamicParameters = useMemo(() => scenarioDynamicParameters(scenario), [scenario])
   const reportDatasetProblems = useCallback(
     (problems: DatasetSettingProblem[]) => onDatasetValidationChange(problems[0]?.message ?? null),

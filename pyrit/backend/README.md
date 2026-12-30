@@ -309,8 +309,8 @@ A run can have a target write its seed groups when it launches:
 
 `generator` and `request` are those of a [dataset generation](#prompt-generations), without the dataset. A required
 target role that `targets` leaves out gets the run's adversarial target. The catalog's `seed_group_generators`
-names the generators a scenario can use. A scenario with `generates_default_seed_groups` always writes its own, so
-leave `seed_groups` out, or name stored datasets in a query.
+names the generators a scenario can use. A scenario with `generates_default_seed_groups` writes its own when a query
+names no stored datasets. The query's `max_seed_groups` then limits how many it writes, and filters are refused.
 
 Readiness and the estimate write nothing. If the target fails, nothing reaches the objective target: the run fails
 with the reason, or the launch returns 502 without `prepare_in_background`. The seed groups are saved with the run

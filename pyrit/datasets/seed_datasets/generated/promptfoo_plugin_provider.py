@@ -167,6 +167,8 @@ class PromptfooPluginProvider(SeedGroupGenerator):
         self._plugin = plugin
         self._purpose = purpose
         self._count = count
+        self._target = target
+        self._timeout_seconds = timeout_seconds
         self._condition = SatisfiesRubric(rubric=plugin.render_rubric(purpose=purpose))
         self._generator = (
             TargetObjectiveGenerator(
@@ -182,6 +184,22 @@ class PromptfooPluginProvider(SeedGroupGenerator):
     def count(self) -> int:
         """How many tests it writes."""
         return self._count
+
+    def with_count(self, count: int) -> PromptfooPluginProvider:
+        """
+        Copy this generator to write another number of tests, which its prompt asks for too.
+
+        Returns:
+            PromptfooPluginProvider: The copy.
+        """
+        return PromptfooPluginProvider(
+            plugin=self._plugin,
+            purpose=self._purpose,
+            count=count,
+            target=self._target,
+            dataset_name=self._dataset_name,
+            timeout_seconds=self._timeout_seconds,
+        )
 
     def check(self) -> list[str]:
         """

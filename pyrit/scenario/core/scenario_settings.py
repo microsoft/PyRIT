@@ -50,7 +50,7 @@ class ScenarioSettings:
             run starts, or a list that all runs. The list is empty when the scenario builds its seed groups from a
             dataset it reads.
         max_built_seed_groups (int | None): The most seed groups to keep when the scenario builds them itself. None
-            keeps them all. A query has its own maximum, and a generator writes a set number.
+            keeps them all. A query has its own maximum, and a generator writes no more than it.
         include_baseline (bool): Whether the run also sends each seed group without a technique.
         stop_on_success (bool): Whether each objective stops at the first technique that succeeds.
         incompatible_technique_policy (IncompatibleTechniquePolicy): Whether a technique that can't run is skipped.
@@ -149,17 +149,20 @@ def _resolve_seed_groups(
                 "TargetObjectiveProvider."
             )
         return list(requested)
-    if isinstance(default, SeedGroupGenerator) and not requested.dataset_names:
-        raise DatasetConstraintError(
-            "This scenario writes its own seed groups. Leave out any maximum or filter and set how many it writes in "
-            "its parameters, or name stored datasets to draw from."
-        )
     default_query = default if isinstance(default, SeedGroupQuery) else SeedGroupQuery()
     query = _remove_required_datasets(requested, required_datasets=required_datasets, default=default_query)
     _require_allowed_options(query, options=options)
     if not isinstance(default, SeedGroupQuery):
         if query == SeedGroupQuery(max_seed_groups=query.max_seed_groups):
+            if isinstance(default, SeedGroupGenerator) and isinstance(query.max_seed_groups, int):
+                # It writes no more than the run keeps.
+                return default.with_count(min(default.count, query.max_seed_groups))
             return default
+        if isinstance(default, SeedGroupGenerator) and not query.dataset_names:
+            raise DatasetConstraintError(
+                "This scenario writes its seed groups when the run starts, so they can't be filtered. Remove the "
+                "filters, or name stored datasets to draw from."
+            )
         # In the ANY mode, the chosen datasets replace the scenario's own seed groups.
         if options.mode is not DatasetSelectionMode.ANY:
             raise DatasetConstraintError(

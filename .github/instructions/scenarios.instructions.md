@@ -191,7 +191,8 @@ launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
 The caller passes a `SeedGroupQuery`, a list of `AttackSeedGroup`, or one `SeedGroupGenerator` that writes new seed
 groups when the run launches (such as a `TargetObjectiveProvider`) through the common `seed_groups` parameter. A
-scenario can also return a generator as its default (see `PromptfooScenario`).
+scenario can also return a generator as its default (see `PromptfooScenario`), and a user's maximum then limits how
+many it writes.
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
 refused if it can't use one of its groups; a scenario that can't run a list, or
 rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
