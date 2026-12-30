@@ -29,10 +29,16 @@ const ROWS_READ_PER_PAGE = 200
 /**
  * What a page holding no row this scan can run says.
  *
- * A search stops after a fixed number of rows, so with matches left it can only say what it read.
+ * A search stops after a fixed number of rows, so with matches left it can only say what it read. A later page
+ * can't speak for the rows before it.
  */
-function nothingRunnableMessage(query: SeedBrowserQuery, page: ScenarioSeedGroupSearchResponse): string {
-  if (page.pagination.has_more) return `None of the first ${ROWS_READ_PER_PAGE} matches can run in this scan.`
+function nothingRunnableMessage(
+  query: SeedBrowserQuery, page: ScenarioSeedGroupSearchResponse, firstPage: boolean,
+): string {
+  if (page.pagination.has_more) {
+    return `None of the ${firstPage ? 'first' : 'next'} ${ROWS_READ_PER_PAGE} matches can run in this scan.`
+  }
+  if (!firstPage) return 'No more rows this scan can run.'
   if (seedFiltersActive(query)) return "No row this scan can run matches this search and these filters."
   return "No row in these datasets is one this scan can run."
 }
@@ -76,8 +82,9 @@ export default function SeedGroupPickerDialog({
   const [cursors, setCursors] = useState<readonly (string | null)[]>([])
   // The rows this scan can't run are left out until someone asks for them, which is how they see why.
   const [includeRejected, setIncludeRejected] = useState(false)
+  // While rows aren't marked, nothing would say that some are missing, so none is left out.
   const { page, loading, error, retry } = useScenarioSeedGroupSearch(
-    scenarioName, searched.scan, query, includeRejected,
+    scenarioName, searched.scan, query, includeRejected || !searched.marked,
   )
   // The other filters offer what the datasets being searched hold.
   const searchedDatasets = query.datasetNames.length === 0
@@ -106,7 +113,7 @@ export default function SeedGroupPickerDialog({
     // Every row read is one this scan can't run. A search that stopped before the last match says only that.
     rows = (
       <>
-        <Text>{nothingRunnableMessage(query, page)}</Text>
+        <Text>{nothingRunnableMessage(query, page, cursors.length === 0)}</Text>
         {!includeRejected && (
           <Button className={styles.button} onClick={() => { setIncludeRejected(true); filter(query) }}>
             {"Show rows this scan can't run"}

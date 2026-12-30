@@ -522,7 +522,7 @@ function ScenarioLaunchForm({
     scenarioParamValues,
   } = form
   // Each tab keeps its choices, and only the open one's are sent. The others are null.
-  const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: true })
+  const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: true, selected: seedGroupTab })
   const drawsFromDatasets = seedGroupTab === 'random'
   const exactList = seedGroupTab === 'exact' ? exactSeedGroups : null
   const generators = usePromptGenerators()
@@ -751,10 +751,13 @@ function ScenarioLaunchForm({
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
   // A scenario that writes its own seed groups takes what it needs under Parameters. A maximum that a rerun or a
-  // preset brings along still applies, so it stays visible.
-  const datasetsShown = !drawsFromDatasets || (supportsDatasets && !scenario.generates_default_seed_groups)
+  // preset brings along still applies, so it stays visible. Once shown, the section stays, so clearing the maximum
+  // doesn't take away the box being typed in.
+  const datasetsNeeded = !drawsFromDatasets || (supportsDatasets && !scenario.generates_default_seed_groups)
     || queriedDatasetNames(seedGroupEdits, datasetDefaults).length > 0 || (omittedLinkedNames?.length ?? 0) > 0
     || seedGroupEdits.max_seed_groups != null
+  const [datasetsShown, setDatasetsShown] = useState(datasetsNeeded)
+  if (datasetsNeeded && !datasetsShown) setDatasetsShown(true)
   const datasetQueryShown = supportsDatasets && datasetsShown && drawsFromDatasets
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,

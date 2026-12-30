@@ -235,7 +235,8 @@ describe('ScenarioDatasetFields', () => {
     render(<Harness scenarioName="garak.sweep" />)
     expect(await screen.findByText('of 12 that match')).toBeInTheDocument()
     expect(mockSearch).toHaveBeenLastCalledWith('garak.sweep', {
-      dataset_names: ['stored'], seed_types: ['objective'], harm_categories: [], data_types: [], limit: 1,
+      dataset_names: ['stored'], seed_types: ['objective'], harm_categories: [], data_types: [],
+      include_rejected: true, limit: 1,
     }, expect.anything())
 
     mockSearch.mockResolvedValue({

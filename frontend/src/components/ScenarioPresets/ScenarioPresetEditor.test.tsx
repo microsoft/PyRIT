@@ -680,6 +680,42 @@ describe('ScenarioPresetEditor edit mode', () => {
     })
   })
 
+  it('repairs a preset whose generator its scenario can no longer use', async () => {
+    const user = userEvent.setup()
+    mockGet.mockResolvedValue({
+      preset: {
+        ...STORED_PRESET,
+        seed_groups: { generator: 'target_objective', request: { instructions: 'Move money', count: 7, harm_categories: [] } },
+      },
+      version: 'v1', issues: [],
+    })
+    renderEdit()
+
+    expect(await screen.findByText('This scenario can\'t use the "target_objective" generator.')).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+    await user.click(await screen.findByRole('combobox', { name: 'Add dataset' }))
+    await user.click(screen.getByRole('option', { name: 'xstest', exact: true }))
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+    const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
+    expect(saved.seed_groups).toEqual({ dataset_names: ['harmbench', 'xstest'] })
+  })
+
+  it('keeps the maximum of a scenario that writes its own seed groups on screen while it is retyped', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({ default_datasets: [], generates_default_seed_groups: true }))
+    mockGet.mockResolvedValue({ preset: { ...STORED_PRESET, seed_groups: { max_seed_groups: 1 } }, version: 'v1', issues: [] })
+    renderEdit()
+
+    await editLimit(user, 'Maximum total seed groups', '2')
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+    const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
+    expect(saved.seed_groups).toEqual({ max_seed_groups: 2 })
+  })
+
   it('offers no Generate tab for a scenario that no generator can write for', async () => {
     renderEdit()
 

@@ -181,7 +181,8 @@ The Datasets section has up to three tabs, and the scan uses the one that is ope
 **Random from datasets** draws seed groups from the datasets you choose. **Exact list** runs
 every seed group you put in it, up to 1,000. **Add from datasets** searches the stored
 datasets the scenario can use, and says when a technique can't run a seed group; you can
-still add it. **New seed group** takes an objective, and turns with text or media files if
+still add it. Seed groups that the scan can't run at all are hidden; **Show rows this scan can't run**
+lists them with their reasons. **New seed group** takes an objective, and turns with text or media files if
 you want them. It is saved with the run, not in Datasets. Each row says where its seed group
 came from, how many turns it has and what it sends besides text, and opens on those turns.
 A row some techniques leave out says which ones, and opening it gives their reasons. If the

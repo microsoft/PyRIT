@@ -89,10 +89,14 @@ export default function ScenarioPresetConfigControls({
     }),
     [datasetProjection, scenario],
   )
-  const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: false })
-  const datasetsShown = !scenario.generates_default_seed_groups
+  const seedGroupTab = config.generation ? 'generate' : 'random'
+  const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: false, selected: seedGroupTab })
+  // Once shown, the fields stay, so clearing the maximum doesn't take away the box being typed in.
+  const datasetsNeeded = !scenario.generates_default_seed_groups
     || queriedDatasetNames(config.seed_groups, datasetBaseline.defaults).length > 0
     || config.seed_groups.max_seed_groups != null
+  const [datasetsShown, setDatasetsShown] = useState(datasetsNeeded)
+  if (datasetsNeeded && !datasetsShown) setDatasetsShown(true)
   const dynamicParameters = useMemo(() => scenarioDynamicParameters(scenario), [scenario])
   const reportDatasetProblems = useCallback(
     (problems: DatasetSettingProblem[]) => onDatasetValidationChange(problems[0]?.message ?? null),
@@ -185,7 +189,7 @@ export default function ScenarioPresetConfigControls({
               testIdPrefix="preset-param"
             />
           ))}
-          <SeedGroupTabs tabs={seedGroupTabs} selected={config.generation ? 'generate' : 'random'} disabled={disabled}
+          <SeedGroupTabs tabs={seedGroupTabs} selected={seedGroupTab} disabled={disabled}
             onSelect={(tab) => {
               if (config.generation) setClosedGeneration(config.generation)
               onDatasetValidationChange(null)
