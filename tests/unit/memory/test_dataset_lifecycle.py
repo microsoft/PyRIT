@@ -603,7 +603,7 @@ async def test_initialization_recovers_abandoned_upload_before_seed_initializer(
     first, second = memories
     await first.reserve_dataset_upload_async(dataset_name="default", paths=[])
     await first.dispose_engine_async()
-    initializer = MagicMock(spec=PyRITInitializer)
+    initializer = MagicMock(spec=PyRITInitializer, background=False, runs_last=False)
 
     async def insert_default_async() -> None:
         await second.add_seeds_to_memory_async(

@@ -104,7 +104,7 @@ async def test_fetch_dataset_async_attaches_rendered_rubric_async() -> None:
         assert set(seed.metadata) == {"generation_conversation_id"}
 
 
-async def test_fetch_dataset_async_names_the_plugin_and_deadline_on_timeout_async() -> None:
+async def test_fetch_dataset_async_says_what_to_do_on_timeout_async() -> None:
     provider = PromptfooPluginProvider(
         dataset_name="promptfoo_hallucination_test",
         plugin=PromptfooPlugin.from_id("hallucination"),
@@ -114,23 +114,20 @@ async def test_fetch_dataset_async_names_the_plugin_and_deadline_on_timeout_asyn
         timeout_seconds=0.01,
     )
 
-    with pytest.raises(
-        TimeoutError,
-        match="'hallucination' did not generate 2 tests for dataset 'promptfoo_hallucination_test' within 0.01 seconds",
-    ) as error:
+    with pytest.raises(TimeoutError, match="didn't write 2 objectives within 0.01 seconds. Ask for fewer"):
         await provider.fetch_dataset_async()
-    assert isinstance(error.value.__cause__, TimeoutError)
 
 
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"dataset_name": " "}, "dataset_name"),
         ({"purpose": " "}, "purpose"),
-        ({"count": 0}, "count"),
+        ({"count": 0}, "count must be a positive integer"),
+        ({"target": None}, "target"),
+        ({}, ""),
     ],
 )
-def test_init_rejects_invalid_inputs(kwargs: dict[str, object], message: str) -> None:
+def test_check_says_why_it_cannot_write(kwargs: dict[str, object], message: str) -> None:
     arguments: dict[str, object] = {
         "dataset_name": "promptfoo_hallucination_test",
         "plugin": PromptfooPlugin.from_id("hallucination"),
@@ -139,5 +136,18 @@ def test_init_rejects_invalid_inputs(kwargs: dict[str, object], message: str) ->
         "target": _GeneratorTarget(objectives=[]),
         **kwargs,
     }
-    with pytest.raises(ValueError, match=message):
-        PromptfooPluginProvider(**arguments)  # type: ignore[arg-type]
+    errors = PromptfooPluginProvider(**arguments).check()  # type: ignore[arg-type]
+
+    assert len(errors) == (1 if kwargs else 0)
+    assert message in " ".join(errors)
+
+
+def test_an_empty_dataset_name_is_rejected() -> None:
+    with pytest.raises(ValueError, match="dataset_name"):
+        PromptfooPluginProvider(
+            dataset_name=" ",
+            plugin=PromptfooPlugin.from_id("hallucination"),
+            purpose=PURPOSE,
+            count=2,
+            target=_GeneratorTarget(objectives=[]),
+        )

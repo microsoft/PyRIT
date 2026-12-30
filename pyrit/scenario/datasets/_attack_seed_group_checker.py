@@ -14,7 +14,7 @@ from pyrit.scenario.attack_techniques.technique_requirements import (
     _classify_seed_group,
     _SeedGroupClassification,
 )
-from pyrit.scenario.datasets.dataset_configuration import INLINE_DATASET_NAME
+from pyrit.scenario.core.scenario_settings import INLINE_DATASET_NAME
 from pyrit.score import AmbiguousConditionError, ExpectationMismatchError
 
 if TYPE_CHECKING:

@@ -662,7 +662,9 @@ export interface TargetIdentifier {
   underlying_model_name?: string | null
   temperature?: number | null
   top_p?: number | null
+  reasoning_effort?: string | null
   max_requests_per_minute?: number | null
+  http_request_fingerprint?: string | null
   // Promoted + target-specific constructor params are inlined at the top level;
   // inner target identifiers live under `__children__`.
   [key: string]: unknown
@@ -672,6 +674,12 @@ export interface TargetIdentifier {
 export type RegistryEntryOrigin = 'saved' | 'configuration' | 'temporary'
 
 export interface TargetInstance {
+  /** Whether the capabilities come from detection, instead of being the ones the target declares. */
+  capabilities_detected?: boolean
+  /** Why the latest capability detection failed, so the target kept the capabilities it had. */
+  capability_detection_error?: string | null
+  /** Whether the target waits for capability detection or is being checked now; empty when neither. */
+  capability_detection_state?: 'waiting' | 'checking' | null
   target_registry_name: string
   /** Saved, from the server's configuration, or Temporary. Absent for inner targets. */
   origin?: RegistryEntryOrigin | null
@@ -759,11 +767,14 @@ export interface RegisteredInitializer {
 export interface ConfiguredInitializerSetting {
   initializer_name: string
   parameters?: Record<string, unknown> | null
+  /** Whether it runs in the background: the configuration's setting, or else the initializer's own. */
+  background: boolean
+  /** Position in the configuration file. Background initializers start after the others. */
   order_index: number
 }
 
 export interface InitializerSettingsResponse {
-  /** Read-only initializers from the active `.pyrit_conf`, in run order. */
+  /** Read-only initializers from the active `.pyrit_conf`, in the order it lists them. */
   configured: ConfiguredInitializerSetting[]
 }
 
@@ -1927,6 +1938,8 @@ export interface SeedGroupSummary {
   objective_count: number
   /** Seeds beyond the previewed one and preview_media. */
   attached_prompts: number
+  /** How many turns the seed group sends: the distinct sequences of its prompt seeds. */
+  turn_count: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
   /** Names this exact version of the seed group, for an exact list. */
@@ -2051,8 +2064,17 @@ export interface SeedGroupInput {
 /** One entry of an exact selection: a stored seed group or a typed one. */
 export type SeedGroupSelectionEntry = StoredSeedGroupReference | SeedGroupInput
 
-/** A query that seed groups are drawn from, or a list of seed groups that all run. */
-export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupSelectionEntry[]
+/** New seed groups to write when a scan starts. They are saved with the scan, not in a dataset. */
+export interface SeedGroupGenerationRequest {
+  generator: string
+  /** The generator's own settings, in its own shape. */
+  request: Record<string, unknown>
+  /** The target for each of the generator's roles. A required role left out uses the scan's adversarial target. */
+  targets?: Record<string, string>
+}
+
+/** A query that seed groups are drawn from, a generator that writes them, or a list of seed groups that all run. */
+export type ScenarioSeedGroups = SeedGroupQuery | SeedGroupGenerationRequest | SeedGroupSelectionEntry[]
 
 /** One entry of an exact selection that the server can't use as given. */
 export interface SeedGroupSelectionProblem {
@@ -2082,6 +2104,8 @@ export interface ScenarioSeedGroupSearchRequest extends Omit<ScenarioRunSizeEsti
   data_types?: string[]
   limit?: number
   cursor?: string
+  /** List the rows this scan rejects, which the page leaves out by default. */
+  include_rejected?: boolean
 }
 
 /** A page of stored seed groups, with the issues an exact list of them has. */
@@ -2164,6 +2188,10 @@ export interface RegisteredScenario {
   dataset_defaults?: ScenarioDatasetSettings
   /** Whether the scenario can run an exact list of seed groups, and how many it can hold. */
   exact_selection: { unsupported_reason: string | null; max_seed_groups: number }
+  /** The generators that can write seed groups for the scenario when a scan starts, by name. */
+  seed_group_generators: string[]
+  /** Whether the scenario writes its own seed groups, from its parameters, unless a scan names datasets. */
+  generates_default_seed_groups: boolean
   baseline_policy: 'enabled' | 'disabled' | 'forbidden'
   include_baseline_by_default: boolean
   uses_default_adversarial_target: boolean
@@ -2238,8 +2266,8 @@ export interface ScenarioPreset {
    */
   show_in_scanner?: boolean
   techniques?: string[] | null
-  /** Which datasets to draw from, and how many seed groups. Omit to use the scenario's default. */
-  seed_groups?: SeedGroupQuery | null
+  /** Which datasets to draw from and how many seed groups, or what to generate. Omit to use the scenario's default. */
+  seed_groups?: SeedGroupQuery | SeedGroupGenerationRequest | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
   /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
@@ -3843,11 +3871,4 @@ export interface AssertGenerationResultSummary {
   coverage: AssertCoverage | null
   categories: Array<{ name: string; permissible: boolean; groups: number }>
   edited_stages: string[]
-}
-
-/** The `request` of a `target_objective` generation. */
-export interface TargetObjectiveGenerationRequest {
-  instructions: string
-  count: number
-  harm_categories: string[]
 }

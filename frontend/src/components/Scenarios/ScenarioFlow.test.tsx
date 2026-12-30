@@ -38,6 +38,10 @@ jest.mock('@/services/api', () => ({
     getScenario: jest.fn(),
     listCatalog: jest.fn(),
     listModules: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 0, pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
     startRun: jest.fn(),
   },
   scenarioPresetsApi: {
@@ -84,6 +88,7 @@ const SCENARIO: RegisteredScenario = {
   }],
   default_datasets: ['harmbench'],
   exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
+  seed_group_generators: [],
   baseline_policy: 'enabled',
   include_baseline_by_default: true,
   uses_default_adversarial_target: true,
