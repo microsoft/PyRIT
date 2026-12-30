@@ -861,11 +861,13 @@ class ScenarioRunService:
             order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
             techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
         scenario_error_policy = request.scenario_error_policy
-        if scenario_error_policy is None and request.max_retries is not None:
-            # Runs saved before there was a policy only have max_retries.
-            plan = self._load_run_plan(scenario_result=stored)
-            attack_count = sum(len(group.seed_group_ids) for group in plan.atomic_groups) if plan else 0
-            scenario_error_policy = ScenarioErrorPolicy.from_max_retries(request.max_retries, attack_count=attack_count)
+        max_retries = request.max_retries if scenario_error_policy is None else None
+        if max_retries is not None and (plan := self._load_run_plan(scenario_result=stored)) is not None:
+            # Runs saved before there was a policy only have max_retries. A run that was never planned keeps it, because
+            # translating it takes the number of attacks.
+            attack_count = sum(len(group.seed_group_ids) for group in plan.atomic_groups)
+            scenario_error_policy = ScenarioErrorPolicy.from_max_retries(max_retries, attack_count=attack_count)
+            max_retries = None
         return request.model_copy(
             update={
                 "seed_groups": seed_groups,
@@ -877,7 +879,7 @@ class ScenarioRunService:
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
                 "scenario_error_policy": scenario_error_policy,
-                "max_retries": None,
+                "max_retries": max_retries,
             },
             deep=True,
         )
