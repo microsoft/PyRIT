@@ -1,7 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from typing import TYPE_CHECKING
+import copy
+from typing import TYPE_CHECKING, Self
 
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, ScoringExpectation
 from pyrit.score.float_scale.float_scale_score_aggregator import (
@@ -9,7 +10,7 @@ from pyrit.score.float_scale.float_scale_score_aggregator import (
     FloatScaleScorerByCategory,
 )
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
-from pyrit.score.scorer import Scorer
+from pyrit.score.scorer import Scorer, ScoringValueSource
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.video_scorer import VideoHelper
 from pyrit.score.wrapped_scorer_validation import _validate_wrapped_scorer
@@ -103,6 +104,7 @@ class VideoFloatScaleScorer(
         self._score_aggregator = score_aggregator
 
         self.audio_scorer = audio_scorer
+        self._value_source = self.value_source
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -130,6 +132,41 @@ class VideoFloatScaleScorer(
         """Return the frame scorer and the optional audio scorer."""
         image_scorer = self._video_helper.image_scorer
         return (image_scorer, self.audio_scorer) if self.audio_scorer is not None else (image_scorer,)
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """
+        Common ``value_source`` shared by the frame and audio scorers.
+
+        Returns:
+            ScoringValueSource: Shared ``value_source``, or ``"converted"`` when mixed.
+        """
+        sources = {child.value_source for child in self._get_child_scorers()}
+        return next(iter(sources)) if len(sources) == 1 else "converted"
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Delegate ``value_source`` configuration to the frame and audio scorers.
+
+        Args:
+            value_source (ScoringValueSource): Piece representation to score.
+
+        Returns:
+            Self: ``self`` when unchanged, otherwise a copy wrapping the updated scorers.
+        """
+        scoped_image = self._video_helper.image_scorer.with_value_source(value_source=value_source)
+        scoped_audio = (
+            self.audio_scorer.with_value_source(value_source=value_source) if self.audio_scorer is not None else None
+        )
+        if scoped_image is self._video_helper.image_scorer and scoped_audio is self.audio_scorer:
+            return self
+        scoped = copy.copy(self)
+        scoped._video_helper = copy.copy(self._video_helper)
+        scoped._video_helper.image_scorer = scoped_image
+        scoped.audio_scorer = scoped_audio
+        scoped._value_source = value_source
+        scoped._identifier = None
+        return scoped
 
     def _get_child_expectations(
         self, *, expectation: ScoringExpectation | None

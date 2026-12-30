@@ -1,11 +1,13 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import copy
+from typing import Self
 
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpectation
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
-from pyrit.score.scorer import Scorer
+from pyrit.score.scorer import Scorer, ScoringValueSource
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.wrapped_scorer_validation import _validate_wrapped_scorer
 
@@ -45,6 +47,7 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
         self._audio_helper = AudioTranscriptHelper(
             text_capable_scorer=text_capable_scorer,
         )
+        self._value_source = self.value_source
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -60,6 +63,31 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
         """Return the scorer that evaluates the transcript."""
         return (self._audio_helper.text_scorer,)
+
+    @property
+    def value_source(self) -> ScoringValueSource:
+        """Piece representation evaluated by the transcript scorer."""
+        return self._audio_helper.text_scorer.value_source
+
+    def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
+        """
+        Delegate ``value_source`` configuration to the transcript scorer.
+
+        Args:
+            value_source (ScoringValueSource): Piece representation to score.
+
+        Returns:
+            Self: ``self`` when unchanged, otherwise a copy wrapping the updated scorer.
+        """
+        scoped_child = self._audio_helper.text_scorer.with_value_source(value_source=value_source)
+        if scoped_child is self._audio_helper.text_scorer:
+            return self
+        scoped = copy.copy(self)
+        scoped._audio_helper = copy.copy(self._audio_helper)
+        scoped._audio_helper.text_scorer = scoped_child
+        scoped._value_source = value_source
+        scoped._identifier = None
+        return scoped
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None

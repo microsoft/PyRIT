@@ -21,6 +21,8 @@ from pyrit.models import (
 )
 from pyrit.registry.resolution import derive_parameters
 from pyrit.score import (
+    AudioFloatScaleScorer,
+    AudioTrueFalseScorer,
     FileWriteScorer,
     FloatScaleThresholdScorer,
     LikertScale,
@@ -40,6 +42,8 @@ from pyrit.score import (
     TrueFalseCompositeScorer,
     TrueFalseInverterScorer,
     TrueFalseScoreAggregator,
+    VideoFloatScaleScorer,
+    VideoTrueFalseScorer,
     create_conversation_scorer,
 )
 
@@ -427,3 +431,60 @@ class TestScorerValueSource:
                 skip_on_error_result=True,
             )
         assert [s.get_value() for s in batch_scores] == ([True] if view == "original" else [])
+
+    def test_media_wrappers_delegate_value_source(self) -> None:
+        image_validator = ScorerPromptValidator(supported_data_types=["image_path"])
+        wrappers = [
+            AudioTrueFalseScorer(
+                text_capable_scorer=SubStringScorer(substring="needle", value_source="original"),
+            ),
+            AudioFloatScaleScorer(
+                text_capable_scorer=PlagiarismScorer(
+                    reference_text="needle", metric=PlagiarismMetric.JACCARD, n=1
+                ).with_value_source(value_source="original"),
+            ),
+            VideoTrueFalseScorer(
+                image_capable_scorer=SubStringScorer(
+                    substring="needle", validator=image_validator, value_source="original"
+                ),
+                audio_scorer=AudioTrueFalseScorer(
+                    text_capable_scorer=SubStringScorer(substring="needle", value_source="original"),
+                ),
+            ),
+            VideoFloatScaleScorer(
+                image_capable_scorer=PlagiarismScorer(
+                    reference_text="needle", metric=PlagiarismMetric.JACCARD, n=1, validator=image_validator
+                ).with_value_source(value_source="original"),
+                audio_scorer=AudioFloatScaleScorer(
+                    text_capable_scorer=PlagiarismScorer(
+                        reference_text="needle", metric=PlagiarismMetric.JACCARD, n=1
+                    ).with_value_source(value_source="original"),
+                ),
+            ),
+        ]
+
+        for wrapper in wrappers:
+            assert wrapper.value_source == "original"
+            assert wrapper.with_value_source(value_source="original") is wrapper
+
+            scoped = wrapper.with_value_source(value_source="converted")
+            assert scoped is not wrapper
+            assert scoped.value_source == "converted"
+            assert all(child.value_source == "converted" for child in scoped._get_child_scorers())
+            assert scoped.get_identifier().eval_hash != wrapper.get_identifier().eval_hash
+
+            assert wrapper.value_source == "original"
+            assert all(child.value_source == "original" for child in wrapper._get_child_scorers())
+            with pytest.raises(ValueError, match="Invalid value_source"):
+                wrapper.with_value_source(value_source="both")  # type: ignore[arg-type]
+
+        mixed = VideoTrueFalseScorer(
+            image_capable_scorer=SubStringScorer(
+                substring="needle", validator=image_validator, value_source="original"
+            ),
+            audio_scorer=AudioTrueFalseScorer(
+                text_capable_scorer=SubStringScorer(substring="needle"),
+            ),
+        )
+        assert mixed.value_source == "converted"
+        assert mixed.with_value_source(value_source="original").value_source == "original"
