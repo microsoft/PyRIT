@@ -132,7 +132,7 @@ def _metadata_to_registered_scenario(
         dataset_options=metadata.dataset_options,
         dataset_defaults=metadata.dataset_defaults,
         exact_selection=ScenarioExactSelection(unsupported_reason=metadata.exact_selection_unsupported_reason),
-        seed_group_generators=_find_seed_group_generators(metadata),
+        seed_group_generators=find_seed_group_generators(metadata),
         generates_default_seed_groups=metadata.generates_default_seed_groups,
         supported_parameters=[
             parameter.for_external_catalog()
@@ -148,7 +148,13 @@ def _metadata_to_registered_scenario(
     )
 
 
-def _find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
+def find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
+    """
+    Name the generators that can write seed groups a scenario runs.
+
+    Returns:
+        list[str]: Every registered generator whose seed groups meet the scenario's requirements.
+    """
     if metadata.exact_selection_unsupported_reason is not None:
         return []
     placeholders = {

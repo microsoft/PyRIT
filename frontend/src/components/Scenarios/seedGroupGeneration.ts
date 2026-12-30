@@ -1,4 +1,5 @@
 import { generatorViews } from '@/components/PromptGeneration/generators'
+import type { PreviewLine } from '@/components/PromptGeneration/generatorUi'
 import type { PromptGeneratorDescriptor, ScenarioSeedGroups, SeedGroupGenerationRequest } from '@/types'
 
 /** What the Generate tab holds. Each generator keeps what was typed for it, so changing the generator loses nothing. */
@@ -8,6 +9,23 @@ export interface SeedGroupGenerationDraft {
   readonly settings: Readonly<Record<string, unknown>>
   /** The chosen targets by generator name, then role. A launch fills in its default target for a missing entry. */
   readonly targets: Readonly<Record<string, Readonly<Record<string, string>>>>
+}
+
+/**
+ * What keeps a draft's generator from writing this scan's seed groups, or null.
+ *
+ * The Generate tab and the launch say the same thing, and a generator this deployment has is told
+ * apart from one the scenario can't use.
+ */
+export function generatorProblem(
+  generators: { loading: boolean, error: string | null, generators: readonly { name: string }[] },
+  name: string,
+  usableNames: readonly string[],
+): string | null {
+  if (generators.loading) return 'Loading generators...'
+  if (generators.error) return `Generators could not be loaded: ${generators.error}`
+  if (!generators.generators.some((item) => item.name === name)) return `No generator is named "${name}".`
+  return usableNames.includes(name) ? null : `This scenario can't use the "${name}" generator.`
 }
 
 export function savedGeneration(saved: ScenarioSeedGroups | null | undefined): SeedGroupGenerationRequest | null {
@@ -59,7 +77,7 @@ export function parseLaunchGeneration(
 /** What a draft writes, as the labels and values that a run preview shows. */
 export function generationPreview(
   { generator, settings, targets }: SeedGroupGenerationDraft, descriptor: PromptGeneratorDescriptor,
-): (readonly [label: string, value: string])[] {
+): PreviewLine[] {
   const fields = generatorViews(generator)?.fields
   return [
     ['Generator', descriptor.display_name],

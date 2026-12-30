@@ -34,6 +34,9 @@ export interface GeneratorFieldsProps<Draft> {
   readonly onChange: (value: Draft) => void
 }
 
+/** One line of a preview: what a setting is, and what it says. */
+export type PreviewLine = readonly [label: string, value: string]
+
 /** A generator's own settings, written once for every page that shows them. */
 export interface GeneratorFields<Draft = unknown> {
   /** The heading over the fields on the Datasets page. */
@@ -43,7 +46,7 @@ export interface GeneratorFields<Draft = unknown> {
   /** The request the fields make, or null with every reason they don't make one. */
   readonly parse: (draft: Draft) => { request: Record<string, unknown> | null, errors: string[] }
   /** The settings as labels and values, for a run preview. */
-  readonly preview: (draft: Draft) => (readonly [label: string, value: string])[]
+  readonly preview: (draft: Draft) => PreviewLine[]
   readonly Fields: ComponentType<GeneratorFieldsProps<Draft>>
 }
 

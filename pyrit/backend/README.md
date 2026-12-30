@@ -315,8 +315,9 @@ names no stored datasets. The query's `max_seed_groups` then limits how many it 
 Readiness and the estimate write nothing. If the target fails, nothing reaches the objective target: the run fails
 with the reason, or the launch returns 502 without `prepare_in_background`. The seed groups are saved with the run
 and aren't stored as a dataset. Resume sends the same ones, and
-`GET /api/scenarios/runs/{id}/launch-configuration` returns them as a list, or the request if the run stopped
-before they were written. A preset saves the request, so each launch writes new ones.
+`GET /api/scenarios/runs/{id}/launch-configuration` returns them as a typed list of the objectives that were
+written, or the request if the run stopped before they were written or a written seed group holds more than its
+objective or an objective with conditions. It leaves out the run's `operation` label. A preset saves the request, so each launch writes new ones.
 
 ### A list of seed groups
 

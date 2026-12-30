@@ -2,6 +2,9 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 
 import { mobileTouchTarget, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
 
+/** Room for the focus ring Fluent draws outside a tab. */
+const FOCUS_RING_SPACE = '4px'
+
 export const useSeedGroupTabsStyles = makeStyles({
   root: { display: 'flex', flexDirection: 'column', minWidth: 0 },
   // The tabs cover the tray's top border, so the chosen one opens into it.
@@ -12,7 +15,16 @@ export const useSeedGroupTabsStyles = makeStyles({
     maxWidth: '100%',
     gap: tokens.spacingHorizontalXXS,
     overflowX: 'auto',
-    marginBottom: `calc(-1 * ${tokens.strokeWidthThin})`,
+    // A focused tab's ring is drawn outside it, and tabs that scroll clip what leaves the strip, so the
+    // strip keeps the ring's room on every side and takes it back with the same margin.
+    paddingTop: FOCUS_RING_SPACE,
+    paddingLeft: FOCUS_RING_SPACE,
+    paddingRight: FOCUS_RING_SPACE,
+    paddingBottom: FOCUS_RING_SPACE,
+    marginTop: `-${FOCUS_RING_SPACE}`,
+    marginLeft: `-${FOCUS_RING_SPACE}`,
+    marginRight: `-${FOCUS_RING_SPACE}`,
+    marginBottom: `calc(-${FOCUS_RING_SPACE} - ${tokens.strokeWidthThin})`,
   },
   tab: {
     ...mobileTouchTarget,
