@@ -481,6 +481,8 @@ Front Door routes the GUI and its relative `/api` requests on the same origin. I
 7. Allow up to 60 minutes for Front Door propagation, then verify ACA public access is disabled, the unchanged app revision and Front Door `/api/health` are healthy, direct ACA access is unavailable, and the PIP resource ID/address is unchanged.
 8. If the run started with ACA public access enabled and cutover validation fails, restore the public AFD origin and re-enable ACA public access without redeploying the app. A run that started with public access disabled fails without changing the access mode. Otherwise print the verified Front Door URL and static egress IPv4. App-stage failures do not trigger infrastructure rollback.
 
+If the app isn't serving when the stage starts, for example because a failed migration left it stopped, step 7's health checks can't show whether infrastructure works, and failing them would stop the app stage from deploying a fix. The stage then skips the revision health and `/api/health` checks, but still verifies the access mode, the unchanged revision, and the egress IP. Serving means an active revision with a replica; a stopped revision still reports `Healthy`. On a slot that still has public access, the stage makes no changes instead, because it couldn't verify a switch to Private Link or tell when to roll it back. A later run with a serving app makes the switch.
+
 `copyrit-gui-common` supplies the shared image settings:
 
 | Variable                    | Purpose                                        |
