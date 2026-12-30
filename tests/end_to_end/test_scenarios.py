@@ -160,6 +160,8 @@ def test_scenario_with_pyrit_scan(scenario_name: str, capsys: pytest.CaptureFixt
             "--request-timeout",
             str(REQUEST_TIMEOUT_SECONDS),
             *dataset_args,
+            "--scenario-error-policy",
+            "max_error_percent=0",
             "--log-level",
             "WARNING",
             *extra_args,

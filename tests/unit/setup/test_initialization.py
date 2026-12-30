@@ -384,7 +384,7 @@ class ScriptInit(PyRITInitializer):
     async def test_initializer_failure_can_be_logged_and_skipped(self, mock_load_environment, mock_set_memory, caplog):
         failing = mock.MagicMock(spec=PyRITInitializer)
         failing.validate.side_effect = ValueError("invalid initializer")
-        healthy = mock.MagicMock(spec=PyRITInitializer)
+        healthy = mock.MagicMock(spec=PyRITInitializer, background=False, runs_last=False)
         healthy.initialize_with_tracking_async = mock.AsyncMock()
 
         with caplog.at_level(logging.ERROR, logger="pyrit.setup.initialization"):

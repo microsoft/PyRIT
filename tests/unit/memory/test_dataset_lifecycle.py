@@ -388,6 +388,32 @@ async def test_independent_connections_cannot_reserve_the_same_dataset(
             await session.commit()
 
 
+async def test_seeds_cannot_be_saved_under_a_dataset_name_an_upload_reserved(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    first, second = memories
+    await second.reserve_dataset_upload_async(dataset_name="reserved", paths=[])
+    async with await first.get_session_async() as session:
+        engine = session.bind.sync_engine
+    statements: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        with pytest.raises(DatasetNameConflictError, match="reserved"):
+            await first.add_seeds_to_memory_async(
+                seeds=[SeedPrompt(value="late", dataset_name="reserved")], added_by="test"
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    # Without the write lock, an upload could reserve the name after the check and before the insert.
+    assert "BEGIN IMMEDIATE" in statements
+    assert await first.get_seeds_async(dataset_name="reserved") == []
+
+
 async def test_bulk_reference_validation_preserves_unflushed_orm_changes(
     memories: tuple[SQLiteMemory, SQLiteMemory],
 ) -> None:
@@ -577,7 +603,7 @@ async def test_initialization_recovers_abandoned_upload_before_seed_initializer(
     first, second = memories
     await first.reserve_dataset_upload_async(dataset_name="default", paths=[])
     await first.dispose_engine_async()
-    initializer = MagicMock(spec=PyRITInitializer)
+    initializer = MagicMock(spec=PyRITInitializer, background=False, runs_last=False)
 
     async def insert_default_async() -> None:
         await second.add_seeds_to_memory_async(

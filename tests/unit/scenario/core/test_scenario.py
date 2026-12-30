@@ -883,7 +883,6 @@ class TestScenarioInitialization:
         )
         assert runner._labels == {}
         assert scenario.settings.max_concurrency == 4
-        assert scenario.settings.max_retries == 0  # Default value
         assert runner.atomic_attacks == []  # Not prepared yet
 
     def test_init_stores_scenario_version_and_description(self, mock_objective_target):
@@ -1120,6 +1119,7 @@ class TestScenarioInitialization2:
             "scenario_role_references_v1": stored.metadata["scenario_role_references_v1"],
             "run_plan": stored.metadata["run_plan"],
             "incompatible_technique_policy": "skip",
+            "scenario_error_policy": scenario.settings.scenario_error_policy.model_dump(mode="json"),
         }
 
     async def test_initialize_async_requires_objective_target(self):
@@ -1130,23 +1130,6 @@ class TestScenarioInitialization2:
 
         with pytest.raises(ValueError, match="objective_target is required"):
             await ScenarioRunner(scenario).prepare_async()
-
-    async def test_initialize_async_sets_max_retries(self, mock_objective_target):
-        """Test that initialize_async sets max_retries."""
-        scenario = ConcreteScenario(
-            name="Test Scenario",
-        )
-
-        scenario.set_params_from_args(
-            args={
-                "objective_target": mock_objective_target,
-                "max_retries": 3,
-            }
-        )
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-
-        assert runner.scenario.settings.max_retries == 3
 
     async def test_initialize_async_sets_max_concurrency(self, mock_objective_target):
         """Test that initialize_async sets max_concurrency."""
@@ -1193,7 +1176,6 @@ class TestScenarioInitialization2:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        assert runner.scenario.settings.max_retries == 0
         assert runner.scenario.settings.max_concurrency == 4
         assert runner._labels == {}
 
@@ -2962,7 +2944,10 @@ class TestScenarioParallelExecution:
             await runner.run_async()
 
         assert exc_info.value is failure
-        assert exc_info.value.__notes__ == ["Failed atomic attack 'attack_run_2' in scenario 'Test Scenario'."]
+        assert exc_info.value.__notes__ == [
+            "Failed atomic attack 'attack_run_2' in scenario 'Test Scenario'.",
+            "Stopped: 1 of 3 attacks had errors (max_error_percent=0).",
+        ]
 
     async def test_max_concurrency_one_serializes_via_single_worker(
         self, mock_atomic_attacks, sample_attack_results, mock_objective_target

@@ -650,6 +650,7 @@ class RedTeamAgent(Scenario):
         return AtomicAttack(
             atomic_attack_name=atomic_attack_name or composite.name,
             display_group=composite.name,
+            technique_name=composite.name,
             attack_technique=attack_technique,
             seed_groups=seed_groups,
             adversarial_chat=context.adversarial_chat,

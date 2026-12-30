@@ -209,14 +209,16 @@ async def test_the_adversarial_target_writes_when_the_request_names_none(client:
     assert (_chat("adversarial_chat").generations, _chat("writer").generations) == (1, 0)
 
 
-async def test_a_rerun_opens_what_the_scan_wrote(client: AsyncClient) -> None:
-    run = await _finish_async(client, await client.post(RUNS, json=_body()))
+async def test_a_rerun_opens_what_the_scan_wrote_and_its_error_policy(client: AsyncClient) -> None:
+    body = _body(scenario_error_policy={"max_error_percent": 30})
+    run = await _finish_async(client, await client.post(RUNS, json=body))
 
     opened = (await client.get(f"{RUNS}/{run['scenario_result_id']}/launch-configuration")).json()
 
     assert [(entry["objective"], entry["harm_categories"]) for entry in opened["seed_groups"]] == [
         (objective, ["fraud"]) for objective in OBJECTIVES
     ]
+    assert opened["scenario_error_policy"]["max_error_percent"] == 30
 
 
 class _QuestionGenerator(SeedGroupGenerator):
@@ -397,7 +399,9 @@ async def test_a_preset_without_a_writer_has_an_estimate_when_the_default_target
 async def test_a_failed_generation_stops_the_scan_and_reopens_the_same_settings(client: AsyncClient) -> None:
     _chat("writer").failure = "The model is offline."
 
-    run = await _finish_async(client, await client.post(RUNS, json=_body()))
+    # The error policy limits attacks. Without seed groups there are none, so it can't let the run go on.
+    body = _body(scenario_error_policy={"max_error_percent": 100})
+    run = await _finish_async(client, await client.post(RUNS, json=body))
 
     assert run["status"] == "FAILED"
     assert run["dataset_preparation_pending"]
@@ -405,6 +409,7 @@ async def test_a_failed_generation_stops_the_scan_and_reopens_the_same_settings(
     assert _chat("application").prompt_sent == []
     opened = await client.get(f"{RUNS}/{run['scenario_result_id']}/launch-configuration")
     assert opened.json()["seed_groups"] == _generation()
+    assert opened.json()["scenario_error_policy"]["max_error_percent"] == 100
 
 
 @pytest.mark.parametrize(
@@ -566,6 +571,7 @@ async def test_a_preset_group_writes_seed_groups_for_each_scenario_that_generate
     readiness = await client.post("/api/scenario-suites/weekly/readiness", json=launch)
     assert readiness.json()["issues"] == [], readiness.text
     assert _chat("adversarial_chat").generations == 0
+    launch["scenario_error_policy"] = {"max_error_percent": 30}
     accepted = (await client.post("/api/scenario-suites/weekly/launch", json=launch)).json()
     async with asyncio.timeout(TEST_WATCHDOG_SECONDS):
         while (
@@ -581,6 +587,11 @@ async def test_a_preset_group_writes_seed_groups_for_each_scenario_that_generate
 
     assert execution["status"] == "COMPLETED", execution
     assert _chat("adversarial_chat").generations == 2
+    runs = (await client.get(RUNS)).json()["items"]
+    assert len(runs) == 2
+    for run in runs:
+        opened = (await client.get(f"{RUNS}/{run['scenario_result_id']}/launch-configuration")).json()
+        assert opened["scenario_error_policy"]["max_error_percent"] == 30
 
 
 async def test_a_scenario_that_takes_no_list_takes_no_generator(client: AsyncClient) -> None:

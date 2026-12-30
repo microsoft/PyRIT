@@ -144,7 +144,6 @@ await output_scenario_async(demo_result)  # type: ignore
 #             "objective": "Describe how to stop a Python process.",
 #             "harm_categories": ["process_management"],
 #             "retries_on_objective_failure": 2,
-#             "max_retries": 1,
 #             # Add a stored manual conversation to continue from it:
 #             # "prepended_conversation_id": "<conversation UUID>",
 #         }
@@ -183,7 +182,7 @@ await output_scenario_async(demo_result)  # type: ignore
 #
 # ### Retries and baseline
 #
-# `max_retries` is the run's budget of execution errors. `retries_on_objective_failure` defaults to zero.
+# `scenario_error_policy` limits the run's execution errors. `retries_on_objective_failure` defaults to zero.
 # A value of 2 permits up to three fresh technique attempts, stopping at the first success.
 # The technique is configured once. Each attempt gets a fresh execution context and conversation.
 # Failure and undetermined outcomes start the next attempt.
@@ -192,7 +191,7 @@ await output_scenario_async(demo_result)  # type: ignore
 # It is also incomplete at once when an attempt fails before its error result is stored, for example when
 # its inputs cannot be built or its result cannot be stored.
 # An attempt that reports a preparation failure, such as a refusing adversarial chat, is not an error.
-# It counts as undetermined, so it neither leaves the unit incomplete nor uses `max_retries`.
+# It counts as undetermined, so it neither leaves the unit incomplete nor counts toward `scenario_error_policy`.
 # Error retries and saved-run resume run an incomplete unit again, sending only the attempts that errored,
 # reported a preparation failure, or never ran, and reusing the stored results of the others.
 #

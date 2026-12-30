@@ -21,8 +21,7 @@ import os
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
-from typing import Any
-from weakref import WeakKeyDictionary
+from typing import Any, Literal
 
 from pyrit.auth import clean_credential_value, get_caller_principal
 from pyrit.backend.mappers import target_object_to_instance
@@ -43,7 +42,8 @@ from pyrit.backend.models.targets import (
 )
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.common import AUTH_MODES, REQUIRED_VALUE, AuthMode, default_values
-from pyrit.models import Parameter, PromptDataType, TargetCapabilities, TargetIdentifier
+from pyrit.common.background_jobs import JobState
+from pyrit.models import Parameter, TargetCapabilities, TargetIdentifier
 from pyrit.models.catalog import (
     ComponentRecipe,
     RegistryEntryOrigin,
@@ -56,16 +56,9 @@ from pyrit.models.component_spec import SourceInstanceSpec, TargetBinding
 from pyrit.prompt_target import (
     GitHubCopilotTarget,
     PromptTarget,
-    RoundRobinTarget,
     check_target_health_async,
-    discover_target_capabilities_async,
     ensure_targets_healthy_async,
 )
-from pyrit.prompt_target.common.discover_target_capabilities import (
-    DEFAULT_TEST_ASSETS,
-    CapabilityDiscoveryError,
-)
-from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.registry import (
     NotSaveableError,
     RegistryEntry,
@@ -92,6 +85,12 @@ from pyrit.registry.registry_recipe_rules import SavedEntryRefusedError, resolve
 
 logger = logging.getLogger(__name__)
 
+_DETECTION_STATES: Mapping[JobState | None, Literal["waiting", "checking"]] = {
+    JobState.WAITING: "waiting",
+    JobState.RUNNING: "checking",
+    JobState.FINISHING: "checking",
+}
+
 # Constructor parameter through which a target accepts an explicit auth mode.
 _AUTH_MODE_PARAM = "auth_mode"
 
@@ -109,14 +108,9 @@ class TargetService:
     validation remains owned by the target classes.
     """
 
-    DETECTION_TIMEOUT_SECONDS: float = 240.0
-
     def __init__(self) -> None:
         """Initialize the target service."""
         self._registry = TargetRegistry.get_registry_singleton()
-        self._detecting: set[str] = set()
-        self._detecting_sources: set[int] = set()
-        self._legacy_binding_capabilities: WeakKeyDictionary[PromptTarget, TargetCapabilities] = WeakKeyDictionary()
 
     def saved_capabilities(self, *, target: PromptTarget, metadata: dict[str, Any]) -> TargetCapabilities:
         """
@@ -131,7 +125,7 @@ class TargetService:
         saved = metadata.get("target_capabilities")
         if saved is not None:
             return TargetCapabilities.model_validate(saved)
-        return self._legacy_binding_capabilities.get(target, target.capabilities)
+        return target.capabilities_before_detection
 
     @contextmanager
     def capabilities_scope(
@@ -150,95 +144,24 @@ class TargetService:
         with target.capabilities_scope(capabilities):
             yield
 
-    async def detect_capabilities_async(self, *, target_registry_name: str, expected_hash: str) -> TargetInstance:
+    def start_capability_detection(self, *, target_registry_name: str, expected_hash: str) -> TargetInstance:
         """
-        Probe a live target and apply a completed result to it.
-
-        Round-robin detection probes each child independently and combines their
-        results. Only the selected parent is updated; live children are not changed.
+        Queue the detection of what a live target supports. The target shows its progress and result.
 
         Returns:
-            TargetInstance: The updated live target.
+            TargetInstance: The target, waiting for detection or being checked.
 
         Raises:
             LookupError: The target is not registered.
-            FileExistsError: Discovery is already running or the source changed.
-            ValueError: The target cannot be probed safely.
-            TimeoutError: Discovery exceeded its operation deadline.
+            FileExistsError: The target isn't the one the caller saw.
+            ValueError: The target can't be checked.
         """
         target = self.get_target_object(target_registry_name=target_registry_name)
         if target is None:
             raise LookupError("Target not found")
         if target.get_identifier().hash != expected_hash:
             raise FileExistsError("The target changed. Refresh the target registry.")
-        if getattr(target, "inner_targets", None) and not isinstance(target, RoundRobinTarget):
-            raise ValueError("Capability detection is not supported for this composite target type.")
-        sources = target.inner_targets if isinstance(target, RoundRobinTarget) else [target]
-        snapshots = [(source, source.configuration) for source in [target, *sources]]
-        source_ids = {id(source) for source, _ in snapshots}
-        if target_registry_name in self._detecting or source_ids & self._detecting_sources:
-            raise FileExistsError("Capability detection is already running for this target or one of its children.")
-        self._detecting.add(target_registry_name)
-        self._detecting_sources.update(source_ids)
-        try:
-            async with asyncio.timeout(self.DETECTION_TIMEOUT_SECONDS):
-                results: list[TargetCapabilities] = []
-                for index, source in enumerate(sources):
-                    try:
-                        results.append(await self._probe_capabilities_async(source))
-                    except (CapabilityDiscoveryError, ValueError) as exc:
-                        logger.warning(
-                            "Capability detection failed for target %r (child %d, %s): %s",
-                            target_registry_name,
-                            index + 1,
-                            type(source).__name__,
-                            exc,
-                            exc_info=exc,
-                        )
-                        if isinstance(target, RoundRobinTarget):
-                            error_type = (
-                                CapabilityDiscoveryError if isinstance(exc, CapabilityDiscoveryError) else ValueError
-                            )
-                            raise error_type(f"Child {index + 1} ({type(source).__name__}): {exc}") from exc
-                        raise
-                capabilities = (
-                    target.aggregate_capabilities(child_capabilities=results)
-                    if isinstance(target, RoundRobinTarget)
-                    else results[0]
-                )
-                entry = self._registry.instances.get_entry(target_registry_name)
-                if (
-                    entry is None
-                    or entry.instance is not target
-                    or any(source.configuration is not configuration for source, configuration in snapshots)
-                    or target.get_identifier().hash != expected_hash
-                    or (isinstance(target, RoundRobinTarget) and target.inner_targets != sources)
-                ):
-                    raise FileExistsError(
-                        "The target changed during capability detection. Refresh the target registry."
-                    )
-                self._legacy_binding_capabilities.setdefault(target, target.capabilities)
-                target.apply_capabilities(capabilities=capabilities)
-                return self._build_instance_from_entry(entry)
-        finally:
-            self._detecting.discard(target_registry_name)
-            self._detecting_sources.difference_update(source_ids)
-
-    async def _probe_capabilities_async(self, target: PromptTarget) -> TargetCapabilities:
-        """
-        Check one live target without changing it.
-
-        Probes see their permissive settings only in their own task, so concurrent
-        requests to the target are unaffected and any target type can be checked.
-
-        Returns:
-            TargetCapabilities: Completed capability results.
-        """
-        modalities: set[frozenset[PromptDataType]] = {frozenset({"text"})}
-        for modality in DEFAULT_TEST_ASSETS:
-            modalities.update({frozenset({modality}), frozenset({"text", modality})})
-        modalities.update(TOOL_CALL_INPUT_MODALITIES)
-        return await discover_target_capabilities_async(target=target, test_modalities=modalities, raise_on_error=True)
+        return self._build_instance_from_entry(self._registry.start_capability_detection(name=target_registry_name))
 
     def _build_instance_from_entry(
         self, entry: RegistryEntry[PromptTarget], *, origin: RegistryEntryOrigin | None = None
@@ -259,6 +182,9 @@ class TargetService:
             private=is_private_entry(entry),
             allow_credential_updates=allows_credential_updates(entry),
             origin=origin if origin is not None else registry_entry_origin(entry.metadata),
+            capability_detection_state=_DETECTION_STATES.get(
+                self._registry.get_capability_detection_state(entry.instance)
+            ),
         )
 
     async def list_targets_async(
@@ -513,9 +439,8 @@ class TargetService:
             allowed_path_params=type(source).caller_path_parameters,
         )
         if spec.effective_hash:
-            legacy_capabilities = self._legacy_binding_capabilities.get(source)
-            if legacy_capabilities is not None:
-                target.apply_capabilities(capabilities=legacy_capabilities)
+            if source.configuration is not source.declared_configuration:
+                target.apply_capabilities(capabilities=source.capabilities_before_detection)
             if target.get_identifier().hash != spec.effective_hash:
                 await release_component_async(target)
                 raise ValueError("The saved target configuration cannot be reconstructed")
@@ -529,7 +454,7 @@ class TargetService:
             PromptTarget: The caller-owned target.
         """
         source = self._registry.resolve_source(name=binding.source_name, identifier_hash=binding.source_hash)
-        capabilities = binding.capabilities or self._legacy_binding_capabilities.get(source, source.capabilities)
+        capabilities = binding.capabilities or source.capabilities_before_detection
         target = await self.build_from_source_async(binding.to_spec())
         target.apply_capabilities(capabilities=capabilities)
         return target
