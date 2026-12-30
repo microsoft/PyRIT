@@ -98,7 +98,8 @@ does, reject trials with that option instead (see `AdversarialBenchmark` with `u
 
 `scenario_error_policy` (a `ScenarioErrorPolicy`) is the only setting for errors, and the runner applies
 it. Never add another error or retry setting to a scenario. The runner skips a broken technique by
-`AtomicAttack.technique_name`, so give every atomic attack its technique's name.
+`AtomicAttack.technique_name` and `AtomicAttack.adversarial_chat`, so give every atomic attack its
+technique's name, and its adversarial target if it has one.
 
 `incompatible_technique_policy` accepts `skip` (default) or `raise`; `None` uses
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix

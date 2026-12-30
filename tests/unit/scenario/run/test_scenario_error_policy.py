@@ -5,7 +5,7 @@
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import PropertyMock, patch
 
 import pytest
@@ -64,11 +64,14 @@ class _Scenario(Scenario):
 class _ComparesAdversarialTargets(_Scenario):
     """Runs each technique with each adversarial target, whose name it adds to the objective."""
 
+    MODELS: ClassVar[Sequence[str]] = ("model_a", "model_b", "model_c")
+
     async def _build_atomic_attacks_async(self, **kwargs: Any) -> list[AtomicAttack]:
         attacks = await super()._build_atomic_attacks_async(**kwargs)
-        models = {name: MockPromptTarget() for name in ("model_a", "model_b", "model_c")}
+        models = {name: None if name == "no_model" else MockPromptTarget() for name in self.MODELS}
         for name, model in models.items():
-            model.set_model_name(model_name=name)
+            if model is not None:
+                model.set_model_name(model_name=name)
         return [
             AtomicAttack(
                 atomic_attack_name=f"{attack.atomic_attack_name}_{name}",
@@ -407,18 +410,39 @@ async def test_a_technique_is_skipped_only_for_the_adversarial_target_it_breaks_
         assert f"Skipped technique '{name}' for 'model_b': 2 of its 10 attacks had errors" in message
 
 
+async def test_a_technique_with_one_adversarial_target_is_named_alone_async(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only some seed groups may need an adversarial target, such as those with a simulated conversation.
+    monkeypatch.setattr(_ComparesAdversarialTargets, "MODELS", ["no_model", "model_a"])
+    runner, _ = _make_runner(
+        lambda prompt: "[one]" in prompt,
+        techniques=["one", "two"],
+        scenario_class=_ComparesAdversarialTargets,
+        scenario_error_policy=ScenarioErrorPolicy(),
+    )
+
+    with pytest.raises((ExceptionGroup, ScenarioPartialFailureException)):
+        await runner.run_async()
+
+    message = str((await _get_stored_async(runner)).error_message)
+    assert message.count("Skipped technique 'one': 2 of its 10 attacks had errors") == 2
+
+
 @pytest.mark.parametrize(
-    ("broken", "sent"),
+    ("models", "broken", "sent"),
     [
         # Two techniques had errors, but the first adversarial target explains all of them.
-        pytest.param(["model_a"], 20 + 40, id="one_adversarial_target"),
+        pytest.param(["model_a", "model_b", "model_c"], ["model_a"], 20 + 40, id="one_adversarial_target"),
         # The first error of the second target shows that it isn't alone.
-        pytest.param(["model_a", "model_b", "model_c"], 21, id="every_adversarial_target"),
+        pytest.param(["model_a", "model_b"], ["model_a", "model_b"], 21, id="every_adversarial_target"),
+        # Here no target explains the errors of the second technique.
+        pytest.param(["model_a", "no_model"], ["model_a"], 11, id="only_adversarial_target"),
+        pytest.param(["no_model", "model_a", "model_b"], ["no_model"], 11, id="no_adversarial_target"),
     ],
 )
 async def test_starting_errors_come_from_two_adversarial_targets_when_there_are_several_async(
-    broken: list[str], sent: int
+    monkeypatch: pytest.MonkeyPatch, models: list[str], broken: list[str], sent: int
 ) -> None:
+    monkeypatch.setattr(_ComparesAdversarialTargets, "MODELS", models)
     runner, target = _make_runner(
         lambda prompt: any(name in prompt for name in broken),
         techniques=["one", "two"],
@@ -430,7 +454,7 @@ async def test_starting_errors_come_from_two_adversarial_targets_when_there_are_
         await runner.run_async()
 
     # The retry sends again only what a broken target left in a run that didn't stop.
-    retried = 20 if len(broken) == 1 else 0
+    retried = 20 if sent == 60 else 0
     assert len(target.prompt_sent) == sent + retried
 
 

@@ -121,12 +121,9 @@ class _ErrorLimits:
     def _describe(self, key: _LimitKey) -> str:
         attack = self._attacks[key]
         name = f"'{attack.technique_name or attack.atomic_attack_name}'"
-        has_other_targets = any(
-            other.technique == key.technique and other.adversarial_target != key.adversarial_target
-            for other in self._planned
-        )
+        targets = {other.adversarial_target for other in self._planned if other.technique == key.technique} - {None}
         # A run that compares adversarial targets groups its results by them.
-        return f"{name} for '{attack.display_group}'" if has_other_targets else name
+        return f"{name} for '{attack.display_group}'" if len(targets) > 1 else name
 
     def _check_run(self) -> None:
         percent = self._policy.max_error_percent
