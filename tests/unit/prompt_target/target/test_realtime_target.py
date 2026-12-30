@@ -57,6 +57,11 @@ def target(sqlite_instance):
     return RealtimeTarget(api_key="test_key", endpoint="wss://test_url", model_name="test")
 
 
+def _user_item_added(event_type: str = "conversation.item.added") -> SimpleNamespace:
+    """The event the server sends when it accepts the user item of a turn."""
+    return SimpleNamespace(type=event_type, item=SimpleNamespace(role="user"))
+
+
 @pytest.fixture
 def grace_period_outlasts_stalls():
     """Keep a slow runner from ending the turn before the events that follow audio.done are read."""
@@ -155,6 +160,7 @@ async def test_cancellation_during_session_config_discards_connection(target):
 
 async def test_response_create_failure_cancels_receive_task(target):
     connection = AsyncMock()
+    connection.__aiter__.return_value = [_user_item_added()]
     target._existing_conversation["response-failure"] = connection
     receive_started = asyncio.Event()
     receive_cancelled = asyncio.Event()
@@ -1680,6 +1686,7 @@ def _write_wav(
 
 async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
     connection = AsyncMock()
+    connection.__aiter__.return_value = [_user_item_added()]
     target._existing_conversation["conv"] = connection
     target.receive_events_async = AsyncMock(
         return_value=RealtimeTargetResult(audio_bytes=b"response", transcripts=["transcript"])
@@ -1710,6 +1717,7 @@ async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
 
 def _setup_send_audio(target: RealtimeTarget, *, response_pcm: bytes) -> AsyncMock:
     connection = AsyncMock()
+    connection.__aiter__.return_value = [_user_item_added()]
     target._existing_conversation["conv"] = connection
     target.receive_events_async = AsyncMock(
         return_value=RealtimeTargetResult(audio_bytes=response_pcm, transcripts=["transcript"])
@@ -1853,6 +1861,67 @@ async def test_send_prompt_async_sends_image_when_model_accepts_images(sqlite_in
     text_parts = [{"type": "input_text", "text": text}] if text else []
     item = connection.conversation.item.create.await_args.kwargs["item"]
     assert item["content"] == [*text_parts, {"type": "input_image", "image_url": image_url}]
+
+
+@pytest.mark.parametrize("accepted_event_type", ["conversation.item.added", "conversation.item.created"])
+async def test_rejected_item_does_not_shift_later_replies(target, accepted_event_type):
+    """The server answers response.create even after it rejects an item, so a rejected turn must not send one."""
+    events: asyncio.Queue[Any] = asyncio.Queue()
+    accepted: list[str] = []
+
+    async def create_item(*, item: dict[str, Any]) -> None:
+        text = item["content"][0]["text"]
+        if text == "rejected":
+            await events.put(
+                SimpleNamespace(type="error", error=SimpleNamespace(type="invalid_request_error", message="bad item"))
+            )
+            return
+        accepted.append(text)
+        await events.put(_user_item_added(accepted_event_type))
+
+    async def create_response() -> None:
+        response_id = f"reply to {accepted[-1:]}"
+        audio = base64.b64encode(b"\x01\x00").decode()
+        await events.put(SimpleNamespace(type="response.created", response=SimpleNamespace(id=response_id)))
+        await events.put(
+            SimpleNamespace(type="response.output_audio_transcript.delta", response_id=response_id, delta=response_id)
+        )
+        await events.put(SimpleNamespace(type="response.output_audio.delta", response_id=response_id, delta=audio))
+        await events.put(
+            SimpleNamespace(
+                type="response.done", response=SimpleNamespace(id=response_id, status="completed", usage=None)
+            )
+        )
+
+    async def stream() -> AsyncIterator[Any]:
+        while True:
+            yield await events.get()
+
+    connection = AsyncMock()
+    connection.conversation.item.create.side_effect = create_item
+    connection.response.create.side_effect = create_response
+    connection.__aiter__.side_effect = stream
+    target._existing_conversation["conv"] = connection
+    target.save_audio_async = AsyncMock(return_value="output.wav")
+
+    with pytest.raises(RuntimeError, match="bad item"):
+        await target.send_text_async(text="rejected", conversation_id="conv")
+    _, second = await target.send_text_async(text="second", conversation_id="conv")
+    _, third = await target.send_text_async(text="third", conversation_id="conv")
+
+    assert second.transcripts == ["reply to ['second']"]
+    assert third.transcripts == ["reply to ['third']"]
+
+
+async def test_connection_closed_before_item_is_accepted_raises(target):
+    connection = AsyncMock()
+    connection.__aiter__.return_value = []
+    target._existing_conversation["conv"] = connection
+
+    with pytest.raises(ConnectionError, match="before the server accepted the message"):
+        await target.send_text_async(text="Hello", conversation_id="conv")
+
+    connection.response.create.assert_not_called()
 
 
 async def test_send_prompt_to_target_rejects_unsupported_piece_in_multi_piece_message(target):
@@ -2003,6 +2072,7 @@ def test_irregular_endpoint_warning_ignores_scheme_case(
 @pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_send_prompt_async_content_filter_with_partial_audio_and_transcript(target, tmp_path):
     events = [
+        _user_item_added(),
         SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
         SimpleNamespace(
             type="response.output_audio.delta",
@@ -2047,6 +2117,7 @@ async def test_send_prompt_async_content_filter_with_partial_audio_and_transcrip
 
 async def test_send_prompt_async_content_filter_with_no_output(target):
     events = [
+        _user_item_added(),
         SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
         ResponseDoneEvent(
             event_id="e1",
@@ -2083,6 +2154,7 @@ async def test_send_audio_async_content_filter_with_no_output(target, tmp_path):
         wf.writeframes(b"\x00" * 480)
 
     events = [
+        _user_item_added(),
         SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
         ResponseDoneEvent(
             event_id="e1",

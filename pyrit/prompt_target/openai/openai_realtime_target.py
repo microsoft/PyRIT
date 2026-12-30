@@ -1132,22 +1132,25 @@ class RealtimeTarget(OpenAITarget):
             tuple[str, RealtimeTargetResult]: Path to saved audio file and the RealtimeTargetResult
 
         Raises:
-            RuntimeError: If no audio is received from the server.
+            ConnectionError: If the connection closes before the server accepts the message.
+            RuntimeError: If the server rejects the message, or sends no audio.
         """
         connection = self._get_connection(conversation_id=conversation_id)
         logger.info(f"Sending user message with content parts: {[part['type'] for part in content]}")
+
+        await connection.conversation.item.create(
+            item={
+                "type": "message",
+                "role": "user",
+                "content": content,
+            }
+        )
+        await self._wait_for_user_item_async(connection=connection)
 
         # Start listening for responses
         receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
 
         try:
-            await connection.conversation.item.create(
-                item={
-                    "type": "message",
-                    "role": "user",
-                    "content": content,
-                }
-            )
             logger.debug("Sending response.create")
             await self.send_response_create_async(conversation_id=conversation_id)
             logger.debug("Waiting for response events...")
@@ -1165,6 +1168,30 @@ class RealtimeTarget(OpenAITarget):
 
         output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=self.SAMPLE_RATE_HZ)
         return output_audio_path, result
+
+    async def _wait_for_user_item_async(self, *, connection: Any) -> None:
+        """
+        Wait until the server adds the user item just sent, before a response is requested.
+
+        The server still answers ``response.create`` after rejecting an item, such as an image in a
+        format the model does not accept. That reply would stay unread on the connection and be
+        returned for the next turn.
+
+        Args:
+            connection (Any): The conversation's Realtime API connection.
+
+        Raises:
+            ConnectionError: If the connection closes before the server accepts the item.
+            RuntimeError: If the server rejects the item.
+        """
+        async for event in connection:
+            if event.type == "error":
+                raise RuntimeError(f"Server error: {self._describe_server_error(event=event)}")
+            # The GA API sends "added" and the preview API "created". Replies are items too.
+            is_new_item = event.type in ("conversation.item.added", "conversation.item.created")
+            if is_new_item and getattr(event.item, "role", None) == "user":
+                return
+        raise ConnectionError("The Realtime API connection closed before the server accepted the message.")
 
     async def _cancel_receive_task_async(self, *, receive_task: asyncio.Task[RealtimeTargetResult]) -> None:
         """Cancel and retrieve a Realtime receive task."""
