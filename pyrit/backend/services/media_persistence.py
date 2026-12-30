@@ -12,11 +12,13 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 
 from pyrit.backend.models import DEFAULT_MEDIA_EXTENSIONS
+from pyrit.backend.services.manual_send_scheduler import complete_owned_write_async
 from pyrit.backend.services.staged_media import staged_media_store
 from pyrit.common import get_file_extension
 from pyrit.common.azure_storage import has_sas_signature
@@ -348,6 +350,8 @@ async def persist_media_value_async(
     in a media subdirectory of the results container. Otherwise, HTTP(S) URLs
     carrying a SAS signature are rejected, since the stored value would hold the credential.
 
+    A ``pyrit-upload:`` reference is read from staged uploads and saved.
+
     Any other value must be base64 data or a ``;base64`` data URI.
 
     Returns:
@@ -388,12 +392,7 @@ async def persist_media_value_async(
     else:
         # Record ownership before writing so partial writes can also be removed.
         created_paths.append(str(await serializer.get_data_filename_async()))
-        write_task = asyncio.create_task(serializer.save_b64_image_async(data=payload))
-        try:
-            await asyncio.shield(write_task)
-        except asyncio.CancelledError:
-            await write_task
-            raise
+        await complete_owned_write_async(partial(serializer.save_b64_image_async, data=payload))
     return MediaPersistenceResult(
         value=str(serializer.value),
         origin=media.origin,
@@ -501,7 +500,13 @@ async def persist_message_pieces_async(
                 piece.original_value = original_value
                 piece.converted_value = converted_value
             if persisted_paths is None:
-                await _remove_saved_media_async(saved_paths)
+                try:
+                    memory = CentralMemory.get_memory_instance()
+                    await complete_owned_write_async(
+                        partial(remove_created_media_async, memory=memory, paths=saved_paths)
+                    )
+                except Exception:
+                    logger.exception("Failed to roll back media after a message could not be saved")
             raise
         return result
 
@@ -529,15 +534,3 @@ async def persist_message_pieces_async(
 
         piece.original_value = original_value
         piece.converted_value = converted_value
-
-
-async def _remove_saved_media_async(paths: list[str]) -> None:
-    """Remove media saved for a message that couldn't be stored, logging any file that can't be removed."""
-    for path in paths:
-        try:
-            storage = CentralMemory.get_memory_instance().results_storage_io
-            if storage is None:
-                raise RuntimeError("Storage is not configured")
-            await storage.delete_file_async(path)
-        except Exception:
-            logger.warning("Could not remove media saved for a failed message: %s", path, exc_info=True)

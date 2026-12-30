@@ -1277,7 +1277,9 @@ a message.
 `submission_id` (1-128 characters), and returns **202** after validation and admission,
 without waiting for media preparation, conversion, or target I/O. Validation checks
 media values without saving them, so a value that isn't base64, a base64 data URI, a URL,
-or a file in the results directory receives **400** instead of a failed send.
+a file in the results directory, or a `pyrit-upload:` reference receives **400** instead
+of a failed send. Upload references are read only when the message is prepared, so a
+missing or expired upload fails the send instead.
 It sends exactly one message to one conversation.
 `send=false` remains available only on `/messages`.
 Both APIs use the same sending core and share the existing admission and execution budgets.

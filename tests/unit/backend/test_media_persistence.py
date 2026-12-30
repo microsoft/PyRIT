@@ -34,6 +34,7 @@ from pyrit.backend.services.media_persistence import (
     validate_message_pieces_async,
 )
 from pyrit.memory import AzureBlobStorageIO, CentralMemory, DiskStorageIO, SQLiteMemory, data_serializer_factory
+from pyrit.models import PromptDataType
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_completion_async, wait_for_event_async
 
 
@@ -559,17 +560,29 @@ async def test_non_base64_media_is_rejected_without_saving(value: str) -> None:
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("original_value", "converted_value", "valid"),
+    ("data_type", "original_value", "converted_value", "converted_type", "valid"),
     [
-        ("aW1hZ2U=", "data:image/png;base64,QUJD", True),
-        ("@@@@", None, False),
-        ("aW1hZ2U=", "pics/dog1.png", False),
+        ("image_path", "aW1hZ2U=", "data:image/png;base64,QUJD", None, True),
+        ("image_path", "@@@@", None, None, False),
+        ("image_path", "aW1hZ2U=", "pics/dog1.png", None, False),
+        ("text", "a dog", "pics/dog1.png", "image_path", False),
     ],
 )
 async def test_validate_message_pieces_checks_media_without_saving(
-    *, sqlite_instance: SQLiteMemory, original_value: str, converted_value: str | None, valid: bool
+    *,
+    sqlite_instance: SQLiteMemory,
+    data_type: PromptDataType,
+    original_value: str,
+    converted_value: str | None,
+    converted_type: PromptDataType | None,
+    valid: bool,
 ) -> None:
-    piece = MessagePieceRequest(data_type="image_path", original_value=original_value, converted_value=converted_value)
+    piece = MessagePieceRequest(
+        data_type=data_type,
+        original_value=original_value,
+        converted_value=converted_value,
+        converted_value_data_type=converted_type,
+    )
 
     if valid:
         await validate_message_pieces_async(pieces=[piece])
@@ -706,21 +719,36 @@ async def test_cancelled_message_removes_media_it_saved_async(sqlite_instance: S
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("same_object", [True, False])
-async def test_piece_listed_twice_is_saved_once(*, sqlite_instance: SQLiteMemory, same_object: bool) -> None:
-    """The same piece object listed twice is saved once; equal but separate pieces each get a file."""
-    first = MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png")
-    second = (
-        first
-        if same_object
-        else MessagePieceRequest(data_type="image_path", original_value="aW1hZ2U=", mime_type="image/png")
-    )
+@pytest.mark.timeout(TEST_WATCHDOG_SECONDS)
+async def test_cancel_during_cleanup_still_removes_saved_media_async(sqlite_instance: SQLiteMemory) -> None:
+    """Cancelling while a rejected message's files are being removed doesn't leave the rest behind."""
+    pieces = [
+        MessagePieceRequest(data_type="image_path", original_value=value, mime_type="image/png")
+        for value in ("aW1hZ2U=", "aW1hZ2U=", "@@@@")
+    ]
+    storage = sqlite_instance.results_storage_io
+    delete = storage.delete_file_async
+    delete_started, release_delete = asyncio.Event(), asyncio.Event()
 
-    await persist_message_pieces_async(pieces=[first, second])
+    async def blocked_delete_async(path: str) -> None:
+        delete_started.set()
+        await release_delete.wait()
+        await delete(path)
 
-    saved = {path.resolve() for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file()}
-    assert len(saved) == (1 if same_object else 2)
-    assert {Path(first.original_value).resolve(), Path(second.original_value).resolve()} == saved
+    with patch.object(storage, "delete_file_async", side_effect=blocked_delete_async):
+        task = asyncio.create_task(persist_message_pieces_async(pieces=pieces))
+        try:
+            await wait_for_event_async(event=delete_started, tasks=[task])
+            task.cancel()
+            release_delete.set()
+            with pytest.raises(asyncio.CancelledError):
+                await wait_for_completion_async(future=task)
+        finally:
+            release_delete.set()
+            await settle_tasks_async(task)
+
+    assert [piece.original_value for piece in pieces] == ["aW1hZ2U=", "aW1hZ2U=", "@@@@"]
+    assert not [path for path in Path(sqlite_instance.results_path).rglob("*") if path.is_file()]
 
 
 @pytest.mark.parametrize("strict", [False, True])
