@@ -174,19 +174,18 @@ def _is_feature_rejection(error: BaseException) -> bool:
     return isinstance(error, ValueError)
 
 
-def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
+def _mask_secrets(text: str, *, secrets: Sequence[str]) -> str:
     """
-    Replace a target's credential values in ``text``, as given or escaped, with a placeholder.
+    Replace credential values in ``text``, as given or escaped, with a placeholder.
 
     Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
     quoted value may be escaped (a key ending in a newline appears as ``key\\n``), so each value is also
     matched without surrounding whitespace. A value is replaced only where it stands as a whole token, so a short
-    header value such as ``1`` leaves a number such as ``128000`` alone. URLs lose their query, user name, and
-    fragment, since a key sent in a URL is quoted there percent-encoded.
+    header value such as ``1`` leaves a number such as ``128000`` alone.
 
     Args:
-        text (str): The text to redact.
-        secrets (Sequence[str]): The target's credential values.
+        text (str): The text to mask.
+        secrets (Sequence[str]): The credential values.
 
     Returns:
         str: The text without the values.
@@ -195,7 +194,23 @@ def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
     variants |= {form.encode("unicode_escape").decode("ascii") for form in variants}
     for variant in sorted(variants, key=len, reverse=True):
         text = re.sub(rf"(?<!{_TOKEN_BEFORE}){re.escape(variant)}(?!{_TOKEN_AFTER})", "[REDACTED]", text)
-    return redact_urls(text)
+    return text
+
+
+def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
+    """
+    Mask a target's credential values in ``text`` and strip its URLs.
+
+    URLs lose their query, user name, and fragment, since a key sent in a URL is quoted there percent-encoded.
+
+    Args:
+        text (str): The text to redact.
+        secrets (Sequence[str]): The target's credential values.
+
+    Returns:
+        str: The text without the values.
+    """
+    return redact_urls(_mask_secrets(text, secrets=secrets))
 
 
 def _describe_error(error: BaseException, *, secrets: Sequence[str] = ()) -> str:

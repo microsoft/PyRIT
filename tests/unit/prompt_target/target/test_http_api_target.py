@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 import contextlib
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -688,3 +689,28 @@ async def test_send_prompt_async_retries_rate_limit_async(patch_central_database
 
     assert response[0].get_value() == "ok"
     assert len(requests) == 2
+
+
+async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patch_central_database):
+    body = (
+        '{"error":{"message":"See https://go.microsoft.com/fwlink/?linkid=2198766",'
+        '"code":"content_filter","key":"sk-secret"}}'
+    )
+    target = HTTPXAPITarget(
+        http_url="https://example.com/v1",
+        headers={"X-API-Key": "sk-secret"},
+        json_data={"prompt": "{PROMPT}"},
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, content=body.encode())),
+    )
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    piece = response[0].get_piece()
+    assert piece.response_error == "blocked"
+    assert json.loads(piece.converted_value)["message"] == body.replace("sk-secret", "[REDACTED]")
+
+
+def test_identifier_records_error_status_version(patch_central_database):
+    target = HTTPXAPITarget(http_url="https://example.com/v1")
+
+    assert target.get_identifier().params["error_status_version"] == 1

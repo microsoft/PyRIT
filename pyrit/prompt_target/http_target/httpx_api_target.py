@@ -8,7 +8,6 @@ import mimetypes
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, Literal
-from urllib.parse import urlencode
 
 import aiofiles
 import httpx
@@ -55,18 +54,6 @@ class HTTPXAPITarget(HTTPTarget):
             ),
         )
     )
-
-    @classmethod
-    def _redact_url_for_identifier(cls, url: httpx.URL | str) -> str:
-        parsed_url = httpx.URL(url) if not isinstance(url, httpx.URL) else url
-        # The fragment is never part of the HTTP request target, and can carry
-        # credentials (e.g. '#access_token=...'), so it is dropped entirely.
-        cleaned_url = parsed_url.copy_with(username=None, password=None, fragment=None)
-        if cleaned_url.query:
-            query_items = [(k, v) for k, v in cleaned_url.params.multi_items() if not cls._is_sensitive_query_param(k)]
-            new_query = urlencode(query_items) if query_items else None
-            cleaned_url = cleaned_url.copy_with(query=new_query.encode("ascii") if new_query else None)
-        return str(cleaned_url)
 
     @staticmethod
     def _merge_base_and_url(*, base_url: httpx.URL, url: httpx.URL) -> httpx.URL:
@@ -206,6 +193,7 @@ class HTTPXAPITarget(HTTPTarget):
                 "follow_redirects": self.follow_redirects,
                 "callback_function": getattr(self.callback_function, "__name__", None),
                 "http2": self.http2,
+                "error_status_version": self._ERROR_STATUS_VERSION,
             },
         )
 

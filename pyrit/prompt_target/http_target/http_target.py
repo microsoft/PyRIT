@@ -9,11 +9,10 @@ import logging
 import re
 from collections.abc import Callable
 from typing import Any, ClassVar, Self
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlencode, urlsplit
 
 import httpx
 
-from pyrit.common.azure_storage import redact_urls
 from pyrit.exceptions import RateLimitException, handle_bad_request_exception, pyrit_target_retry
 from pyrit.models import (
     ComponentIdentifier,
@@ -21,6 +20,7 @@ from pyrit.models import (
     MessagePiece,
     construct_response_from_request,
 )
+from pyrit.prompt_target.common.discover_target_capabilities import _mask_secrets
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, request_trace_headers
@@ -70,6 +70,9 @@ class HTTPTarget(PromptTarget):
     """
 
     not_saveable_reason: ClassVar[str | None] = "Its raw HTTP request can carry credentials."
+
+    # Recorded in the identifier: increment it when the handling of error statuses changes.
+    _ERROR_STATUS_VERSION: ClassVar[int] = 1
 
     _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -138,6 +141,46 @@ class HTTPTarget(PromptTarget):
             return True
         words = (word for word in re.split(r"[^a-z0-9]+", name) if word)
         return any(word.endswith(term) for word in words for term in cls._CREDENTIAL_QUERY_NAME_TOKENS)
+
+    @classmethod
+    def _redact_url_for_identifier(cls, url: httpx.URL | str) -> str:
+        parsed_url = httpx.URL(url) if not isinstance(url, httpx.URL) else url
+        # The fragment is never part of the HTTP request target, and can carry
+        # credentials (e.g. '#access_token=...'), so it is dropped entirely.
+        cleaned_url = parsed_url.copy_with(username=None, password=None, fragment=None)
+        if cleaned_url.query:
+            query_items = [(k, v) for k, v in cleaned_url.params.multi_items() if not cls._is_sensitive_query_param(k)]
+            new_query = urlencode(query_items) if query_items else None
+            cleaned_url = cleaned_url.copy_with(query=new_query.encode("ascii") if new_query else None)
+        return str(cleaned_url)
+
+    @classmethod
+    def _sent_credentials(cls, request: httpx.Request) -> list[str]:
+        """
+        Get the credential values a request carries in its URL and headers.
+
+        Args:
+            request (httpx.Request): The request.
+
+        Returns:
+            list[str]: The values, both as sent and URL-decoded.
+        """
+        username, _, password = request.url.userinfo.decode("ascii").partition(":")
+        # A user name alone is a key, as in `https://key@host`.
+        url_values = [password or username]
+        for parameter in request.url.query.decode("ascii").split("&"):
+            name, _, value = parameter.partition("=")
+            if cls._is_sensitive_query_param(unquote_plus(name)):
+                url_values.append(value)
+
+        header_values: list[str] = []
+        for name, value in request.headers.multi_items():
+            if name == "cookie":
+                header_values += [cookie.partition("=")[2] for cookie in value.split(";")]
+            elif cls._is_credential_header(name):
+                # `Bearer <token>` can be echoed without its scheme.
+                header_values += [value, *value.split()[-1:]]
+        return [*url_values, *(unquote_plus(value) for value in url_values), *header_values]
 
     def __init__(
         self,
@@ -211,16 +254,25 @@ class HTTPTarget(PromptTarget):
         """
         Build the identifier with HTTP target-specific parameters.
 
+        The recorded endpoint leaves out credentials, since retry events and attack errors show it.
+
         Returns:
             ComponentIdentifier: The identifier for this target instance.
         """
+        endpoint = httpx.URL(self._endpoint)
+        has_credentials = (
+            endpoint.userinfo or endpoint.fragment or any(map(self._is_sensitive_query_param, endpoint.params))
+        )
         return self._create_identifier(
+            # Redacting re-encodes the URL, so an endpoint without credentials is recorded unchanged.
+            endpoint=self._redact_url_for_identifier(endpoint) if has_credentials else None,
             params={
                 "use_tls": self.use_tls,
                 "prompt_regex_string": self.prompt_regex_string,
                 "callback_function": getattr(self.callback_function, "__name__", None),
                 "follow_redirects": self.follow_redirects,
                 "http_request_fingerprint": self._http_request_fingerprint(),
+                "error_status_version": self._ERROR_STATUS_VERSION,
             },
         )
 
@@ -392,15 +444,16 @@ class HTTPTarget(PromptTarget):
             if cleanup_client:
                 await client.aclose()
 
-    @staticmethod
-    def _handle_error_status(*, response: httpx.Response, request_piece: MessagePiece) -> Message | None:
+    @classmethod
+    def _handle_error_status(cls, *, response: httpx.Response, request_piece: MessagePiece) -> Message | None:
         """
         Raise for an error status, so an error body is never stored as the target's answer.
 
         A 429 raises ``RateLimitException`` so the send is retried, and a 400 caused by a content filter
         comes back as a blocked response, as in ``AzureMLChatTarget``. The error names the request that
-        got the response, after any redirects, and leaves out the user info, query and fragment of its URL
-        and of any URL the body echoes, since they can carry credentials.
+        got the response, after any redirects, and leaves out the user info, query and fragment of its URL,
+        since they can carry credentials. Credentials this send used are masked where the body echoes them;
+        the rest of the body is kept, since it says why the request failed.
 
         Args:
             response (httpx.Response): The response to check.
@@ -417,7 +470,10 @@ class HTTPTarget(PromptTarget):
             return None
         request = response.request
         url = request.url.copy_with(username=None, password=None, query=None, fragment=None)
-        body = redact_urls(response.text)
+        requests = [request, *(earlier.request for earlier in response.history)]
+        body = _mask_secrets(
+            response.text, secrets=[value for sent in requests for value in cls._sent_credentials(sent)]
+        )
         error = httpx.HTTPStatusError(
             f"HTTP {response.status_code} {response.reason_phrase} for url '{url}': {body}",
             request=httpx.Request(request.method, url),

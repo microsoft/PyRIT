@@ -1288,6 +1288,7 @@ class PromptTarget(Identifiable):
         *,
         params: dict[str, Any] | None = None,
         targets: list[ComponentIdentifier] | None = None,
+        endpoint: str | None = None,
     ) -> ComponentIdentifier:
         """
         Construct the target identifier.
@@ -1307,6 +1308,8 @@ class PromptTarget(Identifiable):
             targets (list[ComponentIdentifier] | None): Inner targets of a
                 multi-target (e.g., ``RoundRobinTarget``), promoted to
                 ``TargetIdentifier.targets``.
+            endpoint (str | None): The endpoint to record when the target's own carries
+                credentials. Defaults to the target's endpoint.
 
         Returns:
             ComponentIdentifier: The identifier for this prompt target.
@@ -1314,7 +1317,7 @@ class PromptTarget(Identifiable):
         return TargetIdentifier.of(
             self,
             params=params,
-            endpoint=self._endpoint,
+            endpoint=self._endpoint if endpoint is None else endpoint,
             model_name=self._model_name or "",
             underlying_model_name=self._underlying_model or "",
             max_requests_per_minute=self._max_requests_per_minute,
