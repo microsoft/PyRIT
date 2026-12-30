@@ -1121,7 +1121,7 @@ class TestXPIAProcessingReplyStorage:
         assert result.success
 
 
-async def test_reusing_attack_content_stores_a_copy_each_run(sqlite_instance: MemoryInterface) -> None:
+async def test_reusing_attack_content_stores_a_copy_each_run_async(sqlite_instance: MemoryInterface) -> None:
     """A second run with the same attack content must not reinsert the caller's piece ID."""
     target = MockPromptTarget()
     workflow = XPIAWorkflow(attack_setup_target=target)
@@ -1140,7 +1140,7 @@ async def test_reusing_attack_content_stores_a_copy_each_run(sqlite_instance: Me
     assert attack_content.message_pieces[0].conversation_id == original_conversation_id
 
 
-async def test_reusing_processing_prompt_stores_a_copy_each_run(sqlite_instance: MemoryInterface) -> None:
+async def test_reusing_processing_prompt_stores_a_copy_each_run_async(sqlite_instance: MemoryInterface) -> None:
     """A second run with the same processing prompt must not reinsert the caller's piece ID."""
     workflow = XPIATestWorkflow(
         attack_setup_target=MockPromptTarget(),
