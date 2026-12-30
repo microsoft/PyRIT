@@ -689,6 +689,20 @@ class TestAdvisoryValidation:
         assert "not_a_technique" in issues[0].message
         assert "crescendo" not in issues[0].message
 
+    def test_a_removed_technique_says_what_to_select_instead(
+        self, registry: ScenarioPresetRegistry, scenario_registry: MagicMock
+    ) -> None:
+        metadata = _metadata()
+        metadata.technique_class.__removed_techniques__ = {"get_key": "Select the dataset 'keys' instead."}
+        scenario_registry.get_registered_class_metadata.return_value = metadata
+
+        issues = registry.check_preset(preset=_preset(techniques=["get_key", "not_a_technique"]))
+
+        assert [issue.field for issue in issues] == ["techniques", "techniques"]
+        assert issues[0].message.endswith("Select the dataset 'keys' instead.")
+        assert "not_a_technique" in issues[1].message
+        assert "get_key" not in issues[1].message
+
     def test_an_aggregate_technique_is_not_reported_as_unknown(
         self, registry: ScenarioPresetRegistry, scenario_registry: MagicMock
     ) -> None:

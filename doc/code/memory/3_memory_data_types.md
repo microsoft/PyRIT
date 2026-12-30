@@ -113,6 +113,35 @@ Seeds are organized into [`SeedGroup`](../../../pyrit/models/seeds/seed_group.py
 
 Scores enable automated evaluation of attack success, content harmfulness, and other metrics throughout PyRIT's red teaming workflows.
 
+## Observations
+
+[`Observation`](../../../pyrit/models/score/observation.py) records already acquired evidence, including its original identity, source, timestamp, acquisition status, typed payload, and coverage. Save it independently when the evidence must survive before its first score or after its last score is removed:
+
+```python
+from pyrit.memory import CentralMemory
+
+memory = CentralMemory.get_memory_instance()
+# observation is already acquired, for example a surface snapshot containing "acknowledged".
+observation_id = await memory.save_observation_async(observation=observation)
+```
+
+Keep the returned ID. In a later session initialized against the same database, load the same evidence without reacquiring it or creating a score:
+
+```python
+memory = CentralMemory.get_memory_instance()
+[stored] = await memory.get_observations_async(observation_ids=[observation_id])
+```
+
+Saving identical evidence under the same ID is idempotent and also retains an observation originally saved with a score. A different observation under that ID raises `ValueError`; memory never merges or overwrites evidence. Changes to JSON value types are conflicting evidence; dictionary key order and equivalent timestamp offsets are not. Equal content with different IDs stays distinct. The save does not read original files, copy external artifacts, or rewrite scorable anchors. Managed message/content references must still exist and match their captured evidence.
+
+Scores may reference retained observations normally. After removing every score link, explicitly delete evidence that is no longer needed:
+
+```python
+await memory.delete_observation_async(observation_id=observation_id)
+```
+
+Deletion raises `ValueError` while linked, or `LookupError` if the ID is absent. It removes only the observation and its owned evidence-message links, not shared messages, content, or source identifiers. Ordinary observations saved only through scoring still disappear when their final score link is removed. Retention does not expire automatically.
+
 ## AttackResults
 
 [`AttackResult`](../../../pyrit/models/results/attack_result.py) objects encapsulate the complete outcome of an attack execution, including metrics, evidence, and success determination. When an attack is run, the AttackResult is added to the database and can be queried later.
@@ -187,7 +216,7 @@ Two components can have different identifiers and still behave the same, such as
 
 | Component | What its evaluation hash leaves out | What uses it |
 |---|---|---|
-| Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps a fixed copy of this rule, so saved charts don't change when it does |
+| Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps its own fixed rule, so saved charts don't change when this one does. That rule also keeps targets without a model name, such as HTTP targets, apart by endpoint |
 | Scorer | The endpoint and deployment name of the model that judges | [Scorer metrics](../scoring/4_scorer_metrics.ipynb) |
 | Technique | The objectives, the objective scorer, and everything about the objective target except its `temperature` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
 | Scenario | The endpoints and deployment names of its target and scorer | [Comparing reruns](../analytics/0_attack_results.md#compare-reruns-of-the-same-scenario). [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) also needs the exact identifiers to match |
@@ -196,7 +225,7 @@ If a deployment has its own name, set the target's `underlying_model` to the mod
 
 Each field of a typed identifier, such as `TargetIdentifier`, declares whether the evaluation hash counts it, with a marker in its [`typing.Annotated`](https://docs.python.org/3/library/typing.html#typing.Annotated) type:
 
-- `Evaluate.Include()` — count the field (the default for an unmarked field). On a param, `fallback="model_name"` uses another param's value when this one is empty. On a child, `only_params={...}` counts only those params.
+- `Evaluate.Include()` — count the field (the default for an unmarked field). On a param, `fallback="model_name"` uses another param's value when this one is empty. On a child, `only_params={...}` counts only those params, not the child's class.
 - `Evaluate.Exclude()` — leave out the field, such as a target's `endpoint`. Excluding a param also leaves out params without a declared field, unless the type sets `eval_keeps_undeclared_params = True`, as `ScorerIdentifier` does to keep a scorer's prompts.
 - `Evaluate.Unwrap()` — look through a wrapper to the component inside. `RoundRobinTarget` gets the same evaluation hash as its inner target.
 
@@ -224,8 +253,7 @@ When a component's fixed rules change, rather than a setting, record a version, 
 
 A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb): what it supports, and how PyRIT adapts messages to it. Adapting isn't the target's job, so it doesn't change which target ran.
 
-For now, PyRIT doesn't follow these rules in three places:
+For now, PyRIT doesn't follow these rules in two places:
 
 - **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
 - **A target's evaluation hash ignores some settings that matter,** such as the reasoning effort. It counts only the model, `temperature`, `top_p`, and an HTTP target's request.
-- **A technique's evaluation hash also counts the objective target's class.**

@@ -3,13 +3,15 @@
 
 import asyncio
 import json
+import logging
 import re
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import jwt
 import pytest
 from unit.async_utils import settle_tasks_async, wait_for_completion_async
+from websockets.client import ClientProtocol
+from websockets.uri import parse_uri
 
 from pyrit.auth import BrowserSessionCopilotAuthenticator, CopilotAuthenticator
 from pyrit.memory import MemoryInterface
@@ -19,13 +21,10 @@ from pyrit.prompt_target.websocket_copilot_target import CopilotMessageType
 
 
 @pytest.fixture
-def mock_authenticator():
+def mock_authenticator() -> MagicMock:
     token_payload = {"tid": "test_tenant_id", "oid": "test_object_id", "exp": 9999999999}
-    mock_token = jwt.encode(token_payload, "a]T3!s$ecReT#kEy_4_tEst!ng@2024+", algorithm="HS256")
-    if isinstance(mock_token, bytes):
-        mock_token = mock_token.decode("utf-8")
     authenticator = MagicMock(spec=CopilotAuthenticator)
-    authenticator.get_token = AsyncMock(return_value=mock_token)
+    authenticator.get_token_async = AsyncMock(return_value="synthetic-copilot-token")
     authenticator.get_claims_async = AsyncMock(return_value=token_payload)
     return authenticator
 
@@ -280,10 +279,6 @@ class TestBuildWebsocketUrl:
             token_payload = {"tid": "test_tenant_id", "oid": "test_object_id", "exp": 9999999999}
             del token_payload[missing_id]
 
-            mock_token = jwt.encode(token_payload, "a]T3!s$ecReT#kEy_4_tEst!ng@2024+", algorithm="HS256")
-            if isinstance(mock_token, bytes):
-                mock_token = mock_token.decode("utf-8")
-            mock_authenticator.get_token = AsyncMock(return_value=mock_token)
             mock_authenticator.get_claims_async = AsyncMock(return_value=token_payload)
 
             target = mock_copilot_target
@@ -291,7 +286,7 @@ class TestBuildWebsocketUrl:
                 await target._build_websocket_url_async(session_id="test", copilot_conversation_id="test")
 
     async def test_build_websocket_url_with_invalid_token(self, mock_authenticator, mock_copilot_target):
-        mock_authenticator.get_token = AsyncMock(return_value="invalid_token")
+        mock_authenticator.get_token_async = AsyncMock(return_value="invalid_token")
         mock_authenticator.get_claims_async = AsyncMock(side_effect=ValueError("Failed to decode access token"))
         target = mock_copilot_target
 
@@ -590,6 +585,28 @@ class TestBuildPromptMessage:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestConnectAndSend:
+    async def test_connection_keeps_token_out_of_debug_logs_async(
+        self,
+        mock_copilot_target: WebSocketCopilotTarget,
+        mock_authenticator: MagicMock,
+        sample_text_pieces: list[MessagePiece],
+        mock_websocket: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        with patch("websockets.connect", return_value=_final_content_websocket(mock_websocket)) as connect:
+            await mock_copilot_target.send_prompt_async(message=Message(message_pieces=sample_text_pieces))
+
+        url = connect.call_args.args[0]
+        token = mock_authenticator.get_token_async.return_value
+        assert f"access_token={token}" in url
+
+        # Exercise the client's handshake logging without opening a socket.
+        protocol = ClientProtocol(parse_uri(url), logger=connect.call_args.kwargs.get("logger"))
+        protocol.send_request(protocol.connect())
+        assert token not in caplog.text
+        assert "access_token=" not in caplog.text
+
     async def test_connect_and_send_successful_response(self, mock_authenticator, sample_text_pieces, mock_websocket):
         target = WebSocketCopilotTarget(authenticator=mock_authenticator)
         mock_websocket.recv = AsyncMock(

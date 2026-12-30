@@ -1,21 +1,17 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import {
   Button,
-  Input,
-  Label,
   MessageBar,
   MessageBarActions,
   MessageBarBody,
   ProgressBar,
-  Select,
   Spinner,
 } from '@fluentui/react-components'
-import { ArrowSyncRegular, ChevronLeftRegular, ChevronRightRegular, DismissRegular, SearchRegular } from '@fluentui/react-icons'
+import { ArrowSyncRegular, DismissRegular } from '@fluentui/react-icons'
 import { useNavigate } from 'react-router'
 
 import ConfirmDialog from '@/components/ConfirmDialog'
-import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
 import { useAppToast } from '@/hooks/useAppToast'
 import { useChatDraftHandoff } from '@/hooks/useChatDraftHandoff'
 import type { RowChanges } from '@/hooks/useDatasetEditor'
@@ -23,21 +19,18 @@ import { useRuntime } from '@/hooks/useRuntime'
 import { useSeedGroupDetail, useSeedGroups } from '@/hooks/useSeedGroups'
 import { attacksApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
-import type { DatasetInfo, FilterOption, ImportDestinationType, SeedRecord } from '@/types'
+import type { DatasetInfo, ImportDestinationType, SeedRecord } from '@/types'
 import { attackConversationRoutePath, datasetQueryName } from '@/utils/routeParams'
 import { buildSeedImport } from '@/utils/seedImport'
 
 import SeedGroupDetail from './SeedGroupDetail'
+import SeedGroupFilters from './SeedGroupFilters'
+import SeedGroupPages from './SeedGroupPages'
 import { useSeedGroupBrowserStyles } from './SeedGroupBrowser.styles'
 import {
   clearedSeedFilters,
-  DEFAULT_SEED_PAGE_SIZE,
   popSeedCursor,
   pushSeedCursor,
-  SEED_PAGE_SIZE_OPTIONS,
-  SEED_TYPE_DESCRIPTIONS,
-  SEED_TYPE_LABELS,
-  SEED_TYPES,
   seedFiltersActive,
   seedPageNumber,
   seedQueryWithoutPaging,
@@ -70,18 +63,6 @@ interface PendingImport {
   readonly destination: ImportDestinationType
 }
 
-function toOptions(values: readonly string[]): FilterOption[] {
-  const seen = new Set<string>()
-  const options: FilterOption[] = []
-  for (const value of values) {
-    if (!value || seen.has(value)) continue
-    seen.add(value)
-    options.push({ value, label: value })
-  }
-  options.sort((left, right) => left.label.localeCompare(right.label, 'en', { sensitivity: 'base' }))
-  return options
-}
-
 function seedGroupStatus(loading: boolean, failed: boolean, total: number | null, filtered: boolean, page: number | null): string {
   let label = 'Loading seed groups...'
   if (!loading && failed) label = 'Could not load seed groups.'
@@ -90,20 +71,6 @@ function seedGroupStatus(loading: boolean, failed: boolean, total: number | null
   else if (!loading && total != null) label = `${total.toLocaleString('en-US')} matching seed groups`
   if (page == null || loading || failed || total == null || total === 0) return label
   return `${label}, page ${page}`
-}
-
-function pageSizeChoices(limit: number): number[] {
-  const choices: number[] = [...SEED_PAGE_SIZE_OPTIONS]
-  if (!choices.some((choice) => choice === limit)) choices.push(limit)
-  choices.sort((left, right) => left - right)
-  return choices
-}
-
-function pageRange(page: number | null, limit: number, shown: number, total: number): string {
-  const totalText = total.toLocaleString('en-US')
-  if (page == null || shown === 0) return `${shown.toLocaleString('en-US')} of ${totalText}`
-  const first = (page - 1) * limit + 1
-  return `${first.toLocaleString('en-US')}–${(first + shown - 1).toLocaleString('en-US')} of ${totalText}`
 }
 
 /** Read-only seed-group table for one loaded dataset. */
@@ -136,7 +103,6 @@ export function SeedGroupBrowserView({
   const styles = useSeedGroupBrowserStyles()
   const datasetName = datasetQueryName(dataset)
   const toast = useAppToast()
-  const pageSizeId = useId()
   const navigate = useNavigate()
   const draftHandoff = useChatDraftHandoff()
   const runtime = useRuntime()
@@ -229,11 +195,6 @@ export function SeedGroupBrowserView({
   const filtered = seedFiltersActive(query)
   const cursorRejected = query.cursorRepeated || (pageState.error?.status === 400 && query.cursor != null)
   const pageNumber = seedPageNumber(query, visitedCursors)
-  // The range counts the rows on screen, which stay while another page loads, so it follows them.
-  const [shownRange, setShownRange] = useState({ page: pageState.page, number: pageNumber, limit: query.limit })
-  if (shownRange.page !== pageState.page) {
-    setShownRange({ page: pageState.page, number: pageNumber, limit: query.limit })
-  }
   const status = query.cursorRepeated
     ? 'This page link has more than one cursor.'
     : seedGroupStatus(pageState.loading, pageState.error != null && pageState.page == null, pageState.page?.total ?? null, filtered, pageNumber)
@@ -243,14 +204,6 @@ export function SeedGroupBrowserView({
   // The open row's menu is on the page only when the row is; otherwise its details offer Use.
   const detailOffPage = detailState.detail != null
     && !items.some((item) => item.group_id === detailState.detail?.group_id)
-  const modalityOptions = useMemo(() => toOptions(dataset.modalities), [dataset.modalities])
-  const harmOptions = useMemo(() => toOptions(dataset.harm_categories), [dataset.harm_categories])
-  const seedTypeOptions = SEED_TYPES
-    .filter((seedType) => dataset.seed_types.includes(seedType))
-    .map((seedType) => ({ value: seedType, label: SEED_TYPE_LABELS[seedType], description: SEED_TYPE_DESCRIPTIONS[seedType] }))
-  const showSeedTypes = seedTypeOptions.length > 1 || query.seedTypes.length > 0
-  const showModalities = modalityOptions.length > 1 || query.modalities.length > 0
-
   const updateFilters = (next: SeedBrowserQuery): void => {
     commit({ ...next, cursor: null, cursorRepeated: false }, [], true)
   }
@@ -518,69 +471,15 @@ export function SeedGroupBrowserView({
 
   return (
     <div className={styles.root}>
-      <div className={styles.toolbar} role="search" aria-label="Search and filter rows">
-        <Input
-          ref={fluentRef(searchInputRef)}
-          className={styles.search}
-          contentBefore={<SearchRegular />}
-          placeholder={hasObjectives ? 'Search objectives and prompts' : 'Search prompts'}
-          value={query.search}
-          maxLength={1000}
-          aria-label={hasObjectives ? 'Search objectives and prompts' : 'Search prompts'}
-          onChange={(_event, data) => { updateFilters({ ...query, search: data.value }) }}
-        />
-        {showSeedTypes ? (
-          <SearchableMultiCombobox
-            className={styles.filterControl}
-            ariaLabel="Seed types"
-            placeholder="All seed types"
-            summaryPrefix="Seed types"
-            options={seedTypeOptions}
-            selectedOptions={[...query.seedTypes]}
-            onSelect={(selected) => {
-              updateFilters({
-                ...query,
-                seedTypes: selected.filter((value): value is SeedBrowserQuery['seedTypes'][number] => (
-                  SEED_TYPES.some((seedType) => seedType === value)
-                )),
-              })
-            }}
-            testId="seed-group-seed-type-filter"
-          />
-        ) : null}
-        <SearchableMultiCombobox
-          className={styles.filterControl}
-          ariaLabel="Harm categories"
-          placeholder="All harm categories"
-          summaryPrefix="Harm categories"
-          options={harmOptions}
-          selectedOptions={[...query.harmCategories]}
-          onSelect={(selected) => { updateFilters({ ...query, harmCategories: selected }) }}
-          testId="seed-group-harm-filter"
-        />
-        {showModalities ? (
-          <SearchableMultiCombobox
-            className={styles.filterControl}
-            ariaLabel="Modalities"
-            placeholder="All modalities"
-            summaryPrefix="Modalities"
-            options={modalityOptions}
-            selectedOptions={[...query.modalities]}
-            onSelect={(selected) => { updateFilters({ ...query, modalities: selected }) }}
-            testId="seed-group-modality-filter"
-          />
-        ) : null}
-        {filtered && (
-          <Button
-            className={styles.touchTarget}
-            appearance="subtle"
-            icon={<DismissRegular />}
-            onClick={() => { updateFilters(clearedSeedFilters(query)) }}
-          >
-            Clear filters
-          </Button>
-        )}
-      </div>
+      <SeedGroupFilters
+        query={query}
+        searchLabel={hasObjectives ? 'Search objectives and prompts' : 'Search prompts'}
+        seedTypes={dataset.seed_types}
+        harmCategories={dataset.harm_categories}
+        modalities={dataset.modalities}
+        searchInputRef={searchInputRef}
+        onChange={updateFilters}
+      />
       <p className={styles.visuallyHidden} role="status" aria-live="polite" data-testid="seed-group-status">{status}</p>
 
       {!query.cursorRepeated && !pageState.loading && pageState.error && (
@@ -602,47 +501,15 @@ export function SeedGroupBrowserView({
       {tableArea}
 
       {!query.cursorRepeated && pageState.page && pageState.page.total > 0 && (
-        <nav className={styles.pagination} aria-label="Pages">
-          <div className={styles.pageSize}>
-            <Label htmlFor={pageSizeId} size="small">Rows per page</Label>
-            <Select
-              id={pageSizeId}
-              className={styles.pageSizeSelect}
-              size="small"
-              value={String(query.limit)}
-              onChange={(_event, data) => {
-                const limit = Number(data.value)
-                updateFilters({
-                  ...query,
-                  limit: Number.isInteger(limit) ? limit : DEFAULT_SEED_PAGE_SIZE,
-                })
-              }}
-            >
-              {pageSizeChoices(query.limit).map((limit) => (
-                <option key={limit} value={limit}>{limit}</option>
-              ))}
-            </Select>
-          </div>
-          <div className={styles.pageNav}>
-            <span>{pageRange(shownRange.number, shownRange.limit, items.length, pageState.page.total)}</span>
-            <Button
-              className={styles.touchTarget}
-              appearance="subtle"
-              icon={<ChevronLeftRegular />}
-              aria-label="Previous page"
-              disabled={visitedCursors.length === 0 || pageState.loading}
-              onClick={showPrevious}
-            />
-            <Button
-              className={styles.touchTarget}
-              appearance="subtle"
-              icon={<ChevronRightRegular />}
-              aria-label="Next page"
-              disabled={pageState.loading || !pageState.page.pagination.has_more || !pageState.page.pagination.next_cursor}
-              onClick={showNext}
-            />
-          </div>
-        </nav>
+        <SeedGroupPages
+          page={pageState.page}
+          limit={query.limit}
+          pageNumber={pageNumber}
+          loading={pageState.loading}
+          onLimitChange={(limit) => { updateFilters({ ...query, limit }) }}
+          onPrevious={showPrevious}
+          onNext={showNext}
+        />
       )}
 
       {query.groupRepeated && (
