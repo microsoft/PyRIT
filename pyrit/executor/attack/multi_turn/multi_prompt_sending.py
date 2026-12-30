@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults, get_kwarg_param
+from pyrit.common import REQUIRED_VALUE, apply_defaults, get_kwarg_param, print_deprecation_message
 from pyrit.exceptions import ComponentRole, execution_context
 from pyrit.executor.attack.component import ConversationManager, PrependedConversationConfig
 from pyrit.executor.attack.core.attack_config import (
@@ -70,7 +70,7 @@ class MultiPromptSendingAttackParameters(AttackParameters):
         Args:
             seed_group: The seed group to extract parameters from.
             adversarial_chat: Not used by this attack type.
-            objective_scorer: Not used by this attack type.
+            objective_scorer: Deprecated and unused. The attack's own scoring configuration judges it.
             objective_target: Not used by this attack type.
             **overrides: Field overrides to apply.
 
@@ -81,6 +81,12 @@ class MultiPromptSendingAttackParameters(AttackParameters):
             ValueError: If seed_group has no objective or no user messages, if a non-user turn follows the
                 first user turn, or if overrides contain invalid fields.
         """
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item=f"{cls.__name__}.from_seed_group_async(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         # Extract objective (required)
         if seed_group.objective is None:
             raise ValueError("SeedGroup must have an objective")

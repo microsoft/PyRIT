@@ -53,9 +53,10 @@ import type {
   DatasetListResponse,
   DatasetManifest,
   DatasetMutationResponse,
-  SeedExampleDetailResponse,
-  SeedExampleListParams,
-  SeedExampleListResponse,
+  DatasetsDifferingFromPackagedResponse,
+  SeedGroupDetailResponse,
+  SeedGroupListParams,
+  SeedGroupListResponse,
   ConversationMessagesResponse,
   ConversationPageParams,
   AddMessageRequest,
@@ -84,6 +85,9 @@ import type {
   UpdateScenarioSuiteRequest,
   ScenarioRunSizeEstimateResponse,
   ScenarioRunSizeEstimateRequest,
+  ScenarioSeedGroupSearchRequest,
+  ScenarioSeedGroupSearchResponse,
+  ScenarioCompatibleDatasetListResponse,
   ScenarioDatasetLoadResponse,
   ScenarioRunSummary,
   ScenarioRunListResponse,
@@ -123,6 +127,7 @@ import type {
   OperationCreate,
   OperationDetail,
   OperationListResponse,
+  OperationSummaryListResponse,
   OperationUpdate,
   AttackAnalyticsQuery,
   AttackAnalyticsReport,
@@ -168,6 +173,25 @@ export const mediaApi = {
   upload: async (request: MediaUploadRequest): Promise<MediaUploadResponse> => {
     return (await apiClient.post<MediaUploadResponse>('/media/uploads', request)).data
   },
+  /**
+   * Fetch a media URL to download or export it. A same-origin media endpoint URL also
+   * carries the user's token, so it still works after its signature expires. Data URIs
+   * and signed storage URLs are fetched as-is, so the token never leaves this server.
+   */
+  fetchFile: async (url: string): Promise<Response> => {
+    const token = isMediaEndpointUrl(url) ? await getAccessToken() : null
+    return token ? fetch(url, { headers: { Authorization: `Bearer ${token}` } }) : fetch(url)
+  },
+}
+
+function isMediaEndpointUrl(url: string): boolean {
+  const origin = window.location.origin
+  try {
+    const parsed = new URL(url, origin)
+    return parsed.origin === origin && parsed.pathname === `${new URL(API_BASE_URL, origin).pathname.replace(/\/$/, '')}/media`
+  } catch {
+    return false
+  }
 }
 
 const operationPath = (operationId: string): string => `/operations/${encodeURIComponent(operationId)}`
@@ -180,6 +204,10 @@ export const operationsApi = {
   },
   list: async (): Promise<OperationListResponse> => {
     return (await apiClient.get<OperationListResponse>('/operations')).data
+  },
+  /** Reads every operation with what was run for it. Use `list` where only names are needed. */
+  listSummaries: async (): Promise<OperationSummaryListResponse> => {
+    return (await apiClient.get<OperationSummaryListResponse>('/operations/summaries')).data
   },
   get: async (operationId: string): Promise<OperationDetail> => {
     return (await apiClient.get<OperationDetail>(operationPath(operationId))).data
@@ -540,6 +568,19 @@ export const savedEntriesApi = {
   },
 }
 
+/** The saved file behind a running registry entry, read and changed through the entry's own kind. */
+export const savedRecipesApi = {
+  read: async <Recipe>(kind: RegistryRecipeKind, name: string): Promise<SavedEntryFile<Recipe>> => {
+    const response = await apiClient.get<SavedEntryFile<Recipe>>(`/${kind}/${encodeURIComponent(name)}/recipe`)
+    return response.data
+  },
+
+  /** Replaces the whole recipe, if the file is still the version that was read. */
+  replace: async (kind: RegistryRecipeKind, name: string, expectedVersion: string, recipe: unknown): Promise<void> => {
+    await apiClient.put(`/${kind}/${encodeURIComponent(name)}`, { expected_version: expectedVersion, recipe })
+  },
+}
+
 export const targetsApi = {
   detectCapabilities: async (target: TargetInstance): Promise<TargetInstance> => {
     const response = await apiClient.post<TargetInstance>(
@@ -889,9 +930,19 @@ export const labelsApi = {
 }
 
 export const scenariosApi = {
-  listCompatibleDatasets: async (scenarioName: string, signal?: AbortSignal): Promise<DatasetListResponse> => {
-    const response = await apiClient.get<DatasetListResponse>(
+  listCompatibleDatasets: async (
+    scenarioName: string, signal?: AbortSignal,
+  ): Promise<ScenarioCompatibleDatasetListResponse> => {
+    const response = await apiClient.get<ScenarioCompatibleDatasetListResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets`, withConfig({ signal }),
+    )
+    return response.data
+  },
+  searchSeedGroups: async (
+    scenarioName: string, request: ScenarioSeedGroupSearchRequest, signal?: AbortSignal,
+  ): Promise<ScenarioSeedGroupSearchResponse> => {
+    const response = await apiClient.post<ScenarioSeedGroupSearchResponse>(
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/seed-groups/search`, request, withConfig({ signal }),
     )
     return response.data
   },
@@ -946,6 +997,20 @@ export const scenariosApi = {
   ): Promise<ScenarioRunSizeEstimateResponse> => {
     const response = await apiClient.post<ScenarioRunSizeEstimateResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/estimate`,
+      request,
+      withConfig({ signal }),
+    )
+    return response.data
+  },
+
+  /** Asks whether the configured scan can launch, reading its selection; nothing is fetched or stored. */
+  getReadiness: async (
+    scenarioName: string,
+    request: ScenarioRunSizeEstimateRequest,
+    signal?: AbortSignal,
+  ): Promise<ScenarioReadiness> => {
+    const response = await apiClient.post<ScenarioReadiness>(
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/readiness`,
       request,
       withConfig({ signal }),
     )
@@ -1219,12 +1284,12 @@ export const scenarioSuitesApi = {
   },
 }
 
-function seedListQuery(params: SeedExampleListParams): Record<string, string | number | readonly string[]> {
+function seedListQuery(params: SeedGroupListParams): Record<string, string | number | readonly string[]> {
   if (params.search != null && params.value_pattern != null) {
     throw new Error('Supply either literal search or value_pattern, not both.')
   }
   const query: Record<string, string | number | readonly string[]> = {
-    selection_key: params.selection_key,
+    dataset_name: params.dataset_name,
   }
   if (params.limit != null) query.limit = params.limit
   if (params.cursor) query.cursor = params.cursor
@@ -1241,31 +1306,40 @@ export const datasetsApi = {
   /**
    * Lists dataset summaries. Counts, modalities, and harm categories on the
    * cards come from this payload; callers do not page seeds to compute them.
-   * A selection key lists only that dataset and counts its attached prompts.
+   * A `dataset_name` lists only that dataset and counts its attached prompts; an empty one
+   * lists the seeds stored without a dataset name.
    */
   listDatasets: async (
-    { loaded_only, selection_key }: { readonly loaded_only: boolean; readonly selection_key?: string | undefined },
+    { loaded_only, dataset_name }: { readonly loaded_only: boolean; readonly dataset_name?: string | undefined },
     signal?: AbortSignal,
   ): Promise<DatasetListResponse> => {
     const response = await apiClient.get<DatasetListResponse>('/datasets', withConfig({
-      params: selection_key === undefined ? { loaded_only } : { loaded_only, selection_key },
+      params: dataset_name === undefined ? { loaded_only } : { loaded_only, dataset_name },
       signal,
     }))
     return response.data
   },
 
+  /** Checks which of the named stored datasets differ from the version this PyRIT build installs. */
+  listDifferingFromPackaged: async (
+    names: readonly string[], signal?: AbortSignal,
+  ): Promise<DatasetsDifferingFromPackagedResponse> => {
+    const response = await apiClient.get<DatasetsDifferingFromPackagedResponse>(
+      '/datasets/differing-from-packaged',
+      withConfig({ params: { name: names }, paramsSerializer: { indexes: null }, signal }),
+    )
+    return response.data
+  },
+
   /**
-   * Lists one page of logical examples for a dataset.
-   * Requires the opaque selection key; an empty key is not sent.
+   * Lists one page of a dataset's seed groups. An empty `dataset_name` reads the seeds
+   * stored without a dataset name.
    */
-  listSeedExamples: async (
-    params: SeedExampleListParams,
+  listSeedGroups: async (
+    params: SeedGroupListParams,
     signal?: AbortSignal,
-  ): Promise<SeedExampleListResponse> => {
-    if (!params.selection_key) {
-      throw new Error('A dataset selection key is required to list seed examples.')
-    }
-    const response = await apiClient.get<SeedExampleListResponse>('/datasets/seeds', withConfig({
+  ): Promise<SeedGroupListResponse> => {
+    const response = await apiClient.get<SeedGroupListResponse>('/datasets/seeds', withConfig({
       params: seedListQuery(params),
       paramsSerializer: { indexes: null },
       signal,
@@ -1274,21 +1348,19 @@ export const datasetsApi = {
   },
 
   /**
-   * Loads every stored member of one logical example in that dataset.
-   * The example id alone is not enough: the selection key keeps the group scoped.
+   * Loads every stored member of one seed group in that dataset.
+   * The group id alone is not enough: the dataset name keeps the group scoped, and an
+   * empty one reads the seeds stored without a dataset name.
    * `editable` adds the row's submit-ready seeds and the dataset's version, for an update.
    */
-  getSeedExample: async (
-    exampleId: string,
-    selectionKey: string,
+  getSeedGroupDetail: async (
+    groupId: string,
+    datasetName: string,
     signal?: AbortSignal,
     { editable = false }: { readonly editable?: boolean } = {},
-  ): Promise<SeedExampleDetailResponse> => {
-    if (!selectionKey) {
-      throw new Error('A dataset selection key is required to read a seed example.')
-    }
-    const response = await apiClient.get<SeedExampleDetailResponse>(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
-      params: editable ? { selection_key: selectionKey, editable: 'true' } : { selection_key: selectionKey },
+  ): Promise<SeedGroupDetailResponse> => {
+    const response = await apiClient.get<SeedGroupDetailResponse>(`/datasets/seeds/${encodeURIComponent(groupId)}`, withConfig({
+      params: editable ? { dataset_name: datasetName, editable: 'true' } : { dataset_name: datasetName },
       signal,
     }))
     return response.data
@@ -1313,12 +1385,12 @@ export const datasetsApi = {
   },
 
   /**
-   * Loads one dataset from its registered provider unless it is already stored.
+   * Loads one dataset from its registered provider unless it is already stored. `reload` replaces the stored copy.
    * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
    */
-  loadDataset: async (selectionKey: string): Promise<DatasetInfo> => {
+  loadDataset: async (datasetName: string, reload = false): Promise<DatasetInfo> => {
     const response = await apiClient.post<DatasetInfo>(
-      '/datasets/load', { selection_key: selectionKey }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+      '/datasets/load', { dataset_name: datasetName, reload }, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },
@@ -1401,11 +1473,11 @@ export const promptGenerationsApi = {
 
   /** Reconstructs the request that produced a dataset. The server returns 404 for other datasets. */
   getRequestFromDataset: async (
-    selectionKey: string,
+    datasetName: string,
     signal?: AbortSignal,
   ): Promise<PromptGenerationRequestFromDataset> => {
     return (await apiClient.get<PromptGenerationRequestFromDataset>('/prompt-generations/from-dataset', withConfig({
-      params: { selection_key: selectionKey },
+      params: { dataset_name: datasetName },
       signal,
     }))).data
   },
@@ -1413,6 +1485,7 @@ export const promptGenerationsApi = {
 
 import type {
   RegistryRecipeKind,
+  SavedEntryFile,
   RuntimeReadiness,
   RuntimeStatus,
 } from '@/types'

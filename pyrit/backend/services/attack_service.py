@@ -443,6 +443,8 @@ class AttackService:
             objective=summary.objective,
             labels=summary.labels,
             operator=summary.operator,
+            operation_id=str(summary.operation_id) if summary.operation_id is not None else None,
+            operation_name=summary.operation_name,
             target=summary.target,
             target_unbound=summary.target_unbound,
             outcome=summary.outcome,

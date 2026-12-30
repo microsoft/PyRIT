@@ -42,6 +42,7 @@ const API_RESPONSES: Record<string, unknown> = {
   '/api/attacks/converter-options': { converter_types: [] },
   '/api/labels': { source: 'attacks', labels: {} },
   '/api/operations': { items: [] },
+  '/api/operations/summaries': { items: [] },
   '/api/converters': { items: [] },
   '/api/converters/catalog': { items: [] },
   '/api/scenario-presets': { source: 'theme-preview', items: [] },

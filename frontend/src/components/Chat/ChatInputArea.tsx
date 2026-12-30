@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef, forwardRef, useImperativeHandle, type KeyboardEvent } from 'react'
 
 import { Button, Caption1, MessageBar, MessageBarBody, MessageBarActions, Popover, PopoverSurface, PopoverTrigger, Tooltip, Text } from '@fluentui/react-components'
-import { SendRegular, DismissRegular, InfoRegular, CopyRegular, WarningRegular, SettingsRegular, ArrowSyncRegular } from '@fluentui/react-icons'
+import { SendRegular, DismissRegular, InfoRegular, CopyRegular, WarningRegular, SettingsRegular, ArrowSyncRegular, ErrorCircleRegular } from '@fluentui/react-icons'
 
 import type { AttackTargetResolutionStatus, ChatSendOutcome, ConvertedFileChip, MessageAttachment, MultiSendOptions, PieceConversion, RequestGenerationDraft, TargetInstance, UndoLastSendAction } from '@/types'
 import { acceptsFileType, describeFileTypes, fileMimeType } from '@/utils/fileTypes'
@@ -140,6 +140,7 @@ interface ChatInputAreaProps {
   disabled?: boolean
   fileDropEnabled?: boolean
   disabledReasons?: string[]
+  targetErrorReason?: string | undefined
   sendDisabled?: boolean
   sendDisabledReasons?: string[]
   activeTarget?: TargetInstance | null
@@ -160,6 +161,7 @@ interface ChatInputAreaProps {
   onClearConversion: () => void
   onClearAllConversions?: () => void
   onConvertedValueChange: (value: string) => void
+  hasUnappliedPipeline?: boolean
   converterOutputDataTypes?: string[]
   mediaConversions?: Array<Pick<PieceConversion, 'pieceId' | 'convertedValue' | 'convertedDataType'>>
   onClearMediaConversion: (pieceId: string) => void
@@ -175,13 +177,13 @@ interface ChatInputAreaProps {
 }
 
 const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(function ChatInputArea({
-  onSend, conversionRevisionKey = '', disabled = false, fileDropEnabled = true, disabledReasons = [], sendDisabled = false, sendDisabledReasons = [], activeTarget,
+  onSend, conversionRevisionKey = '', disabled = false, fileDropEnabled = true, disabledReasons = [], targetErrorReason, sendDisabled = false, sendDisabledReasons = [], activeTarget,
   operatorLocked = false, crossTargetLocked = false,
   targetResolutionStatus = 'idle', onRetryTargetResolution, onUseAsTemplate, attackOperator, onConfigureTarget,
   onBrowseSeedPrompts,
   onToggleConverterPanel, isConverterPanelOpen, onInputChange, onAttachmentsChange,
   convertedValue, onClearConversion, onClearAllConversions, onConvertedValueChange,
-  converterOutputDataTypes = [], mediaConversions = [], onClearMediaConversion, convertedFileChip,
+  hasUnappliedPipeline = false, converterOutputDataTypes = [], mediaConversions = [], onClearMediaConversion, convertedFileChip,
   onClearConvertedFileChip, showSystemPrompt = false, supportsSystemPrompt = false, systemPrompt = '', onSystemPromptChange,
   repeatDisabledReason, undoLastSend, generationDraft = {}, onGenerationDraftChange,
   initialText = '', initialAttachments = [], initialTextMetadata,
@@ -286,6 +288,7 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
     ...(!hasContent ? ['Enter a prompt or attach a file.'] : []),
   ]
   const canSend = sendBlockedReasons.length === 0
+  const convertsOnSend = effectiveSendOptions.count > 1 && effectiveSendOptions.requestConverterMode === 'per_branch'
   const sendTooltip = canSend ? 'Send message' : `Send message: ${sendBlockedReasons.join(' ')}`
   const handleSend = async (): Promise<void> => {
     if (!canSend) return
@@ -328,9 +331,17 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
           testId="cross-target-banner" buttonTestId="use-as-template-btn" buttonClassName={styles.touchTarget} />
       ) : (
         <>
+        {targetErrorReason && (
+          <div className={styles.targetErrorNotice} data-testid="target-error-lock-reason">
+            <ErrorCircleRegular fontSize={16} aria-hidden="true" />
+            <Text size={200} className={styles.targetErrorText}>
+              {targetErrorReason}
+            </Text>
+          </div>
+        )}
         <div className={styles.composerTrigger}>
           <PromptEditor text={input} attachments={attachments} onInputChange={changeText} onAttachmentsChange={changeAttachments}
-            disabled={disabled} disabledReason={inputDisabledReasons.join(' ')}
+            disabled={disabled} disabledReason={inputDisabledReasons.join(' ')} hasError={Boolean(targetErrorReason)}
             fileDropEnabled={fileDropEnabled} textareaRef={textareaRef} onKeyDown={handleKeyDown}
             onToggleConverterPanel={onToggleConverterPanel} isConverterPanelOpen={isConverterPanelOpen}
             undoLastSend={undoLastSend}
@@ -349,6 +360,13 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
                   </MessageBarActions>
                 </MessageBar>
               ))}
+              {canSend && hasUnappliedPipeline && !convertsOnSend && (
+                <div className={styles.unsupportedWarning} role="status">
+                  <WarningRegular fontSize={14} /><Caption1>
+                    Some content will be sent without conversion. Select Convert to apply the pipeline.
+                  </Caption1>
+                </div>
+              )}
               {hasUnsupportedModalities && <div className={styles.unsupportedWarning} data-testid="unsupported-modality-warning">
                 <WarningRegular fontSize={14} /><Caption1>
                   {unsupportedModalityReasons.join(' ')}

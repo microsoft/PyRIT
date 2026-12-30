@@ -335,9 +335,12 @@ test.describe("Error: accepted send with target processing failure", () => {
     await input.fill("Preserve this draft");
     await page.getByRole("button", { name: "Send message", exact: true }).click();
 
-    await expect(page.getByTestId("message-list")).toContainText(
-      "RuntimeError: target failed\nTraceback (most recent call last): ...",
-    );
+    const messageList = page.getByTestId("message-list");
+    await expect(messageList).toContainText("RuntimeError: target failed");
+    const tracebackToggle = messageList.getByRole("button", { name: /Show traceback/i });
+    await expect(tracebackToggle).toBeVisible();
+    await tracebackToggle.click();
+    await expect(messageList).toContainText("Traceback (most recent call last): ...");
     await expect(page.getByRole("button", { name: /edit in clean conversation/i })).toHaveCount(0);
     await expect(input).toHaveValue("Preserve this draft");
     await expect(input).toBeDisabled();

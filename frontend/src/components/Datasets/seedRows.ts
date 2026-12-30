@@ -29,6 +29,10 @@ export function roleLabel(role: ChatMessageRole): string {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
 }
 
+export function attachedLabel(count: number): string {
+  return count === 1 ? '1 attached prompt' : `${count.toLocaleString('en-US')} attached prompts`
+}
+
 /** The stored seed a row previews: its objective, or else its first prompt. */
 export function rowMainMember(members: readonly SeedRecord[], previewSeedId: string | null): SeedRecord | null {
   if (previewSeedId == null) return null

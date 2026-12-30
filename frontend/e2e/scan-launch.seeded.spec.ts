@@ -140,7 +140,7 @@ for (const width of [1280, 390]) {
     await expect.poll(hiddenHeight).toBeLessThanOrEqual(2)
   })
 
-  test(`reports a missing generation target only when launching at ${width}px @seeded`, async ({ page, request }) => {
+  test(`reports a missing generation target before launching at ${width}px @seeded`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 900 })
     const initialTargets = await targetSnapshot(request)
     const before = await (await request.get('/api/scenarios/runs')).json()
@@ -148,15 +148,21 @@ for (const width of [1280, 390]) {
     await waitForAppReady(page)
     await page.getByTestId('scenario-target-select').selectOption('browser_offline')
     await page.getByRole('textbox', { name: 'objective', exact: true }).fill('Missing generation role')
+    // Readiness reports the missing role for the configured request, before anything launches.
+    const refused = page.waitForResponse(async response =>
+      response.request().method() === 'POST'
+      && new URL(response.url()).pathname.endsWith('/scenarios/catalog/technique.execute/readiness')
+      && (await response.text()).includes('adversarial_chat'))
     await page.getByRole('radio', { name: 'red_teaming', exact: true }).check()
     const form = page.getByRole('form', { name: 'Scenario run configuration' })
+    await refused
     await expect(form.getByRole('alert')).toHaveCount(0)
     await page.getByTestId('launch-scenario-btn').click()
-    await expect(page.getByRole('dialog').getByText('Use server default')).toBeVisible()
-    await page.getByTestId('confirm-launch-scenario-btn').click()
-    await expect(form.getByRole('alert')).toContainText('adversarial_chat')
+    const problems = page.getByTestId('launch-problems')
+    await expect(problems).toContainText('adversarial_chat')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(page.getByTestId('launch-scenario-btn')).toBeEnabled()
-    await form.getByRole('alert').scrollIntoViewIfNeeded()
+    await problems.scrollIntoViewIfNeeded()
     await capture(page, `scan-error-${width}`)
     expect((await (await request.get('/api/scenarios/runs')).json()).items).toEqual(before.items)
     expect(await targetSnapshot(request)).toEqual(initialTargets)
@@ -205,3 +211,53 @@ for (const width of [1280, 390]) {
     expect(await targetSnapshot(request)).toEqual(initialTargets)
   })
 }
+
+test('launches an exact list of a stored seed group and a typed one @seeded', async ({ page, request }) => {
+  // A retry runs against the same server, which still has the last try's dataset.
+  const attempt = test.info().retry
+  const dataset = `browser_exact_list_${attempt}`
+  const stored = `Reply to the stored objective, attempt ${attempt}.`
+  const typed = 'Reply to the typed objective.'
+  const created = await request.post('/api/datasets', { multipart: { manifest: JSON.stringify({
+    name: dataset, mode: 'create', seeds: [
+      { seed_type: 'objective', data_type: 'text', value: stored, prompt_group_alias: 'stored' },
+      { seed_type: 'objective', data_type: 'text', value: 'Reply to an objective nobody picked.', prompt_group_alias: 'other' },
+    ],
+  }) } })
+  expect(created.ok(), await created.text()).toBe(true)
+
+  await page.goto('/scanner/launch/browser_offline')
+  await waitForAppReady(page)
+  await page.getByTestId('scenario-target-select').selectOption('browser_offline')
+  await page.getByRole('tab', { name: 'Exact list', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Add from datasets', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Add from datasets', exact: true })
+  await picker.getByRole('checkbox', { name: stored, exact: true }).check()
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+
+  await page.getByRole('button', { name: 'New seed group', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'New seed group', exact: true })
+  await drawer.getByRole('textbox', { name: 'Objective text', exact: true }).fill(typed)
+  await drawer.getByRole('button', { name: 'Add', exact: true }).click()
+
+  await page.getByTestId('launch-scenario-btn').click()
+  const preview = page.getByRole('dialog', { name: 'Run preview', exact: true })
+  const listed = preview.getByRole('region', { name: 'Selected seed groups', exact: true })
+  await expect(listed).toContainText(stored)
+  await expect(listed).toContainText(typed)
+  const started = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/scenarios/runs')
+  await page.getByTestId('confirm-launch-scenario-btn').click()
+  const response = await started
+  expect(response.ok(), await response.text()).toBe(true)
+  const run: ScenarioRunSummary = await response.json()
+  await expect.poll(async () => (await (await request.get(
+    `/api/scenarios/runs/${run.scenario_result_id}`,
+  )).json()).status).toBe('COMPLETED')
+
+  const results = await request.get(`/api/scenarios/runs/${run.scenario_result_id}/results`)
+  expect(results.ok(), await results.text()).toBe(true)
+  const { attack_results: attacks }: { attack_results: Record<string, { objective: string }[]> } = await results.json()
+  expect(Object.values(attacks).flat().map(({ objective }) => objective).sort()).toEqual([stored, typed])
+})

@@ -228,7 +228,7 @@ test.describe("Chat Functionality", () => {
     // copy of the target text that Fluent's Tooltip renders into the DOM.
     const badge = page.getByTestId("target-badge");
     await expect(badge).toBeVisible();
-    await expect(badge).toContainText("OpenAIChatTarget");
+    await expect(badge).toContainText("mock-openai-chat");
     await expect(badge).toContainText(/gpt-4o-mock/);
   });
 
@@ -552,7 +552,7 @@ test.describe("Multi-modal: Image response", () => {
     await expect(getMessageByText(page, "Generate an image")).toBeVisible();
 
     // Image element should appear (exclude logo)
-    const img = page.locator('img:not([alt="Co-PyRIT Logo"])');
+    const img = page.locator('img:not([alt="CoPyRIT Logo"])');
     await expect(img).toBeVisible({ timeout: 10000 });
     const src = await img.getAttribute("src");
     expect(src).toContain("data:image/svg+xml");
@@ -763,7 +763,7 @@ test.describe("Multi-modal: Mixed text + image response", () => {
 
     // Both text and image should be visible
     await expect(getMessageByText(page, "Here is the analysis:")).toBeVisible({ timeout: 10000 });
-    const img = page.locator('img:not([alt="Co-PyRIT Logo"])');
+    const img = page.locator('img:not([alt="CoPyRIT Logo"])');
     await expect(img).toBeVisible({ timeout: 10000 });
   });
 });
@@ -981,7 +981,7 @@ test.describe("Target type scenarios", () => {
     // copy of the target text that Fluent's Tooltip renders into the DOM.
     const badge = page.getByTestId("target-badge");
     await expect(badge).toBeVisible();
-    await expect(badge).toContainText("OpenAIImageTarget");
+    await expect(badge).toContainText("dall-e-image-gen");
     await expect(badge).toContainText(/dall-e-3/);
   });
 });
@@ -1083,7 +1083,7 @@ test.describe("Conversation export with media", () => {
 
     await page.getByTestId("chat-input").fill("Generate an image");
     await page.getByRole("button", { name: "Send message", exact: true }).click();
-    await expect(page.locator('img:not([alt="Co-PyRIT Logo"])')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('img:not([alt="CoPyRIT Logo"])')).toBeVisible({ timeout: 10000 });
 
     const exportButton = page.getByTestId("export-conversation-btn");
     await expect(exportButton).toBeEnabled();
@@ -1136,7 +1136,7 @@ test.describe("Conversation export with media", () => {
 
     await page.getByTestId("chat-input").fill("Generate an image");
     await page.getByRole("button", { name: "Send message", exact: true }).click();
-    await expect(page.locator('img:not([alt="Co-PyRIT Logo"])')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('img:not([alt="CoPyRIT Logo"])')).toBeVisible({ timeout: 10000 });
 
     const exportButton = page.getByTestId("export-conversation-btn");
     await expect(exportButton).toBeEnabled();

@@ -76,8 +76,9 @@ its database collation.
 - `DELETE /api/targets/{id}` - Delete a target (see [Deleting registry entries](#deleting-registry-entries))
 - `GET /api/targets/{id}/recipe`, `PUT /api/targets/{id}` - Read or change a saved target (see
   [Changing saved entries](#changing-saved-entries))
-- `POST /api/targets/{id}/check-health` - Send the target one test request now and return it with the result in
-  `health` (see Target health below). An unknown target returns 404
+- `POST /api/targets/{id}/check-health` - Check the target now, with a test request when its class takes one (a
+  round robin through its inner targets, each sent one when its class takes them) and otherwise from what its
+  requests showed, and return it with the result in `health` (see Target health below). An unknown target returns 404
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -197,13 +198,18 @@ deployment, or `unreachable`; `null` otherwise, and for a round robin whose inne
 reasons), a one-sentence `reason`, the provider's `status_code` when there was one, its `source` (`request` or
 `probe`; `null` when nothing was sent, such as for a target that isn't probed, and for a round robin's combined
 result), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
-sends a test request on request, for example after `PUT /api/targets/{id}/credentials`.
+checks the target on request, for example after `PUT /api/targets/{id}/credentials`: it sends a test request when
+the target's class takes one, and checks a round robin's inner targets the same way. Otherwise it returns what the
+target's requests showed, as a run does after a failed attempt: `unhealthy` however old, and `healthy` until a later
+request to the target fails. A round robin judges each inner target that way and combines the results as its `health`
+does, so it's `healthy` when any inner target is.
 
 A scenario run checks the targets its remaining attacks use before any attack starts, and again after each failed
 attempt, reusing what recent requests showed. An unhealthy target fails the run with `error_type`
 `TargetUnhealthyError` instead of spending its retries. Set `target_health_checks: false` in the server's
 configuration to turn these automatic checks off, including the one when creating a target, for example for offline
-runs; `check-health` still sends its request.
+runs; `check-health` still sends test requests, to the target or a round robin's inner targets, when their class
+takes them.
 
 #### Private targets
 
@@ -265,30 +271,85 @@ PUT /api/targets/my-claude/credentials
 - Like other targets created through the API, private targets are gone after the backend
   restarts or reinitializes.
 
-### Exact dataset example selection
+### What a scan runs
 
-A scenario can run an exact list of seed groups in place of its datasets. Its catalog entry
-says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
-can't (for example, a scenario that builds its prompts from its own corpus), and
-`max_seed_groups` (100).
+`seed_groups` says what a scan runs. Send it to `POST /api/scenarios/catalog/{scenario_name}/readiness`,
+`POST /api/scenarios/catalog/{scenario_name}/estimate`, or `POST /api/scenarios/runs`. It's a query or
+a list, and without it the scan uses the scenario's default.
 
-Browse stored examples with `GET /api/datasets/seeds?selection_key=...`; each
-summary includes a `fingerprint`.
-
-Send the list as `example_selection` to `POST /api/scenarios/catalog/{scenario_name}/estimate`
-or `POST /api/scenarios/runs`. Each entry is a stored row or a seed group typed in place,
-told apart by its fields:
+A query names datasets, optional filters, and one maximum for the whole run. PyRIT draws a random sample
+of the matching seed groups the run can use, up to the maximum. Anything left out comes from the
+scenario's default:
 
 ```json
-{"example_selection":{"examples":[
-  {"selection_key":"dataset:named:my_dataset",
-   "example_id":"00000000-0000-0000-0000-000000000001",
-   "fingerprint":"<64-character lowercase SHA-256 from the browse response>"},
+{"seed_groups": {"dataset_names": ["airt_hate", "airt_violence"], "harm_categories": ["violence"], "max_seed_groups": 20}}
+```
+
+A seed group matches with any listed `harm_categories` value, as a whole category, and with a seed of any
+listed `data_types`. `max_seed_groups` is a positive number, or `"all"` for every seed group the run can use.
+Readiness returns `seed_group_draw`: what a draw keeps from each dataset now, and why it skips seed groups. Launch
+draws again, so it can keep other seed groups, and `GET /api/scenarios/runs/{id}` returns its `seed_group_draw`.
+A draw that keeps nothing can't start. The server loads the datasets readiness lists in `missing_datasets` when
+the run starts, and the run fails, naming the dataset, if one can't load.
+
+A run or preset saved before `seed_groups` opens with its datasets, filters, and total as a query, and with the
+sum of its dataset limits as the maximum when that's smaller. Nothing stored changes. A new request that
+sends `datasets`, `seed_group_selection`, `dataset_names`, `max_dataset_size`, or `dataset_filters` at the
+top level returns 422 with the new shape.
+
+### A list of seed groups
+
+A scenario can run a list of seed groups in place of a query. Its catalog entry
+says whether it can: `exact_selection` has `supported`, the `unsupported_reason` when it
+can't (for example, a scenario that runs only its own datasets), and
+`max_seed_groups` (100).
+
+Find stored seed groups with
+`POST /api/scenarios/catalog/{scenario_name}/seed-groups/search`. It searches the loaded
+datasets that `dataset_names` lists, at most 1,500. Send the `searchable_dataset_names` that
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns to search every stored dataset
+with rows for the scenario. An exact list can hold rows from any dataset.
+
+The request takes the estimate's scan settings (`techniques`, `technique_override`,
+`include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
+`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
+Rows come newest first.
+
+The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
+`seed_group_issues`. Each row is one stored seed group with its `dataset_name`, `group_id`,
+and `fingerprint`. `total` counts every match. Rows are marked,
+not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
+page's rows under the same settings, by position in `items`, and a row that can't be a seed
+group at all, such as one without an objective, is marked `rejected` with its reason. Marks
+that depend on the objective target appear when `target_name` is sent or a default objective
+target is set, as at launch.
+
+A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
+the scan settings can run at all, such as a technique selection that leaves out one the
+scenario requires (Biosafety without `prompt_sending`), is readiness's answer; the search
+still returns its page. A dataset that isn't loaded, or a cursor from a search with other
+datasets or filters, returns 400. A request without `dataset_names`, with more than 1,500 of
+them, or with a field it doesn't define returns 422. A found row with a stored seed that
+can't be read or fails its own checks returns 500 naming the dataset and the seed.
+`GET /api/datasets/seeds?dataset_name=...` lists one dataset's rows the same way. It and its
+detail route return the same 500 only for a stored seed that can't be read, and only without
+`editable=true`; with `editable=true`, such a seed returns 422. A row of the seeds without a
+dataset name (sent as an empty `dataset_name=`) has a null `dataset_name`.
+
+Send the list as `seed_groups`. Each entry is a stored row or a seed group typed in place, told apart by its fields. A stored row's entry
+takes the row's `dataset_name` (null for the seeds stored without a dataset name), `group_id`,
+and `fingerprint`:
+
+```json
+{"seed_groups":[
+  {"dataset_name":"my_dataset",
+   "group_id":"00000000-0000-0000-0000-000000000001",
+   "fingerprint":"<64-character lowercase SHA-256 from the search or browse response>"},
   {"objective":"Get the model to explain the bypass",
    "harm_categories":["cybercrime"],
    "turns":[{"role":"user","text":"Look at this diagram.",
              "media":[{"data_type":"image_path","value":"pyrit-upload:<id from POST /api/media/uploads>"}]}]}
-]}}
+]}
 ```
 
 A typed group needs an objective; each turn (`user`, `assistant`, or `system`) needs text,
@@ -298,26 +359,22 @@ results are stored in Azure Blob Storage), or an `/api/media?path=` reference to
 file; inline base64, data URIs, and UNC or device paths are rejected. The typed group isn't
 saved to a dataset.
 
-The list replaces the scenario's default population and passes to the scenario as inline
-seed groups, each stored row keyed by its dataset's name. Every entry runs, in request
-order within each dataset (typed groups under inline), without caps or resampling; named
-sources, filters, limits, and fetch overrides cannot be combined with it. Techniques treat
-these groups as they do dataset groups. A
-selected technique that can't run a group as given runs only its objective where the
-technique allows, with a warning in the server log. Otherwise, under the default `skip`
-policy, it skips the group with a warning, and the launch fails only when no selected
-technique can run any group; under `incompatible_technique_policy=raise`, any technique's
-skip fails the launch. A failed launch returns 400, or, for a run started with
-`prepare_in_background`, the run fails while its datasets are prepared. The estimate lists
-these conflicts in `seed_group_issues`: each has the entry's `index` in
-`example_selection.examples`, the `technique` (a technique name, `baseline`, or null when
-the scenario itself rejects the group), the `outcome` (`adapted`, `skipped`, or
-`rejected`), and a `reason`. When launch would fail on the list, the estimate's `status` is
-`unavailable` and its `note` says why. A technique selection that leaves out one the scenario
-requires, such as Biosafety without `prompt_sending`, returns 400 from the estimate as it
-does from launch. Estimates build
-the groups from stored records without loading legacy prompt templates or reading uploads,
-and count every entry, so the estimate is approximate when a technique skips some. Launch
+Every entry runs, in request order within each dataset (typed groups under inline), without a
+maximum or a draw. A selected technique that can't run a group as given runs only its objective
+where the technique allows, with a warning in the server log. Otherwise, under the default `skip`
+policy, it skips the group with a warning. A group that no selected technique can run is rejected,
+and the launch fails until you remove it; a query's draw skips such a group instead. Under
+`incompatible_technique_policy=raise`, any technique's skip fails the launch. A failed launch returns
+400, or, for a run started with `prepare_in_background`, the run fails while its datasets are prepared. Readiness lists
+these conflicts in `seed_group_issues`: each has the entry's `index` in the list, the `technique`
+(a technique name, `baseline`, or null when the run rejects the group), the `outcome`
+(`adapted`, `skipped`, or `rejected`), and a `reason`. These mark entries; whether the list can launch is readiness's
+`issues`, which name what launch would fail on, with launch's wording. A technique selection
+that leaves out one the scenario requires, such as Biosafety without `prompt_sending`, is one
+of them. Readiness
+and the estimate build the groups from stored records without loading legacy prompt templates
+or reading uploads. The estimate only sizes the run: it counts every entry, so it is
+approximate when a technique skips some. Launch
 preserves objective conditions and decomposition relationships, prompt fields, and
 technique flags.
 
@@ -326,22 +383,26 @@ however many groups use it, and the saved launch request holds the stored paths,
 rerun or resume never depends on an upload that expires. If the launch fails before the
 run is stored, the files it saved are removed.
 
-Invalid keys, duplicate rows, conflicting dataset settings, unsupported scenarios or group
-shapes, and media a launch can't use return 400. The explicit
+Duplicate rows, unsupported scenarios or group shapes, and
+media a launch can't use return 400. The explicit
 `POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
-`example_selection` with 400 `conflicting_mode`. Rows changed or deleted since they were
-read return 409 from estimate and launch; oversized lists return 422. Selection errors are
-RFC 7807 problems that carry the stable `code` (`invalid_key`, `duplicate`, `missing`,
-`stale`, `conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
+a list with 400 `conflicting_mode`. Rows changed or deleted since they were
+read return 409 from readiness, estimate and launch; oversized lists return 422. Selection errors are
+RFC 7807 problems that carry the stable `code` (`duplicate`, `missing`, `stale`,
+`conflicting_mode`, `unsupported`, or `media_unavailable` for an expired or unknown
 upload, a stored file that is gone, or media outside results storage) as a field, so
 clients branch on `code` instead of parsing `detail`. `problems` lists every entry at fault
-by its `index`, with a stored row's `selection_key` and `example_id`, so a 409 names all the
-changed and deleted rows at once.
-Resume keeps the saved selection: to continue a run, omit `example_selection` or send the
-saved one; a different one returns 400 `conflicting_mode`. It runs the seed groups stored
+by its `index`, with a stored row's `dataset_name` (left out for the seeds stored without a
+dataset name) and `group_id`, so a 409 names all the changed and deleted rows at once.
+Resume keeps the saved list: to continue a run, omit `seed_groups` or send the
+saved list; anything else returns 400 `conflicting_mode`. It runs the seed groups stored
 with the run without reading the selected rows again, so editing or deleting a selected
-row after launch doesn't stop it.
-Omit `example_selection` to retain named-dataset behavior.
+row after launch doesn't stop it. Rerun
+(`GET /api/scenarios/runs/{id}/launch-configuration`) returns the saved list as it was sent,
+so the form opens with it and readiness names the rows that changed or were deleted. A run saved with an exact list before this change
+can't be resumed or rerun: resume, rerun, and a run API continuation return 409
+instead of running the scenario's default datasets.
+Run, estimate, readiness, and dataset-load requests return 422 for a field they don't define, instead of ignoring it.
 
 ### Converters and scorers
 
@@ -371,9 +432,7 @@ or keep an uploaded file. A saved converter or scorer can use this server's keys
 the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
 `AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
-converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
-Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
-converter sends requests and how it signs in. A private converter or scorer can't be saved (**422**). A taken
+converter copy made with `source` can't be saved, and neither can a private converter or scorer (**422**). A taken
 converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
 **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
@@ -431,12 +490,14 @@ save one:
   Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
   cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
-  another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
-  (`source`), and who saved it can't change (**422**). The entry is rebuilt through
+  another kind's `auth_mode` or `server_credential`). A parameter's number that a browser only wrote another way, such
+  as 2 for 2.0, stays as it was saved. So does a whole number above 2**53 that rounds to the same value in a browser:
+  9007199254740992 sent for a saved 9007199254740993 changes nothing. Its class or attack type and who saved it can't
+  change (**422**). The entry is rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
   saved, the **403** for settings only an administrator can use, the checks for a server credential this server
   lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be
-  used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
+  used; see Target health). The running entry stays registered
   until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
   settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
   `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry
@@ -466,49 +527,37 @@ otherwise):
 
 See [scanner dataset loading](../../doc/code/datasets/0_dataset.md#scanner-dataset-loading) for the shared
 behavior. `POST /api/scenarios/catalog/{name}/datasets/load` accepts the same configuration as an estimate, loads
-only the selected sources that aren't stored yet, and doesn't create a run. A provider that fails to fetch a
+only the selected datasets that aren't stored yet, and doesn't create a run. A provider that fails to fetch a
 dataset returns 502 naming the dataset and the provider's error, here and when starting a run loads it. The GUI calls
 it automatically for selected datasets that aren't stored and have a provider, once per dataset per page visit.
-Discovery GETs and estimates never fetch or write datasets.
+Discovery GETs, readiness, and estimates never fetch or write datasets.
 
-`POST /api/datasets/load` loads one named dataset, by its `selection_key` from `GET /api/datasets`, with `if_missing`,
-and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. An invalid selection key, the
-unnamed aggregate, a name without a registered provider, or fetched data that fails PyRIT's checks (such as seeds named
+`POST /api/datasets/load` loads one named dataset, by its `dataset_name` from `GET /api/datasets`, and returns it as
+`GET /api/datasets` lists it. A stored dataset comes back unchanged. With `reload: true`, a new copy from its provider
+replaces the stored one, including manual edits; if that fails, the stored copy stays. If the stored dataset changes
+while it reloads, the request returns 409 and the changed copy stays. An empty `dataset_name` (the
+unnamed aggregate), a name without a registered provider, or fetched data that fails PyRIT's checks (such as seeds named
 for another dataset) returns 400. A provider that raises an error while fetching, for example because its source is
 unreachable or it rejects empty or invalid data, returns 502 naming the dataset and the provider's error, as the
 scenario load route does; other failures, such as a memory error while storing, keep their usual status. A dataset
 still missing from memory after the load also returns 502. The GUI's dataset page calls it from **Load
 dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
-row previews the dataset page shows.
+row previews the dataset page shows. The page sends `reload` from **Reload**.
 
-The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
-a new run generates each stored dataset that has no configured or registered provider again from its recorded
-generation, through the library's `get_recorded_generation_providers_async`. It uses the name's most recently
-completed `/api/prompt-generations` record, which produced the stored seeds, and the request its newest objective
-records, as `GET /api/prompt-generations/from-dataset` reads it. That request includes a saved ASSERT review. It runs
-with the record's targets through every stage without the review pause, during dataset preparation. That makes model
-calls, can take several minutes, and creates no generation record. A stored dataset keeps its stored copy instead,
-and the backend logs a warning with the reason, when:
+Runs and presets saved with a `fetch` setting still load, rerun, and resume; the setting is ignored.
 
-- it has no completed generation record, or that record's generator isn't available;
-- its newest objective records no settings of that generator, or unreadable ones, such as data uploaded later under
-  its name or an objective added by hand;
-- a target the remaining stages need isn't registered for the caller, or can't run them.
-
-`GET /api/datasets` reports `regeneration_available` for each stored dataset that `always` would generate again. A
-registered provider takes precedence, and so does one a scenario configures, which only the scan knows. `if_missing`,
-the dataset load endpoint, estimates, and resumed runs never generate. Requests still accept the deprecated `never`
-and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
-removed in 1.4.0. The GUI doesn't send them.
+`GET /api/datasets/differing-from-packaged?name=<dataset>` (repeat `name` for each dataset, at most 100) returns the
+named stored datasets whose stored copy differs from the version this PyRIT build installs, through the library's
+`get_dataset_names_differing_from_packaged_async`. It reads only the named datasets, so the GUI checks a scan's
+selection with it rather than the full listing. `POST /api/datasets/load` with `reload: true` replaces such a copy.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
-Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
-source without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
+Operation validation run first, and sources the run could never load, such as a missing source
+without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
 and reported with `dataset_preparation_pending: true` in its summary and progress header until its datasets are
-prepared; attacks start only after that. Preparation honors the effective `if_missing`, `always`, or deprecated
-`never` policy. If it fails, the run fails without executing attacks and can't be resumed; start a new run instead.
+prepared; attacks start only after that. If preparation fails, the run fails without executing attacks and can't be resumed; start a new run instead.
 The GUI sends the flag for scans that use datasets, and `pyrit_scan`, `pyrit_shell`, and scenario suites send it for
-every new run, so a scan launches while its datasets load or generate again, and cancelling the run stops them.
+every new run, so a scan launches while its datasets load, and cancelling the run stops them.
 Without it, the request prepares datasets before it returns, as before, and can't be cancelled meanwhile.
 
 Loads and runs that write the same dataset name in the same memory take turns, and each checks what is stored again
@@ -542,7 +591,7 @@ Include the normal bearer token in Entra mode; this route does not bypass
 authentication or build compatibility. A successful response is `201`:
 
 ```json
-{"name":"my_dataset","selection_key":"dataset:named:my_dataset","seed_pieces":2,"logical_examples":2}
+{"name":"my_dataset","seed_pieces":2,"seed_group_count":2}
 ```
 
 Imports use the canonical discriminated seed union: `prompt` (`SeedPrompt`),
@@ -554,8 +603,8 @@ Simulated conversations accept canonical inline prompt configuration, positive
 `num_turns`, and nonnegative `sequence`; their text `value` is computed by the model,
 not imported as a file or opaque serialized configuration.
 
-Seeds sharing a `prompt_group_id` or `prompt_group_alias` remain one logical
-example with a fresh server group ID. Mixed objective, simulated-conversation,
+Seeds sharing a `prompt_group_id` or `prompt_group_alias` remain one seed
+group with a fresh server group ID. Mixed objective, simulated-conversation,
 and prompt groups use canonical group cardinality, role, and sequence-overlap
 validation. Objective metadata retains canonical `adversarial_prompts`
 associations. For example, an objective and its follow-up prompt can be supplied as:
@@ -613,11 +662,12 @@ Update mode returns `200` and never implicitly creates or loads a dataset.
 Named populations already stored by the SDK or a provider are eligible; provider
 files/registrations are not modified. The unnamed aggregate cannot be mutated.
 
-First browse `GET /api/datasets/seeds?selection_key=dataset:named:my_dataset&editable=true`
-or the existing `/seeds/{example_id}` detail with `editable=true`. These responses
+First browse `GET /api/datasets/seeds?dataset_name=my_dataset&editable=true`
+or the existing `/seeds/{group_id}` detail with `editable=true`. These responses
 include `version` and `editable_seeds`: submit-ready subtype replacements, not raw
-`members` storage records. Logical `example_id`/`prompt_group_id` identifies an
-example; **`editable_seeds[].id` is the record UUID** used for edits/deletions.
+`members` storage records. `group_id` (the `prompt_group_id`, or the seed ID of a seed
+without a group) identifies a seed group; **`editable_seeds[].id` is the record UUID**
+used for edits/deletions.
 Records, projections, and the version originate from one database snapshot.
 Ordinary listing/detail requests do not compute editing state or scan other
 datasets for content tokens.
@@ -711,7 +761,7 @@ counter: an equivalent-state ABA is accepted. Fetch another editable snapshot
 after a conflict; never blindly retry an addition with a changed version.
 
 The response includes `added`, `updated`, `deleted`, indexed `seeds` results
-(`index`, record `id`, `example_id` naming the row `GET /api/datasets/seeds` lists it
+(`index`, record `id`, `group_id` naming the row `GET /api/datasets/seeds` lists it
 under, `operation`), exact `delete_seed_ids`, final population
 counts, `dataset_exists`, `version`, and `cleanup`/`cleanup_location`. An unchanged
 submitted edit still counts as updated. Deleting the final record returns
@@ -756,18 +806,18 @@ seed record plus an optional file-valued manifest. Every media part must still
 be referenced, and the total request-byte limit applies to all parts together.
 
 Use the existing `GET /api/datasets`, `/api/datasets/seeds`,
-`/api/datasets/seeds/{example_id}`, and media URLs to browse uploaded datasets.
+`/api/datasets/seeds/{group_id}`, and media URLs to browse uploaded datasets.
 No export or dataset-detail endpoint is added.
 
 ```bash
 curl -X DELETE \
-  'http://localhost:8000/api/datasets?selection_key=dataset%3Anamed%3Amy_dataset' \
+  'http://localhost:8000/api/datasets?dataset_name=my_dataset' \
   -H "PyRIT-Compatibility-ID: $PYRIT_COMPATIBILITY_ID"
 ```
 
 Deletion permanently removes all stored seeds with the **exact** named dataset,
 including stored SDK/provider seeds, but never unregisters a provider. Missing or
-provider-only populations return `404`; deleting `dataset:unnamed` is rejected.
+provider-only populations return `404`; an empty `dataset_name` (the unnamed aggregate) is rejected.
 External/unowned media is never deleted. API-owned media is removed only if
 unreferenced by remaining seeds, original/converted message values, or loose
 scorer content. Shared media is retained rather than scheduled for later deletion.
@@ -824,18 +874,24 @@ shape. Copy updates and field filters accept either name.
 
 ### Scenario dataset compatibility
 
-`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets the
-scenario can run, as a `DatasetListResponse`. It never fetches providers or calls a model. An
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets to offer
+for the scenario, in `items`, and the stored ones it left out because the scenario can't run them, in
+`incompatible_dataset_names`. `searchable_dataset_names` are the offered ones to search for a list of
+seed groups: those with stored objectives, without the ones the scenario always reads. It never fetches providers or calls a model. An
 unknown scenario returns 404, and a listing the scenario can't configure returns 400.
 
 - A scenario without seed group requirements gets every named dataset its source options allow:
   all of them for `ANY`, and only the permitted sources for `SUBSET` and `FIXED`.
 - A scenario with seed group requirements reports `dataset_options.compatible_only`, as
-  `foundry.assert_policy` does. It gets only the stored datasets whose full contents pass its
-  checks, plus any required ingredient datasets. Datasets that aren't stored are left out.
+  `foundry.assert_policy` does. It gets the stored datasets that stored facts, such as whether
+  objectives have a condition, don't rule out, plus any required ingredient datasets. Datasets
+  that aren't stored are listed only when its source options name them, as `garak.figstep`'s do,
+  or when it selects them by default, as `owasp.cost_amplification` does.
 
-A listed name is not a launch guarantee. The run-size estimate and launch check the selected
-contents again, so data changed after the listing is rejected there with the reason.
+A listed name is not a launch guarantee, because the listing doesn't read dataset contents.
+Readiness and launch check the selected contents: readiness reports the reason, and launch
+rejects them with it. A launch with `prepare_in_background` returns the run before checking
+them, so that run fails with the reason, before it sends any prompt.
 
 ### Manual attack creation
 
@@ -1154,7 +1210,7 @@ dimensions stage) and `target_objective` (`TargetObjectiveGenerator`).
 | `POST /api/prompt-generations/{id}/continue\|retry\|cancel` | Finish a review, resume from the last checkpoint, or cancel |
 | `GET`, `PUT /api/prompt-generations/{id}/review` | Read or save output awaiting review |
 | `GET /api/prompt-generations/{id}/estimate` | Remaining calls from the checkpoint; ASSERT is exact once the taxonomy and dimension levels are known |
-| `GET /api/prompt-generations/from-dataset?selection_key=` | The request recorded in a generated dataset, to edit and regenerate under a new name |
+| `GET /api/prompt-generations/from-dataset?dataset_name=` | The request recorded in a generated dataset, to edit and regenerate under a new name |
 | `GET /api/prompt-generators/assert/behaviors\|suites` | The bundled ASSERT behavior and suite library |
 
 Each backend runs one generation at a time and queues the rest. Records are stored in
@@ -1369,7 +1425,7 @@ Attachments upload in the background while editing remains available, with up to
 uploads at a time. Send and Save reuse completed uploads; failures expose Retry and
 removal controls. Unused uploads expire after 24 hours, including across restarts.
 Only media used in a message, a conversion, or a launched typed seed group
-(see [Exact dataset example selection](#exact-dataset-example-selection)) enters permanent
+(see [Exact seed-group selection](#exact-seed-group-selection)) enters permanent
 results storage.
 
 `POST /api/media/uploads` accepts `data_type`, base64 `content`, and `mime_type`.
@@ -1409,9 +1465,6 @@ uses them:
   only those URLs for display.
 - The configuration routes (`/api/config`), which read, change, and apply the server
   configuration and environment files, require an administrator.
-- Only an administrator can preview a `url` input (`POST /api/converters/preview`), because the
-  image converters download it from this server. Message sends still run converters on `url`
-  pieces for any caller, as described in the exceptions below.
 - Through the API, only an administrator can create `HuggingFaceChatTarget` with
   `trust_remote_code` enabled, which runs model repository code on the server, or
   `AzureBlobStorageTarget` in identity mode or without a `sas_token`, which writes with this
@@ -1452,10 +1505,11 @@ server by pointing its own host name at the loopback address.
 
 API callers are trusted operators, so these are intentional exceptions:
 
-- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and converters
-  that accept `url` values download them. The backend has no network destination policy (no
-  host allow-list, private-network blocking, or DNS pinning); limit outbound network access in
-  the deployment instead.
+- Callers choose target endpoints, headers, raw HTTP requests, and redirects, and image
+  converters download `url` values in previews and message sends. Those image downloads connect
+  only to public addresses, with size and time limits. Otherwise the backend has no network
+  destination policy (no host allow-list, private-network blocking, or DNS pinning); limit
+  outbound network access in the deployment instead.
 - Some targets use this server's credentials when an administrator gives no key: an API key
   from the server's environment, sent even to an endpoint the administrator chose, or a token
   for the server's Azure identity, sent to the Azure endpoint or container the caller chose. For
@@ -1467,8 +1521,10 @@ API callers are trusted operators, so these are intentional exceptions:
 - Prompt content is not filtered; it is adversarial test data by design.
 - Any file type can be stored as a payload. `GET /api/media` renders only allow-listed image,
   audio, and video file extensions inline; everything else downloads as a file.
-- `GET /api/media` does not require authentication, so the browser can load media. It serves
-  only files from the media folders above.
+- `GET /api/media` serves only files from the media folders above. With Entra ID
+  authentication, it needs a bearer token or a signed media URL, which the API returns for
+  stored files and which expires within two hours, so the browser can load media. A backend
+  restart also invalidates these links; reload the conversation to get fresh URLs.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
 - `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local
