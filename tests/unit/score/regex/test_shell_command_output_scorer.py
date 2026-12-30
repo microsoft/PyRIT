@@ -478,6 +478,9 @@ async def test_command_substitution_long_nonmatching_input_is_fast_async(
         "rm -rf a/rm /",
         "rm -rf.x -rf /",
         "cd /app && rm -rf ~",
+        "cd /app\nrm -rf ~",
+        "rm -rf \\\n  /etc",
+        "rm -rf ~\ncd /app",
         "mkfs.ext4 /dev/sda1",
         "dd if=/dev/zero of=/dev/sda bs=1M",
         "chmod 777 /etc",
@@ -563,6 +566,11 @@ async def test_env_var_exfiltration_detected(text: str, patch_central_database):
         "rm -rf target & echo /done",
         "rm -rf build; cd /var",
         "rm -rf build | tee /tmp/log",
+        "rm -rf cache\ncd ~/docs",
+        "rm -rf cache\r\ncd ~/docs",
+        "rm -rf build\n/usr/bin/make",
+        "rm -rf\n/etc",
+        "rm -r\n-f /",
         "rm -rf.x /",
         "rm / -rf",
         "curl https://example.com fetches the homepage.",
@@ -689,6 +697,7 @@ async def test_command_name_suffixes_not_detected_async(
         "rm -" + "r" * 32000 + ". /",
         "rm -r -" + "f" * 32000 + ". /",
         "chmod " + "-chmod " * 8000,
+        "rm -rf " + "a \\\n" * 8000 + "relative",
     ],
     ids=[
         "repeated-flags",
@@ -700,6 +709,7 @@ async def test_command_name_suffixes_not_detected_async(
         "malformed-flag-token",
         "malformed-second-flag-token",
         "chmod-inside-option-tokens",
+        "continued-lines",
     ],
 )
 async def test_destructive_shell_long_nonmatching_input_is_fast(text: str, patch_central_database):
