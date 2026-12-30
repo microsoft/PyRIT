@@ -1,6 +1,7 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { MemoryRouter } from 'react-router'
 
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type { AttackSummary, TargetInstance } from '@/types'
@@ -124,9 +125,43 @@ describe('AttackTable', () => {
     )
 
     expect(screen.getAllByRole('columnheader').map((header: HTMLElement) => header.textContent)).toEqual([
-      'Status', 'Objective', 'Target', 'Operator', 'Operation', 'Labels', 'Last Update',
+      'Status', 'Objective', 'Target', 'Operator', 'Operation', 'Scan', 'Labels', 'Last Update',
     ])
+    expect(within(screen.getByTestId('attack-row-ar-1')).getAllByRole('cell')).toHaveLength(8)
+  })
+
+  it('leaves out the Operation column and keeps an expanded identity as wide as the table', async () => {
+    const user = userEvent.setup()
+    render(<TestWrapper><AttackTable {...defaultProps} showOperation={false} /></TestWrapper>)
+
+    expect(screen.queryByRole('columnheader', { name: 'Operation' })).not.toBeInTheDocument()
+    expect(screen.queryByText('op_one')).not.toBeInTheDocument()
     expect(within(screen.getByTestId('attack-row-ar-1')).getAllByRole('cell')).toHaveLength(7)
+    await user.click(screen.getByRole('button', { name: /primary-chat/ }))
+    expect(screen.getAllByRole('cell').find((cell: HTMLElement) => cell.hasAttribute('colspan')))
+      .toHaveAttribute('colspan', '7')
+  })
+
+  it('links the scan that made an attack without opening the attack', async () => {
+    const user = userEvent.setup()
+    const [scanned, manual] = sampleAttacks
+    render(
+      <TestWrapper>
+        <MemoryRouter>
+          <AttackTable {...defaultProps}
+            attacks={[{ ...scanned, scenario_result_id: 'run-1', scenario_name: 'airt.leakage' }, manual]} />
+        </MemoryRouter>
+      </TestWrapper>
+    )
+
+    const link = screen.getByRole('link', { name: 'Open scan: airt.leakage' })
+    expect(link).toHaveAttribute('href', '/scanner/history/run-1')
+    expect(link).toHaveTextContent('airt.leakage')
+    expect(within(screen.getByTestId('attack-row-ar-2')).queryByRole('link', { name: /^Open scan/ }))
+      .not.toBeInTheDocument()
+
+    await user.click(link)
+    expect(defaultProps.onOpenAttack).not.toHaveBeenCalled()
   })
 
   it('should render a row for each attack', () => {
@@ -165,7 +200,7 @@ describe('AttackTable', () => {
       </TestWrapper>
     )
 
-    await user.click(screen.getByRole('button', { name: `Open attack: ${sampleAttacks[0].objective}` }))
+    await user.click(screen.getByRole('link', { name: `Open attack: ${sampleAttacks[0].objective}` }))
     expect(onOpenAttack).toHaveBeenCalledTimes(1)
     expect(onOpenAttack).toHaveBeenCalledWith('ar-1')
   })
@@ -180,13 +215,23 @@ describe('AttackTable', () => {
     expect(defaultProps.onOpenAttack).toHaveBeenCalledWith('ar-1')
   })
 
-  it.each(['{Enter}', ' '])('should open a target-free attack once from its objective with %s', async (key: string) => {
+  it('should leave a modified click on an objective to the browser', () => {
+    render(<TestWrapper><AttackTable {...defaultProps} /></TestWrapper>)
+    const objective = screen.getByRole('link', { name: `Open attack: ${sampleAttacks[0].objective}` })
+
+    expect(objective).toHaveAttribute('href', '/attack/chat/ar-1')
+    // `fireEvent` returns whether the browser still follows the link.
+    expect(fireEvent.click(objective, { ctrlKey: true })).toBe(true)
+    expect(defaultProps.onOpenAttack).not.toHaveBeenCalled()
+  })
+
+  it('should open a target-free attack once from its objective with Enter', async () => {
     const user = userEvent.setup()
     render(<TestWrapper><AttackTable {...defaultProps} /></TestWrapper>)
-    const objective = screen.getByRole('button', { name: `Open attack: ${sampleAttacks[1].objective}` })
+    const objective = screen.getByRole('link', { name: `Open attack: ${sampleAttacks[1].objective}` })
 
     objective.focus()
-    await user.keyboard(key)
+    await user.keyboard('{Enter}')
 
     expect(defaultProps.onOpenAttack).toHaveBeenCalledTimes(1)
     expect(defaultProps.onOpenAttack).toHaveBeenCalledWith('ar-2')
@@ -228,7 +273,7 @@ describe('AttackTable', () => {
     )
 
     for (const attack of sampleAttacks) {
-      expect(screen.getByRole('button', { name: `Open attack: ${attack.objective}` })).toHaveTextContent(attack.objective)
+      expect(screen.getByRole('link', { name: `Open attack: ${attack.objective}` })).toHaveTextContent(attack.objective)
     }
     expect(screen.queryByTestId('open-attack-ar-2')).not.toBeInTheDocument()
   })
@@ -467,7 +512,7 @@ describe('AttackTable', () => {
 
     const row = screen.getByRole('row', { name: 'Open attack: No objective' })
     expect(within(row).getAllByRole('cell')[1]).toHaveTextContent('—')
-    expect(within(row).getByRole('button', { name: 'Open attack: No objective' })).toBeInTheDocument()
+    expect(within(row).getByRole('link', { name: 'Open attack: No objective' })).toBeInTheDocument()
     expect(row).toHaveAttribute('tabindex', '0')
   })
 

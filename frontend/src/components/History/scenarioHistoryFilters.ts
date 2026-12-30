@@ -1,4 +1,5 @@
 import type { ScenarioRunState } from '@/types'
+import { UUID_PATTERN } from '@/utils/routeParams'
 
 export interface ScenarioHistoryFilters {
   scenarioNames: string[]
@@ -32,6 +33,11 @@ const SCENARIO_RUN_STATE_VALUES = {
 export const SCENARIO_RUN_STATES: readonly ScenarioRunState[] = Object.values(SCENARIO_RUN_STATE_VALUES)
 
 const RUN_STATES = new Set<string>(SCENARIO_RUN_STATES)
+
+/** Whether the ID filter is empty or a complete ID, so runs can be read with it. */
+export function hasValidReferenceId(filters: ScenarioHistoryFilters): boolean {
+  return !filters.referenceId || UUID_PATTERN.test(filters.referenceId)
+}
 
 export function scenarioHistoryFiltersFromSearchParams(
   params: URLSearchParams,

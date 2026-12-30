@@ -1,9 +1,11 @@
 import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import { deferred } from '@/test-utils/deferred'
 import AttackHistory from './AttackHistory'
+import AttackHistoryList from './AttackHistoryList'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { DEFAULT_HISTORY_FILTERS, filtersFromSearchParams } from './historyFilters'
 import { attacksApi, labelsApi, operationsApi } from '../../services/api'
@@ -400,6 +402,32 @@ describe('AttackHistory', () => {
     })
   })
 
+  it('should let a scan opened from an attack link back to the same filters', async () => {
+    mockedAttacksApi.listAttacks.mockResolvedValue({
+      items: [{ ...sampleAttacks[0], scenario_result_id: 'run-1', scenario_name: 'airt.leakage' }],
+      pagination: { limit: 25, has_more: false },
+    })
+    function Destination() {
+      const { pathname, state } = useLocation()
+      return <p>{`${pathname} ${JSON.stringify(state)}`}</p>
+    }
+    const user = userEvent.setup({ advanceTimers: (delay: number) => { jest.advanceTimersByTime(delay) } })
+    render(
+      <TestWrapper>
+        <MemoryRouter initialEntries={['/attack/history']}>
+          <Routes>
+            <Route path="/attack/history" element={
+              <AttackHistory {...defaultProps} filters={{ ...DEFAULT_HISTORY_FILTERS, outcome: 'success' }} />} />
+            <Route path="*" element={<Destination />} />
+          </Routes>
+        </MemoryRouter>
+      </TestWrapper>
+    )
+
+    await user.click(await screen.findByRole('link', { name: 'Open scan: airt.leakage' }))
+    expect(screen.getByText('/scanner/history/run-1 {"attackHistorySearch":"?outcome=success"}')).toBeInTheDocument()
+  })
+
   it('should show pagination when there are results', async () => {
     mockedAttacksApi.listAttacks.mockResolvedValue({
       items: sampleAttacks,
@@ -475,7 +503,7 @@ describe('AttackHistory', () => {
     })
     const table = screen.getByTestId('attacks-table')
     expect(within(table).getAllByRole('columnheader').map((header: HTMLElement) => header.textContent)).toEqual([
-      'Status', 'Objective', 'Target', 'Operator', 'Operation', 'Labels', 'Last Update',
+      'Status', 'Objective', 'Target', 'Operator', 'Operation', 'Scan', 'Labels', 'Last Update',
     ])
   })
 
@@ -1340,6 +1368,38 @@ describe('AttackHistory', () => {
         expect(screen.getByText('New runtime history error')).toBeInTheDocument()
         expect(screen.queryByText('No attacks found')).not.toBeInTheDocument()
       }
+    })
+
+    it('keeps every attack on screen through an interruption, even when the reload fails', async () => {
+      runtimeGeneration = 'gen-1'
+      const [newest, oldest] = sampleAttacks
+      if (!newest || !oldest) throw new Error('Expected two sample attacks.')
+      const reload = deferred<Awaited<ReturnType<typeof attacksApi.listAttacks>>>()
+      const changed = { items: [{ ...newest, message_count: 11 }], pagination: { limit: 100, has_more: true, next_cursor: 'rest' } }
+      mockedAttacksApi.listAttacks
+        .mockResolvedValueOnce({ items: [newest], pagination: { limit: 100, has_more: true, next_cursor: 'rest' } })
+        .mockResolvedValueOnce({ items: [oldest], pagination: { limit: 100, has_more: false } })
+        .mockResolvedValueOnce(changed)
+        .mockReturnValueOnce(reload.promise)
+      const list = (): React.JSX.Element => (
+        <TestWrapper>
+          <AttackHistoryList filters={defaultProps.filters} onOpenAttack={jest.fn()} emptyState={null} showAll />
+        </TestWrapper>
+      )
+      const view = render(list())
+      await screen.findByTestId('attack-row-ar-conv-2')
+
+      runtimeReady = false
+      view.rerender(list())
+      runtimeReady = true
+      view.rerender(list())
+      await waitFor(() => { expect(mockedAttacksApi.listAttacks).toHaveBeenCalledTimes(4) })
+      expect(screen.getByTestId('attack-row-ar-conv-2')).toBeInTheDocument()
+      await act(async () => { reload.reject(new Error('history unavailable')) })
+
+      expect(await screen.findByText('history unavailable')).toBeInTheDocument()
+      expect(screen.getByTestId('attack-row-ar-conv-1')).toBeInTheDocument()
+      expect(screen.getByTestId('attack-row-ar-conv-2')).toBeInTheDocument()
     })
 
     it('should ignore a list response from the previous runtime generation', async () => {

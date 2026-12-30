@@ -13,6 +13,7 @@ from pyrit.memory.memory_models import TargetIdentifierEntry
 from pyrit.models import (
     AtomicAttackIdentifier,
     AttackIdentifier,
+    AttackOutcome,
     AttackResult,
     AttackTechniqueIdentifier,
     ComponentIdentifier,
@@ -98,6 +99,20 @@ async def test_operation_activity_combines_attacks_and_scenario_runs(sqlite_inst
     assert activity[other.id].last_activity_at == datetime(2026, 12, 20, tzinfo=UTC)
     usage = await sqlite_instance.get_operation_usage_async(operation_id=operation.id)
     assert (usage.attacks, usage.scenario_runs) == (2, 1)
+
+
+async def test_operation_attacks_are_counted_by_outcome(sqlite_instance: MemoryInterface) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    other = await sqlite_instance.add_operation_async(Operation(name="Other"))
+    attacks = [_attack(operation_id=operation.id, name=name) for name in ("1", "2", "3")]
+    attacks[0].outcome = attacks[1].outcome = AttackOutcome.SUCCESS
+    attacks[2].outcome = AttackOutcome.ERROR
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[*attacks, _attack(operation_id=other.id, name="4")]
+    )
+
+    outcomes = await sqlite_instance.get_operation_attack_outcome_counts_async(operation_id=operation.id)
+    assert outcomes == {AttackOutcome.SUCCESS: 2, AttackOutcome.ERROR: 1}
 
 
 async def test_operation_activity_of_only_a_finished_scenario_run(sqlite_instance: MemoryInterface) -> None:

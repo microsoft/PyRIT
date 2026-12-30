@@ -14,6 +14,7 @@ import type {
 } from '@/types'
 
 import ScenarioHistory from './ScenarioHistory'
+import ScenarioHistoryList from './ScenarioHistoryList'
 import {
   DEFAULT_SCENARIO_HISTORY_FILTERS,
   scenarioHistoryFiltersFromSearchParams,
@@ -516,7 +517,7 @@ describe('ScenarioHistory', () => {
   })
 
   it('renders safe fallbacks when optional run metadata is unavailable', async () => {
-    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:00:30Z'))
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:00:30Z'))
     mockedScenariosApi.listRuns.mockResolvedValue({
       items: [{
         ...RUN,
@@ -553,6 +554,9 @@ describe('ScenarioHistory', () => {
     expect(screen.getAllByText('TextTarget')).toHaveLength(2)
     expect(screen.getByText('10s')).toBeInTheDocument()
     expect(screen.getByText('0/0 attacks complete')).toBeInTheDocument()
+    clock.mockReturnValue(Date.parse('2026-01-01T00:00:35Z'))
+    act(() => { jest.advanceTimersByTime(1_000) })
+    expect(screen.getByText('15s')).toBeInTheDocument()
     expect(screen.getByText('0/0')).toBeInTheDocument()
     expect(screen.getByText('1 / 0')).toBeInTheDocument()
     expect(screen.getAllByText('Unavailable')).toHaveLength(3)
@@ -841,6 +845,17 @@ describe('ScenarioHistory', () => {
 
     expect(await screen.findByTestId('scenario-history-table')).toBeInTheDocument()
     expect(screen.getByText('catalog unavailable')).toBeInTheDocument()
+  })
+
+  it('reads its filter options again when the history refreshes itself', async () => {
+    mockedScenariosApi.listRuns.mockResolvedValue({ items: [RUN], pagination: { limit: 25, has_more: false } })
+    renderHistory()
+    await screen.findByTestId('scenario-history-table')
+    expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(1)
+    await advanceAutoRefresh()
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+    expect(mockedLabelsApi.getLabels).toHaveBeenCalledTimes(2)
+    expect(mockedOperationsApi.list).toHaveBeenCalledTimes(2)
   })
 
   it('shows request errors and recovers automatically without a Retry control', async () => {
@@ -1268,6 +1283,21 @@ describe('ScenarioHistory', () => {
       await expectFirstPageOfA()
       expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(4)
     })
+  })
+
+  it('stops reading the remaining runs once it is gone', async () => {
+    const first = deferred<ScenarioRunListResponse>()
+    mockedScenariosApi.listRuns.mockReset().mockReturnValue(first.promise)
+    const view = render(
+      <FluentProvider theme={webLightTheme}>
+        <ScenarioHistoryList filters={defaultProps.filters} onOpenRun={jest.fn()} emptyState={null} showAll />
+      </FluentProvider>,
+    )
+    view.unmount()
+    await act(async () => {
+      first.resolve({ items: [RUN], pagination: { limit: 100, has_more: true, next_cursor: 'rest' } })
+    })
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
   })
 
   describe('runtime changes', () => {

@@ -228,7 +228,7 @@ async function openAttackInHistory(
   await page.clock.fastForward(60_000);
   const row = page.getByTestId(`attack-row-${attackResultId}`);
   await expect(row).toBeVisible({ timeout: 10_000 });
-  await row.getByRole("button", { name: /^Open attack:/ }).click();
+  await row.getByRole("link", { name: /^Open attack:/ }).click();
   await expect(page).toHaveURL(new RegExp(`/attack/chat/${attackResultId}$`));
   await expect(page.getByTestId("toggle-panel-btn")).toBeEnabled({
     timeout: 10_000,

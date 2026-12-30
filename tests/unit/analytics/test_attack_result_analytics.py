@@ -99,6 +99,37 @@ async def test_all_saved_ids_and_outcomes_use_raw_decided_denominator(analytics:
     assert report.computed_at == report.results.computed_at
 
 
+async def test_operation_outcome_counts_match_the_operation_report(
+    analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
+) -> None:
+    """The operation page counts outcomes with its own query, which must agree with analytics."""
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    other = await sqlite_instance.add_operation_async(Operation(name="Other"))
+    expected = {AttackOutcome.SUCCESS: 3, AttackOutcome.FAILURE: 2, AttackOutcome.UNDETERMINED: 1}
+    outcomes = [outcome for outcome, count in expected.items() for _ in range(count)]
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            *(
+                make_result(index=index, outcome=outcome, operation=None, operation_id=operation.id)
+                for index, outcome in enumerate(outcomes, 1)
+            ),
+            make_result(index=10, outcome=AttackOutcome.ERROR, operation=None, operation_id=other.id),
+        ]
+    )
+
+    counts = await sqlite_instance.get_operation_attack_outcome_counts_async(operation_id=operation.id)
+    filters = AttackAnalyticsFilters.model_validate(
+        {"dimensions": [predicate(name="operation", values=[str(operation.id)])]}
+    )
+    report = await analytics.query_async(query=AttackAnalyticsQuery(filters=filters))
+
+    assert counts == expected
+    assert report.summary.total_results == sum(counts.values())
+    assert report.summary.outcome_shares == pytest.approx(
+        {outcome: counts.get(outcome, 0) / sum(counts.values()) for outcome in AttackOutcome}
+    )
+
+
 async def test_empty_report_has_unavailable_rates(analytics: AttackResultAnalytics) -> None:
     report = await analytics.query_async()
     assert report.summary.total_results == report.summary.total_decided == 0

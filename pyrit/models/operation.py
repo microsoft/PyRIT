@@ -46,6 +46,7 @@ class OperationCreate(BaseModel):
 
     name: OperationName
     description: str = ""
+    summary: str = ""
 
 
 class Operation(OperationCreate):
@@ -61,6 +62,20 @@ class OperationUsage(BaseModel):
     findings: int = Field(ge=0)
     attacks: int = Field(ge=0)
     scenario_runs: int = Field(ge=0)
+
+
+class OperationScenario(BaseModel):
+    """
+    A scenario that was run for an Operation.
+
+    Filtering scenario history by ``name`` finds exactly these runs. It is the scenario's registered name, or its
+    own name when some of its runs have no registered name. ``registry_names`` lists the ones that they do have.
+    """
+
+    name: str
+    registry_names: list[str] = Field(default_factory=list)
+    runs: int = Field(ge=1)
+    completed_runs: int = Field(ge=0)
 
 
 class OperationActivity(BaseModel):

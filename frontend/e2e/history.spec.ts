@@ -51,15 +51,16 @@ for (const width of [1280, 390]) {
     await expect(page.getByTestId("converter-filter")).toHaveCount(0);
     await expect(page.getByTestId("converter-match-mode-toggle")).toHaveCount(0);
     expect(await table.getByRole("columnheader").allTextContents()).toEqual([
-      "Status", "Objective", "Target", "Operator", "Operation", "Labels", "Last Update",
+      "Status", "Objective", "Target", "Operator", "Operation", "Scan", "Labels", "Last Update",
     ]);
-    await expect(row.getByRole("cell")).toHaveCount(7);
+    await expect(row.getByRole("cell")).toHaveCount(8);
     await expect(row.getByRole("cell").nth(1)).toHaveText(objective);
     await expect(row.getByRole("cell").nth(3)).toHaveText("history-test");
     await expect(row.getByRole("cell").nth(4)).toHaveText(operation.name);
-    await expect(row.getByRole("cell").nth(5)).toHaveText("category: history");
-    const objectiveButton = row.getByRole("button", { name: `Open attack: ${objective}`, exact: true });
-    await expect(objectiveButton).toHaveText(objective);
+    await expect(row.getByRole("cell").nth(5)).toHaveText("—");
+    await expect(row.getByRole("cell").nth(6)).toHaveText("category: history");
+    const objectiveLink = row.getByRole("link", { name: `Open attack: ${objective}`, exact: true });
+    await expect(objectiveLink).toHaveText(objective);
     await expect(row.getByTestId(`open-attack-${created.attack_result_id}`)).toHaveCount(0);
 
     const toggle = row.getByRole("button", { name: "Identity for browser_offline" });
@@ -89,7 +90,7 @@ for (const width of [1280, 390]) {
     await toggle.press("Space");
     await expect(details).toHaveCount(0);
     await expect(toggle).toBeFocused();
-    await objectiveButton.press("Enter");
+    await objectiveLink.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/attack/chat/${created.attack_result_id}(?:/|$)`));
   });
 }

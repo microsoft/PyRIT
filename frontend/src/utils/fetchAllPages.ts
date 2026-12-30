@@ -49,13 +49,13 @@ export async function fetchAllPages<T>(
     }
     const nextCursor = response.pagination.next_cursor
     if (!nextCursor || seenCursors.has(nextCursor)) {
-      if (requireComplete) throw new Error('The registry returned an invalid page cursor.')
+      if (requireComplete) throw new Error('The server returned an invalid page cursor.')
       break
     }
     seenCursors.add(nextCursor)
     cursor = nextCursor
   }
 
-  if (requireComplete) throw new Error('The registry exceeded the page limit.')
+  if (requireComplete) throw new Error('The list exceeded the page limit.')
   return items
 }

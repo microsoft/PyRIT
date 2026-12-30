@@ -20,6 +20,8 @@ interface MarkdownContentProps {
    * returns null to keep the new-tab link. Without it, every link opens in a new tab.
    */
   appLink?: (href: string) => string | null
+  /** Shows headings as ordinary paragraphs, for text inside a page that has its own headings. */
+  plainHeadings?: boolean
 }
 
 // Render every link in a new tab. `rel="noopener noreferrer"` prevents the
@@ -50,6 +52,8 @@ const MARKDOWN_COMPONENTS: Components = {
   },
 }
 
+const PLAIN_HEADINGS: Components = { h1: 'p', h2: 'p', h3: 'p', h4: 'p', h5: 'p', h6: 'p' }
+
 // Hoisted so the same array identity is reused across renders.
 const REMARK_PLUGINS = [remarkGfm]
 
@@ -67,19 +71,22 @@ const REMARK_PLUGINS = [remarkGfm]
  * content is stable across the frequent re-renders of the message list; pass
  * a stable `appLink` function to keep it that way.
  */
-function MarkdownContent({ content, testId, className, appLink }: MarkdownContentProps) {
+function MarkdownContent({ content, testId, className, appLink, plainHeadings = false }: MarkdownContentProps) {
   const styles = useMarkdownContentStyles()
   // A link `appLink` maps is a router link to the path it returned, never to the source's href, so `appLink`
   // alone decides which links open in this tab. Images stay new-tab links.
-  const components = useMemo((): Components => (appLink === undefined ? MARKDOWN_COMPONENTS : {
+  const components = useMemo((): Components => ({
     ...MARKDOWN_COMPONENTS,
-    a: ({ href, children }) => {
-      const path = href ? appLink(href) : null
-      return path === null
-        ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-        : <Link to={path}>{children}</Link>
-    },
-  }), [appLink])
+    ...(plainHeadings ? PLAIN_HEADINGS : {}),
+    ...(appLink === undefined ? {} : {
+      a: ({ href, children }) => {
+        const path = href ? appLink(href) : null
+        return path === null
+          ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+          : <Link to={path}>{children}</Link>
+      },
+    } satisfies Components),
+  }), [appLink, plainHeadings])
 
   return (
     <div className={mergeClasses(styles.root, className)} data-testid={testId}>

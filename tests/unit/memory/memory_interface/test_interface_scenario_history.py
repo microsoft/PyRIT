@@ -32,6 +32,7 @@ from pyrit.models import (
     Finding,
     FindingEvidence,
     Operation,
+    OperationScenario,
     ScenarioActiveConversation,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
@@ -1316,6 +1317,109 @@ async def test_metadata_field_update_rejects_unknown_run(sqlite_instance: Memory
                 fields={"started_at": datetime(2026, 8, 7, tzinfo=UTC).isoformat()},
             )
         )
+
+
+async def test_scenario_names_prefer_the_registry_name_and_read_in_batches(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    timestamp = datetime(2026, 8, 7, tzinfo=UTC)
+    planned, unplanned = (
+        _make_scenario(
+            result_id=uuid.UUID(int=index),
+            timestamp=timestamp,
+            name="Scenario",
+            state=ScenarioRunState.COMPLETED,
+            labels={},
+            registry_name=registry_name,
+        )
+        for index, registry_name in ((40, "airt.scenario"), (41, None))
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[planned, unplanned])
+    ids = [str(planned.id), str(unplanned.id), str(planned.id), str(uuid.UUID(int=404))]
+    expected = {str(planned.id): "airt.scenario", str(unplanned.id): "Scenario"}
+
+    assert await sqlite_instance.get_scenario_names_async(scenario_result_ids=ids) == expected
+    with patch.object(sqlite_instance, "_MAX_BIND_VARS", 1):
+        assert await sqlite_instance.get_scenario_names_async(scenario_result_ids=ids) == expected
+    assert await sqlite_instance.get_scenario_names_async(scenario_result_ids=[]) == {}
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        (
+            [("Leakage", "airt.leakage"), ("Leakage", "airt.leakage"), ("Leakage", "custom.leakage"), ("Cyber", None)],
+            [("Cyber", [], 1), ("airt.leakage", ["airt.leakage"], 2), ("custom.leakage", ["custom.leakage"], 1)],
+        ),
+        (
+            [("Leakage", "airt.leakage"), ("Leakage", "custom.leakage"), ("Leakage", None), ("Cyber", "airt.cyber")],
+            [("airt.cyber", ["airt.cyber"], 1), ("Leakage", ["airt.leakage", "custom.leakage"], 3)],
+        ),
+        ([("Leakage", "airt.leakage"), ("LeakageV2", "airt.leakage")], [("airt.leakage", ["airt.leakage"], 2)]),
+        (
+            [("Leakage", "airt.leakage"), ("Leakage", None), ("LeakageV2", "airt.leakage")],
+            [("Leakage", ["airt.leakage"], 2), ("airt.leakage", ["airt.leakage"], 2)],
+        ),
+    ],
+    ids=["all_registered", "some_unregistered", "renamed_class", "renamed_class_some_unregistered"],
+)
+async def test_operation_scenario_counts_match_their_history_filter(
+    sqlite_instance: MemoryInterface,
+    runs: list[tuple[str, str | None]],
+    expected: list[tuple[str, list[str], int]],
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    results = [
+        _make_scenario(
+            result_id=uuid.UUID(int=60 + index),
+            timestamp=datetime(2026, 8, 7, tzinfo=UTC),
+            name=name,
+            state=ScenarioRunState.COMPLETED,
+            labels={},
+            registry_name=registry_name,
+        )
+        for index, (name, registry_name) in enumerate(runs)
+    ]
+    for result in results:
+        result.operation_id = operation.id
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=results)
+
+    scenarios = await sqlite_instance.get_operation_scenarios_async(operation_id=operation.id)
+
+    assert [(scenario.name, scenario.registry_names, scenario.runs) for scenario in scenarios] == expected
+    for scenario in scenarios:
+        found, _, _ = await sqlite_instance.get_scenario_run_history_page_async(
+            scenario_names=[scenario.name], operation_ids=[operation.id], limit=100
+        )
+        assert len(found) == scenario.runs, scenario.name
+
+
+async def test_operation_scenarios_count_runs_by_state(sqlite_instance: MemoryInterface) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    runs = [
+        _make_scenario(
+            result_id=uuid.UUID(int=index),
+            timestamp=datetime(2026, 8, 7, tzinfo=UTC),
+            name="Scenario",
+            state=state,
+            labels={},
+            registry_name=registry_name,
+        )
+        for index, registry_name, state in (
+            (50, "airt.leakage", ScenarioRunState.COMPLETED),
+            (51, "airt.leakage", ScenarioRunState.FAILED),
+            (52, None, ScenarioRunState.CANCELLED),
+            (53, "airt.other_operation", ScenarioRunState.COMPLETED),
+        )
+    ]
+    for run in runs[:3]:
+        run.operation_id = operation.id
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=runs)
+
+    assert await sqlite_instance.get_operation_scenarios_async(operation_id=operation.id) == [
+        OperationScenario(name="Scenario", registry_names=["airt.leakage"], runs=3, completed_runs=1),
+    ]
+    assert await sqlite_instance.get_operation_scenarios_async(operation_id=uuid.UUID(int=404)) == []
 
 
 def test_started_at_parser_rejects_malformed_timestamp() -> None:

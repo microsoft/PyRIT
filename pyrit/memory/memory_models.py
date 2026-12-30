@@ -24,7 +24,10 @@ from sqlalchemy import (
     String,
     TypeDecorator,
     Unicode,
+    UnicodeText,
     UniqueConstraint,
+    func,
+    type_coerce,
 )
 from sqlalchemy.dialects.mssql import DATETIME2
 from sqlalchemy.dialects.sqlite import CHAR
@@ -35,6 +38,7 @@ from sqlalchemy.orm import (
     relationship,
     validates,
 )
+from sqlalchemy.sql import ColumnElement
 from sqlalchemy.types import Uuid
 
 import pyrit
@@ -598,6 +602,7 @@ class OperationEntry(Base):
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     description: Mapped[str] = mapped_column(Unicode, nullable=False)
+    summary: Mapped[str] = mapped_column(Unicode, nullable=False)
 
     def __init__(self, operation: Operation) -> None:
         """Store a validated operation and its identity key."""
@@ -607,6 +612,7 @@ class OperationEntry(Base):
         self.name_key = operation_name_key(validated.name)
         self.created_at = validated.created_at.astimezone(UTC)
         self.description = validated.description
+        self.summary = validated.summary
 
     def get_operation(self) -> Operation:
         """
@@ -615,7 +621,13 @@ class OperationEntry(Base):
         Returns:
             Operation: The stored operation.
         """
-        return Operation(id=self.id, name=self.name, created_at=self.created_at, description=self.description)
+        return Operation(
+            id=self.id,
+            name=self.name,
+            created_at=self.created_at,
+            description=self.description,
+            summary=self.summary,
+        )
 
 
 class FindingEntry(Base):
@@ -3158,6 +3170,18 @@ class ScenarioResultEntry(Base):
             str: String representation of the scenario result entry
         """
         return f"ScenarioResultEntry: {self.scenario_name} (version {self.scenario_version})"
+
+
+def scenario_metadata_json() -> ColumnElement[Any]:
+    """
+    Read a scenario result's metadata as JSON text, or NULL when it has none.
+
+    A result without metadata is stored as the text ``null``, which SQL Server's JSON functions reject.
+
+    Returns:
+        ColumnElement[Any]: The metadata of each ScenarioResultEntry row.
+    """
+    return func.nullif(type_coerce(ScenarioResultEntry.scenario_metadata, UnicodeText), "null")
 
 
 SIMULATED_CONVERSATION_PROMPT_FIELDS = (

@@ -699,7 +699,7 @@ test.describe("Mobile touch targets", () => {
     );
 
     const historyRow = page.getByTestId("attack-row-home-attack-001");
-    const openAttack = historyRow.getByRole("button", { name: /^Open attack:/ });
+    const openAttack = historyRow.getByRole("link", { name: /^Open attack:/ });
     await openAttack.scrollIntoViewIfNeeded();
     await expectMinimumTouchTarget(openAttack);
     const targetDetails = historyRow.getByRole("button", { name: /^Identity for / });

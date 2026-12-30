@@ -1321,7 +1321,19 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               <Route path="/config" element={<Configuration />} />
               <Route path="/analytics" element={<AnalyticsPage onOpenAttack={handleOpenAttack} />} />
               <Route path="/operations" element={<OperationsPage />} />
-              <Route path="/operations/:operationId" element={<OperationDetailPage onOperationChanged={operation.retry} />} />
+              <Route
+                path="/operations/:operationId"
+                element={
+                  <OperationDetailPage
+                    onOperationChanged={operation.retry}
+                    targets={registry.targets}
+                    targetsError={registry.error}
+                    scorers={scorerRegistry.scorers}
+                    scorersLoading={scorerRegistry.loading}
+                    scorersError={scorerRegistry.error}
+                  />
+                }
+              />
               <Route path="/findings" element={<Navigate to="/operations" replace />} />
               <Route
                 path={HISTORY_ATTACKS_PATH}

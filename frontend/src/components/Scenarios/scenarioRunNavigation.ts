@@ -12,6 +12,9 @@ export interface ScenarioRunNavigationState extends ScenarioLaunchNavigationStat
   scenarioName?: string
   suiteExecutionId?: string
   suiteName?: string
+  operationId?: string
+  operationName?: string
+  attackHistorySearch?: string
 }
 
 /** The Launch tab's query, such as its search and open modules, carried in router location state to the configure page. */
@@ -32,13 +35,22 @@ export function launchBackPath(state: ScenarioLaunchNavigationState | null): str
   return search?.startsWith('?') ? `${LAUNCH_PATH}${search}` : LAUNCH_PATH
 }
 
-/** Return to the preset run, history filters, or scanner that opened the run. */
+/** Return to the preset run, operation, history filters, or scanner that opened the run. */
 export function scenarioRunBackLink(state: ScenarioRunNavigationState | null): ScenarioRunBackLink {
   if (state?.suiteExecutionId) {
     return {
       path: suiteExecutionRoutePath(state.suiteExecutionId),
       label: `Back to ${state.suiteName ?? 'preset run'}`,
     }
+  }
+  if (state?.operationId) {
+    return {
+      path: `/operations/${encodeURIComponent(state.operationId)}`,
+      label: `Back to ${state.operationName ?? 'operation'}`,
+    }
+  }
+  if (state?.attackHistorySearch !== undefined) {
+    return { path: `/attack/history${state.attackHistorySearch}`, label: 'Back to attacks' }
   }
   if (state?.fromScenarioHistory || state?.scenarioHistorySearch) {
     return { path: `/scanner/history${state.scenarioHistorySearch ?? ''}`, label: 'Back to scans' }

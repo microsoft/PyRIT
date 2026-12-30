@@ -265,6 +265,14 @@ describe('Home', () => {
     expect(screen.getByLabelText('Current path')).toHaveTextContent('/operations/operation%2Fone')
   })
 
+  it('should format an operation description without links inside its card', async () => {
+    mockOperations.mockResolvedValue({ items: [operation({ description: '**Web** [plan](https://example.com)' })] })
+    render(<TestWrapper><Home {...defaultProps} /></TestWrapper>)
+    const card = await screen.findByRole('button', { name: /Saved operation Web plan/ })
+    expect(within(card).getByText('Web').tagName).toBe('STRONG')
+    expect(within(card).queryByRole('link')).not.toBeInTheDocument()
+  })
+
   it('should place the selected saved ID first, then newest-created available operations without mutating the list', async () => {
     const oldest = operation({ id: 'old', name: 'A oldest', created_at: '2026-10-01T00:00:00Z' })
     const selected = operation({ id: 'selected', name: 'B selected', created_at: '2026-10-02T00:00:00Z' })

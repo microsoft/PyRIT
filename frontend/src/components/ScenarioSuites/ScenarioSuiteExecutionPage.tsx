@@ -40,6 +40,7 @@ import type {
   ScenarioSuiteExecutionEntrySummary,
 } from '@/types'
 import { routerPathParamValue, scenarioRunRoutePath } from '@/utils/routeParams'
+import { formatState } from '@/utils/scenarioRunProgress'
 
 import { useScenarioSuiteExecutionPageStyles } from './ScenarioSuiteExecutionPage.styles'
 import { SCANNER_PRESETS_ROUTE } from './suiteRoutes'
@@ -382,11 +383,4 @@ function entryErrorMessage(entry: ScenarioSuiteExecutionEntrySummary): string {
   return entry.state === 'SUBMISSION_FAILED'
     ? ENTRY_SUBMISSION_FAILURE_MESSAGE
     : ENTRY_STATUS_FAILURE_MESSAGE
-}
-
-function formatState(status: string): string {
-  return status.toLowerCase().replace(/_/g, ' ').replace(
-    /^\w/,
-    (letter: string) => letter.toUpperCase(),
-  )
 }

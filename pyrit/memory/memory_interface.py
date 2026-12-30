@@ -188,6 +188,7 @@ from pyrit.models import (
     Observation,
     Operation,
     OperationActivity,
+    OperationScenario,
     OperationUsage,
     PromptDataType,
     PromptGenerationRecord,
@@ -1079,10 +1080,15 @@ class MemoryInterface(abc.ABC):
         return operations[0]
 
     async def update_operation_async(
-        self, *, operation_id: uuid.UUID, name: str | None = None, description: str | None = None
+        self,
+        *,
+        operation_id: uuid.UUID,
+        name: str | None = None,
+        description: str | None = None,
+        summary: str | None = None,
     ) -> Operation:
         """
-        Rename an operation or replace its description. Omitted fields are unchanged and the last save wins.
+        Rename an operation or replace its description or summary. Omitted fields are unchanged and the last save wins.
 
         Names stay unique, ignoring case and surrounding whitespace, so a rename that only changes case is allowed.
 
@@ -1093,7 +1099,8 @@ class MemoryInterface(abc.ABC):
             LookupError: If the Operation does not exist.
             IntegrityError: If the update fails for a reason other than a taken name.
         """
-        changes = {key: value for key, value in {"name": name, "description": description}.items() if value is not None}
+        fields = {"name": name, "description": description, "summary": summary}
+        changes = {key: value for key, value in fields.items() if value is not None}
         try:
             async with await self.get_session_async() as session, session.begin():
                 entry = await session.get(OperationEntry, operation_id)
@@ -1101,7 +1108,7 @@ class MemoryInterface(abc.ABC):
                     raise LookupError(f"Operation {operation_id} not found")
                 updated = Operation.model_validate(entry.get_operation().model_dump() | changes)
                 entry.name, entry.name_key = updated.name, operation_name_key(updated.name)
-                entry.description = updated.description
+                entry.description, entry.summary = updated.description, updated.summary
                 await session.flush()
                 return entry.get_operation()
         except StaleDataError as exc:
@@ -1134,6 +1141,67 @@ class MemoryInterface(abc.ABC):
         ]
         async with await self.get_session_async() as session:
             return OperationUsage.model_validate(dict((await session.execute(select(*counts))).one()._mapping))
+
+    async def get_operation_attack_outcome_counts_async(self, *, operation_id: uuid.UUID) -> dict[AttackOutcome, int]:
+        """
+        Count the attacks that refer to an Operation by ID, by outcome.
+
+        Returns:
+            dict[AttackOutcome, int]: The counts, without the outcomes that no attack has.
+        """
+        outcome = AttackResultEntry.outcome
+        statement = (
+            select(outcome, func.count()).where(AttackResultEntry.operation_id == operation_id).group_by(outcome)
+        )
+        async with await self.get_session_async() as session:
+            return {AttackOutcome(value): count for value, count in (await session.execute(statement)).all()}
+
+    async def get_operation_scenarios_async(self, *, operation_id: uuid.UUID) -> list[OperationScenario]:
+        """
+        List the scenarios whose runs refer to an Operation by ID, with how many runs each has.
+
+        Each entry counts the runs that its name finds in scenario history. History matches a run's registered
+        name or its scenario's own name, so runs without a registered name are counted with the others of the
+        same scenario. A run that two of the listed names find is counted in both.
+
+        Returns:
+            list[OperationScenario]: The scenarios, sorted by registered name.
+        """
+        registry_name, _, _ = self._get_scenario_history_plan_expressions()
+        completed = ScenarioResultEntry.scenario_run_state == ScenarioRunState.COMPLETED.value
+        # Azure SQL can't group by an expression that has bound values, so a subquery names the runs first.
+        runs = (
+            select(
+                ScenarioResultEntry.scenario_name,
+                registry_name.label("registry_name"),
+                case((completed, 1), else_=0).label("completed"),
+            )
+            .where(ScenarioResultEntry.operation_id == operation_id)
+            .subquery()
+        )
+        names = (runs.c.scenario_name, runs.c.registry_name)
+        statement = select(
+            *names, func.count().label("runs"), func.sum(runs.c.completed).label("completed_runs")
+        ).group_by(*names)
+        async with await self.get_session_async() as session:
+            rows = (await session.execute(statement)).all()
+        partly_registered = {row.scenario_name for row in rows if row.registry_name is None}
+        listed_names = {
+            row.scenario_name if row.scenario_name in partly_registered else row.registry_name for row in rows
+        }
+        rows_by_name = {
+            name: [row for row in rows if name in (row.registry_name, row.scenario_name)] for name in listed_names
+        }
+        scenarios = [
+            OperationScenario(
+                name=name,
+                registry_names=sorted({row.registry_name for row in named if row.registry_name is not None}),
+                runs=sum(row.runs for row in named),
+                completed_runs=sum(row.completed_runs for row in named),
+            )
+            for name, named in rows_by_name.items()
+        ]
+        return sorted(scenarios, key=lambda scenario: (scenario.registry_names or [scenario.name], scenario.name))
 
     async def get_operation_activity_async(self) -> dict[uuid.UUID, OperationActivity]:
         """
@@ -2049,9 +2117,14 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             return dict((await session.execute(statement)).all())
 
-    async def get_finding_severity_counts_async(self) -> dict[uuid.UUID, dict[str, int]]:
+    async def get_finding_severity_counts_async(
+        self, *, operation_id: uuid.UUID | None = None
+    ) -> dict[uuid.UUID, dict[str, int]]:
         """
-        Count every operation's findings by severity in one query.
+        Count findings by operation and severity in one query.
+
+        Args:
+            operation_id (uuid.UUID | None): The only operation to count, or None for every operation.
 
         Returns:
             dict[uuid.UUID, dict[str, int]]: Counts for operations with findings.
@@ -2059,10 +2132,12 @@ class MemoryInterface(abc.ABC):
         statement = select(FindingEntry.operation_id, FindingEntry.severity, func.count()).group_by(
             FindingEntry.operation_id, FindingEntry.severity
         )
+        if operation_id is not None:
+            statement = statement.where(FindingEntry.operation_id == operation_id)
         counts: dict[uuid.UUID, dict[str, int]] = {}
         async with await self.get_session_async() as session:
-            for operation_id, severity, count in (await session.execute(statement)).all():
-                counts.setdefault(operation_id, {})[severity] = count
+            for counted_id, severity, count in (await session.execute(statement)).all():
+                counts.setdefault(counted_id, {})[severity] = count
         return counts
 
     @staticmethod
@@ -14906,6 +14981,27 @@ class MemoryInterface(abc.ABC):
         return await self._run_database_operation_async(
             self._execute_get_scenario_result_header, scenario_result_id=scenario_result_id
         )
+
+    async def get_scenario_names_async(self, *, scenario_result_ids: Sequence[str]) -> dict[str, str]:
+        """
+        Read the registered name of each run's scenario, or its own name when it has none.
+
+        Args:
+            scenario_result_ids (Sequence[str]): The runs to name.
+
+        Returns:
+            dict[str, str]: Names by scenario result ID. Unknown IDs are left out.
+        """
+        registry_name, _, _ = self._get_scenario_history_plan_expressions()
+        statement = select(ScenarioResultEntry.id, func.coalesce(registry_name, ScenarioResultEntry.scenario_name))
+        unique_ids = list({uuid.UUID(scenario_result_id) for scenario_result_id in scenario_result_ids})
+        names: dict[str, str] = {}
+        async with await self.get_session_async() as session:
+            for start in range(0, len(unique_ids), self._MAX_BIND_VARS):
+                batch = unique_ids[start : start + self._MAX_BIND_VARS]
+                rows = await session.execute(statement.where(ScenarioResultEntry.id.in_(batch)))
+                names.update({str(scenario_id): name for scenario_id, name in rows.all()})
+        return names
 
     def get_scenario_run_state_page(
         self, *, states: Sequence[ScenarioRunState], after_id: str | None = None, limit: int = 500

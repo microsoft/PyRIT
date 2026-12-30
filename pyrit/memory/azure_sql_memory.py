@@ -42,9 +42,9 @@ from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
     AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
-    ScenarioResultEntry,
     SeedEntry,
     UTCDateTime,
+    scenario_metadata_json,
 )
 from pyrit.memory.memory_session import MemorySession
 from pyrit.memory.storage import AzureBlobStorageIO
@@ -945,14 +945,8 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
     def _get_scenario_history_plan_expressions(self) -> tuple[Any, Any, Any]:
         """Return compact SQL Server run-plan fields without objective-bearing seed groups."""
         return (
-            func.json_value(
-                ScenarioResultEntry.scenario_metadata,
-                "$.run_plan.scenario_registry_name",
-            ),
-            func.json_query(
-                ScenarioResultEntry.scenario_metadata,
-                "$.run_plan.atomic_groups",
-            ),
+            func.json_value(scenario_metadata_json(), "$.run_plan.scenario_registry_name"),
+            func.json_query(scenario_metadata_json(), "$.run_plan.atomic_groups"),
             func.isnull(
                 literal_column(
                     """
@@ -975,7 +969,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                         FROM OPENJSON(
                             COALESCE(
                                 JSON_QUERY(
-                                    [ScenarioResultEntries].[scenario_metadata],
+                                    NULLIF([ScenarioResultEntries].[scenario_metadata], N'null'),
                                     '$.run_plan.seed_groups'
                                 ),
                                 N'[]'
@@ -991,7 +985,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
     def _get_scenario_started_at_expression(self) -> Any:
         """Return the persisted execution start without loading full scenario metadata."""
-        return func.json_value(ScenarioResultEntry.scenario_metadata, "$.started_at")
+        return func.json_value(scenario_metadata_json(), "$.started_at")
 
     def _get_scenario_attempt_id_order_expression(
         self, *, attempt_id: "SQLColumnExpression[uuid.UUID]"

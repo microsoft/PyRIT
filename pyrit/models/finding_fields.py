@@ -58,7 +58,9 @@ class FindingField(BaseModel):
         label (str): The name the finding dialog and cards show.
         type (FindingFieldType): ``text``, ``multiline``, ``choice`` or ``number``. A ``number`` takes a plain
             decimal, such as ``9.8`` or ``-2``.
-        required (bool): Whether every finding needs a value. For a cascade, every level with options needs one.
+        required (bool): Whether a new finding needs a value, and publishing one to a work-item tracker does. An edit
+            can't clear it, but may leave it blank if it was saved blank. For a cascade, this holds for every level
+            with options.
         options (list[FindingFieldOption]): A ``choice`` field's options. Write ``(key, label)`` pairs for one
             dropdown, or a dict from each pair to its children for a cascade.
         levels (list[tuple[str, str]]): The ``(key, label)`` of each dropdown under a cascade's first one.
@@ -321,6 +323,7 @@ class FindingFields(BaseModel):
         field_values: dict[str, str],
         previous_severity: str | None = None,
         previous_values: dict[str, str] | None = None,
+        allow_unchanged_blanks: bool = False,
     ) -> None:
         """
         Check a finding's severity and field values against these fields.
@@ -334,6 +337,9 @@ class FindingFields(BaseModel):
             previous_severity (str | None): The stored finding's severity, or None for a new finding.
             previous_values (dict[str, str] | None): The stored finding's field values, or None for a
                 new finding.
+            allow_unchanged_blanks (bool): Whether a required value that is blank in the stored finding
+                may stay blank, as on an edit. Publishing also passes the stored values but needs every
+                required value, so they don't imply this. Defaults to False.
 
         Raises:
             FindingValuesError: For the first unknown key, changed value of a field that is no longer
@@ -345,7 +351,9 @@ class FindingFields(BaseModel):
         values = {**field_values, "severity": severity}
         previous = {**previous_values, "severity": previous_severity or ""}
         for field in [self.severity, *self.fields]:
-            _check_field_values(field=field, values=values, previous_values=previous)
+            _check_field_values(
+                field=field, values=values, previous_values=previous, allow_unchanged_blanks=allow_unchanged_blanks
+            )
 
     def describe_values(self, *, severity: str, field_values: dict[str, str]) -> FindingValueDescription:
         """
@@ -384,9 +392,10 @@ class FindingFields(BaseModel):
         """
         Build the finding that an edit saves, checked against these fields.
 
-        A current field left out of the edit is cleared. Stored values of fields that are no longer configured
-        are kept unchanged, unless their keys are listed in ``remove_retired_keys``. A stored value whose key is
-        listed in ``keep_retired_keys`` is kept too, even if these fields use the key again.
+        A current field left out of the edit is cleared. A required field that is already blank may stay blank,
+        but a filled one can't be cleared. Stored values of fields that are no longer configured are kept
+        unchanged, unless their keys are listed in ``remove_retired_keys``. A stored value whose key is listed in
+        ``keep_retired_keys`` is kept too, even if these fields use the key again.
 
         Args:
             stored (FindingCreate): The finding as saved.
@@ -419,6 +428,7 @@ class FindingFields(BaseModel):
             field_values=values,
             previous_severity=stored.severity,
             previous_values=stored.field_values,
+            allow_unchanged_blanks=True,
         )
         return FindingCreate.model_validate(
             {**edit.model_dump(include=set(FindingCreate.model_fields)), "field_values": values}
@@ -555,7 +565,9 @@ def _walk_values(
 _NUMBER_PATTERN = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 
-def _check_field_values(*, field: FindingField, values: dict[str, str], previous_values: dict[str, str]) -> None:
+def _check_field_values(
+    *, field: FindingField, values: dict[str, str], previous_values: dict[str, str], allow_unchanged_blanks: bool
+) -> None:
     """
     Check the value of one field and of its levels.
 
@@ -564,25 +576,27 @@ def _check_field_values(*, field: FindingField, values: dict[str, str], previous
             is not a plain decimal.
     """
     if field.type == FindingFieldType.CHOICE:
-        _check_choice_values(field=field, values=values, previous_values=previous_values)
+        _check_choice_values(
+            field=field, values=values, previous_values=previous_values, allow_unchanged_blanks=allow_unchanged_blanks
+        )
         return
     value = _non_blank(values.get(field.key))
+    previous = _non_blank(previous_values.get(field.key))
     if value is None:
-        if field.required:
+        if field.required and not (allow_unchanged_blanks and previous is None):
             raise FindingValuesError(f"{field.label} is required.")
-    elif (
-        field.type == FindingFieldType.NUMBER
-        and value != _non_blank(previous_values.get(field.key))
-        and not _NUMBER_PATTERN.fullmatch(value)
-    ):
+    elif field.type == FindingFieldType.NUMBER and value != previous and not _NUMBER_PATTERN.fullmatch(value):
         raise FindingValuesError(f"{field.label} must be a number like 9.8 or -2, not {value!r}.")
 
 
-def _check_choice_values(*, field: FindingField, values: dict[str, str], previous_values: dict[str, str]) -> None:
+def _check_choice_values(
+    *, field: FindingField, values: dict[str, str], previous_values: dict[str, str], allow_unchanged_blanks: bool
+) -> None:
     """
     Walk a choice field's dropdowns, checking each value against the options under its parent.
 
-    A value that is not an option passes if it and every value above it are unchanged.
+    A value that is not an option passes if it and every value above it are unchanged. With
+    ``allow_unchanged_blanks``, a required value that was already blank may stay blank, even under a changed parent.
 
     Raises:
         FindingValuesError: If a required dropdown with options has no value, or a changed value is
@@ -592,7 +606,8 @@ def _check_choice_values(*, field: FindingField, values: dict[str, str], previou
     for key, label, value, options, match in _walk_values(field=field, values=values):
         path_unchanged = path_unchanged and value == _non_blank(previous_values.get(key))
         if value is None:
-            if field.required and options:
+            stays_blank = allow_unchanged_blanks and _non_blank(previous_values.get(key)) is None
+            if field.required and options and not stays_blank:
                 raise FindingValuesError(f"{label} is required.")
         elif match is None and not path_unchanged:
             _check_other_text(label=label, value=value, options=options, allow_other=field.allow_other)

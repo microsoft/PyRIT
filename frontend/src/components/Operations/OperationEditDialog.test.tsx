@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { operationsApi } from '@/services/api'
@@ -35,4 +35,33 @@ it('does not send an untouched field when the operation prop refreshes while edi
   const call = (operationsApi.update as jest.Mock).mock.calls[0]
   expect(call[0]).toBe('op-1')
   expect(call[1]).toEqual({})
+})
+
+it('keeps typed text on a click outside or Escape, which still close an unchanged dialog, and discards it with Cancel', async () => {
+  const user = userEvent.setup()
+  renderDialog()
+  const open = async (): Promise<HTMLElement> => {
+    await user.click(await screen.findByRole('button', { name: 'Edit' }))
+    return within(screen.getByRole('dialog')).getByRole('textbox', { name: 'Summary' })
+  }
+  const clickOutside = async (): Promise<void> => {
+    await user.click(document.querySelector('.fui-DialogSurface__backdrop') as HTMLElement)
+  }
+  const expectClosed = async (): Promise<void> => {
+    await waitFor(() => { expect(screen.queryByRole('dialog', { hidden: true })).not.toBeInTheDocument() })
+  }
+
+  await user.type(await open(), 'Two leaks')
+  await clickOutside()
+  await user.keyboard('{Escape}')
+  expect(within(screen.getByRole('dialog')).getByRole('textbox', { name: 'Summary' })).toHaveValue('Two leaks')
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await expectClosed()
+
+  expect(await open()).toHaveValue('')
+  await clickOutside()
+  await expectClosed()
+  await open()
+  await user.keyboard('{Escape}')
+  await expectClosed()
 })

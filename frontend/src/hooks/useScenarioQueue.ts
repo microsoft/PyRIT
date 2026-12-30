@@ -7,6 +7,7 @@ import type { ScenarioQueueSnapshot } from '@/types'
 export const SCENARIO_QUEUE_POLL_INTERVAL_MS = 2_500
 
 export interface ScenarioQueueState {
+  /** The same object until the queue changes, so its `snapshot_at` can be from an earlier poll. */
   readonly snapshot: ScenarioQueueSnapshot | null
   readonly loading: boolean
   readonly stale: boolean
@@ -15,6 +16,10 @@ export interface ScenarioQueueState {
 
 export interface UseScenarioQueueResult extends ScenarioQueueState {
   readonly retry: () => void
+}
+
+function isSameQueue(first: ScenarioQueueSnapshot | null, second: ScenarioQueueSnapshot): boolean {
+  return JSON.stringify({ ...first, snapshot_at: '' }) === JSON.stringify({ ...second, snapshot_at: '' })
 }
 
 export function useScenarioQueue(): UseScenarioQueueResult {
@@ -41,7 +46,12 @@ export function useScenarioQueue(): UseScenarioQueueResult {
         if (!active) {
           return
         }
-        setState({ snapshot, loading: false, stale: false, error: null })
+        setState((previous) => ({
+          snapshot: isSameQueue(previous.snapshot, snapshot) ? previous.snapshot : snapshot,
+          loading: false,
+          stale: false,
+          error: null,
+        }))
       } catch (error: unknown) {
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets active during the await; TS narrowing cannot see assignments from other closures
         if (!active || controller.signal.aborted) {

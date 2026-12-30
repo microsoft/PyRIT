@@ -90,7 +90,7 @@ A deployment has one set of finding fields, and every operation uses it, includi
 - A new `key` makes a new field. Values saved under the old key show under **Retired fields**, where they are read-only. Edits keep them, **Remove** deletes one when you save, and exports include them.
 - A removed option stays on the findings that use it, shown as stored. Edits keep it until someone picks another value.
 - A field changed to `number` keeps older values that aren't numbers until someone changes them.
-- A newly required field must be filled the next time someone edits an older finding.
+- A newly required field must be filled on every new finding. On an older finding it can stay blank, but once filled it can't be cleared. Publishing the finding to a work-item tracker still needs the value.
 - Reordering the severity options re-sorts the findings in every operation. Findings whose severity is no longer an option sort after the rest.
 
 ## Upgrading

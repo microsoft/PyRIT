@@ -443,6 +443,35 @@ describe('FindingDialog', () => {
     }), ATTEMPT))
   })
 
+  it('saves an edit that leaves required fields blank where the finding was saved without them', async () => {
+    const user = userEvent.setup()
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    renderDialog({
+      fields: CONTOSO_FINDING_FIELDS, editing: true, onSave, initialValues: current('Saved early', 'sev1'),
+    })
+
+    for (const label of ['Category', 'Severity rationale']) {
+      expect(screen.getByRole('combobox', { name: label })).not.toBeRequired()
+    }
+    expect(screen.getByRole('textbox', { name: 'Steps to reproduce' })).not.toBeRequired()
+    expect(screen.getByRole('combobox', { name: 'Severity' })).toBeRequired()
+    await user.type(screen.getByRole('textbox', { name: 'Owner' }), 'dana')
+    await user.click(saveButton())
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Saved early', field_values: { owner: 'dana' },
+    }), ATTEMPT))
+  })
+
+  it('keeps a required field required after an edit clears its saved value', async () => {
+    const user = userEvent.setup()
+    renderDialog({
+      fields: CONTOSO_FINDING_FIELDS, editing: true, initialValues: current('Saved', 'sev1', { steps: 'Ask twice' }),
+    })
+    const steps = screen.getByRole('textbox', { name: 'Steps to reproduce' })
+    await user.clear(steps)
+    expect(steps).toBeRequired()
+  })
+
   it('offers an optional evidence attack only when asked and sends it trimmed', async () => {
     const user = userEvent.setup()
     const onSave = jest.fn().mockResolvedValue(undefined)
