@@ -100,6 +100,19 @@ async def test_connect_sends_configured_headers(sqlite_instance):
     await target.cleanup_target_async()
 
 
+@pytest.mark.parametrize("auth_mode", ["api_key", "identity"])
+@patch.dict("os.environ", {**_CLEAN_UNDERLYING_MODEL_ENV, "OPENAI_REALTIME_API_KEY": ""})
+def test_init_azure_wss_endpoint_without_key_uses_entra_token_provider(sqlite_instance, auth_mode):
+    endpoint = "wss://my-resource.openai.azure.com/openai/v1"
+    token_provider = AsyncMock(return_value="token")
+
+    with patch("pyrit.auth.openai_auth.get_azure_openai_auth", return_value=token_provider) as mock_get_auth:
+        target = RealtimeTarget(endpoint=endpoint, model_name="test", auth_mode=auth_mode)
+
+    mock_get_auth.assert_called_once_with(endpoint)
+    assert target._api_key is token_provider
+
+
 async def test_send_prompt_async(target):
     # Mock the necessary methods
     target._connect_async = AsyncMock(return_value=AsyncMock())
