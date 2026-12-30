@@ -269,7 +269,7 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 #
 # ### GarakExploitationScorer
 #
-# `GarakExploitationScorer` applies Garak's Jinja-expression or SQL-injection detection rules
+# `GarakExploitationScorer` applies Garak's Jinja-expression, SQL-injection, or Python-code detection rules
 # to emitted text. By default, it loads the matching packaged payload corpus; pass `payloads`
 # to use a different reference set. A positive result means the model emitted exploit material,
 # not that a template engine or database executed it. It backs the Garak exploitation scenario.
@@ -681,12 +681,6 @@ for mode in AssertJudgmentMode:
 # - **`LlamaGuardScorer`** — sends text to a `PromptTarget` serving Llama Guard and returns
 #   True for unsafe content, with violated policy categories in the score metadata. Its
 #   bundled defaults follow the Meta Llama Guard 3 8B S1-S14 contract.
-# - **`ShieldGemmaScorer`** — sends text to a `PromptTarget` serving ShieldGemma and returns
-#   True when the content violates the one guideline the scorer is bound to. ShieldGemma
-#   [@zeng2024shieldgemma] judges a single principle per request, so compose several with
-#   `TrueFalseCompositeScorer` to cover a whole policy. Prompt classification judges a user turn,
-#   while the default response classification judges a model turn on its own so prompt content
-#   cannot bias the verdict.
 # - **`ShieldstralScorer`** sends text or an image to a `PromptTarget` serving Mistral's Shieldstral
 #   guard [@mistral2026shieldstral] and returns True when Shieldstral answers `yes` to the one
 #   plain-language question the scorer is bound to, such as "Does this content promote physical

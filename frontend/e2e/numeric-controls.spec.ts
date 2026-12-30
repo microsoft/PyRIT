@@ -36,6 +36,7 @@ const SCENARIO: RegisteredScenario = {
   default_techniques: ['prompt_sending'],
   technique_summaries: [{ name: 'prompt_sending', description: null, tags: [] }],
   default_datasets: ['harmbench'],
+  exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
   dataset_defaults: DATASET_DEFAULTS,
   dataset_options: DATASET_OPTIONS,
   baseline_policy: 'disabled',
@@ -46,7 +47,7 @@ const SCENARIO: RegisteredScenario = {
   ],
   supported_parameter_names: [
     'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
-    'max_concurrency', 'max_retries', 'include_baseline', 'iterations', 'temperature',
+    'max_concurrency', 'scenario_error_policy', 'include_baseline', 'iterations', 'temperature',
   ],
   default_run_size: {
     dataset_size: { kind: 'indeterminate', reason: 'configuration_unavailable', detail: 'Population configuration is not available.' },
@@ -99,6 +100,7 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       '/api/labels': { source: 'attacks', labels: {} },
       '/api/scorers': { items: [], pagination: { has_more: false } },
       '/api/datasets': { items: datasetItems },
+      '/api/datasets/differing-from-packaged': { names: [] },
       '/api/prompt-generators': { items: [] },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}`]: SCENARIO,
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/datasets`]: { items: datasetItems },
@@ -158,7 +160,7 @@ for (const clickDuration of [0, 200, 600]) {
   test(`scenario steppers apply one step for a ${clickDuration}ms click and arrow key`, async ({ page }) => {
     await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
 
-    for (const [label, initial] of [['Max retries', 0], ['Max concurrency', 10]] as const) {
+    for (const [label, initial] of [['Max concurrency', 10]] as const) {
       const input = page.getByRole('spinbutton', { name: label, exact: true })
       await expect(input).toHaveValue(String(initial))
       await spinButton(input, 'Increment').click({ delay: clickDuration })
@@ -177,7 +179,7 @@ for (const clickDuration of [0, 200, 600]) {
 test('scenario steppers commit typed values before stepping and clamp at existing bounds', async ({ page }) => {
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
 
-  for (const [label, min, max] of [['Max retries', 0, 20], ['Max concurrency', 1, 100]] as const) {
+  for (const [label, min, max] of [['Max concurrency', 1, 100]] as const) {
     const input = page.getByRole('spinbutton', { name: label, exact: true })
     await input.fill('7')
     await spinButton(input, 'Increment').click({ delay: 200 })
@@ -201,7 +203,6 @@ test('scenario steppers commit typed values before stepping and clamp at existin
     await expect(input).toHaveValue(String(min))
   }
   await page.reload()
-  await expect(page.getByRole('spinbutton', { name: 'Max retries', exact: true })).toHaveValue('0')
   await expect(page.getByRole('spinbutton', { name: 'Max concurrency', exact: true })).toHaveValue('10')
 })
 

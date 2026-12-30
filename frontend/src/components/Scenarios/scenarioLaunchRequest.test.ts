@@ -1,4 +1,4 @@
-import type { Parameter, RegisteredScenario } from '@/types'
+import type { Parameter, RegisteredScenario, SeedGroupSelectionEntry } from '@/types'
 
 import {
   buildEstimateRequest,
@@ -25,7 +25,7 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
     scenario_name: 'garak.api_key',
     supported_parameter_names: [
       'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
-      'max_concurrency', 'max_retries', 'include_baseline', 'objective', 'prepended_conversation_id',
+      'max_concurrency', 'scenario_error_policy', 'include_baseline', 'objective', 'prepended_conversation_id',
     ],
     supported_parameters: [OBJECTIVE, HISTORY],
     uses_default_adversarial_target: true,
@@ -48,7 +48,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
     includeBaseline: false,
     operationId: 'operation',
     maxConcurrency: 4,
-    maxRetries: 1,
+    scenarioErrorPolicy: { max_error_percent: 0 },
     labels: { team: 'red' },
     ...overrides,
   }
@@ -68,7 +68,7 @@ describe('scenario launch requests', () => {
       ...estimate.request,
       operation_id: 'operation',
       max_concurrency: 4,
-      max_retries: 1,
+      scenario_error_policy: { max_error_percent: 0 },
       labels: { team: 'red' },
     })
     expect(estimate.request).toEqual({
@@ -114,13 +114,54 @@ describe('scenario launch requests', () => {
     expect(run.ok && 'operation_id' in run.request).toBe(false)
   })
 
-  it("sends a saved run's exact list in place of the query", () => {
-    const seedGroupList = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
-    const input = makeInput({ seedGroupList, seedGroupEdits: {} })
+  describe('exact seed group requests', () => {
+    const seedGroupList: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'ds', group_id: '00000000-0000-0000-0000-000000000001', fingerprint: 'a'.repeat(64) },
+      { dataset_name: null, group_id: '00000000-0000-0000-0000-000000000002', fingerprint: 'b'.repeat(64) },
+      {
+        objective: 'Typed objective',
+        harm_categories: ['privacy'],
+        turns: [{ role: 'user', text: null, media: [{ data_type: 'image_path', value: '/results/a.png', mime_type: 'image/png' }] }],
+      },
+    ]
 
-    for (const result of [buildEstimateRequest(input), buildRunRequest(input)]) {
-      expect(result.ok && result.request.seed_groups).toEqual(seedGroupList)
-    }
+    it('sends the same stored and typed seed groups to the estimate and the launch, in place of the query', () => {
+      const input = makeInput({ seedGroupList, seedGroupEdits: {}, prepareDatasetsInBackground: true })
+
+      const estimate = buildEstimateRequest(input)
+      const run = buildRunRequest(input)
+
+      expect(estimate.ok && run.ok).toBe(true)
+      if (!estimate.ok || !run.ok) return
+      expect(estimate.request.seed_groups).toBe(seedGroupList)
+      expect(run.request.seed_groups).toBe(seedGroupList)
+      // A scenario's own required data still loads while the run starts.
+      expect(run.request.prepare_in_background).toBe(true)
+    })
+
+    it('needs at least one seed group', () => {
+      const result = buildRunRequest(makeInput({ seedGroupList: [] }))
+
+      expect(result).toEqual({ ok: false, problems: [{ field: 'datasets', message: 'Add at least one seed group.' }] })
+    })
+
+    it('ignores a dataset table error that the seed groups replaced', () => {
+      const result = buildEstimateRequest(makeInput({
+        seedGroupList,
+        datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }],
+      }))
+
+      expect(result.ok).toBe(true)
+    })
+
+    it('leaves a scenario without dataset input to the server, which reports unsupported', () => {
+      const scenario = makeScenario({
+        supported_parameter_names: ['objective_target', 'scenario_techniques', 'memory_labels'],
+      })
+      const result = buildEstimateRequest(makeInput({ scenario, seedGroupList }))
+
+      expect(result.ok && result.request.seed_groups).toBe(seedGroupList)
+    })
   })
 
   it('asks the run to prepare datasets only when the launch does, keeping it out of the estimate', () => {
@@ -176,7 +217,6 @@ describe('scenario launch requests', () => {
     }],
     ['concurrency out of range', { maxConcurrency: 0 },
       { field: null, message: 'Max concurrency must be an integer from 1 to 100.' }],
-    ['fractional retries', { maxRetries: 1.5 }, { field: null, message: 'Max retries must be an integer from 0 to 20.' }],
   ])('rejects %s with the field and message the form shows', (_, overrides, problem) => {
     expect(buildRunRequest(makeInput(overrides))).toEqual({ ok: false, problems: [problem] })
   })
@@ -297,7 +337,7 @@ describe('scenario launch requests', () => {
 
   it('keeps run-only limits out of the estimate', () => {
     const before = buildEstimateRequest(makeInput())
-    const after = buildEstimateRequest(makeInput({ maxConcurrency: 0, maxRetries: -1 }))
+    const after = buildEstimateRequest(makeInput({ maxConcurrency: 0, scenarioErrorPolicy: null }))
 
     expect(after.ok).toBe(true)
     // An identical payload keeps the estimate key, so editing launch-only fields sends no new estimate.
@@ -305,7 +345,7 @@ describe('scenario launch requests', () => {
   })
 
   it.each([[1, 'Select a dataset.'], [2, 'Select at least 2 datasets.']])(
-    'words a minimum of %i datasets as validate_minimum_selection does',
+    'words a minimum of %i datasets as _get_selection_problem does',
     (minimum, message) => {
       expect(minimumSelectionMessage(minimum)).toBe(message)
     },

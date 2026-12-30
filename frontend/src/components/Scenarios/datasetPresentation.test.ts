@@ -1,8 +1,9 @@
+import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type { ScenarioDatasetSettings, SeedGroupQuery } from '@/types'
 
 import {
   datasetHasProvider, datasetNameWithOrigin, datasetSize, datasetsNeedingImport, datasetTotalLimit,
-  queriedDatasetNames,
+  queriedDatasetNames, scenarioDatasetDefaults,
 } from './datasetPresentation'
 
 const SETTINGS: ScenarioDatasetSettings = {
@@ -36,6 +37,25 @@ describe('queriedDatasetNames', () => {
     [{ dataset_names: [] }, ['required']],
   ])('reads the required datasets and those of %j', (query: SeedGroupQuery, expected: string[]) => {
     expect(queriedDatasetNames(query, settings)).toEqual(expected)
+  })
+})
+
+describe('scenarioDatasetDefaults', () => {
+  const listed = { ...SETTINGS, required_datasets: ['python_names', 'rust_names'] }
+  const unsized = makeScenario({ dataset_defaults: listed })
+  const estimateThatReads = (required: string[]) => ({
+    ...unsized.default_run_size, dataset_defaults: listed, effective_datasets: { ...SETTINGS, required_datasets: required },
+  })
+  const scenario = { ...unsized, default_run_size: estimateThatReads(['rust_names']) }
+
+  it('requires what the estimated run reads, or else what the default run does', () => {
+    expect(scenarioDatasetDefaults(scenario, estimateThatReads(['python_names'])))
+      .toEqual({ ...SETTINGS, required_datasets: ['python_names'] })
+    expect(scenarioDatasetDefaults(scenario)).toEqual({ ...SETTINGS, required_datasets: ['rust_names'] })
+  })
+
+  it('requires everything the scenario lists when no run says what it reads', () => {
+    expect(scenarioDatasetDefaults(unsized)).toEqual(listed)
   })
 })
 

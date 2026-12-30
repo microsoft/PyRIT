@@ -13,16 +13,17 @@ import type {
 } from '@/types'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
+import { errorSettingFields, type ScenarioErrorSetting } from './scenarioErrorSetting'
 
 /**
  * Common/opaque parameters the base scenario declares via
- * `Scenario._common_scenario_parameters` (plus Execute's `local_technique_factory`),
+ * `scenario_parameters.get_common_parameters` (plus Execute's `local_technique_factory`),
  * hidden from the dynamic scenario-specific parameter list. The launch form exposes a
  * purpose-built control for most (target, techniques, datasets, labels, operation,
- * concurrency, retries, baseline); `technique_converters` and the configured
- * `scoring_target` have none.
+ * concurrency, error policy, baseline); `technique_converters`, the configured
+ * `scoring_target`, and the deprecated `max_retries` have none.
  *
- * `incompatible_technique_policy` and `trials_per_objective` are deliberately absent:
+ * `incompatible_technique_policy`, `trials_per_objective`, and `stop_on_success` are deliberately absent:
  * they have no purpose-built controls, so their dynamic fields are the only way to set them.
  */
 const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
@@ -35,16 +36,14 @@ const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
   'memory_labels',
   'operation_id',
   'max_concurrency',
+  'scenario_error_policy',
   'max_retries',
   'include_baseline',
 ])
 
 export const MIN_MAX_CONCURRENCY = 1
 export const MAX_MAX_CONCURRENCY = 100
-export const MIN_MAX_RETRIES = 0
-export const MAX_MAX_RETRIES = 20
 export const DEFAULT_MAX_CONCURRENCY = 10
-export const DEFAULT_MAX_RETRIES = 0
 export const CONVERSATION_PARAMETER_NAMES = new Set(['prepended_conversation_id', 'apply_converters_to_prepended_history'])
 export const OBJECTIVE_PARAMETER_NAMES = new Set(['objective', 'harm_categories'])
 
@@ -68,8 +67,8 @@ export function requiresDatasetSelection(scenario: RegisteredScenario): boolean 
 }
 
 /**
- * The library's message for fewer datasets than a declared minimum, worded as ``validate_minimum_selection``
- * in pyrit/scenario/core/dataset_overrides.py words it. The server enforces the minimum; the form shows this
+ * The library's message for fewer datasets than a declared minimum, worded as ``_get_selection_problem``
+ * in pyrit/scenario/core/scenario_settings.py words it. The server enforces the minimum; the form shows this
  * on the dataset picker, since the server checks other fields first and its rejection can be about one of them.
  */
 export function minimumSelectionMessage(minimum: number): string {
@@ -138,7 +137,7 @@ export interface ScenarioLaunchInput {
    */
   presetScenarioParams?: Record<string, unknown>
   seedGroupEdits: SeedGroupQuery
-  /** A saved run's exact list, sent as is in place of the query; null otherwise. */
+  /** The exact list, sent in place of the query; null while the form draws from datasets. */
   seedGroupList?: SeedGroupSelectionEntry[] | null
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
@@ -160,7 +159,7 @@ export interface ScenarioLaunchInput {
   scorerError?: string | undefined
   operationId: string | null
   maxConcurrency: number
-  maxRetries: number
+  scenarioErrorPolicy: ScenarioErrorSetting | null
   labels: Record<string, string>
 }
 
@@ -236,9 +235,10 @@ export function buildEstimateRequest({
   }
   const supportsSeedGroups = supportsParameter(scenario, 'seed_groups')
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
-  if (supportsSeedGroups) {
+  if (supportsSeedGroups && seedGroupList === null) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
+  if (seedGroupList?.length === 0) addProblem('datasets', 'Add at least one seed group.')
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
   addProblem('scorer', scorerError)
@@ -282,8 +282,10 @@ export function buildEstimateRequest({
   if (scenario.uses_default_adversarial_target && adversarialTargetName) {
     request.adversarial_target_name = adversarialTargetName
   }
-  if (supportsSeedGroups && (seedGroupList !== null || Object.keys(seedGroupEdits).length > 0)) {
-    request.seed_groups = seedGroupList ?? seedGroupEdits
+  if (seedGroupList !== null) {
+    request.seed_groups = seedGroupList
+  } else if (supportsSeedGroups && Object.keys(seedGroupEdits).length > 0) {
+    request.seed_groups = seedGroupEdits
   }
   const sentPresetParams = Object.fromEntries(Object.entries(presetScenarioParams).filter(
     ([name]) => supportsPrependedConversation || !CONVERSATION_PARAMETER_NAMES.has(name),
@@ -323,18 +325,6 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
       message: `Max concurrency must be an integer from ${MIN_MAX_CONCURRENCY} to ${MAX_MAX_CONCURRENCY}.`,
     })
   }
-  if (
-    supportsParameter(input.scenario, 'max_retries') && (
-      !Number.isInteger(input.maxRetries)
-      || input.maxRetries < MIN_MAX_RETRIES
-      || input.maxRetries > MAX_MAX_RETRIES
-    )
-  ) {
-    problems.push({
-      field: null,
-      message: `Max retries must be an integer from ${MIN_MAX_RETRIES} to ${MAX_MAX_RETRIES}.`,
-    })
-  }
   if (!estimateResult.ok || problems.length > 0) return { ok: false, problems: orderedProblems(problems) }
 
   const request: RunScenarioRequest = {
@@ -346,8 +336,8 @@ export function buildRunRequest(input: ScenarioLaunchInput): BuildRunRequestResu
   if (supportsParameter(input.scenario, 'max_concurrency')) {
     request.max_concurrency = input.maxConcurrency
   }
-  if (supportsParameter(input.scenario, 'max_retries')) {
-    request.max_retries = input.maxRetries
+  if (supportsParameter(input.scenario, 'scenario_error_policy')) {
+    Object.assign(request, errorSettingFields(input.scenarioErrorPolicy))
   }
   if (supportsParameter(input.scenario, 'memory_labels')) {
     request.labels = input.labels

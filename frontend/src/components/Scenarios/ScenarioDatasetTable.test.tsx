@@ -40,6 +40,9 @@ interface HarnessProps {
   loadingNames?: string[]
   loadErrors?: Record<string, string>
   onRetryLoad?: jest.Mock
+  differingNames?: string[]
+  differenceCheckFailed?: boolean
+  onRetryDifferenceCheck?: jest.Mock
   compatibleOnly?: boolean
   metadataError?: string | null
   onReload?: jest.Mock
@@ -49,7 +52,8 @@ interface HarnessProps {
 }
 function Harness({
   options = OPTIONS, defaults = DEFAULTS, datasets = DATASETS, initialRequest = {}, onChange = jest.fn(),
-  loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), compatibleOnly = false,
+  loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), differingNames = [],
+  differenceCheckFailed = false, onRetryDifferenceCheck = jest.fn(), compatibleOnly = false,
   metadataError = null, onReload = jest.fn(), required = false, selectionError = null, onValidation, incompatibleDatasetNames,
 }: HarnessProps) {
   const [request, setRequest] = useState<SeedGroupQuery>(initialRequest)
@@ -62,6 +66,8 @@ function Harness({
     <ScenarioDatasetTable request={request} defaults={defaults} options={options} incompatibleDatasetNames={incompatibleDatasetNames}
       datasets={datasets} disabled={false} loading={loading} metadataError={metadataError}
       loadingNames={loadingNames} loadErrors={loadErrors} onRetryLoad={onRetryLoad}
+      differingNames={differingNames} differenceCheckFailed={differenceCheckFailed}
+      onRetryDifferenceCheck={onRetryDifferenceCheck}
       compatibleOnly={compatibleOnly} required={required} selectionError={selectionError}
       onReload={onReload} onValidationChange={reportValidation}
       onChange={(next) => { setRequest(next); onChange(next) }} />
@@ -164,6 +170,14 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.getByText('Not in the compatible list')).toBeInTheDocument()
     expect(screen.queryByText('Not stored in memory')).not.toBeInTheDocument()
     // It is stored, so there is nothing to import.
+    expect(screen.queryByText(/into PyRIT first/)).not.toBeInTheDocument()
+  })
+
+  it('shows a stored dataset that a setting names, though the compatible listing leaves it out', () => {
+    render(<Harness compatibleOnly datasets={[STORED]} incompatibleDatasetNames={['my_people']}
+      defaults={{ ...DEFAULTS, required_datasets: ['my_people'], dataset_names: [] }} />)
+    expect(within(screen.getByRole('row', { name: /my_people/ })).getByText('Loaded')).toBeInTheDocument()
+    expect(screen.queryByText('Not in the compatible list')).not.toBeInTheDocument()
     expect(screen.queryByText(/into PyRIT first/)).not.toBeInTheDocument()
   })
 
@@ -455,10 +469,25 @@ describe('ScenarioDatasetTable', () => {
   it('keeps an inline-only scenario from choosing named datasets while its maximum stays editable', () => {
     // The backend reports inline seed groups as fixed datasets and keeps the other overrides.
     render(<Harness defaults={{ ...DEFAULTS, dataset_names: [] }} options={{ ...OPTIONS, mode: 'fixed' }} />)
-    expect(screen.getByText('This scenario has no named datasets.')).toBeInTheDocument()
+    expect(screen.getByText('This run uses no named datasets.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load datasets' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toBeEnabled()
+  })
+
+  it('offers only Reset for a choice of datasets that a setting replaced', async () => {
+    const user = userEvent.setup()
+    const onChange = jest.fn()
+    render(<Harness initialRequest={{ dataset_names: ['stored'], data_types: ['text'], max_seed_groups: 4 }}
+      compatibleOnly options={{ ...OPTIONS, mode: 'fixed' }} onChange={onChange}
+      defaults={{ ...DEFAULTS, required_datasets: ['my_people'], dataset_names: [] }} />)
+    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reset datasets' }))
+
+    expect(onChange).toHaveBeenLastCalledWith({ max_seed_groups: 4 })
+    expect(screen.getByRole('row', { name: /my_people/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /^stored / })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset datasets' })).not.toBeInTheDocument()
   })
 
   it('lets a scenario without default datasets choose its first dataset', async () => {
@@ -466,7 +495,7 @@ describe('ScenarioDatasetTable', () => {
     const onChange = jest.fn()
     render(<Harness defaults={{ ...DEFAULTS, dataset_names: [] }} onChange={onChange} />)
 
-    expect(screen.queryByText('This scenario has no named datasets.')).not.toBeInTheDocument()
+    expect(screen.queryByText('This run uses no named datasets.')).not.toBeInTheDocument()
     expect(screen.queryByRole('table', { name: 'Selected datasets' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reset datasets' })).not.toBeInTheDocument()
     await addDataset(user, 'stored')
@@ -507,6 +536,35 @@ describe('ScenarioDatasetTable', () => {
       loadErrors={{ remote: 'Provider offline.' }} />)
     expect(screen.queryByText('Provider offline.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
+  })
+
+  it('marks the stored datasets that differ from this PyRIT build and says what Reload replaces', () => {
+    render(<Harness datasets={[STORED, { ...REMOTE, loaded: true }]} differingNames={['remote', 'other']}
+      initialRequest={{ dataset_names: ['stored', 'remote'] }} />)
+    expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ })).getByText('Differs from this PyRIT build'))
+      .toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /stored \(Local files\)/ }))
+      .queryByText('Differs from this PyRIT build')).not.toBeInTheDocument()
+    expect(screen.getByText(
+      "Some stored copies differ from this PyRIT build. Reload on a dataset's page replaces its stored copy, "
+        + 'including manual edits.',
+    )).toBeInTheDocument()
+  })
+
+  it('marks a differing dataset in a scenario that takes no dataset overrides', () => {
+    render(<Harness options={{ ...OPTIONS, mode: 'fixed', supports_overrides: false }} differingNames={['stored']} />)
+    expect(within(screen.getByRole('row', { name: /stored \(Local files\)/ })).getByText('Differs from this PyRIT build'))
+      .toBeInTheDocument()
+    expect(screen.getByText(/^Some stored copies differ from this PyRIT build\./)).toBeInTheDocument()
+  })
+
+  it('says when the stored datasets could not be checked, with a Retry', async () => {
+    const user = userEvent.setup()
+    const onRetryDifferenceCheck = jest.fn()
+    render(<Harness differenceCheckFailed onRetryDifferenceCheck={onRetryDifferenceCheck} />)
+    expect(screen.getByText("Couldn't check the stored datasets against this PyRIT build.")).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retry checking datasets' }))
+    expect(onRetryDifferenceCheck).toHaveBeenCalledTimes(1)
   })
 
   it('names the missing datasets with no provider that must be imported first', () => {

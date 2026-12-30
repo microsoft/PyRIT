@@ -92,6 +92,9 @@ class CompatibleDatasetListResponse(DatasetListResponse):
     incompatible_dataset_names: list[str] = Field(
         default_factory=list, description="Stored datasets left out because the scenario can't run them"
     )
+    searchable_dataset_names: list[str] = Field(
+        default_factory=list, description="The offered datasets to search for seed groups an exact list can hold"
+    )
 
 
 class DatasetLoadRequest(BaseModel):
@@ -102,6 +105,14 @@ class DatasetLoadRequest(BaseModel):
     )
     reload: bool = Field(
         False, description="Fetch the dataset again and replace the stored copy in full, including manual edits"
+    )
+
+
+class DatasetsDifferingFromPackagedResponse(BaseModel):
+    """Stored datasets whose stored copy differs from the version this PyRIT build installs."""
+
+    names: list[str] = Field(
+        ..., description="The requested stored datasets whose stored copy differs from the installed version"
     )
 
 
@@ -286,25 +297,12 @@ class SeedGroupListResponse(BaseModel):
 class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
     """A page of stored seed groups found for a scenario, marked with the issues an exact list of them reports."""
 
-    dataset_names: list[str] = Field(
-        ...,
-        description=(
-            "The datasets searched, in catalog order: the requested ones, or else every loaded dataset "
-            "the scenario draws from under these scan settings"
-        ),
-    )
     seed_group_issues: list[SeedGroupIssue] = Field(
         default_factory=list,
         description=(
             "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
             "by the row's position in items, as readiness of an exact list of these rows gives them. "
             "Rows with issues stay listed"
-        ),
-    )
-    unresolved_techniques: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Selected techniques the issues leave out, since they can't be resolved before the run is initialized"
         ),
     )
 

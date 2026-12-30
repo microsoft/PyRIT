@@ -37,6 +37,9 @@ from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig
 
 logger = logging.getLogger(__name__)
+# The WebSocket client's DEBUG handshake includes the authenticated request path.
+_websocket_logger = logging.getLogger("websockets.client.copilot")
+_websocket_logger.addFilter(lambda record: record.levelno > logging.DEBUG)
 
 # Useful links:
 # https://github.com/mbrg/power-pwn/blob/main/src/powerpwn/copilot/copilot_connector/copilot_connector.py
@@ -290,9 +293,7 @@ class WebSocketCopilotTarget(PromptTarget):
             "scenario=OfficeWebIncludedCopilot",
         ]
 
-        websocket_url = f"{base_url}?{'&'.join(query_params)}"
-        logger.debug(f"WebSocket URL: {websocket_url}")
-        return websocket_url
+        return f"{base_url}?{'&'.join(query_params)}"
 
     async def _upload_image_async(self, *, image_path: str, data_url: str, conversation_id: str) -> str:
         """
@@ -560,6 +561,7 @@ class WebSocketCopilotTarget(PromptTarget):
 
         async with websockets.connect(
             websocket_url,
+            logger=_websocket_logger,
             open_timeout=self.CONNECTION_TIMEOUT_SECONDS,
             close_timeout=self.CONNECTION_TIMEOUT_SECONDS,
             **connect_options,

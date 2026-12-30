@@ -26,6 +26,7 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunNotFoundError,
     _PreparedRun,
 )
+from pyrit.common import reset_default_values, set_default_value
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     AttackScoringConfig,
@@ -48,6 +49,7 @@ from pyrit.models import (
     MessagePiece,
     Operation,
     Parameter,
+    ScenarioErrorPolicy,
     ScenarioResult,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
@@ -60,21 +62,21 @@ from pyrit.models.catalog import RunScenarioRequest, ScenarioRunSummary
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechnique,
     AttackTechniqueFactory,
+    BaselineAttackPolicy,
     DatasetAttackConfiguration,
     DatasetSource,
     IncompatibleTechniquePolicy,
-)
-from pyrit.scenario.core import (
-    AtomicAttack,
-    AttackTechnique,
-    BaselineAttackPolicy,
     Scenario,
+    ScenarioContext,
+    ScenarioRunner,
     ScenarioTechnique,
     get_default_adversarial_target,
     override_default_adversarial_target,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
 from pyrit.scenario.scenarios.foundry import RedTeamAgent
@@ -103,20 +105,21 @@ class _OfflineTechnique(ScenarioTechnique):
         return {"all"}
 
 
-class _OfflineResumeScenario(Scenario):
-    VERSION: ClassVar[int] = 1
+class _OfflineResumeScenario(DatasetConfigurationScenario):
+    VERSION: int = 1
     DEFAULT_MARKER: ClassVar[str] = "original"
     DEFAULT_DATASET: ClassVar[str] = _DATASET_NAME
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
-    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+    def __init__(self) -> None:
         super().__init__(
-            version=self.VERSION,
-            technique_class=_OfflineTechnique,
             default_dataset_config=DatasetAttackConfiguration(sources=[DatasetSource(name=self.DEFAULT_DATASET)]),
             objective_scorer=SubStringScorer(substring="default"),
-            scenario_result_id=scenario_result_id,
         )
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _OfflineTechnique
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -260,7 +263,7 @@ async def test_real_scenario_live_retry_observation_and_terminal_ownership_async
             assert progress is not None and len(progress.active_conversations) == 1
             active = progress.active_conversations[0]
             assert active.conversation_id == conversations[-1]
-            executions = service._active_tasks[run_id].scenario.active_executions
+            executions = service._active_tasks[run_id].runner.active_executions
             observed = next(item for item in executions if item.attack_result_id == active.attack_result_id)
             assert observed.conversation_ids == tuple(conversations)
             assert observed.current_conversation_id == conversations[-1]
@@ -870,7 +873,7 @@ async def test_shutdown_cancels_stuck_launch_and_preserves_timeout_async(
 
 async def _create_failed_run_async(*, target: MockPromptTarget, legacy: bool) -> ScenarioResult:
     registry = ScenarioRegistry.get_registry_singleton()
-    scenario = await registry.create_and_initialize_async(
+    runner = await registry.create_and_prepare_runner_async(
         _SCENARIO_NAME,
         objective_target=target,
         max_concurrency=1,
@@ -903,30 +906,29 @@ async def _create_failed_run_async(*, target: MockPromptTarget, legacy: bool) ->
 
     with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_second_async):
         with pytest.raises(ScenarioPartialFailureException):
-            await scenario.run_async()
-    assert scenario._scenario_result_id is not None
+            await runner.run_async()
+    assert runner.scenario_result_id is not None
     result = (
         await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[scenario._scenario_result_id]
+            scenario_result_ids=[runner.scenario_result_id]
         )
     )[0]
     assert result.scenario_run_state == ScenarioRunState.FAILED
     return result
 
 
-@pytest.mark.parametrize("field", ["max_concurrency", "max_retries"])
 @pytest.mark.parametrize("input_kind", ["omitted", "null", "explicit", "scenario_param", "top_level_wins"])
-async def test_numeric_launch_values_survive_failure_and_default_changes_async(
+async def test_max_concurrency_survives_failure_and_default_changes_async(
     *,
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
     sqlite_instance: SQLiteMemory,
-    field: str,
     input_kind: str,
 ) -> None:
     service, target = resume_environment
-    scenario_default = 4 if field == "max_concurrency" else 0
-    api_default = 10 if field == "max_concurrency" else 0
-    explicit_value = 2 if field == "max_concurrency" else 1
+    field = "max_concurrency"
+    scenario_default = 4
+    api_default = 10
+    explicit_value = 2
     request_values: dict[str, Any] = {}
     expected = api_default
     if input_kind == "null":
@@ -945,7 +947,7 @@ async def test_numeric_launch_values_survive_failure_and_default_changes_async(
     prepared = await service._prepare_run_async(
         request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, **request_values)
     )
-    assert getattr(prepared.scenario, f"_{field}") == expected
+    assert getattr(prepared.runner.scenario.settings, field) == expected
     original_send = target._send_prompt_to_target_async
 
     async def fail_second_async(*, normalized_conversation: list[Message]) -> list[Message]:
@@ -955,8 +957,8 @@ async def test_numeric_launch_values_survive_failure_and_default_changes_async(
 
     with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_second_async):
         with pytest.raises(ScenarioPartialFailureException):
-            await prepared.scenario.run_async()
-    run_id = prepared.scenario._scenario_result_id
+            await prepared.runner.run_async()
+    run_id = prepared.runner.scenario_result_id
     assert run_id is not None
     stored = await sqlite_instance.get_scenario_result_header_async(scenario_result_id=run_id)
     assert stored is not None and stored.scenario_run_state == ScenarioRunState.FAILED
@@ -964,21 +966,23 @@ async def test_numeric_launch_values_survive_failure_and_default_changes_async(
 
     changed_defaults = [
         parameter.model_copy(update={"default": expected + 3}) if parameter.name == field else parameter
-        for parameter in _OfflineResumeScenario._common_scenario_parameters()
+        for parameter in _OfflineResumeScenario.supported_parameters()
     ]
-    original_run = _OfflineResumeScenario.run_async
+    original_run = ScenarioRunner.run_async
+    resumed_values: list[int] = []
 
-    async def run_with_saved_value_async(self: _OfflineResumeScenario) -> None:
-        assert getattr(self, f"_{field}") == expected
-        await original_run(self)
+    async def run_with_saved_value_async(self: ScenarioRunner) -> ScenarioResult:
+        resumed_values.append(getattr(self.scenario.settings, field))
+        return await original_run(self)
 
     with (
-        patch.object(_OfflineResumeScenario, "_common_scenario_parameters", return_value=changed_defaults),
-        patch.object(_OfflineResumeScenario, "run_async", run_with_saved_value_async),
+        patch.object(_OfflineResumeScenario, "supported_parameters", return_value=changed_defaults),
+        patch.object(ScenarioRunner, "run_async", run_with_saved_value_async),
     ):
         response = await service.resume_run_async(scenario_result_id=run_id)
         await _wait_for_run_completion_async(service=service, scenario_result_id=response.scenario_result_id)
     assert response.scenario_result_id == run_id
+    assert resumed_values == [expected]
     resumed = await sqlite_instance.get_scenario_result_header_async(scenario_result_id=run_id)
     assert resumed is not None and resumed.scenario_run_state == ScenarioRunState.COMPLETED
     assert resumed.metadata[_LAUNCH_REQUEST_METADATA_KEY][field] == expected
@@ -997,7 +1001,7 @@ async def test_unsupported_numeric_launch_values_remain_omitted_on_resume_async(
         prepared = await service._prepare_run_async(
             request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME)
         )
-        run_id = prepared.scenario._scenario_result_id
+        run_id = prepared.runner.scenario_result_id
         assert run_id is not None
         stored = await sqlite_instance.get_scenario_result_header_async(scenario_result_id=run_id)
         assert stored is not None
@@ -1005,7 +1009,7 @@ async def test_unsupported_numeric_launch_values_remain_omitted_on_resume_async(
         restored = service._restore_launch_request(stored=stored)
         assert getattr(restored, field) is None
         resumed = await service._prepare_run_async(request=restored)
-        assert field not in resumed.scenario.params
+        assert field not in resumed.runner.scenario.params
 
 
 async def test_preparation_and_execution_share_sqlite_loop_resources_async(
@@ -1013,23 +1017,23 @@ async def test_preparation_and_execution_share_sqlite_loop_resources_async(
 ) -> None:
     service, _ = resume_environment
     loop = asyncio.get_running_loop()
-    original_initialize = _OfflineResumeScenario.initialize_async
-    original_run = _OfflineResumeScenario.run_async
+    original_prepare = ScenarioRunner.prepare_async
+    original_run = ScenarioRunner.run_async
     engines: list[object] = []
 
-    async def initialize_async(self: _OfflineResumeScenario) -> None:
+    async def prepare_async(self: ScenarioRunner) -> None:
         assert asyncio.get_running_loop() is loop
-        await original_initialize(self)
+        await original_prepare(self)
         engines.append(sqlite_instance._get_async_engine())
 
-    async def run_async(self: _OfflineResumeScenario) -> None:
+    async def run_async(self: ScenarioRunner) -> ScenarioResult:
         assert asyncio.get_running_loop() is loop
         engines.append(sqlite_instance._get_async_engine())
-        await original_run(self)
+        return await original_run(self)
 
     with (
-        patch.object(_OfflineResumeScenario, "initialize_async", initialize_async),
-        patch.object(_OfflineResumeScenario, "run_async", run_async),
+        patch.object(ScenarioRunner, "prepare_async", prepare_async),
+        patch.object(ScenarioRunner, "run_async", run_async),
         patch.object(
             sqlite_instance, "dispose_loop_resources_async", wraps=sqlite_instance.dispose_loop_resources_async
         ) as dispose,
@@ -1077,13 +1081,14 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
         await _wait_for_run_completion_async(service=service, scenario_result_id=response.scenario_result_id)
     request = start.await_args.kwargs["request"]
     assert request.max_concurrency == 1
-    assert request.max_retries == 0
+    assert request.scenario_error_policy == ScenarioErrorPolicy(max_error_percent=0)
     assert request.include_baseline is False
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        # The identity leaves out a single trial, which the restore reads as one.
+        # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
+        "stop_on_success": False,
     }
     assert request.labels == _LABELS
     assert response.scenario_result_id == run_id
@@ -1352,6 +1357,24 @@ async def test_rerun_rejects_changed_target_instead_of_using_current_defaults_as
             await service.get_launch_configuration_async(str(stored.id))
 
 
+async def test_a_run_saved_with_a_removed_technique_opens_and_says_what_to_select_instead_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    saved = {**stored.metadata[_LAUNCH_REQUEST_METADATA_KEY], "techniques": ["old"]}
+    await service._memory.update_scenario_metadata_fields_async(
+        scenario_result_id=str(stored.id), fields={_LAUNCH_REQUEST_METADATA_KEY: saved}
+    )
+    monkeypatch.setattr(_OfflineTechnique, "__removed_techniques__", {"old": "Select the dataset 'new' instead."})
+
+    assert await service.get_run_async(scenario_result_id=str(stored.id)) is not None
+    with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
+        await service.get_launch_configuration_async(str(stored.id))
+    with pytest.raises(ValueError, match="Select the dataset 'new' instead"):
+        await service.resume_run_async(scenario_result_id=str(stored.id))
+
+
 @pytest.fixture
 def selected_adversarial_factory(
     resume_environment: tuple[ScenarioRunService, MockPromptTarget],
@@ -1404,7 +1427,7 @@ async def test_rerun_pins_selected_adversarial_identity_and_rejects_replacement_
     count_before = len(await service._memory.get_scenario_results_async())
     with (
         patch.object(service._memory, "get_scenario_result_header_async", new_callable=AsyncMock, return_value=stored),
-        patch("pyrit.scenario.core.scenario.load_datasets_async", new_callable=AsyncMock) as prepare,
+        patch("pyrit.scenario.datasets.scenario_datasets.load_datasets_async", new_callable=AsyncMock) as prepare,
     ):
         with pytest.raises(ScenarioRunConflictError, match=expected_error):
             await service.get_launch_configuration_async(response.scenario_result_id)
@@ -1478,7 +1501,7 @@ async def test_resume_rejects_target_drift_without_changing_saved_results_async(
     changed_identifier = target.get_identifier().model_copy(update={"class_name": "ChangedMockTarget"})
     target.prompt_sent.clear()
     with patch.object(target, "get_identifier", return_value=changed_identifier):
-        with pytest.raises(ValueError, match="does not match the current"):
+        with pytest.raises(ValueError, match="saved scenario dependencies changed: objective_target"):
             await service.resume_run_async(scenario_result_id=run_id)
     after = await CentralMemory.get_memory_instance().get_scenario_results_async(scenario_result_ids=[run_id])
     assert after[0].model_dump() == stored.model_dump()
@@ -1605,6 +1628,28 @@ async def test_resume_missing_scenario_registration_is_explicit_async(
             await service.resume_run_async(scenario_result_id=str(stored.id))
 
 
+@pytest.mark.parametrize(("technique", "advice"), [("old", " .*Select the dataset 'new' instead"), ("direct", "$")])
+async def test_rerun_after_a_version_change_also_names_a_removed_technique_async(
+    *,
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+    monkeypatch: pytest.MonkeyPatch,
+    technique: str,
+    advice: str,
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    monkeypatch.setattr(_OfflineResumeScenario, "VERSION", _OfflineResumeScenario.VERSION + 1)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["techniques"] = [technique]
+    monkeypatch.setattr(_OfflineTechnique, "__removed_techniques__", {"old": "Select the dataset 'new' instead."})
+
+    with patch.object(service._memory, "get_scenario_result_header_async", new_callable=AsyncMock, return_value=stored):
+        with pytest.raises(
+            ScenarioRunConflictError,
+            match=f"^The scenario version changed. Start a new configuration explicitly.{advice}",
+        ):
+            await service.get_launch_configuration_async(str(stored.id))
+
+
 @pytest.mark.parametrize("missing", [name for name in _LAUNCH_REQUEST_FIELDS if name not in _OPTIONAL_LAUNCH_FIELDS])
 async def test_resume_incomplete_saved_configuration_never_uses_defaults_async(
     *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], missing: str
@@ -1708,7 +1753,7 @@ async def test_saved_seed_groups_round_trip_async(
     service, _ = resume_environment
     request = RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, seed_groups=seed_groups)
     prepared = await service._prepare_run_async(request=request)
-    run_id = prepared.scenario._scenario_result_id
+    run_id = prepared.runner.scenario_result_id
     assert run_id is not None
 
     configuration = await service.get_launch_configuration_async(run_id)
@@ -1716,6 +1761,93 @@ async def test_saved_seed_groups_round_trip_async(
     assert configuration is not None and configuration.seed_groups == seed_groups
     validated = RunScenarioRequest.model_validate(configuration.model_dump(exclude_unset=True))
     assert validated.seed_groups == seed_groups
+
+
+@pytest.mark.parametrize("stop_on_success", [False, True])
+async def test_the_launch_configuration_returns_the_parameters_that_the_run_started_with_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], stop_on_success: bool
+) -> None:
+    service, _ = resume_environment
+    launched = {
+        "marker": "launched",
+        "incompatible_technique_policy": "skip",
+        "stop_on_success": stop_on_success,
+        "trials_per_objective": 1,
+    }
+    run = await service.start_run_async(
+        request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, scenario_params=launched)
+    )
+    await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+    finished = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    configuration = await service.get_launch_configuration_async(run.scenario_result_id)
+
+    assert finished is not None and finished.status is ScenarioRunState.COMPLETED, finished
+    assert configuration is not None and configuration.scenario_params == launched
+
+
+class _UnsortedTechnique(ScenarioTechnique):
+    ALL = ("all", {"all"})
+    SECOND_BY_NAME = ("second", set[str]())
+    FIRST_BY_NAME = ("first", set[str]())
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
+class _TwoTechniqueScenario(_OfflineResumeScenario):
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _UnsortedTechnique
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        return [
+            AtomicAttack(
+                atomic_attack_name=technique.value,
+                attack_technique=AttackTechnique(
+                    attack=PromptSendingAttack(
+                        objective_target=context.objective_target,
+                        attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+                        # Tells the techniques apart.
+                        max_attempts_on_failure=len(technique.value),
+                    )
+                ),
+                seed_groups=list(context.seed_groups),
+            )
+            for technique in context.scenario_techniques
+        ]
+
+
+@pytest.mark.parametrize("stop_on_success", [False, True])
+async def test_a_run_of_the_default_techniques_resumes_in_the_order_it_started_with_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], stop_on_success: bool
+) -> None:
+    service, target = resume_environment
+    ScenarioRegistry.get_registry_singleton().register_class(_TwoTechniqueScenario, name="offline.two_techniques")
+    original_send = target._send_prompt_to_target_async
+
+    async def fail_second_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        if normalized_conversation[-1].get_value() == _SECOND_OBJECTIVE:
+            raise RuntimeError("Synthetic target failure")
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_second_async):
+        run = await service.start_run_async(
+            request=RunScenarioRequest(
+                scenario_name="offline.two_techniques",
+                target_name=_TARGET_NAME,
+                scenario_params={"stop_on_success": stop_on_success},
+            )
+        )
+        await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+    failed = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    assert failed is not None and failed.status is ScenarioRunState.FAILED, failed
+
+    await service.resume_run_async(scenario_result_id=run.scenario_result_id)
+    await _wait_for_run_completion_async(service=service, scenario_result_id=run.scenario_result_id)
+
+    resumed = await service.get_run_async(scenario_result_id=run.scenario_result_id)
+    assert resumed is not None and resumed.status is ScenarioRunState.COMPLETED, resumed
 
 
 # The launch record v1.2.1 stored for a run with dataset settings, with this fixture's names. Main added one key.
@@ -1958,7 +2090,6 @@ async def test_resume_restores_selected_adversarial_target_async(
         ("max_concurrency", None),
         ("max_concurrency", 0),
         ("max_concurrency", "1"),
-        ("max_retries", None),
         ("max_retries", -1),
         ("include_baseline", None),
         ("include_baseline", "false"),
@@ -1987,6 +2118,23 @@ async def test_resume_invalid_saved_configuration_is_rejected_before_initializat
         with pytest.raises(ScenarioRunConflictError, match="incomplete|invalid|empty"):
             await service.resume_run_async(scenario_result_id=str(stored.id))
         prepare.assert_not_called()
+
+
+@pytest.mark.parametrize("launch", ["resume", "rerun"])
+async def test_a_saved_parameter_that_the_scenario_dropped_is_named_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], launch: str
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY] = {**_SAVED_REQUEST_V1_2_1, "datasets": None}
+    identifier = stored.scenario_identifier
+    stored.scenario_identifier = identifier.model_copy(update={"params": {**identifier.params, "goal_texts": ["Hi"]}})
+    start = service.resume_run_async if launch == "resume" else service.get_launch_configuration_async
+    with (
+        patch.object(service._memory, "get_scenario_result_header_async", return_value=stored),
+        pytest.raises(ValueError, match="goal_texts"),
+    ):
+        await start(scenario_result_id=str(stored.id))
 
 
 @pytest.mark.parametrize("missing", ["techniques", "datasets"])
@@ -2032,19 +2180,92 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.seed_groups == SeedGroupQuery(
         dataset_names=["saved-dataset"], max_seed_groups=7, harm_categories=["test"]
     )
-    fields = [name for name in _LAUNCH_REQUEST_FIELDS if name != "seed_groups"]
+    # The run saved its policy, so the deprecated request field no longer matters.
+    assert (request.scenario_error_policy, request.max_retries) == (ScenarioErrorPolicy(max_error_percent=0), None)
+    fields = [
+        name for name in _LAUNCH_REQUEST_FIELDS if name not in ("seed_groups", "scenario_error_policy", "max_retries")
+    ]
     assert {name: getattr(request, name) for name in fields} == {name: saved[name] for name in fields}
     assert request.operation_id == _OPERATION_ID
     assert request.scenario_result_id == str(stored.id)
     assert request.scenario_params == {
         "marker": "original",
         "incompatible_technique_policy": "skip",
-        # The identity leaves out a single trial, which the restore reads as one.
+        # The identity leaves out a single trial and an unset stop_on_success, which the restore fills in.
         "trials_per_objective": 1,
+        "stop_on_success": False,
     }
     assert request.labels == _LABELS
     assert request.initializers is None
     assert request.initializer_args is None
+
+
+@pytest.mark.parametrize(
+    ("max_retries", "expected"),
+    [
+        (0, ScenarioErrorPolicy(max_error_percent=0)),
+        (
+            1,
+            ScenarioErrorPolicy(
+                max_error_percent=1, skip_technique_if_errors_over_percent=None, max_starting_errors=None
+            ),
+        ),
+    ],
+)
+async def test_restore_reads_a_run_saved_before_error_policies_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], max_retries: int, expected: ScenarioErrorPolicy
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    del stored.metadata[ScenarioErrorPolicy.METADATA_KEY]
+    saved = stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]
+    del saved["scenario_error_policy"]
+    saved["max_retries"] = max_retries
+
+    request = service._restore_launch_request(stored=stored)
+
+    assert (request.scenario_error_policy, request.max_retries) == (expected, None)
+
+
+async def test_copying_a_run_that_was_never_planned_keeps_its_max_retries_async(
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget],
+) -> None:
+    service, target = resume_environment
+    stored = await _create_failed_run_async(target=target, legacy=False)
+    # It failed while its datasets were loading, so nobody knows how many attacks it has.
+    del stored.metadata[ScenarioErrorPolicy.METADATA_KEY]
+    del stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
+    stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]["max_retries"] = 1
+
+    request = service._restore_launch_request(stored=stored)
+
+    assert (request.scenario_error_policy, request.max_retries) == (None, 1)
+
+
+@pytest.mark.parametrize("requested", [None, ScenarioErrorPolicy(max_error_percent=0, max_starting_errors=2)])
+async def test_a_run_resumes_with_its_own_scenario_error_policy_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], requested: ScenarioErrorPolicy | None
+) -> None:
+    service, _ = resume_environment
+    prepared = await service._prepare_run_async(
+        request=RunScenarioRequest(
+            scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, scenario_error_policy=requested
+        )
+    )
+    expected = requested or ScenarioErrorPolicy()
+    assert prepared.runner.scenario.settings.scenario_error_policy == expected
+    run_id = str(prepared.runner.scenario_result_id)
+    stored = await service._memory.get_scenario_result_header_async(scenario_result_id=run_id)
+    assert stored is not None
+
+    # A default set later doesn't change the run, or a new run that copies it.
+    set_default_value(
+        class_type=Scenario, parameter_name="scenario_error_policy", value=ScenarioErrorPolicy(max_error_percent=50)
+    )
+    try:
+        assert service._restore_launch_request(stored=stored).scenario_error_policy == expected
+    finally:
+        reset_default_values()
 
 
 async def test_explicit_start_still_resumes_older_runs_async(
@@ -2115,7 +2336,7 @@ async def test_launch_saves_declared_baseline_default_async(
     with (
         patch.object(_OfflineResumeScenario, "BASELINE_ATTACK_POLICY", BaselineAttackPolicy.Disabled),
         patch.object(_OfflineResumeScenario, "supported_parameters", return_value=parameters),
-        patch.object(_OfflineResumeScenario, "run_async", side_effect=hold_execution_async),
+        patch.object(ScenarioRunner, "run_async", side_effect=hold_execution_async),
     ):
         response = await service.start_run_async(
             request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, max_concurrency=1)
@@ -2134,9 +2355,9 @@ async def test_resume_never_schedules_replacement_result_id_async(
 ) -> None:
     service, target = resume_environment
     stored = await _create_failed_run_async(target=target, legacy=False)
-    replacement = _OfflineResumeScenario(scenario_result_id="different-result-id")
+    replacement = ScenarioRunner(_OfflineResumeScenario(), scenario_result_id="different-result-id")
     with (
-        patch.object(service, "_prepare_run_async", return_value=_PreparedRun(scenario=replacement)),
+        patch.object(service, "_prepare_run_async", return_value=_PreparedRun(runner=replacement)),
         patch.object(service, "_enqueue_run_async") as enqueue,
     ):
         with pytest.raises(ValueError, match="changed the saved result ID"):

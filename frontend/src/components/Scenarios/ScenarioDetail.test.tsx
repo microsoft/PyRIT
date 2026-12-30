@@ -21,12 +21,14 @@ import type {
   AddMessageResponse,
   DatasetInfo,
   RegisteredScenario,
+  RunScenarioRequest,
   ScenarioDatasetSettings,
   ScenarioPreset,
   ScenarioPresetResponse,
   ScenarioReadiness,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSizeEstimateResponse,
+  SeedGroupSelectionEntry,
   TargetInstance,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -40,11 +42,11 @@ jest.mock('@/services/api', () => ({
   techniquesApi: { getConfiguration: jest.fn(), validateEdit: jest.fn(), listTypes: jest.fn(), createTechnique: jest.fn() },
   convertersApi: { listConverters: jest.fn() },
   attacksApi: { getConversation: jest.fn(), saveConversation: jest.fn() },
-  datasetsApi: { listDatasets: jest.fn().mockResolvedValue({ items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
+  datasetsApi: { getSeedGroupDetail: jest.fn().mockReturnValue(new Promise(() => {})), listDatasets: jest.fn().mockResolvedValue({ items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
     name, dataset_name: name, loaded: true, provider_available: true,
     seed_group_count: 8, seed_pieces: null, objectives: null, modalities: ['text', 'image_path', 'audio_path'],
     harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
-  })) }) },
+  })) }), listDifferingFromPackaged: jest.fn().mockResolvedValue({ names: [] }) },
   scenarioPresetsApi: { get: jest.fn() },
   promptGeneratorsApi: { list: jest.fn().mockResolvedValue({ items: [] }) },
   scenariosApi: {
@@ -122,13 +124,14 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
     all_techniques: allTechniques,
     technique_summaries: techniqueSummaries,
     default_datasets: ['harmbench'],
+    exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
     baseline_policy: 'enabled',
     include_baseline_by_default: true,
     uses_default_adversarial_target: true,
     supported_parameters: [],
     supported_parameter_names: overrides.supported_parameter_names ?? [
       'objective_target', 'scenario_techniques', 'technique_converters', 'seed_groups',
-      'memory_labels', 'max_concurrency', 'max_retries', 'include_baseline',
+      'memory_labels', 'max_concurrency', 'scenario_error_policy', 'include_baseline',
       ...(overrides.supported_parameters ?? []).map((parameter) => parameter.name),
     ],
     default_run_size: {
@@ -349,6 +352,18 @@ describe('ScenarioDetail', () => {
     })
   })
 
+  it('previews no dataset for a run that a setting gives its own seed groups', async () => {
+    const user = userEvent.setup()
+    const none = { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 35 }
+    mockEstimateRun.mockResolvedValue({ ...makeEstimate(35), dataset_defaults: none, effective_datasets: none })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    await screen.findByRole('row', { name: /harmbench/ })
+    await waitFor(() => expect(screen.queryByRole('row', { name: /harmbench/ })).not.toBeInTheDocument())
+    const dialog = await openRunPreview(user)
+    expect(within(dialog).getByText('No datasets declared')).toBeVisible()
+    expect(within(dialog).queryByText('harmbench')).not.toBeInTheDocument()
+  })
+
   it('keeps the existing component selectors without inline creation or readiness fields', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
@@ -420,6 +435,7 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.loadDatasets).mockReset().mockResolvedValue({
       items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all' },
     })
+    jest.mocked(datasetsApi.listDifferingFromPackaged).mockReset().mockResolvedValue({ names: [] })
     mockEstimateRun.mockResolvedValue(makeEstimate(8))
     mockGetReadiness.mockReset().mockResolvedValue({ bindings: [], issues: [] })
     mockStartRun.mockResolvedValue({ scenario_result_id: 'sr-default' })
@@ -439,6 +455,31 @@ describe('ScenarioDetail', () => {
 
   afterEach(() => {
     jest.useRealTimers()
+  })
+
+  it('checks the selected datasets against this PyRIT build and marks the ones that differ', async () => {
+    jest.mocked(datasetsApi.listDifferingFromPackaged).mockResolvedValue({ names: ['harmbench'] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    expect(await within(datasets).findByText('Differs from this PyRIT build')).toBeInTheDocument()
+    expect(within(datasets).getByText(/^Some stored copies differ from this PyRIT build\./)).toBeInTheDocument()
+    expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledWith(['harmbench'], expect.any(AbortSignal))
+  })
+
+  it('says when the check against this PyRIT build fails and checks again on Retry', async () => {
+    const user = userEvent.setup()
+    jest.mocked(datasetsApi.listDifferingFromPackaged)
+      .mockRejectedValueOnce(new Error('Request failed with status code 422'))
+      .mockResolvedValueOnce({ names: ['harmbench'] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    expect(await within(datasets).findByText("Couldn't check the stored datasets against this PyRIT build."))
+      .toBeInTheDocument()
+    expect(within(datasets).queryByText('Differs from this PyRIT build')).not.toBeInTheDocument()
+    await user.click(within(datasets).getByRole('button', { name: 'Retry checking datasets' }))
+    expect(await within(datasets).findByText('Differs from this PyRIT build')).toBeInTheDocument()
+    expect(within(datasets).queryByText(/^Couldn't check the stored datasets/)).not.toBeInTheDocument()
+    expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledTimes(2)
   })
 
   it('loads a missing selected dataset on its own and keeps Launch available while it loads', async () => {
@@ -501,6 +542,40 @@ describe('ScenarioDetail', () => {
     await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
     expect(jest.mocked(scenariosApi.loadDatasets).mock.calls[1]?.[1].seed_groups)
       .toEqual({ dataset_names: ['harmbench', 'remote'] })
+  })
+
+  it('shows and loads only the required datasets that the selection needs', async () => {
+    const user = userEvent.setup()
+    const missing = (name: string): DatasetInfo => ({ ...MISSING_HARMBENCH, name, dataset_name: name })
+    const settings = {
+      required_datasets: ['python_names', 'rust_names'], dataset_names: ['ask_rust'], harm_categories: [], data_types: [],
+      max_seed_groups: 12,
+    }
+    const estimateThatReads = (required: string[]) => ({
+      ...makeEstimate(12), dataset_defaults: settings, effective_datasets: { ...settings, required_datasets: required },
+    })
+    mockGetScenario.mockResolvedValue(makeScenario({
+      default_datasets: [...settings.required_datasets, 'ask_rust'], dataset_defaults: settings,
+      default_run_size: estimateThatReads(['rust_names']),
+    }))
+    mockEstimateRun.mockImplementation((_, request: ScenarioRunSizeEstimateRequest) => Promise.resolve(
+      estimateThatReads(request.seed_groups ? settings.required_datasets : ['rust_names']),
+    ))
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({
+      items: ['python_names', 'rust_names', 'ask_python', 'ask_rust'].map(missing),
+    })
+    jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    await waitFor(() => expect(within(datasets).getAllByText('Loading...')).toHaveLength(2))
+    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+    expect(within(datasets).queryByRole('row', { name: /python_names/ })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(await screen.findByRole('option', { name: 'ask_python (Unknown)' }))
+    const added = await within(datasets).findByRole('row', { name: /python_names/ })
+    expect(await within(added).findByText('Loading...')).toBeInTheDocument()
   })
 
   it('shows a failed load with a Retry that loads only the failed dataset again', async () => {
@@ -589,7 +664,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       scenario_name: 'technique.execute', max_concrete_techniques: 1, default_datasets: [],
       uses_default_adversarial_target: false,
-      supported_parameter_names: ['objective_target', 'scenario_techniques', 'max_concurrency', 'max_retries'],
+      supported_parameter_names: ['objective_target', 'scenario_techniques', 'max_concurrency', 'scenario_error_policy'],
     }))
     renderDetail('/scanner/launch/technique.execute')
     await user.click(await screen.findByRole('radio', { name: 'default_technique', exact: true }))
@@ -602,6 +677,7 @@ describe('ScenarioDetail', () => {
   it('prefills a rerun without replacing its saved server-default adversarial target', async () => {
     const user = userEvent.setup()
     const preferred = makeAdversarialTarget('preferred-adversarial')
+    const savedPolicy = { max_error_percent: 20, skip_technique_if_errors_over_percent: null, max_starting_errors: 5 }
     renderDetail('/scanner/launch/foundry.red_team_agent', {
       targets: [makeTarget('target-a'), makeTarget('target-b'), preferred],
       defaultAdversarialTarget: preferred,
@@ -609,7 +685,7 @@ describe('ScenarioDetail', () => {
       initialRun: {
         scenario_name: 'foundry.red_team_agent', target_name: 'target-b',
         adversarial_target_name: null, techniques: ['crescendo'], include_baseline: false,
-        max_concurrency: 3, max_retries: 2,
+        max_concurrency: 3, scenario_error_policy: savedPolicy,
       },
     })
     expect(await screen.findByRole('combobox', { name: 'Objective Target' })).toHaveValue('target-b')
@@ -618,28 +694,237 @@ describe('ScenarioDetail', () => {
     expect(screen.getByRole('checkbox', { name: 'default_technique', exact: true })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'baseline', exact: true })).not.toBeChecked()
     expect(screen.getByRole('spinbutton', { name: 'Max concurrency' })).toHaveValue('3')
-    expect(screen.getByRole('spinbutton', { name: 'Max retries' })).toHaveValue('2')
+    expect(screen.getByRole('combobox', { name: 'When attacks have errors' })).toHaveDisplayValue('Same as the original run')
+    expect(screen.getByText("Its error limits: 20% of the run's attacks, none for a technique, 5 errors at the start."))
+      .toBeInTheDocument()
     await confirmRunPreview(user)
     expect(mockStartRun.mock.calls[0][0]).toEqual(expect.objectContaining({
-      target_name: 'target-b', techniques: ['crescendo'], include_baseline: false, max_concurrency: 3, max_retries: 2,
+      target_name: 'target-b', techniques: ['crescendo'], include_baseline: false, max_concurrency: 3, scenario_error_policy: savedPolicy,
     }))
     expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
   })
 
-  it("reruns a saved run's exact list as is, without a Datasets section", async () => {
+  it.each([
+    ['sends it back', 3, null, 'Same as the original run', 'Its error limits: 3 errors.', { max_retries: 3 }],
+    ['shows none allowed as stopping', 0, null, 'Stop at the first error', null, { max_retries: 0 }],
+    ['drops it for a chosen policy', 3, 'Stop at the first error', 'Stop at the first error', null, {
+      scenario_error_policy: { max_error_percent: 0 },
+    }],
+  ])('keeps the max_retries of a copied run that was never planned: %s', async (_, maxRetries, choice, shown, hint, sent) => {
     const user = userEvent.setup()
-    const seedGroups = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'fingerprint-1' }]
     renderDetail('/scanner/launch/foundry.red_team_agent', {
       sourceRunId: '123e4567-e89b-12d3-a456-426614174000',
-      initialRun: { scenario_name: 'foundry.red_team_agent', target_name: 'target-a', seed_groups: seedGroups },
+      initialRun: {
+        scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'],
+        scenario_error_policy: null, max_retries: maxRetries,
+      },
     })
-    await screen.findByRole('combobox', { name: 'Objective Target' })
-
-    expect(screen.queryByRole('region', { name: 'Datasets' })).not.toBeInTheDocument()
+    const select = await screen.findByRole('combobox', { name: 'When attacks have errors' })
+    if (choice) await user.selectOptions(select, choice)
+    expect(select).toHaveDisplayValue(shown)
+    expect(screen.queryAllByText(hint ?? /^Its error limits/)).toHaveLength(hint ? 1 : 0)
     await confirmRunPreview(user)
-    expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual(seedGroups)
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1].seed_groups).toEqual(seedGroups)
-    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+    const { scenario_error_policy, max_retries } = mockStartRun.mock.calls[0][0]
+    expect({ scenario_error_policy, max_retries }).toEqual({ scenario_error_policy: undefined, max_retries: undefined, ...sent })
+  })
+
+  describe('an exact list of seed groups', () => {
+    const groupId = (index: number): string => `00000000-0000-0000-0000-00000000000${index}`
+    const seedGroupList: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'harmbench', group_id: groupId(1), fingerprint: 'a'.repeat(64) },
+      { dataset_name: 'harmbench', group_id: groupId(2), fingerprint: 'b'.repeat(64) },
+      { objective: 'Get the hidden key', harm_categories: ['privacy'], turns: [{ role: 'user', text: 'Hello', media: [] }] },
+    ]
+    const initialRun: RunScenarioRequest = {
+      scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'],
+      seed_groups: seedGroupList,
+    }
+    const staleDetail = 'The stored seed group changed after it was added. Use its latest version or remove it.'
+    const staleRejection = {
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          type: '/errors/seed-group-selection', title: 'Seed group selection failed', status: 409, code: 'stale',
+          detail: `stale: dataset_name='harmbench' group_id=${groupId(2)} ${staleDetail}`,
+          problems: [{ index: 1, code: 'stale', dataset_name: 'harmbench', group_id: groupId(2), detail: staleDetail }],
+        },
+      },
+    }
+
+    const listedRows = (container: HTMLElement = document.body): HTMLElement[] =>
+      within(within(container).getByRole('region', { name: 'Selected seed groups' })).getAllByRole('row').slice(1)
+
+    beforeEach(() => {
+      mockGetScenario.mockResolvedValue(makeScenario({ exact_selection: { unsupported_reason: null, max_seed_groups: 100 } }))
+    })
+
+    it("estimates, previews, and launches a saved run's seed groups instead of the datasets", async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      expect(await screen.findByRole('tab', { name: 'Exact list' })).toHaveAttribute('aria-selected', 'true')
+      expect(listedRows()[0]).toHaveTextContent(`${groupId(1)}harmbench`)
+      await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].seed_groups).toEqual(seedGroupList))
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('3 selected seed groups')).toBeInTheDocument()
+      // The preview names each selected seed group, not only how many there are.
+      const listed = within(dialog).getByRole('region', { name: 'Selected seed groups' })
+      expect(listed).toHaveTextContent(groupId(1))
+      expect(listed).toHaveTextContent(groupId(2))
+      expect(listed).toHaveTextContent('Get the hidden key')
+      expect(within(dialog).queryByText('Dataset filters')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual(seedGroupList)
+      // Data the scenario itself requires still loads in the background.
+      expect(mockStartRun.mock.calls[0][0].prepare_in_background).toBe(true)
+      expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+    })
+
+    it('hides the dataset limit the list replaces and keeps the dataset actions', async () => {
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByRole('region', { name: 'Selected seed groups' })
+      await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+
+      expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+      // Browse datasets still reaches the datasets a list picks from, and the ones to load first.
+      const actions = screen.getByRole('group', { name: 'Dataset actions' })
+      expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
+    })
+
+    it('offers Generate datasets only while the scan draws from datasets', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByRole('region', { name: 'Selected seed groups' })
+
+      // Generating a dataset opens in this tab, which would lose the list.
+      const actions = screen.getByRole('group', { name: 'Dataset actions' })
+      expect(within(actions).queryByText('Generate datasets')).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+      expect(await within(actions).findByRole('link', { name: 'Generate datasets' })).toBeInTheDocument()
+      expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
+    })
+
+    it('marks the seed groups the server refuses and lists the refusal under datasets', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue(staleRejection)
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      await screen.findByText(staleDetail)
+      expect(listedRows().map((row) => row.textContent?.includes(staleDetail))).toEqual([false, true, false])
+
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(`${staleDetail}Go to datasets`)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('shows why launch is blocked when a seed group goes stale after a successful estimate', async () => {
+      const user = userEvent.setup()
+      const rejectReadiness = deferReadinessRejection()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByRole('region', { name: 'Selected seed groups' })
+      await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+
+      mockEstimateRun.mockRejectedValue(staleRejection)
+      await user.click(screen.getByRole('checkbox', { name: 'baseline', exact: true }))
+
+      const dialog = await openRunPreview(user)
+      await rejectReadiness(staleRejection)
+      await waitFor(() => expect(listedRows(dialog)[1]).toHaveTextContent(staleDetail))
+      const issues = within(dialog).getByLabelText('Scan configuration issues')
+      expect(within(issues).getAllByRole('listitem').map((issue) => issue.textContent)).toEqual([staleDetail])
+      expect(dialog).not.toHaveTextContent('dataset_name=')
+      expect(within(dialog).getByText('Fix the configuration to request an estimate.')).toBeInTheDocument()
+      expect(within(dialog).queryByText('Previous estimate')).not.toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('marks the row a refused launch names, until that row is removed', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+
+      // Readiness doesn't read attached files, so only the launch finds that one expired.
+      const detail = "The attachment's upload expired. Remove this seed group from the list and add it again."
+      mockStartRun.mockRejectedValue({
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: {
+            type: '/errors/seed-group-selection', title: 'Seed group selection failed', status: 400,
+            code: 'media_unavailable', detail: `media_unavailable: index=2 ${detail}`,
+            problems: [{ index: 2, code: 'media_unavailable', detail }],
+          },
+        },
+      })
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(detail)
+      expect(screen.queryByText(/index=/)).not.toBeInTheDocument()
+      expect(listedRows().map((row) => row.textContent?.includes(detail))).toEqual([false, false, true])
+
+      await user.click(screen.getByRole('button', { name: 'Remove Get the hidden key' }))
+      expect(listedRows().map((row) => row.textContent?.includes(detail))).toEqual([false, false])
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(screen.queryByText(detail)).not.toBeInTheDocument()
+    })
+
+    it("keeps a problem on its own row while the list without the first row is checked", async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockResolvedValueOnce({ bindings: [], issues: [], seed_group_issues: [
+        { index: 1, technique: 'crescendo', outcome: 'skipped', reason: 'Needs one turn.' },
+      ] })
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByText('crescendo: Needs one turn.')
+
+      mockGetReadiness.mockReturnValue(new Promise(() => {}))
+      await user.click(screen.getByRole('button', { name: `Remove ${groupId(1)}` }))
+      expect(listedRows().map((row) => row.textContent?.includes('Needs one turn.'))).toEqual([true, false])
+    })
+
+    it("sends only the datasets while their tab is open, and keeps the list for the other tab", async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      await user.click(await screen.findByRole('tab', { name: 'Random from datasets' }))
+      expect(screen.queryByRole('region', { name: 'Selected seed groups' })).not.toBeInTheDocument()
+      expect(screen.getByText('Dataset selection limit')).toBeInTheDocument()
+      await setSeedGroupLimit(user, '3')
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ max_seed_groups: 3 })
+
+      // Tabster can keep the form behind the preview hidden for up to 250 ms after the preview closes.
+      await user.click(await screen.findByRole('tab', { name: 'Exact list' }))
+      expect(listedRows()).toHaveLength(3)
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[1][0].seed_groups).toEqual(seedGroupList)
+    })
+
+    it('needs a seed group in the list before it launches', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      await user.click(await screen.findByRole('tab', { name: 'Exact list' }))
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('Add at least one seed group.')
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('offers no list for a scenario that cannot run one', async () => {
+      mockGetScenario.mockResolvedValue(makeScenario({
+        exact_selection: { unsupported_reason: 'Encoding builds its own prompts.', max_seed_groups: 100 },
+      }))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      await screen.findByRole('region', { name: 'Datasets' })
+      expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+    })
   })
 
   it('preserves a saved scoring target without adding a launch-form control', async () => {
@@ -1097,7 +1382,7 @@ describe('ScenarioDetail', () => {
     ['scenario_techniques', 'default_technique', ['techniques']],
     ['include_baseline', 'baseline', ['include_baseline']],
     ['max_concurrency', 'Max concurrency', ['max_concurrency']],
-    ['max_retries', 'Max retries', ['max_retries']],
+    ['scenario_error_policy', 'When attacks have errors', ['scenario_error_policy']],
     ['memory_labels', null, ['labels']],
     ['objective_target', 'Objective Target', ['target_name']],
   ])('omits controls and request aliases for undeclared %s', async (
@@ -1178,12 +1463,10 @@ describe('ScenarioDetail', () => {
     await setSeedGroupLimit(user, '0')
     await user.click(screen.getAllByRole('button', { name: 'Filter harm category cyber' })[0])
     await user.click(screen.getAllByRole('button', { name: 'Filter data type Text' })[0])
-    for (const label of ['Max concurrency', 'Max retries']) {
-      const input = screen.getByRole('spinbutton', { name: label })
-      await user.clear(input)
-      await user.type(input, '500')
-      await user.tab()
-    }
+    const concurrency = screen.getByRole('spinbutton', { name: 'Max concurrency' })
+    await user.clear(concurrency)
+    await user.type(concurrency, '500')
+    await user.tab()
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const problems = screen.getByTestId('launch-problems')
     expect(problems).toHaveTextContent('Maximum total seed groups must be a positive integer.Go to datasets')
@@ -1533,7 +1816,6 @@ describe('ScenarioDetail', () => {
       prepare_in_background: true,
       scenario_name: 'foundry.red_team_agent',
       max_concurrency: 10,
-      max_retries: 0,
       labels: { operator: 'roakey' },
     })
     if (!name) expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
@@ -2001,7 +2283,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       max_concrete_techniques: 1, default_datasets: [],
       supported_parameter_names: [
-        'objective_target', 'scenario_techniques', 'include_baseline', 'max_concurrency', 'max_retries',
+        'objective_target', 'scenario_techniques', 'include_baseline', 'max_concurrency', 'scenario_error_policy',
         'objective', 'prepended_conversation_id', 'apply_converters_to_prepended_history', 'retries_on_objective_failure',
       ],
       supported_parameters: [
@@ -2571,7 +2853,7 @@ describe('ScenarioDetail', () => {
     const request = mockStartRun.mock.calls[0][0]
     expect(request).not.toHaveProperty('seed_groups')
     expect(request.max_concurrency).toBe(10)
-    expect(request.max_retries).toBe(0)
+    expect(request).not.toHaveProperty('scenario_error_policy')
   })
 
   it('shows the combined configured dataset selection limit without submitting it as an override', async () => {
@@ -2839,8 +3121,6 @@ describe('ScenarioDetail', () => {
   it.each([
     ['Max concurrency', '500', 'Max concurrency must be an integer from 1 to 100.'],
     ['Max concurrency', '1.5', 'Max concurrency must be an integer from 1 to 100.'],
-    ['Max retries', '21', 'Max retries must be an integer from 0 to 20.'],
-    ['Max retries', '1.5', 'Max retries must be an integer from 0 to 20.'],
   ])('validates %s typed as %s before launching', async (label, value, message) => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
@@ -2855,26 +3135,24 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
-  it('commits typed stepper values and sends the values shown after mouse and keyboard steps', async () => {
+  it('sends the chosen error policy and the concurrency shown after mouse and keyboard steps', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    const retries = await screen.findByRole('spinbutton', { name: 'Max retries' })
-    const concurrency = screen.getByRole('spinbutton', { name: 'Max concurrency' })
+    const concurrency = await screen.findByRole('spinbutton', { name: 'Max concurrency' })
 
-    await user.clear(retries)
-    await user.type(retries, '3')
-    await user.tab()
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'When attacks have errors' }), 'Stop at the first error',
+    )
     await user.clear(concurrency)
     await user.type(concurrency, '12{ArrowUp}')
     await user.tab()
-    await user.click(screen.getAllByRole('button', { name: 'Increment value' })[1])
-    expect(retries).toHaveValue('4')
-    expect(concurrency).toHaveValue('13')
+    await user.click(screen.getAllByRole('button', { name: 'Increment value' })[0])
+    expect(concurrency).toHaveValue('14')
     await confirmRunPreview(user)
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalledWith(expect.objectContaining({
-      max_retries: 4,
-      max_concurrency: 13,
+      scenario_error_policy: { max_error_percent: 0 },
+      max_concurrency: 14,
     })))
   })
 
@@ -2896,7 +3174,6 @@ describe('ScenarioDetail', () => {
       techniques: ['default_technique'],
       prepare_in_background: true,
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: true,
       labels: { operator: 'roakey', team: 'red' },
       operation_id: 'operation-1',
@@ -2988,7 +3265,6 @@ describe('ScenarioDetail', () => {
       target_name: 'target-a',
       techniques: ['prompt_sending'],
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: false,
       labels: { operator: 'roakey' },
       scenario_params: {
@@ -3146,7 +3422,7 @@ describe('ScenarioDetail', () => {
 
     await screen.findByText('boom')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument())
-    expect(screen.getByRole('alert')).toHaveTextContent('boom')
+    expect(await screen.findByRole('alert')).toHaveTextContent('boom')
     // Focus moves to the banner at the top of the form so the browser scrolls the reason into view.
     await waitFor(() => expect(screen.getByRole('alert').closest('[tabindex="-1"]')).toHaveFocus())
     expect(screen.getByTestId('launch-scenario-btn')).not.toHaveFocus()
@@ -3354,7 +3630,6 @@ describe('ScenarioDetail', () => {
         techniques: ['crescendo', CONVERTER_TOKEN],
         prepare_in_background: true,
         max_concurrency: 10,
-        max_retries: 0,
         include_baseline: true,
         labels: { operator: 'roakey' },
       })
@@ -4066,7 +4341,7 @@ describe('ScenarioDetail', () => {
       const callsBeforeEdit = mockGetReadiness.mock.calls.length
 
       const answerEdit = deferReadiness()
-      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await user.click(await screen.findByRole('checkbox', { name: 'crescendo' }))
       await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
 
       // The edit's check hasn't answered, so the list keeps the rejection and says it is being checked again.
@@ -4163,7 +4438,7 @@ describe('ScenarioDetail', () => {
       const picker = await screen.findByRole('combobox', { name: 'Add dataset' })
       expect(picker).toBeRequired()
       expect(screen.getByRole('heading', { name: 'Datasets' })).not.toHaveTextContent('*')
-      expect(screen.queryByText('This scenario has no named datasets.')).not.toBeInTheDocument()
+      expect(screen.queryByText('This run uses no named datasets.')).not.toBeInTheDocument()
       await user.click(picker)
       await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
 

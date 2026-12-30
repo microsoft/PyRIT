@@ -3,14 +3,16 @@
 
 """Transaction boundaries and last-reference cleanup for memory sessions."""
 
+import asyncio
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from sqlite3 import Connection as SQLiteConnection
-from typing import Any
+from typing import Any, TypeVar
 
 from aiosqlite import Connection as AsyncSQLiteConnection
 from sqlalchemy import delete, event, inspect, select
 from sqlalchemy.orm import ORMExecuteState, Session, SessionTransaction
+from sqlalchemy.util.concurrency import await_only
 
 from pyrit.memory.memory_models import (
     ObservationEntry,
@@ -22,6 +24,8 @@ from pyrit.memory.memory_models import (
     ScoreObservationEntry,
     SeedEntry,
 )
+
+Result = TypeVar("Result")
 
 
 def _begin_sqlite_write(session: Session) -> None:
@@ -38,6 +42,20 @@ def _begin_sqlite_write(session: Session) -> None:
             raise TypeError("SQLite memory requires a sqlite3 or aiosqlite connection.")
         if not driver_connection.in_transaction:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def run_off_event_loop(*, session: Session, compute: Callable[[], Result]) -> Result:
+    """
+    Run CPU-bound work in a thread when an event loop drives the session, so the loop stays responsive.
+
+    Args:
+        session (Session): The session of the current database operation.
+        compute (Callable[[], Result]): The work. It must not use the session.
+
+    Returns:
+        Result: What the work returns.
+    """
+    return await_only(asyncio.to_thread(compute)) if session.get_bind().dialect.is_async else compute()
 
 
 def _lock_observations(*, session: Session, observation_ids: Sequence[uuid.UUID | str]) -> set[str]:
@@ -156,9 +174,20 @@ class MemorySession(Session):
             )
 
     def _delete_unreferenced_observations(self, observation_ids: set[uuid.UUID]) -> None:
+        """
+        Release score-owned evidence after its final link disappears.
+
+        Args:
+            observation_ids (set[uuid.UUID]): Locked parent IDs affected by removed score links.
+        """
         # Parent X locks (or SQLite's writer lock) survive until commit. An FK insert
         # cannot race the last-reference check and cascade-delete a new score's link.
         for observation_id in sorted(observation_ids, key=str):
+            retained = self.scalar(
+                select(ObservationEntry.is_explicitly_retained).where(ObservationEntry.id == observation_id)
+            )
+            if retained:
+                continue
             referenced = (
                 select(ScoreObservationEntry.score_id)
                 .where(ScoreObservationEntry.observation_id == observation_id)

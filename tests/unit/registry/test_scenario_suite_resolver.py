@@ -16,6 +16,7 @@ from pyrit.models import (
     SCENARIO_SUITE_EXECUTION_METADATA_KEY,
     LaunchScenarioSuiteRequest,
     ResolveScenarioPresetRequest,
+    ScenarioErrorPolicy,
     ScenarioPreset,
     ScenarioPresetLaunchDefaults,
     ScenarioSuite,
@@ -82,7 +83,7 @@ class TestPresetRunRequestResolution:
         )
 
         assert resolved.max_concurrency == 10
-        assert resolved.max_retries == 0
+        assert resolved.scenario_error_policy is None
         assert resolved.operation_id is None
         assert resolved.techniques is None
         assert resolved.seed_groups is None
@@ -102,7 +103,7 @@ class TestPresetRunRequestResolution:
             initializers=["scorer"],
             initializer_args={"scorer": {"threshold": 0.5}},
             max_concurrency=4,
-            max_retries=2,
+            scenario_error_policy=ScenarioErrorPolicy(max_error_percent=0),
             operation_id=OPERATION_ID,
             labels={"operator": "red"},
         )
@@ -119,7 +120,7 @@ class TestPresetRunRequestResolution:
         assert resolved.initializers == ["scorer"]
         assert resolved.initializer_args == {"scorer": {"threshold": 0.5}}
         assert resolved.max_concurrency == 4
-        assert resolved.max_retries == 2
+        assert resolved.scenario_error_policy == ScenarioErrorPolicy(max_error_percent=0)
         assert resolved.operation_id == OPERATION_ID
         assert resolved.labels == {"operator": "red"}
 
