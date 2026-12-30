@@ -53,7 +53,7 @@ Check all of these before you tag the release:
   git grep '\.ipynb",' -- 'tests/integration/*notebooks*.py'
   ```
 - [ ] **PyRIT-internal's notebooks.** Run them against the release branch. Tell the ops team if the release changes what one of them does or is for.
-- [ ] **CoPyRIT in production.** Add the release's configuration to PyRIT-internal, agree on a time with the on-call engineer, deploy the release branch, and check that it works. Do this soon after you cut the branch: once `main` has migrated the production database further, the deployment stops.
+- [ ] **CoPyRIT in production.** Production follows `main`. Check that it runs a `main` build that includes the release's changes, and that it works.
 
 ### Run the notebooks
 
@@ -82,7 +82,7 @@ git cherry-pick -x <commit>
 git push origin releases/vX.Y.Z
 ```
 
-If the fix could affect the notebooks, install the package again in a new environment and rerun them. If it could affect CoPyRIT, deploy the branch again.
+If the fix could affect the notebooks, install the package again in a new environment and rerun them. If it could affect CoPyRIT, check production again once it has the fix.
 
 ## 4. Write and review the release notes
 
@@ -166,7 +166,6 @@ A patch release ships an urgent fix, such as a security fix, without the other c
   ```
 
   If the fix changes the database schema, read [Memory Models](../contributing/11_memory_models.md) first.
-- **CoPyRIT in production:** deploy `main` instead of the release branch, so production gets the fix without going back to older code.
 - **Release notes:** say why the patch exists, so users can tell whether they need it.
 - **Update `main`:** it keeps its version. On the documentation site, replace the release you patched.
 

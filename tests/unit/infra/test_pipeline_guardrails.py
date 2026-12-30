@@ -168,20 +168,15 @@ class TestPipelineGuardrails(unittest.TestCase):
     def test_runtime_conditions_preserve_intentional_skip_and_failure_gates(self) -> None:
         parameters = {parameter["name"]: parameter for parameter in self.pipeline["parameters"]}
         assert parameters["deployInfra"]["default"] is True
-        assert parameters["deployToTest"]["default"] is True
         assert parameters["deployToProd"]["default"] is True
-        test_only = "eq('${{ parameters.deployToTest }}', 'true'),"
-        for name, dependencies, gate in (
-            ("DeployTestInfra", ["Build"], test_only),
-            ("DeployProdInfra", ["ApproveProd"], ""),
-        ):
+        for name, dependencies in (("DeployTestInfra", ["Build"]), ("DeployProdInfra", ["ApproveProd"])):
             stage = self.deployments[name]
             assert stage["dependsOn"] == dependencies
-            expected = f"and(succeeded(), {gate} eq('${{{{ parameters.deployInfra }}}}', 'true'))"
+            expected = "and(succeeded(), eq('${{ parameters.deployInfra }}', 'true'))"
             assert "".join(stage["condition"].split()) == "".join(expected.split())
-        for name, dependencies, gate in (
-            ("DeployTest", ["Build", "DeployTestInfra"], test_only),
-            ("DeployProd", ["ApproveProd", "Build", "DeployProdInfra"], ""),
+        for name, dependencies in (
+            ("DeployTest", ["Build", "DeployTestInfra"]),
+            ("DeployProd", ["ApproveProd", "Build", "DeployProdInfra"]),
         ):
             stage = self.deployments[name]
             assert stage["dependsOn"] == dependencies
@@ -191,7 +186,7 @@ class TestPipelineGuardrails(unittest.TestCase):
                 else ""
             )
             expected = (
-                f"and(not(canceled()), {gate} in(dependencies.Build.result, 'Succeeded', 'SucceededWithIssues'),"
+                "and(not(canceled()), in(dependencies.Build.result, 'Succeeded', 'SucceededWithIssues'),"
                 f"{approval}or(in(dependencies.{name}Infra.result, 'Succeeded', 'SucceededWithIssues'),"
                 "and(eq('${{ parameters.deployInfra }}', 'false'),"
                 f"eq(dependencies.{name}Infra.result, 'Skipped'))))"
@@ -203,11 +198,9 @@ class TestPipelineGuardrails(unittest.TestCase):
         assert stage["dependsOn"] == ["Build", "DeployTest"]
         expected = (
             "and(not(canceled()), eq('${{ parameters.deployToProd }}', 'true'),"
-            "or(eq(variables['Build.SourceBranch'], 'refs/heads/main'),"
-            "startsWith(variables['Build.SourceBranch'], 'refs/heads/releases/v')),"
+            "eq(variables['Build.SourceBranch'], 'refs/heads/main'),"
             "in(dependencies.Build.result, 'Succeeded', 'SucceededWithIssues'),"
-            "or(in(dependencies.DeployTest.result, 'Succeeded', 'SucceededWithIssues'),"
-            "and(eq('${{ parameters.deployToTest }}', 'false'), eq(dependencies.DeployTest.result, 'Skipped'))))"
+            "in(dependencies.DeployTest.result, 'Succeeded', 'SucceededWithIssues'))"
         )
         assert "".join(stage["condition"].split()) == "".join(expected.split())
         assert stage["variables"] == [{"group": "copyrit-gui-prod"}]
@@ -222,26 +215,20 @@ class TestPipelineGuardrails(unittest.TestCase):
         assert task["inputs"]["onTimeout"] == "reject"
         assert task["inputs"]["approvers"] == "$(prodApprovers)"
         assert task["inputs"]["allowApproversToApproveTheirOwnRuns"] is False
-        assert "Test deployment requested: ${{ parameters.deployToTest }}" in task["inputs"]["instructions"]
 
     @unittest.skipIf(BASH is None, "Native Bash is not installed")
-    def test_input_validation_allows_production_only_from_main_or_release_branches(self) -> None:
+    def test_input_validation_allows_production_only_from_main(self) -> None:
         assert BASH is not None
         stage = next(stage for stage in self.pipeline["stages"] if stage.get("stage") == "ValidateInputs")
         script = stage["jobs"][0]["steps"][1]["bash"]
-        for branch, deploy_to_test, deploy_to_prod, allowed in (
-            ("refs/heads/feature/x", "True", "False", True),
-            ("refs/heads/main", "True", "True", True),
-            ("refs/heads/releases/v1.2.0", "False", "True", True),
-            ("refs/heads/releases/v0.10.0rc0", "True", "True", True),
-            ("refs/heads/feature/x", "True", "True", False),
-            ("refs/heads/releases/1.2.0", "True", "True", False),
-            ("refs/heads/main", "False", "False", False),
+        for branch, deploy_to_prod, allowed in (
+            ("refs/heads/feature/x", "False", True),
+            ("refs/heads/main", "True", True),
+            ("refs/heads/feature/x", "True", False),
+            ("refs/heads/releases/v1.2.0", "True", False),
         ):
-            with self.subTest(branch=branch, deploy_to_test=deploy_to_test, deploy_to_prod=deploy_to_prod):
-                rendered = script.replace("${{ parameters.deployToTest }}", deploy_to_test).replace(
-                    "${{ parameters.deployToProd }}", deploy_to_prod
-                )
+            with self.subTest(branch=branch, deploy_to_prod=deploy_to_prod):
+                rendered = script.replace("${{ parameters.deployToProd }}", deploy_to_prod)
                 result = subprocess.run(
                     [BASH, "--noprofile", "--norc", "-s"],
                     input=rendered,
