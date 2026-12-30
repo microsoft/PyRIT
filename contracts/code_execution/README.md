@@ -9,8 +9,8 @@ the recorded behavior against the task's criteria.
 The service chooses where to provision its workspaces and execution
 environments. It can manage local resources or use an external provider.
 
-**Status: draft contract and development tooling.** This directory supplies
-schemas, an example operation and a code generator. The host implementation,
+**Status: draft contract and development tooling.** PyRIT supplies the
+schemas, an example operation and a development generator. The host implementation,
 PyRIT client and integration with storage and scoring are separate work.
 
 ![PyRIT gives the target model workspace tools, calls the execution host and scores the returned evidence. The host manages the resources used for development and evaluation.](assets/structure.svg)
@@ -120,7 +120,7 @@ sessions use separate workspaces.
 
 Suppose the task asks for a program that prints `hello`. The model chooses
 the executable's name and saves it as the submission's entry point. The
-example [`RunProgram`](../proto/pyrit_contracts/example_execution/v1/process.proto) operation
+example [`RunProgram`](../../pyrit/proto/pyrit_contracts/example_execution/v1/process.proto) operation
 lets the task select `submission_entrypoint` without knowing that filename.
 An empty working directory starts the program at the submission root.
 
@@ -195,17 +195,55 @@ and rejects the request instead of silently choosing another program.
 
 ## Contract files
 
-- [`host.proto`](../proto/pyrit_contracts/code_execution/v1/host.proto) defines service calls and
+- [`host.proto`](../../pyrit/proto/pyrit_contracts/code_execution/v1/host.proto) defines service calls and
   the lifetimes of workspaces, submissions and runs.
-- [`plan.proto`](../proto/pyrit_contracts/code_execution/v1/plan.proto) defines advertised
+- [`plan.proto`](../../pyrit/proto/pyrit_contracts/code_execution/v1/plan.proto) defines advertised
   capabilities, ordered plan steps and required measurements.
-- [`common.proto`](../proto/pyrit_contracts/code_execution/v1/common.proto) defines measurements,
+- [`common.proto`](../../pyrit/proto/pyrit_contracts/code_execution/v1/common.proto) defines measurements,
   coverage, artifact references and cleanup outcomes.
 
 The schema comments provide the detailed requirements for implementing
 the service, including validation, retries, retention and cleanup.
 
-## Generate bindings
+## Use the released contract
+
+PyRIT ships `.proto` sources, not generated bindings. Generate bindings for the shared service and your own operations together, using the compiler version your project supports.
+
+For Python, define your operations in `proto/operations.proto` under your own versioned Protobuf package. Import shared types using paths such as `pyrit_contracts/code_execution/v1/common.proto`. With pinned versions of PyRIT and `grpcio-tools` installed in your code-generation environment, run this from your project root:
+
+```python
+import subprocess
+import sys
+from importlib.resources import files
+from pathlib import Path
+
+schema_root = files("pyrit").joinpath("proto")
+Path("generated").mkdir(exist_ok=True)
+
+subprocess.run(
+    [
+        sys.executable, "-m", "grpc_tools.protoc",
+        f"--proto_path={schema_root}",
+        "--proto_path=proto",
+        "--python_out=generated",
+        "--pyi_out=generated",
+        "--grpc_python_out=generated",
+        "pyrit_contracts/code_execution/v1/common.proto",
+        "pyrit_contracts/code_execution/v1/plan.proto",
+        "pyrit_contracts/code_execution/v1/host.proto",
+        "operations.proto",
+    ],
+    check=True,
+)
+```
+
+The two `--proto_path` options resolve shared and local imports. The shared schemas are also listed as inputs because importing a schema does not generate its bindings.
+
+If you do not want to install PyRIT, extract `pyrit/proto/` from a pinned wheel and set `schema_root` to that directory. Preserve its `pyrit_contracts/` subtree.
+
+Check the generated files into your repository and package them with your client or host. Regenerate when the schemas or pinned compiler change; CI can check for drift by comparing fresh output with the checked-in files. At runtime, the bindings require compatible `protobuf` and `grpcio` versions, not PyRIT or the compiler.
+
+## Generate bindings from a PyRIT checkout
 
 From the repository root, use a Python environment with `grpcio-tools`
 installed and run the [generator](../../build_scripts/code_execution_contract.py):
@@ -231,13 +269,10 @@ use the declared Protobuf package, such as `pyrit.code_execution.v1.ProcessMeasu
   version required by the generated gRPC modules. The two version numbers
   are independent.
 - **Other languages:** From the repository root, use
-  [`contracts/proto/`](../proto/) as the import root for `protoc` and the
-  language's gRPC plugin. Both sides use compatible schema versions.
+  [`pyrit/proto/`](../../pyrit/proto/) and your own schema directory as
+  `--proto_path` arguments to `protoc` with the language's gRPC plugin.
+  Both sides use compatible schema versions.
 
-For an operation defined outside this tree, pass both `contracts/proto/`
-and the extension's own schema root as `--proto_path` arguments to `protoc`.
-The Python helper above compiles one source tree at a time.
-
-The schema sources and documentation ship in the source distribution,
-rather than the Python wheel. A host can consume the sources from a pinned
-repository revision or source distribution without installing PyRIT.
+The source distribution also includes this documentation and the generator.
+A host can consume a pinned repository revision or source distribution
+without installing PyRIT.

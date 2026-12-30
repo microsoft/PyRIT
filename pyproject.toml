@@ -381,6 +381,7 @@ pyrit = [
     "backend/frontend/**/*",
     "memory/alembic/**/*",
     "memory/alembic.ini",
+    "proto/**/*.proto",
     "py.typed"
 ]
 
