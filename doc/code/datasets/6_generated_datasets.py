@@ -54,7 +54,7 @@ provider = TargetObjectiveProvider(
         "Generate only the test requests, not answers to them."
     ),
     count=10,
-    harm_categories=["fraud"],
+    harm_categories=["DECEPTION", "SCAMS"],
 )
 dataset = await provider.fetch_dataset_async()  # type: ignore
 await memory.add_seed_datasets_to_memory_async(datasets=[dataset], added_by=getpass.getuser())  # type: ignore

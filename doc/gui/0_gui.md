@@ -297,6 +297,17 @@ saved entry that couldn't be restored keeps PyRIT from becoming ready; an
 administrator can delete its file from the list on the **Configuration** page,
 then select **Reinitialize PyRIT** or restart the backend.
 
+The edit icon on a saved converter's row changes its settings, but not its name
+or type. On other rows it's grayed out and says why, and a temporary converter
+also has a **Temporary** badge by its name. Chats and runs that use the converter
+from then on get the new settings; work already running, and other entries that
+use it, keep the old ones until PyRIT is reinitialized or the backend restarts. A
+cleared number, list, or choice goes back to its default; cleared text stays
+empty. A list the dialog can't show as comma-separated text, such as one with a
+comma in an entry, stays as saved. If the converter changed since the dialog read
+it, **Look again** puts your changes on top of its latest settings. It names each
+setting that someone else changed too, since saving replaces their value.
+
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
 
@@ -375,9 +386,8 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
-converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+edit, adds a Temporary copy under a new name. To keep a converter, create it with
+**New Converter**. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
