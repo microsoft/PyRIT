@@ -287,9 +287,8 @@ test('dataset chips are added and taken out at once, and share their filters', a
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'custom_objectives (User)', exact: true }).click()
+  await page.getByRole('option', { name: 'custom_objectives', exact: true }).click()
   const chips = section.getByRole('toolbar', { name: 'Selected datasets' })
-  // The chip keeps the dataset's own name; the picker is where its origin is shown.
   await expect(chips.getByText('custom_objectives', { exact: true })).toBeVisible()
   await section.getByRole('button', { name: 'Remove harmbench' }).click()
   // A scenario with datasets of its own keeps the last one, so that chip has no X.
@@ -360,9 +359,9 @@ test('each missing dataset is loaded once, without asking for a fresh copy', asy
   const chips = section.getByRole('toolbar', { name: 'Selected datasets' })
   await expect(chips).toContainText('200')
   await expect(section.getByRole('radio')).toHaveCount(0)
-  // Opening the picker reloads the catalog; nothing already tried loads again.
+  // The picker opens on the listing the form already read; nothing already tried loads again.
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'generated_objectives (Generated)', exact: true }).click()
+  await page.getByRole('option', { name: 'generated_objectives', exact: true }).click()
   await expect(chips.getByText('generated_objectives', { exact: true })).toBeVisible()
   expect(loads).toEqual([{}])
 })

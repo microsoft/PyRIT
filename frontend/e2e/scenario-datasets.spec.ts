@@ -621,8 +621,9 @@ test('retains configured limits through deliberately held and failed estimates a
   await page.reload()
   expect((await unavailable).status()).toBe(503)
   await expect.poll(async (): Promise<boolean> => (await control(request, 'status')).metadata_waiting).toBe(true)
+  // The first read of the listing waits where the box will be, so nothing above it moves.
   const metadataStatus = page.getByRole('region', { name: 'Datasets', exact: true })
-    .getByRole('status').filter({ hasText: 'Checking dataset details...' })
+    .getByRole('progressbar', { name: 'Loading datasets...' })
   await expect(metadataStatus).toBeVisible()
   await capture(page, testInfo, 'dataset-metadata-loading-deliberate-hold', page.getByRole('region', { name: 'Datasets', exact: true }))
   await expect(page.getByTestId('run-estimate')).toContainText('The backend estimate could not be refreshed.')

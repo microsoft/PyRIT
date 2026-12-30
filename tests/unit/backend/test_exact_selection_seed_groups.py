@@ -880,9 +880,7 @@ async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
             await client.post(SEARCH_URL, json={"dataset_names": [FIRST, SECOND], "include_baseline": False})
         ).json()
         targeted = (
-            await client.post(
-                SEARCH_URL, json={**SEARCH_BOTH, "include_baseline": False, "include_rejected": True}
-            )
+            await client.post(SEARCH_URL, json={**SEARCH_BOTH, "include_baseline": False, "include_rejected": True})
         ).json()
 
     assert untargeted["total"] == targeted["total"] == 4

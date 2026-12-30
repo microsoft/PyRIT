@@ -424,7 +424,7 @@ class ScenarioService:
         exact list of the page's rows reports. A row that can't form one seed group is marked ``rejected``.
 
         A rejected row is one this scan won't send at all, so the page leaves it out and reads on until it
-        holds a full page, nothing is left, or it has read :attr:`_MAX_SEARCH_ROWS`. ``include_rejected``
+        holds a full page, nothing is left, or it has read ``_MAX_SEARCH_ROWS``. ``include_rejected``
         lists those rows instead, with their reasons. A row a technique skips or adapts always stays listed.
         ``total`` counts the matching rows before any is left out.
 
@@ -468,9 +468,7 @@ class ScenarioService:
                 )
                 read += len(page.items)
                 total, cursor = page.total, page.pagination.next_cursor
-                pagination = page.pagination.model_copy(
-                    update={"limit": request.limit, "prev_cursor": request.cursor}
-                )
+                pagination = page.pagination.model_copy(update={"limit": request.limit, "prev_cursor": request.cursor})
                 if request.include_rejected:
                     items, issues = list(page.items), found
                     break
@@ -497,9 +495,7 @@ class ScenarioService:
         for index, item in enumerate(page_items):
             if index in rejected:
                 continue
-            issues.extend(
-                issue.model_copy(update={"index": len(items)}) for issue in found if issue.index == index
-            )
+            issues.extend(issue.model_copy(update={"index": len(items)}) for issue in found if issue.index == index)
             items.append(item)
 
     async def _mark_rows_async(
