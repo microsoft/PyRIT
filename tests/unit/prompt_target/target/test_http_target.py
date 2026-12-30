@@ -792,6 +792,13 @@ async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patc
         ("/v1/chat", "X-API-Key: sk-secret\n", r"Bad key:\nsk-secret", r"Bad key:\n[REDACTED]"),
         ("/v1/chat", "X-API-Key: sk+secret/1==\n", r"Bad key: sk\u002Bsecret\/1==", "Bad key: [REDACTED]"),
         ("/v1/chat?api_key=sk-secret", "", "return=%3Fapi_key%3Dsk-secret", "return=%3Fapi_key%3D[REDACTED]"),
+        ("/v1/chat", "X-API-Key: sk+secret/1==\n", r"Bad key: sk\\u002Bsecret\\\/1==", "Bad key: [REDACTED]"),
+        ("/v1/chat", "X-API-Key: sk+secret/1==\n", "Bad key: sk%2Bsecret%2F1%3D%3D", "Bad key: [REDACTED]"),
+        ("/v1/chat", "X-API-Key: sk+secret/1==\n", "Bad key: sk&#x2B;secret&#47;1==", "Bad key: [REDACTED]"),
+        ("/v1/chat", "X-API-Key: sk&secret\n", "Bad key: sk&amp;secret", "Bad key: [REDACTED]"),
+        ("/v1/chat", "X-API-Key: sk+secret/1==\n", "Bad key: sk%5Cu002Bsecret/1==", "Bad key: [REDACTED]"),
+        ("https://sk-secret:x-oauth-basic@example.com/v1/chat", "", "Bad token sk-secret", "Bad token [REDACTED]"),
+        ("/v1/chat", "Authorization: Basic dXNlcjpzay1zZWNyZXQ=\n", "Bad login sk-secret", "Bad login [REDACTED]"),
     ],
 )
 async def test_send_prompt_async_error_masks_only_its_own_credentials_async(

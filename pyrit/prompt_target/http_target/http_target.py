@@ -2,6 +2,8 @@
 # Licensed under the MIT license.
 
 
+import base64
+import contextlib
 import functools
 import hashlib
 import json
@@ -20,7 +22,7 @@ from pyrit.models import (
     MessagePiece,
     construct_response_from_request,
 )
-from pyrit.prompt_target.common.discover_target_capabilities import _mask_secrets
+from pyrit.prompt_target.common.discover_target_capabilities import _redact_secret_values
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, request_trace_headers
@@ -165,9 +167,8 @@ class HTTPTarget(PromptTarget):
         Returns:
             list[str]: The values, both as sent and URL-decoded.
         """
-        username, _, password = request.url.userinfo.decode("ascii").partition(":")
-        # A user name alone is a key, as in `https://key@host`.
-        url_values = [password or username]
+        # Either half can be the key, as in `https://key:x-oauth-basic@host`.
+        url_values = request.url.userinfo.decode("ascii").split(":", 1)
         for parameter in request.url.query.decode("ascii").split("&"):
             name, _, value = parameter.partition("=")
             if cls._is_sensitive_query_param(unquote_plus(name)):
@@ -180,6 +181,10 @@ class HTTPTarget(PromptTarget):
             elif cls._is_credential_header(name):
                 # `Bearer <token>` can be echoed without its scheme.
                 header_values += [value, *value.split()[-1:]]
+                scheme, _, encoded = value.partition(" ")
+                if scheme.lower() == "basic":
+                    with contextlib.suppress(ValueError):
+                        header_values += base64.b64decode(encoded).decode("utf-8").split(":", 1)
         return [*url_values, *(unquote_plus(value) for value in url_values), *header_values]
 
     def __init__(
@@ -471,7 +476,7 @@ class HTTPTarget(PromptTarget):
         request = response.request
         url = request.url.copy_with(username=None, password=None, query=None, fragment=None)
         requests = [request, *(earlier.request for earlier in response.history)]
-        body = _mask_secrets(
+        body = _redact_secret_values(
             response.text, secrets=[value for sent in requests for value in cls._sent_credentials(sent)]
         )
         error = httpx.HTTPStatusError(

@@ -43,6 +43,7 @@ This module exposes two complementary probes:
 """
 
 import asyncio
+import html
 import json
 import logging
 import re
@@ -52,6 +53,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import unquote
 
 from pyrit.common import get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
@@ -93,6 +95,14 @@ _TOKEN_AFTER: str = r"[\w\-+/=]"
 # A JSON or percent escape, such as the ``\u0027`` that can stand for a quote, ends in a letter or digit that isn't part
 # of the token after it.
 _AFTER_ESCAPE: str = r"(?<=\\[bfnrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=%[0-9a-fA-F]{2})"
+# One character written as a JSON or Python escape, percent-encoded, or as an HTML reference.
+_ENCODED_CHARACTER: re.Pattern[str] = re.compile(
+    r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\[bfnrt\"'\\/]"
+    r"|%[c-fC-F][0-9a-fA-F](?:%[89abAB][0-9a-fA-F])+|%[0-9a-fA-F]{2}"
+    r"|&#?\w{1,32};"
+)
+# How many times a credential can be encoded, such as JSON inside a JSON string, and still be found.
+_MAX_ENCODING_LEVELS: int = 4
 
 # Exceptions that are deterministic on the probe payload and will not become
 # valid on a retry (malformed Message, type errors, missing attributes, etc.).
@@ -177,14 +187,46 @@ def _is_feature_rejection(error: BaseException) -> bool:
     return isinstance(error, ValueError)
 
 
-def _mask_secrets(text: str, *, secrets: Sequence[str]) -> str:
+def _decode_once(text: str, *, offsets: Sequence[int]) -> tuple[str, list[int]]:
     """
-    Replace credential values in ``text``, as given or escaped, with a placeholder.
+    Undo one level of JSON, percent and HTML encoding, keeping track of where each character came from.
+
+    Args:
+        text (str): The text to decode.
+        offsets (Sequence[int]): Where each character of ``text`` starts in the original text, then where the last ends.
+
+    Returns:
+        tuple[str, list[int]]: The decoded text and its offsets.
+    """
+    pieces: list[str] = []
+    decoded_offsets: list[int] = []
+    end = 0
+    for match in _ENCODED_CHARACTER.finditer(text):
+        encoded = match[0]
+        if encoded.startswith("&"):
+            character = html.unescape(encoded)
+        elif encoded.startswith("%"):
+            character = unquote(encoded)
+        elif encoded == r"\/":
+            character = "/"
+        else:
+            character = encoded.encode("ascii").decode("unicode_escape")
+        if len(character) == 1:
+            pieces += [text[end : match.start()], character]
+            decoded_offsets += offsets[end : match.start() + 1]
+            end = match.end()
+    return "".join([*pieces, text[end:]]), [*decoded_offsets, *offsets[end:]]
+
+
+def _redact_secret_values(text: str, *, secrets: Sequence[str]) -> str:
+    """
+    Replace credential values in ``text``, as given or encoded, with a placeholder.
 
     Error messages can quote what a request sent, such as a header value an HTTP client refused, and the
-    quoted value may be escaped (a key ending in a newline appears as ``key\\n``), so each value is also
-    matched without surrounding whitespace and with its punctuation JSON-escaped. A value is replaced only where it
-    stands as a whole token, so a short header value such as ``1`` leaves a number such as ``128000`` alone.
+    quoted value may be encoded (a key ending in a newline appears as ``key\\n``), so each value is also
+    matched without surrounding whitespace and in the decoded text. The rest of the text stays as it was.
+    A value is replaced only where it stands as a whole token, so a short header value such as ``1``
+    leaves a number such as ``128000`` alone.
 
     Args:
         text (str): The text to mask.
@@ -193,12 +235,27 @@ def _mask_secrets(text: str, *, secrets: Sequence[str]) -> str:
     Returns:
         str: The text without the values.
     """
-    variants = {form for secret in secrets for form in (secret, secret.strip()) if form.strip()}
-    variants |= {form.encode("unicode_escape").decode("ascii") for form in variants}
-    for variant in sorted(variants, key=len, reverse=True):
-        value = "".join(c if c.isalnum() else rf"(?:\\?{re.escape(c)}|\\u(?i:{ord(c):04x}))" for c in variant)
-        text = re.sub(rf"(?:(?<!{_TOKEN_BEFORE})|{_AFTER_ESCAPE}){value}(?!{_TOKEN_AFTER})", "[REDACTED]", text)
-    return text
+    values = {form for secret in secrets for form in (secret, secret.strip())}
+    spans: list[tuple[int, int]] = []
+    decoded, offsets = text, list(range(len(text) + 1))
+    for _ in range(_MAX_ENCODING_LEVELS + 1):
+        for value in filter(str.strip, values):
+            pattern = rf"(?:(?<!{_TOKEN_BEFORE})|{_AFTER_ESCAPE}){re.escape(value)}(?!{_TOKEN_AFTER})"
+            spans += [(offsets[match.start()], offsets[match.end()]) for match in re.finditer(pattern, decoded)]
+        previous = decoded
+        decoded, offsets = _decode_once(decoded, offsets=offsets)
+        if decoded == previous:
+            break
+        # A value that looks encoded itself is decoded along with the text around it.
+        values |= {_decode_once(value, offsets=range(len(value) + 1))[0] for value in values}
+
+    pieces: list[str] = []
+    end = 0
+    for start, stop in sorted(spans):
+        if start >= end:
+            pieces += [text[end:start], "[REDACTED]"]
+        end = max(end, stop)
+    return "".join([*pieces, text[end:]])
 
 
 def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
@@ -214,7 +271,7 @@ def _redact_secrets(text: str, *, secrets: Sequence[str]) -> str:
     Returns:
         str: The text without the values.
     """
-    return redact_urls(_mask_secrets(text, secrets=secrets))
+    return redact_urls(_redact_secret_values(text, secrets=secrets))
 
 
 def _describe_error(error: BaseException, *, secrets: Sequence[str] = ()) -> str:
