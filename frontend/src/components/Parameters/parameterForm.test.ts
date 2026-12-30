@@ -1,10 +1,13 @@
 import type { Parameter } from '@/types'
 
 import {
+  buildEachParameter,
   buildParametersFromForm,
   getInitialFormValues,
   getParameterControlKind,
   nonNullableTypeName,
+  UnsendableValue,
+  unsendableReason,
   UNSET_BOOLEAN_VALUE,
 } from './parameterForm'
 
@@ -105,6 +108,12 @@ describe('getInitialFormValues', () => {
     expect(values).toEqual({ a: 'true', b: 'true', c: UNSET_BOOLEAN_VALUE, d: 'false' })
   })
 
+  it('reads the text the backend takes for a boolean as the backend does', () => {
+    const params = ['Yes', '1', 'no', '0'].map((name) => makeParameter({ name, type_name: 'bool' }))
+    const values = getInitialFormValues(params, { Yes: 'Yes', 1: '1', no: 'no', 0: '0' })
+    expect(values).toEqual({ Yes: 'true', 1: 'true', no: 'false', 0: 'false' })
+  })
+
   it('leaves an optional boolean with no initial value or default unset', () => {
     const params = [makeParameter({ name: 'flag', type_name: 'bool' })]
     expect(getInitialFormValues(params)).toEqual({ flag: UNSET_BOOLEAN_VALUE })
@@ -172,6 +181,31 @@ describe('getInitialFormValues', () => {
     })
   })
 
+  it.each([
+    ['list[str]', ['a', 'b\tc'], 'a, b\tc'],
+    ['list[int]', [1, 2], '1, 2'],
+    ['list[bool]', [true, false], 'true, false'],
+    // The text would give back another list, or none.
+    ['list[str]', ['kill, maim', 'bomb'], ['kill, maim', 'bomb']],
+    ['list[str]', [' a', 'b'], [' a', 'b']],
+    ['list[str]', ['a', ''], ['a', '']],
+    ['list[str]', ['a\nb'], ['a\nb']],
+    ['list[int]', [2 ** 60, 4], ['1152921504606847000', '4']],
+    ['list[str]', [], []],
+  ])('can keep a %s of %j as a list when its text would change it', (typeName, saved, expected) => {
+    const params = [makeParameter({ name: 'words', type_name: typeName, is_list: true })]
+    const structured = makeParameter({ name: 'selection', type_name: 'Selection', variants: { words: params } })
+
+    expect(getInitialFormValues(params, { words: saved }, { keepLists: true })).toEqual({ words: expected })
+    expect(getInitialFormValues([structured], { selection: { type: 'words', parameters: { words: saved } } }, { keepLists: true }))
+      .toEqual({ selection: { type: 'words', values: { words: expected } } })
+  })
+
+  it('can keep a list that was saved for a text setting', () => {
+    const params = [makeParameter({ name: 'replace' })]
+    expect(getInitialFormValues(params, { replace: ['x', 'y'] }, { keepLists: true })).toEqual({ replace: ['x', 'y'] })
+  })
+
   it('formats an initial JSON object for editing', () => {
     const params = [makeParameter({ name: 'extra', type_name: 'dict[str, typing.Any]' })]
     expect(getInitialFormValues(params, {
@@ -236,6 +270,11 @@ describe('buildParametersFromForm', () => {
     const template = 'GET /health HTTP/1.1\nHost: example.com\n\n'
     const result = buildParametersFromForm(params, { http_request: template })
     expect(result).toEqual({ ok: true, parameters: { http_request: template } })
+  })
+
+  it('preserves text with a line break verbatim', () => {
+    const result = buildParametersFromForm([makeParameter({ name: 'template' })], { template: ' one\ntwo\n' })
+    expect(result).toEqual({ ok: true, parameters: { template: ' one\ntwo\n' } })
   })
 
   it('omits an optional multiline value left blank', () => {
@@ -471,5 +510,40 @@ describe('buildParametersFromForm', () => {
     ]
     const result = buildParametersFromForm(params, { tags: [] })
     expect(result).toEqual({ ok: false, error: 'tags is required.' })
+  })
+})
+
+describe('buildEachParameter', () => {
+  const params = [
+    makeParameter({ name: 'limit', type_name: 'int' }),
+    makeParameter({ name: 'label' }),
+    makeParameter({ name: 'selection', type_name: 'Selection', variants: { words: [
+      makeParameter({ name: 'count', type_name: 'int' }), makeParameter({ name: 'joined', type_name: 'bool' }),
+    ] } }),
+  ]
+  const values = {
+    limit: 'many', label: 'x', selection: { type: 'words', values: { count: 'few', joined: 'true' } },
+  }
+
+  it('gives every value it can when others are invalid, inside a structured one too', () => {
+    const built = buildEachParameter(params, values)
+
+    expect(built).toEqual({
+      limit: new UnsendableValue('many', 'limit must be a number.'),
+      label: 'x',
+      selection: { type: 'words', parameters: {
+        count: new UnsendableValue('few', 'count must be a number.'), joined: true,
+      } },
+    })
+    expect(unsendableReason(built)).toBe('limit must be a number.')
+    expect(unsendableReason({ selection: built.selection })).toBe('count must be a number.')
+  })
+
+  it('gives what the whole form does when every value can be sent', () => {
+    const valid = { limit: '3', label: '', selection: { type: 'words', values: { count: '2', joined: '' } } }
+
+    expect(buildParametersFromForm(params, valid)).toEqual({ ok: true, parameters: buildEachParameter(params, valid) })
+    // A saved setting can have these names itself.
+    expect(unsendableReason({ options: { reason: 'any', value: null }, words: ['a'], none: null })).toBeNull()
   })
 })

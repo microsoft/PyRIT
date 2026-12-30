@@ -681,28 +681,33 @@ export default function ConverterPanel({
       <CreateConverterDialog
         open={createDialogOpen}
         onClose={() => setCreateDialogOpen(false)}
-        onCreated={(converterId: string, isCurrentOpening: boolean) => {
-          if (isCurrentOpening) {
-            setCreateDialogOpen(false)
-            void loadConverters(converterId, effectiveActiveTab)
-            return
-          }
-          // A dismissed creation may still finish on the server. Refresh the
-          // registry so the converter is available, but do not mutate the
-          // pipeline the user chose after dismissing the dialog.
-          void loadConverters()
+        job={{
+          kind: 'create',
+          onCreated: (converterId: string, isCurrentOpening: boolean) => {
+            if (isCurrentOpening) {
+              setCreateDialogOpen(false)
+              void loadConverters(converterId, effectiveActiveTab)
+              return
+            }
+            // A dismissed creation may still finish on the server. Refresh the
+            // registry so the converter is available, but do not mutate the
+            // pipeline the user chose after dismissing the dialog.
+            void loadConverters()
+          },
         }}
       />
       {settings && <CreateConverterDialog
         open
-        editing={settings.editing}
         onClose={() => setSettings(null)}
-        onCreated={() => { throw new Error('Settings must not register a converter.') }}
-        onTemporary={(spec: SourceInstanceSpec, identifier: ConverterIdentifier) => {
-          setPipeline(settings.pieceType, (stages: ConverterPipelineStage[]) => stages.map((stage) =>
-            stage.id === settings.stageId ? { ...stage, temporary: spec, identifier } : stage,
-          ))
-          setSettings(null)
+        job={{
+          kind: 'run',
+          ...settings.editing,
+          onTemporary: (spec: SourceInstanceSpec, identifier: ConverterIdentifier) => {
+            setPipeline(settings.pieceType, (stages: ConverterPipelineStage[]) => stages.map((stage) =>
+              stage.id === settings.stageId ? { ...stage, temporary: spec, identifier } : stage,
+            ))
+            setSettings(null)
+          },
         }}
       />}
       {saving && <SaveConverterDialog
