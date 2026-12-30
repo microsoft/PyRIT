@@ -346,11 +346,12 @@ that depend on the objective target appear when `target_name` is sent or a defau
 target is set, as at launch.
 
 A row marked `rejected` is one this scan won't send at all: the scenario's own rules refuse it,
-or no selected technique can use it. Such a row is left out of the page, and the search reads on
-until the page is full, the matches end, or it has read 200 rows; a page can be short. Send
-`include_rejected` to list those rows with their reasons instead. `total` counts every match
-before any row is left out, so it is larger than the rows a caller can page through, and the next
-cursor starts after every row read, left out or not.
+or no selected technique can use it. Such a row is left out of the page. When a page holds one, the
+search checks the first 200 matches from the cursor and returns the first rows the scan can send, so
+a page can be short or empty while more matches follow. The next cursor starts after the last row
+returned, or after all 200 when no later one can be sent. Send `include_rejected` to list those rows
+with their reasons instead. `total` counts every match before any row is left out, so it is larger
+than the rows a caller can page through.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the

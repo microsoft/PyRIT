@@ -18,7 +18,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from pyrit.backend.main import app
-from pyrit.backend.services import ScenarioRunService, get_scenario_service
+from pyrit.backend.services import ScenarioRunService, get_dataset_service, get_scenario_service
 from pyrit.backend.services.scenario_run_service import _LAUNCH_REQUEST_METADATA_KEY, reset_scenario_run_service_async
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.backend.services.staged_media import staged_media_store
@@ -1064,7 +1064,7 @@ async def test_search_leaves_out_rows_a_scenario_check_rejects_and_lists_them_on
     shown = (await client.post(url, json={"dataset_names": [FIRST], "include_rejected": True})).json()
     first = (await client.post(url, json={"dataset_names": [FIRST], "search": "text goal", "limit": 1})).json()
 
-    # FigStep's text-and-image check rejects the rows without an image, so the page reads past them to the
+    # FigStep's text-and-image check rejects the rows without an image, so the page looks past them to the
     # one row the scan can send. They are listed, where they were found, only when the search asks for them.
     assert [item["preview"] for item in whole["items"]] == ["pictured goal"]
     assert (whole["seed_group_issues"], whole["total"]) == ([], 3)
@@ -1083,6 +1083,97 @@ async def test_search_leaves_out_rows_a_scenario_check_rejects_and_lists_them_on
     assert capped["items"] == []
     assert capped["pagination"]["has_more"] is True
     assert capped["pagination"]["next_cursor"] is not None
+
+
+def _pictured(value: str, *, when: datetime, group: UUID, dataset_name: str = FIRST) -> list[Seed[Any]]:
+    # The image is older than its goal, so the seed group's earliest date isn't its objective's.
+    common: dict[str, Any] = {"dataset_name": dataset_name, "prompt_group_id": group, "added_by": "test"}
+    older = when - timedelta(days=1)
+    return [
+        SeedObjective(value=value, date_added=when, **common),
+        SeedPrompt(value="look", sequence=0, role="user", date_added=when, **common),
+        SeedPrompt(
+            value="/data/needle.png", data_type="image_path", sequence=0, role="user", date_added=older, **common
+        ),
+    ]
+
+
+@pytest.mark.usefixtures("shipped_scenarios")
+@pytest.mark.parametrize("dataset_names", [[FIRST], [FIRST, SECOND]], ids=["one_dataset", "two_datasets"])
+@pytest.mark.parametrize("seed_types", [None, ["objective"]], ids=["any_type", "objective"])
+async def test_search_checks_more_rows_only_after_a_rejected_one_and_pages_hold_each_usable_row_once(
+    client: AsyncClient,
+    sqlite_instance: MemoryInterface,
+    seed_dates: Iterator[datetime],
+    dataset_names: list[str],
+    seed_types: list[str] | None,
+) -> None:
+    # FigStep rejects the goals without an image.
+    for value in (
+        "image 1",
+        "image 2",
+        "text 1",
+        "image 3",
+        "shared",
+        "text 2",
+        "image 4",
+        "text 3",
+        "image 5",
+        "image 6",
+    ):
+        when, group = next(seed_dates), uuid4()
+        if value.startswith("text"):
+            await _store(
+                sqlite_instance, SeedObjective(value=value, dataset_name=FIRST, date_added=when, added_by="test")
+            )
+            continue
+        await _store(sqlite_instance, *_pictured(value, when=when, group=group))
+        if value == "shared":
+            # A group ID stored in two datasets is a row in each.
+            await _store(sqlite_instance, *_pictured(value, when=when, group=group, dataset_name=SECOND))
+    url = f"/api/scenarios/catalog/{FIGSTEP_SCENARIO_NAME}/seed-groups/search"
+    body = {"dataset_names": dataset_names, "seed_types": seed_types}
+    whole = (await client.post(url, json={**body, "limit": 50})).json()
+
+    pages: list[dict[str, Any]] = []
+    reads: list[list[int]] = []
+    service, cursor = get_dataset_service(), None
+    while not pages or cursor:
+        with patch.object(service, "list_seed_groups_async", side_effect=service.list_seed_groups_async) as read:
+            pages.append((await client.post(url, json={**body, "limit": 2, "cursor": cursor})).json())
+        reads.append([call.kwargs["limit"] for call in read.await_args_list])
+        cursor = pages[-1]["pagination"]["next_cursor"]
+
+    usable = 6 + len(dataset_names)
+    assert len(whole["items"]) == usable
+    assert [item for page in pages for item in page["items"]] == whole["items"]
+    assert all(page["total"] == whole["total"] == usable + 3 for page in pages)
+    # A page is full while usable rows remain, and only a page that holds a rejected row checks more rows.
+    assert all(len(page["items"]) == 2 for page in pages[:-1])
+    assert set(map(tuple, reads)) == {(2,), (2, 200)}
+
+
+@pytest.mark.usefixtures("shipped_scenarios")
+async def test_search_continues_after_the_rows_it_checked_when_none_can_run(
+    client: AsyncClient, sqlite_instance: MemoryInterface, seed_dates: Iterator[datetime]
+) -> None:
+    await _store(sqlite_instance, *_pictured("pictured goal", when=next(seed_dates), group=uuid4()))
+    for index in range(4):
+        await _store(
+            sqlite_instance,
+            SeedObjective(value=f"text {index}", dataset_name=FIRST, date_added=next(seed_dates), added_by="test"),
+        )
+    url = f"/api/scenarios/catalog/{FIGSTEP_SCENARIO_NAME}/seed-groups/search"
+    body = {"dataset_names": [FIRST], "seed_types": ["objective"], "limit": 1}
+
+    with patch.object(get_scenario_service(), "_MAX_SEARCH_ROWS", 3):
+        first = (await client.post(url, json=body)).json()
+        second = (await client.post(url, json={**body, "cursor": first["pagination"]["next_cursor"]})).json()
+
+    assert (first["items"], first["pagination"]["has_more"]) == ([], True)
+    assert [item["preview"] for item in second["items"]] == ["pictured goal"]
+    assert second["pagination"]["has_more"] is False
+    assert first["total"] == second["total"] == 5
 
 
 async def test_search_rejects_an_unsupported_scenario_an_undeclared_parameter_and_an_unloaded_dataset(

@@ -190,7 +190,7 @@ simulated-conversation configurations, because their stored value is JSON. Use
 `seed_type=simulated_conversation` to find them.
 
 Seed groups sort by the earliest member `date_added`, newest first, then by canonical textual
-group ID, descending. SQLite and Azure SQL use the same UUID order. A
+group ID, descending. With only `seed_type=objective`, the date is the objective's. SQLite and Azure SQL use the same UUID order. A
 cursor is valid only for the same `dataset_name` and filters. Other cursors return 400.
 
 Each list item is one seed group, and the GUI shows it as one row tagged with its main

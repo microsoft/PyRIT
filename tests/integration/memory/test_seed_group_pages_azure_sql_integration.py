@@ -149,6 +149,50 @@ async def test_seed_group_page_across_datasets_on_azure_sql(azuresql_instance: A
         assert [*first, *rest] == await keys()
         assert [seed.value for seed in rest[(alpha, shared)]] == ["objective", "say hello"]
         assert last is None
+
+        # A page of only seed groups with an objective takes its cursor from the objective.
+        goals, goal_total, goal_after = await azuresql_instance.get_seed_group_page_async(
+            dataset_names=[alpha, beta], limit=1, seed_types=["objective"]
+        )
+        more, more_total, end = await azuresql_instance.get_seed_group_page_async(
+            dataset_names=[alpha, beta], limit=1, seed_types=["objective"], after=goal_after
+        )
+        assert (list(goals), list(more), end) == ([(beta, shared)], [(alpha, shared)], None)
+        assert goal_total == more_total == 2
+        assert goal_after == azuresql_instance.get_seed_group_position(
+            members=goals[(beta, shared)], seed_types=["objective"]
+        )
+    finally:
+        async with await azuresql_instance.get_session_async() as session:
+            await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))
+            await session.commit()
+
+
+@pytest.mark.run_only_if_all_tests
+@pytest.mark.parametrize("microseconds", [3_333, 6_667])
+async def test_seed_group_pages_over_equal_dates_on_azure_sql(azuresql_instance: AzureSQLMemory, microseconds: int):
+    # DATETIME stores .003333 and .006667 and reads them back as .003 and .007.
+    test_id = str(uuid4())
+    alpha, beta = f"5763-alpha-{test_id}", f"5763-beta-{test_id}"
+    when = datetime(2024, 1, 1, tzinfo=UTC) + timedelta(microseconds=microseconds)
+    seeds = [
+        SeedObjective(value=f"objective {index}", dataset_name=name, date_added=when)
+        for index in range(3)
+        for name in (alpha, beta)
+    ]
+    await azuresql_instance.add_seeds_to_memory_async(seeds=seeds, added_by=test_id)
+    try:
+        for names in ([alpha], [alpha, beta]):
+            found, after = [], None
+            for _ in range(len(seeds)):
+                groups, _, after = await azuresql_instance.get_seed_group_page_async(
+                    dataset_names=names, limit=2, seed_types=["objective"], after=after
+                )
+                found += groups
+                if after is None:
+                    break
+            assert after is None
+            assert sorted(found) == sorted((seed.dataset_name, seed.id) for seed in seeds if seed.dataset_name in names)
     finally:
         async with await azuresql_instance.get_session_async() as session:
             await session.execute(delete(SeedEntry).where(SeedEntry.added_by == test_id))
