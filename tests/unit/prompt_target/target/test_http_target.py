@@ -138,7 +138,23 @@ def test_identifier_matches_for_identical_templates():
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     "auth",
-    ["Authorization: Bearer secret-2", "X-API-Key: secret-2", "Cookie: session=secret-2", "api-key: secret-2"],
+    [
+        "Authorization: Bearer secret-2",
+        "X-API-Key: secret-2",
+        "Cookie: session=secret-2",
+        "api-key: secret-2",
+        "X-Session-Token: secret-2",
+        "X-Auth-Token: secret-2",
+        "X-Amz-Security-Token: secret-2",
+        "X-Goog-Api-Key: secret-2",
+        "accessToken: secret-2",
+        "clientSecret: secret-2",
+        "authToken: secret-2",
+        "accessTokenValue: secret-2",
+        "apiKeyHeader: secret-2",
+        "sessionTokenValue: secret-2",
+        "pass: secret-2",
+    ],
 )
 def test_identifier_ignores_credential_headers(auth: str):
     with_secret = _judge_target(auth=auth)
@@ -215,11 +231,19 @@ def test_identifier_includes_client_headers(client_option: str):
 def test_identifier_ignores_client_defaults_and_credentials():
     request = _POLICY_REQUEST.format(host="example.com", policy="A")
     plain = HTTPTarget(http_request=request)
-    with_client = HTTPTarget(http_request=request, client=httpx.AsyncClient(headers={"X-API-Key": "secret-1"}))
-    with_kwargs = HTTPTarget(http_request=request, headers={"Authorization": "Bearer secret-2"})
+    with_client = HTTPTarget(
+        http_request=request,
+        client=httpx.AsyncClient(headers={"X-API-Key": "secret-1", "X-Session-Token": "secret-3"}),
+    )
+    with_kwargs = HTTPTarget(
+        http_request=request,
+        headers={"Authorization": "Bearer secret-2", "X-Auth-Token": "secret-4", "clientsecret": "secret-5"},
+    )
+    with_non_credential = HTTPTarget(http_request=request, headers={"X-Author": "alice", "X-Design": "v1"})
 
     assert with_client.get_identifier().hash == plain.get_identifier().hash
     assert with_kwargs.get_identifier().hash == plain.get_identifier().hash
+    assert with_non_credential.get_identifier().hash != plain.get_identifier().hash
 
 
 def _sent_policy(request: httpx.Request) -> str:
@@ -519,6 +543,7 @@ async def test_send_prompt_async_without_callback_stores_decoded_text(mock_send,
 _CREDENTIAL_REDIRECT_REQUEST = (
     "POST /api HTTP/1.1\nHost: example.com\nAuthorization: Bearer secret\nApi-Key: secret\n"
     "X-Session-Token: secret\naccessToken: secret\nclientSecret: secret\nauthToken: secret\n"
+    "accessTokenValue: secret\npass: secret\n"
     "Cookie: session=secret\nX-Trace: keep\n\n{PROMPT}"
 )
 _CREDENTIAL_HEADER_NAMES = (
@@ -528,6 +553,8 @@ _CREDENTIAL_HEADER_NAMES = (
     "accesstoken",
     "clientsecret",
     "authtoken",
+    "accesstokenvalue",
+    "pass",
     "cookie",
 )
 
@@ -784,7 +811,7 @@ async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patc
         ("/v1/chat?api_key=sk-secret", "", "/v1/chat?api_key=sk-secret&page=2", "/v1/chat?api_key=[REDACTED]&page=2"),
         ("/v1/chat?api_key=sk%2Fsecret", "", "api_key=sk%2Fsecret", "api_key=[REDACTED]"),
         ("/v1/chat?api_key=sk%2Fsecret", "", "Bad key: sk/secret", "Bad key: [REDACTED]"),
-        ("/v1/chat?authtoken=sk-secret", "", "/v1/chat?authtoken=sk-secret&page=2", "/v1/chat?authtoken=[REDACTED]&page=2"),
+        ("/v1/chat?authtoken=sk-secret", "", "?authtoken=sk-secret&page=2", "?authtoken=[REDACTED]&page=2"),
         ("/v1/chat", "X-API-Key: sk-secret\n", "Bad key: sk-secret", "Bad key: [REDACTED]"),
         ("/v1/chat", "Authorization: Bearer sk-secret\n", "Bad key: sk-secret.", "Bad key: [REDACTED]."),
         ("/v1/chat", "Cookie: theme=dark; sid=sk-secret\n", "No session sk-secret", "No session [REDACTED]"),
