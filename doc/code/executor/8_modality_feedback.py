@@ -13,7 +13,8 @@
 # # Modality feedback in multi-turn attacks (Crescendo example)
 #
 # This notebook shows how attacks such as `CrescendoAttack`, `RedTeamingAttack`, and `TAPAttack` use
-# target capabilities to decide whether media should be forwarded turn-to-turn.
+# target capabilities to decide whether media should be forwarded turn-to-turn. Audio replies are never
+# sent back to the objective target, because they would arrive as the user's speech.
 #
 # We use a two-seed image-editing setup:
 #
