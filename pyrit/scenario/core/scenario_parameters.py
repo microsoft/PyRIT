@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import get_global_default_values, print_deprecation_message
-from pyrit.models import ComponentType, ErrorPolicy, Parameter, RegistryReference
+from pyrit.models import ComponentType, Parameter, RegistryReference, ScenarioErrorPolicy
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry.resolution import resolve_reference_value
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
@@ -77,13 +77,18 @@ def get_common_parameters(*, default_trials: int = 1) -> list[Parameter]:
             default=4,
         ),
         Parameter(
-            name="error_policy",
-            description="An ErrorPolicy: how many errors the run may have, and what happens after that.",
+            name="scenario_error_policy",
+            description=(
+                "A ScenarioErrorPolicy: when the run gives up because of errors, and whether it skips broken "
+                "techniques."
+            ),
             opaque=True,
         ),
         Parameter(
             name="max_retries",
-            description="Deprecated: use error_policy. 0 stops at the first error; more uses the default policy.",
+            description=(
+                "Deprecated: use scenario_error_policy. The run stops once more than this many attacks have errors."
+            ),
             param_type=int,
         ),
         Parameter(
@@ -155,29 +160,30 @@ def _resolve_objective_target(value: Any, *, scenario_class: type[Scenario]) -> 
     return target
 
 
-def _resolve_error_policy(params: Mapping[str, Any], *, scenario_class: type[Scenario]) -> ErrorPolicy:
+def _resolve_scenario_error_policy(params: Mapping[str, Any], *, scenario_class: type[Scenario]) -> ScenarioErrorPolicy:
     """
     Find a run's error policy.
 
     Args:
         params (Mapping[str, Any]): The scenario's parameters. Without a policy, this uses the default that an
-            initializer set with ``set_default_value``, or else ``ErrorPolicy()``.
+            initializer set with ``set_default_value``, or else ``ScenarioErrorPolicy()``.
         scenario_class (type[Scenario]): The scenario's class, which the default is set for.
 
     Returns:
-        ErrorPolicy: The policy.
+        ScenarioErrorPolicy: The policy. With the deprecated ``max_retries``, the runner replaces it once it knows how
+            many attacks there are.
 
     Raises:
-        ValueError: If both ``error_policy`` and the deprecated ``max_retries`` are set.
+        ValueError: If both ``scenario_error_policy`` and the deprecated ``max_retries`` are set.
     """
-    policy, max_retries = params.get("error_policy"), params.get("max_retries")
+    policy, max_retries = params.get("scenario_error_policy"), params.get("max_retries")
     if max_retries is not None:
         if policy is not None:
-            raise ValueError("Set error_policy or max_retries, not both. max_retries is deprecated.")
-        print_deprecation_message(old_item="max_retries", new_item="error_policy", removed_in="1.5.0")
-        return ErrorPolicy.from_max_retries(max_retries)
+            raise ValueError("Set scenario_error_policy or max_retries, not both. max_retries is deprecated.")
+        print_deprecation_message(old_item="max_retries", new_item="scenario_error_policy", removed_in="1.5.0")
+        return ScenarioErrorPolicy()
     if policy is None:
         _, policy = get_global_default_values().get_default_value(
-            class_type=scenario_class, parameter_name="error_policy"
+            class_type=scenario_class, parameter_name="scenario_error_policy"
         )
-    return ErrorPolicy() if policy is None else ErrorPolicy.model_validate(policy)
+    return ScenarioErrorPolicy() if policy is None else ScenarioErrorPolicy.model_validate(policy)

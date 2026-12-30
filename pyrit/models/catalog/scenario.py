@@ -29,7 +29,6 @@ from pydantic import (
 )
 
 from pyrit.models.component_spec import RegisteredComponentReference
-from pyrit.models.error_policy import ErrorPolicy
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.literals import PromptDataType, SeedType
 from pyrit.models.parameter import Parameter
@@ -54,6 +53,7 @@ from pyrit.models.scenario_dataset_size_estimate import (
     IndeterminateDatasetSize,
     ScenarioDatasetSizeEstimate,
 )
+from pyrit.models.scenario_error_policy import ScenarioErrorPolicy
 from pyrit.models.technique_edit import TechniqueOverride
 
 # Technique tokens can append converter modifiers (``technique:converter.<name>:...``).
@@ -111,15 +111,17 @@ class _ScenarioLaunchOptions(BaseModel):
         None,
         description="Maximum concurrent operations; omit to use the run default",
     )
-    error_policy: ErrorPolicy | None = Field(
+    scenario_error_policy: ScenarioErrorPolicy | None = Field(
         None,
-        description="How many errors the run may have, and what happens after that; omit to use the run default",
+        description=(
+            "When the run gives up because of errors, and whether it skips broken techniques; omit to use the run "
+            "default"
+        ),
     )
     max_retries: _RequestMaxRetries | None = Field(
         None,
         description=(
-            "Deprecated: use error_policy. 0 stops the run at the first error; any other number uses the default "
-            "error_policy"
+            "Deprecated: use scenario_error_policy. The run stops once more than this many attacks have errors"
         ),
     )
     operation_id: UUID | None = Field(None, description="Saved Operation reference, or unassigned")

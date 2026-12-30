@@ -31,9 +31,9 @@ from pyrit.memory import CentralMemory
 from pyrit.models import (
     DatasetSelectionMode,
     DivergesFromRepetition,
-    ErrorPolicy,
     Message,
     ScenarioDatasetOptions,
+    ScenarioErrorPolicy,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
     SeedDataset,
@@ -586,7 +586,7 @@ async def test_a_run_resumes_with_the_dataset_that_a_parameter_names(maximum: in
                     target_name="offline",
                     scenario_params={"pii_dataset": "my_people"},
                     seed_groups=SeedGroupQuery(max_seed_groups=maximum),
-                    error_policy=ErrorPolicy(max_error_percent=0),
+                    scenario_error_policy=ScenarioErrorPolicy(max_error_percent=0),
                 )
             )
             run_id = summary.scenario_result_id

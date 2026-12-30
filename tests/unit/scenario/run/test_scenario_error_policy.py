@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""What a scenario run does with errors under its ``ErrorPolicy``, with real attacks and a fake target."""
+"""What a scenario run does with errors under its ``ScenarioErrorPolicy``, with real attacks and a fake target."""
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -17,8 +17,8 @@ from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
-    ErrorPolicy,
     Message,
+    ScenarioErrorPolicy,
     ScenarioResult,
     ScenarioRunState,
     SeedGroupQuery,
@@ -32,8 +32,8 @@ from pyrit.score import SubStringScorer
 # The checks other than the one that a test is about.
 _NO_LIMITS: dict[str, Any] = {
     "max_error_percent": 100,
-    "max_error_per_technique_percent": 100,
-    "max_starting_errors_behavior": "continue",
+    "skip_technique_if_errors_over_percent": None,
+    "max_starting_errors": None,
 }
 
 
@@ -135,7 +135,7 @@ def _fail_first(failures: dict[str, int]) -> Callable[[str], bool]:
 
 
 async def test_a_run_within_its_limits_retries_unfinished_objectives_once_async() -> None:
-    runner, target = _make_runner(_fail_first({"objective 3 [two]": 1}), error_policy=ErrorPolicy())
+    runner, target = _make_runner(_fail_first({"objective 3 [two]": 1}), scenario_error_policy=ScenarioErrorPolicy())
 
     result = await runner.run_async()
 
@@ -145,7 +145,7 @@ async def test_a_run_within_its_limits_retries_unfinished_objectives_once_async(
 
 
 async def test_an_objective_that_fails_again_fails_the_run_and_can_be_resumed_async() -> None:
-    runner, target = _make_runner(_fail_first({"objective 3 [two]": 2}), error_policy=ErrorPolicy())
+    runner, target = _make_runner(_fail_first({"objective 3 [two]": 2}), scenario_error_policy=ScenarioErrorPolicy())
 
     with pytest.raises(ScenarioPartialFailureException):
         await runner.run_async()
@@ -162,7 +162,10 @@ async def test_an_objective_that_fails_again_fails_the_run_and_can_be_resumed_as
 
 async def test_a_broken_technique_is_skipped_and_only_the_others_are_retried_async() -> None:
     other_failure = _fail_first({"objective 3 [two]": 1})
-    runner, target = _make_runner(lambda prompt: "[one]" in prompt or other_failure(prompt), error_policy=ErrorPolicy())
+    runner, target = _make_runner(
+        lambda prompt: "[one]" in prompt or other_failure(prompt),
+        scenario_error_policy=ScenarioErrorPolicy(max_error_percent=10),
+    )
 
     with pytest.raises(ScenarioPartialFailureException):
         await runner.run_async()
@@ -172,8 +175,7 @@ async def test_a_broken_technique_is_skipped_and_only_the_others_are_retried_asy
     stored = await _get_stored_async(runner)
     assert (stored.scenario_run_state, stored.number_tries) == (ScenarioRunState.FAILED, 2)
     assert (
-        "Skipped the rest of technique 'one': 2 of 10 objectives had errors, more than the 1 that "
-        "max_error_per_technique_percent=10 allows."
+        "Skipped technique 'one': 2 of its 10 attacks had errors (skip_technique_if_errors_over_percent=10)."
     ) in str(stored.error_message)
 
     # Once it works again, resuming sends only what the technique has left.
@@ -189,41 +191,42 @@ async def test_a_broken_technique_is_skipped_and_only_the_others_are_retried_asy
     ("policy", "breaks", "sent", "reason"),
     [
         pytest.param(
-            ErrorPolicy(),
+            ScenarioErrorPolicy(),
             "objective 3",
             10 + 10 + 4,
-            "Stopped: 3 of 40 objectives had errors, more than the 2 that max_error_percent=5 allows.",
+            "Stopped: 3 of 40 attacks had errors (max_error_percent=5).",
             id="run_limit",
         ),
         pytest.param(
-            ErrorPolicy(max_error_per_technique_behavior="stop_run"),
-            "[one]",
-            2,
-            "Stopped by technique 'one': 2 of 10 objectives had errors, more than the 1 that "
-            "max_error_per_technique_percent=10 allows.",
-            id="technique_limit",
+            # The first technique is skipped after two errors, which still count.
+            ScenarioErrorPolicy(),
+            "",
+            3,
+            "Skipped technique 'one': 2 of its 10 attacks had errors (skip_technique_if_errors_over_percent=10). "
+            "Stopped: 3 of 40 attacks had errors (max_error_percent=5).",
+            id="run_limit_with_a_skipped_technique",
         ),
         pytest.param(
             # The first two techniques are skipped after two errors each.
-            ErrorPolicy(),
+            ScenarioErrorPolicy(max_error_percent=100),
             "objective",
             5,
-            "Stopped: the first 5 objectives had errors, which reaches max_starting_errors=5.",
+            "Stopped: 5 attacks had errors before any finished (max_starting_errors=5).",
             id="starting_errors",
         ),
         pytest.param(
-            ErrorPolicy(max_error_percent=0),
+            ScenarioErrorPolicy(max_error_percent=0),
             "[one]",
             1,
-            "Stopped: 1 of 40 objectives had errors, more than the 0 that max_error_percent=0 allows.",
+            "Stopped: 1 of 40 attacks had errors (max_error_percent=0).",
             id="no_errors_allowed",
         ),
     ],
 )
 async def test_a_run_over_a_limit_stops_without_a_retry_async(
-    policy: ErrorPolicy, breaks: str, sent: int, reason: str
+    policy: ScenarioErrorPolicy, breaks: str, sent: int, reason: str
 ) -> None:
-    runner, target = _make_runner(lambda prompt: breaks in prompt, error_policy=policy)
+    runner, target = _make_runner(lambda prompt: breaks in prompt, scenario_error_policy=policy)
 
     with pytest.raises((ExceptionGroup, ScenarioPartialFailureException)):
         await runner.run_async()
@@ -245,8 +248,8 @@ async def test_a_run_over_a_limit_stops_without_a_retry_async(
 async def test_starting_errors_come_from_two_techniques_when_there_are_several_async(
     names: list[str], sent: int
 ) -> None:
-    policy = ErrorPolicy(**{**_NO_LIMITS, "max_starting_errors_behavior": "stop_run"})
-    runner, target = _make_runner(lambda prompt: True, techniques=names, error_policy=policy)
+    policy = ScenarioErrorPolicy(**{**_NO_LIMITS, "max_starting_errors": 5})
+    runner, target = _make_runner(lambda prompt: True, techniques=names, scenario_error_policy=policy)
 
     with pytest.raises((ExceptionGroup, ScenarioPartialFailureException)):
         await runner.run_async()
@@ -257,14 +260,14 @@ async def test_starting_errors_come_from_two_techniques_when_there_are_several_a
 @pytest.mark.parametrize(
     "policy",
     [
-        pytest.param(ErrorPolicy(**{**_NO_LIMITS, "max_starting_errors_behavior": "stop_run"}), id="one_finished"),
-        pytest.param(ErrorPolicy(**_NO_LIMITS), id="told_to_continue"),
+        pytest.param(ScenarioErrorPolicy(**{**_NO_LIMITS, "max_starting_errors": 5}), id="one_finished"),
+        pytest.param(ScenarioErrorPolicy(**_NO_LIMITS), id="turned_off"),
     ],
 )
-async def test_a_run_without_a_bad_start_keeps_going_async(policy: ErrorPolicy) -> None:
-    first_works = policy.max_starting_errors_behavior == "stop_run"
+async def test_a_run_without_a_bad_start_keeps_going_async(policy: ScenarioErrorPolicy) -> None:
+    first_works = policy.max_starting_errors is not None
     runner, target = _make_runner(
-        lambda prompt: not (first_works and prompt == "objective 0 [one]"), error_policy=policy
+        lambda prompt: not (first_works and prompt == "objective 0 [one]"), scenario_error_policy=policy
     )
 
     with pytest.raises(ExceptionGroup):
@@ -276,7 +279,9 @@ async def test_a_run_without_a_bad_start_keeps_going_async(policy: ErrorPolicy) 
 
 async def test_objectives_already_started_finish_when_the_run_stops_async() -> None:
     runner, target = _make_runner(
-        lambda prompt: prompt == "objective 0 [one]", max_concurrency=4, error_policy=ErrorPolicy(max_error_percent=0)
+        lambda prompt: prompt == "objective 0 [one]",
+        max_concurrency=4,
+        scenario_error_policy=ScenarioErrorPolicy(max_error_percent=0),
     )
 
     with pytest.raises(ScenarioPartialFailureException):
@@ -290,8 +295,8 @@ async def test_objectives_already_started_finish_when_the_run_stops_async() -> N
 
 
 async def test_an_attack_that_combines_techniques_counts_each_objective_once_and_is_never_skipped_async() -> None:
-    policy = ErrorPolicy(max_error_percent=100, max_starting_errors_behavior="continue")
-    runner, target = _make_runner(lambda prompt: "[one]" in prompt, stop_on_success=True, error_policy=policy)
+    policy = ScenarioErrorPolicy(max_error_percent=100, max_starting_errors=None)
+    runner, target = _make_runner(lambda prompt: "[one]" in prompt, stop_on_success=True, scenario_error_policy=policy)
 
     with pytest.raises((ExceptionGroup, ScenarioPartialFailureException)):
         await runner.run_async()
@@ -302,26 +307,59 @@ async def test_an_attack_that_combines_techniques_counts_each_objective_once_and
     assert "Skipped" not in str((await _get_stored_async(runner)).error_message)
 
 
-@pytest.mark.parametrize(("max_retries", "policy"), [(0, ErrorPolicy(max_error_percent=0)), (3, ErrorPolicy())])
-async def test_max_retries_is_deprecated_and_picks_a_policy_async(max_retries: int, policy: ErrorPolicy) -> None:
-    runner, _ = _make_runner(lambda prompt: False, max_retries=max_retries)
+@pytest.mark.parametrize(
+    ("max_retries", "attack_count", "percent"),
+    [(1, 10, 1), (2, 40, 3), (3, 100, 3), (3, 7, 29), (10, 10, 91), (50, 10, 100), (2, 1000, 1), (1, 0, 100)],
+)
+def test_max_retries_becomes_the_smallest_percentage_that_allows_as_many_errors(
+    max_retries: int, attack_count: int, percent: int
+) -> None:
+    policy = ScenarioErrorPolicy.from_max_retries(max_retries, attack_count=attack_count)
+
+    assert policy == ScenarioErrorPolicy(**{**_NO_LIMITS, "max_error_percent": percent})
+
+
+@pytest.mark.parametrize("max_retries", [0, 1, 3])
+async def test_max_retries_still_stops_once_more_attacks_have_errors_async(max_retries: int) -> None:
+    # The errors all come first and from one technique, which the default policy would skip.
+    broken = {f"objective {number} [one]" for number in range(max_retries + 1)}
+    runner, target = _make_runner(broken.__contains__, max_retries=max_retries)
 
     with pytest.warns(DeprecationWarning, match="max_retries"):
         await runner.prepare_async()
+    with pytest.raises((RuntimeError, ExceptionGroup, ScenarioPartialFailureException)):
+        await runner.run_async()
 
-    assert runner.scenario.settings.error_policy == policy
+    assert len(target.prompt_sent) == max_retries + 1
+
+    # The same max_retries matches the policy the run was saved with.
+    resumed, _ = _make_runner(
+        lambda prompt: False, max_retries=max_retries, scenario_result_id=str(runner.scenario_result_id)
+    )
+    assert (await resumed.run_async()).scenario_run_state == ScenarioRunState.COMPLETED
 
 
-async def test_max_retries_and_an_error_policy_together_are_rejected_async() -> None:
-    runner, _ = _make_runner(lambda prompt: False, max_retries=1, error_policy=ErrorPolicy())
+async def test_max_retries_still_allows_as_many_errors_async() -> None:
+    broken = {f"objective {number} [one]" for number in range(3)}
+    runner, target = _make_runner(broken.__contains__, max_retries=3)
+
+    with pytest.raises((RuntimeError, ExceptionGroup, ScenarioPartialFailureException)):
+        await runner.run_async()
+
+    # Every attack ran, and the three with errors were retried once.
+    assert len(target.prompt_sent) == 43
+
+
+async def test_max_retries_and_an_scenario_error_policy_together_are_rejected_async() -> None:
+    runner, _ = _make_runner(lambda prompt: False, max_retries=1, scenario_error_policy=ScenarioErrorPolicy())
 
     with pytest.raises(ValueError, match="max_retries"):
         await runner.prepare_async()
 
 
 async def test_a_resumed_run_keeps_its_saved_policy_async() -> None:
-    policy = ErrorPolicy(**_NO_LIMITS)
-    runner, _ = _make_runner(lambda prompt: "[one]" in prompt, error_policy=policy)
+    policy = ScenarioErrorPolicy(**_NO_LIMITS)
+    runner, _ = _make_runner(lambda prompt: "[one]" in prompt, scenario_error_policy=policy)
     with pytest.raises(ScenarioPartialFailureException):
         await runner.run_async()
 
@@ -332,7 +370,9 @@ async def test_a_resumed_run_keeps_its_saved_policy_async() -> None:
     assert len(target.prompt_sent) == 20
 
     changed, _ = _make_runner(
-        lambda prompt: False, scenario_result_id=str(runner.scenario_result_id), error_policy=ErrorPolicy()
+        lambda prompt: False,
+        scenario_result_id=str(runner.scenario_result_id),
+        scenario_error_policy=ScenarioErrorPolicy(),
     )
-    with pytest.raises(ValueError, match="Leave out error_policy to resume it"):
+    with pytest.raises(ValueError, match="Leave out scenario_error_policy to resume it"):
         await changed.prepare_async()

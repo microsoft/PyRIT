@@ -216,7 +216,7 @@ def _build_run_request(
         initializer_args=launch.initializer_args,
         operation_id=launch.operation_id,
         labels=launch.labels,
-        error_policy=launch.error_policy,
+        scenario_error_policy=launch.scenario_error_policy,
         max_retries=launch.max_retries,
         **run_defaults,
     )

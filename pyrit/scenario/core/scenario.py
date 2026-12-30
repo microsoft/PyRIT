@@ -53,8 +53,8 @@ from pyrit.scenario.core.default_objective_scorer import (
 )
 from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
 from pyrit.scenario.core.scenario_parameters import (
-    _resolve_error_policy,
     _resolve_objective_target,
+    _resolve_scenario_error_policy,
     get_common_parameters,
 )
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
@@ -907,7 +907,7 @@ class Scenario(ABC):
             stop_on_success=params.get("stop_on_success", False),
             trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
-            error_policy=_resolve_error_policy(params, scenario_class=type(self)),
+            scenario_error_policy=_resolve_scenario_error_policy(params, scenario_class=type(self)),
         )
         # The scenario's default and its options may depend on the settings above.
         requested = params.get("seed_groups")

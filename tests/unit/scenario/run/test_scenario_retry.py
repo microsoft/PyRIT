@@ -36,8 +36,8 @@ from pyrit.models import (
     AttackResultSelection,
     AttackSeedGroup,
     ComponentIdentifier,
-    ErrorPolicy,
     Message,
+    ScenarioErrorPolicy,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
     SeedObjective,
@@ -63,7 +63,7 @@ TEST_MODULE = "test"
 CONV_ID_PREFIX = "conv-"
 OBJECTIVE_PREFIX = "objective"
 ATTACK_NAME_PREFIX = "attack_"
-_ALLOW_ERRORS = ErrorPolicy(max_error_percent=100, max_error_per_technique_percent=100)
+_ALLOW_ERRORS = ScenarioErrorPolicy(max_error_percent=100, skip_technique_if_errors_over_percent=None)
 
 
 def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -632,7 +632,11 @@ class TestScenarioRetryPass:
             )
         scenario = ConcreteScenario(name="Keep Going", atomic_attacks_to_return=attacks)
         scenario.set_params_from_args(
-            args={"objective_target": mock_objective_target, "max_concurrency": 1, "error_policy": _ALLOW_ERRORS}
+            args={
+                "objective_target": mock_objective_target,
+                "max_concurrency": 1,
+                "scenario_error_policy": _ALLOW_ERRORS,
+            }
         )
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
@@ -992,7 +996,7 @@ class TestScenarioResumption:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "error_policy": _ALLOW_ERRORS,
+                "scenario_error_policy": _ALLOW_ERRORS,
             }
         )
         runner = ScenarioRunner(scenario)

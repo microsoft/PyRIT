@@ -169,10 +169,11 @@ beforeEach(() => {
 describe('LaunchSuiteDialog', () => {
   it('keeps the original suite controls without inline component creation or readiness fields', async () => {
     renderDialog()
-    expect(screen.getAllByRole('combobox')).toHaveLength(3)
+    expect(screen.getAllByRole('combobox')).toHaveLength(4)
     expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('objective-target')
     expect(screen.getByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')
     expect(screen.getByRole('combobox', { name: 'Objective scorer override' })).toHaveValue('')
+    expect(screen.getByRole('combobox', { name: 'When attacks have errors' })).toHaveValue('default')
     expect(screen.getByRole('option', { name: 'Use server default' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: "Use each scenario's scorer" })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Create/i })).not.toBeInTheDocument()
@@ -568,7 +569,6 @@ describe('LaunchSuiteDialog', () => {
       ],
       target_name: 'objective-target',
       max_concurrency: 10,
-      max_retries: 0,
       operation_id: OPERATION_ID,
       labels: { team: 'purple' },
     }))
@@ -629,7 +629,7 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getAllByText('Defined in code')).toHaveLength(2)
   })
 
-  it('sends selected targets, concurrency, and retry limits', async () => {
+  it('sends selected targets, concurrency, and error policy', async () => {
     const user = userEvent.setup()
     renderDialog()
 
@@ -641,9 +641,9 @@ describe('LaunchSuiteDialog', () => {
     const concurrency = screen.getByTestId('suite-max-concurrency-input')
     await user.clear(concurrency)
     await user.type(concurrency, '4')
-    const retries = screen.getByTestId('suite-max-retries-input')
-    await user.clear(retries)
-    await user.type(retries, '2')
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'When attacks have errors' }), 'Keep running',
+    )
     await waitFor(() => expect(screen.getByTestId('confirm-launch-suite')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-suite'))
 
@@ -653,7 +653,7 @@ describe('LaunchSuiteDialog', () => {
         target_name: 'adversarial-target',
         adversarial_target_name: 'adversarial-target',
         max_concurrency: 4,
-        max_retries: 2,
+        scenario_error_policy: { max_error_percent: 100, max_starting_errors: null },
       }),
     ))
   })

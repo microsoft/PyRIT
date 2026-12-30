@@ -39,18 +39,18 @@ from pyrit.executor.attack import (
 from pyrit.executor.attack.single_turn import many_shot_jailbreak
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
-    ERROR_POLICY_METADATA_KEY,
     SCENARIO_CONVERSATIONS_METADATA_KEY,
+    SCENARIO_ERROR_POLICY_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackSeedGroup,
     ComponentIdentifier,
-    ErrorPolicy,
     Message,
     MessagePiece,
     Operation,
     Parameter,
+    ScenarioErrorPolicy,
     ScenarioResult,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
@@ -1082,7 +1082,7 @@ async def test_resume_preserves_completed_objectives_and_original_id_async(
         await _wait_for_run_completion_async(service=service, scenario_result_id=response.scenario_result_id)
     request = start.await_args.kwargs["request"]
     assert request.max_concurrency == 1
-    assert request.error_policy == ErrorPolicy(max_error_percent=0)
+    assert request.scenario_error_policy == ScenarioErrorPolicy(max_error_percent=0)
     assert request.include_baseline is False
     assert request.scenario_params == {
         "marker": "original",
@@ -2182,8 +2182,10 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
         dataset_names=["saved-dataset"], max_seed_groups=7, harm_categories=["test"]
     )
     # The run saved its policy, so the deprecated request field no longer matters.
-    assert (request.error_policy, request.max_retries) == (ErrorPolicy(max_error_percent=0), None)
-    fields = [name for name in _LAUNCH_REQUEST_FIELDS if name not in ("seed_groups", "error_policy", "max_retries")]
+    assert (request.scenario_error_policy, request.max_retries) == (ScenarioErrorPolicy(max_error_percent=0), None)
+    fields = [
+        name for name in _LAUNCH_REQUEST_FIELDS if name not in ("seed_groups", "scenario_error_policy", "max_retries")
+    ]
     assert {name: getattr(request, name) for name in fields} == {name: saved[name] for name in fields}
     assert request.operation_id == _OPERATION_ID
     assert request.scenario_result_id == str(stored.id)
@@ -2199,40 +2201,55 @@ async def test_restore_launch_request_keeps_saved_settings_and_canonical_params_
     assert request.initializer_args is None
 
 
-@pytest.mark.parametrize(("max_retries", "expected"), [(0, ErrorPolicy(max_error_percent=0)), (2, ErrorPolicy())])
+@pytest.mark.parametrize(
+    ("max_retries", "expected"),
+    [
+        (0, ScenarioErrorPolicy(max_error_percent=0)),
+        (
+            1,
+            ScenarioErrorPolicy(
+                max_error_percent=1, skip_technique_if_errors_over_percent=None, max_starting_errors=None
+            ),
+        ),
+    ],
+)
 async def test_restore_reads_a_run_saved_before_error_policies_async(
-    resume_environment: tuple[ScenarioRunService, MockPromptTarget], max_retries: int, expected: ErrorPolicy
+    resume_environment: tuple[ScenarioRunService, MockPromptTarget], max_retries: int, expected: ScenarioErrorPolicy
 ) -> None:
     service, target = resume_environment
     stored = await _create_failed_run_async(target=target, legacy=False)
-    del stored.metadata[ERROR_POLICY_METADATA_KEY]
+    del stored.metadata[SCENARIO_ERROR_POLICY_METADATA_KEY]
     saved = stored.metadata[_LAUNCH_REQUEST_METADATA_KEY]
-    del saved["error_policy"]
+    del saved["scenario_error_policy"]
     saved["max_retries"] = max_retries
 
     request = service._restore_launch_request(stored=stored)
 
-    assert (request.error_policy, request.max_retries) == (expected, None)
+    assert (request.scenario_error_policy, request.max_retries) == (expected, None)
 
 
-@pytest.mark.parametrize("requested", [None, ErrorPolicy(max_error_percent=0, max_starting_errors=2)])
-async def test_a_run_resumes_with_its_own_error_policy_async(
-    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], requested: ErrorPolicy | None
+@pytest.mark.parametrize("requested", [None, ScenarioErrorPolicy(max_error_percent=0, max_starting_errors=2)])
+async def test_a_run_resumes_with_its_own_scenario_error_policy_async(
+    *, resume_environment: tuple[ScenarioRunService, MockPromptTarget], requested: ScenarioErrorPolicy | None
 ) -> None:
     service, _ = resume_environment
     prepared = await service._prepare_run_async(
-        request=RunScenarioRequest(scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, error_policy=requested)
+        request=RunScenarioRequest(
+            scenario_name=_SCENARIO_NAME, target_name=_TARGET_NAME, scenario_error_policy=requested
+        )
     )
-    expected = requested or ErrorPolicy()
-    assert prepared.runner.scenario.settings.error_policy == expected
+    expected = requested or ScenarioErrorPolicy()
+    assert prepared.runner.scenario.settings.scenario_error_policy == expected
     run_id = str(prepared.runner.scenario_result_id)
     stored = await service._memory.get_scenario_result_header_async(scenario_result_id=run_id)
     assert stored is not None
 
     # A default set later doesn't change the run, or a new run that copies it.
-    set_default_value(class_type=Scenario, parameter_name="error_policy", value=ErrorPolicy(max_error_percent=50))
+    set_default_value(
+        class_type=Scenario, parameter_name="scenario_error_policy", value=ScenarioErrorPolicy(max_error_percent=50)
+    )
     try:
-        assert service._restore_launch_request(stored=stored).error_policy == expected
+        assert service._restore_launch_request(stored=stored).scenario_error_policy == expected
     finally:
         reset_default_values()
 

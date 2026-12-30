@@ -25,7 +25,7 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     exactSeedGroups: [],
     datasetProblems: [],
     maxConcurrency: 10,
-    maxRetries: 0,
+    scenarioErrorPolicy: null,
     scenarioParamValues: {},
     ...overrides,
   }
@@ -67,7 +67,7 @@ describe('scenario launch form', () => {
       selectedTechniques: ['a'],
       baselineChecked: true,
       maxConcurrency: 10,
-      maxRetries: 0,
+      scenarioErrorPolicy: null,
     })
   })
 

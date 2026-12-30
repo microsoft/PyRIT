@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Count a run's errors against its ``ErrorPolicy``, and say when to skip a technique or stop."""
+"""Count a run's errors against its ``ScenarioErrorPolicy``, and say when to skip a technique or stop."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pyrit.models import AttackOutcome, AttackResult, ScenarioRunPlanGroupKind
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.models import ErrorPolicy
+    from pyrit.models import ScenarioErrorPolicy
     from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
 
 _BASELINE_KEY = "baseline"
@@ -40,13 +40,13 @@ class _ErrorLimits:
     """The errors of one call to run, or continue, a scenario run."""
 
     def __init__(
-        self, *, policy: ErrorPolicy, planned: Counter[str | None], unfinished: Sequence[AtomicAttack]
+        self, *, policy: ScenarioErrorPolicy, planned: Counter[str | None], unfinished: Sequence[AtomicAttack]
     ) -> None:
         """
         Start counting from zero.
 
         Args:
-            policy (ErrorPolicy): The run's policy.
+            policy (ScenarioErrorPolicy): The run's policy.
             planned (Counter[str | None]): The whole run's ``count_planned_objectives``.
             unfinished (Sequence[AtomicAttack]): The attacks this call still has to run.
         """
@@ -96,45 +96,41 @@ class _ErrorLimits:
         self._errors[key] += 1
         if self.stop_reason is not None:
             return
-        # A limit of 0 means the first error stops the run, so no technique is skipped instead.
-        if self._policy.max_error_percent > 0:
-            self._check_technique(key)
         self._check_run()
+        self._check_technique(key)
         self._check_start()
 
     def _check_technique(self, key: str | None) -> None:
-        if key is None or key in self._skip_reasons:
+        percent = self._policy.skip_technique_if_errors_over_percent
+        if self.stop_reason is not None or key is None or key in self._skip_reasons or percent is None:
             return
-        percent = self._policy.max_error_per_technique_percent
-        if (excess := _describe_excess(self._errors[key], planned=self._planned[key], percent=percent)) is None:
+        errors, planned = self._errors[key], self._planned[key]
+        if not _is_over_limit(errors, planned=planned, percent=percent):
             return
-        subject = f"technique '{self._names[key]}'"
-        limit = f"max_error_per_technique_percent={percent}"
-        if self._policy.max_error_per_technique_behavior == "skip_technique":
-            self._skip_reasons[key] = f"Skipped the rest of {subject}: {excess} {limit} allows."
-        else:
-            self.stop_reason = f"Stopped by {subject}: {excess} {limit} allows."
+        self._skip_reasons[key] = (
+            f"Skipped technique '{self._names[key]}': {errors} of its {planned} attacks had errors "
+            f"(skip_technique_if_errors_over_percent={percent})."
+        )
 
     def _check_run(self) -> None:
         percent = self._policy.max_error_percent
-        errors = sum(count for key, count in self._errors.items() if key not in self._skip_reasons)
-        excess = _describe_excess(errors, planned=self._planned.total(), percent=percent)
-        if self.stop_reason is None and excess is not None:
-            self.stop_reason = f"Stopped: {excess} max_error_percent={percent} allows."
+        errors, planned = self._errors.total(), self._planned.total()
+        if _is_over_limit(errors, planned=planned, percent=percent):
+            self.stop_reason = f"Stopped: {errors} of {planned} attacks had errors (max_error_percent={percent})."
 
     def _check_start(self) -> None:
         if (
             self.stop_reason is not None
             or self._finished_any
-            or self._policy.max_starting_errors_behavior == "continue"
+            or self._policy.max_starting_errors is None
             or self._errors.total() < self._policy.max_starting_errors
             # One broken technique says little about the others. Its own limit covers it.
             or len(self._errors) < min(2, len(self._names))
         ):
             return
         self.stop_reason = (
-            f"Stopped: the first {self._errors.total()} objectives had errors, "
-            f"which reaches max_starting_errors={self._policy.max_starting_errors}."
+            f"Stopped: {self._errors.total()} attacks had errors before any finished "
+            f"(max_starting_errors={self._policy.max_starting_errors})."
         )
 
 
@@ -228,8 +224,6 @@ def _get_technique_key(attack: AtomicAttack) -> str | None:
     return attack.technique_eval_hash
 
 
-def _describe_excess(errors: int, *, planned: int, percent: int) -> str | None:
-    allowed = -(-planned * percent // 100)
-    if errors <= allowed:
-        return None
-    return f"{errors} of {planned} objectives had errors, more than the {allowed} that"
+def _is_over_limit(errors: int, *, planned: int, percent: int) -> bool:
+    # Rounds up, so a small run may still have an error.
+    return errors > -(-planned * percent // 100)

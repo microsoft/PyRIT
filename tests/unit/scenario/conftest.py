@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from pyrit.common import reset_default_values, set_default_value
-from pyrit.models import ErrorPolicy
+from pyrit.models import ScenarioErrorPolicy
 from pyrit.scenario import Scenario
 
 
@@ -23,9 +23,11 @@ def stop_runs_at_the_first_error() -> Generator[None, None, None]:
     """
     Make a run stop at its first error, so a test of something else can't pass with a hidden error.
 
-    Tests of the policy itself pass their own ``error_policy``.
+    Tests of the policy itself pass their own ``scenario_error_policy``.
     """
-    set_default_value(class_type=Scenario, parameter_name="error_policy", value=ErrorPolicy(max_error_percent=0))
+    set_default_value(
+        class_type=Scenario, parameter_name="scenario_error_policy", value=ScenarioErrorPolicy(max_error_percent=0)
+    )
     yield
     reset_default_values()
 

@@ -1135,7 +1135,7 @@ class TestScenarioInitialization2:
             "scenario_role_references_v1": stored.metadata["scenario_role_references_v1"],
             "run_plan": stored.metadata["run_plan"],
             "incompatible_technique_policy": "skip",
-            "error_policy": scenario.settings.error_policy.model_dump(mode="json"),
+            "scenario_error_policy": scenario.settings.scenario_error_policy.model_dump(mode="json"),
         }
 
     async def test_initialize_async_requires_objective_target(self):
@@ -3082,7 +3082,7 @@ class TestScenarioParallelExecution:
         assert exc_info.value is failure
         assert exc_info.value.__notes__ == [
             "Failed atomic attack 'attack_run_2' in scenario 'Test Scenario'.",
-            "Stopped: 1 of 3 objectives had errors, more than the 0 that max_error_percent=0 allows.",
+            "Stopped: 1 of 3 attacks had errors (max_error_percent=0).",
         ]
 
     async def test_max_concurrency_one_serializes_via_single_worker(

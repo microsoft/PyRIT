@@ -6,7 +6,7 @@ export const HELP_DEFINITIONS = {
   requestConverters: 'Transform prompts before they are sent to the target. Converters run in the order shown.',
   responseConverters: 'Transform target responses before scoring. Converters run in the order shown.',
   maxConcurrency: 'Limits how much work one scenario runs at the same time. Lower values reduce load on its targets.',
-  maxRetries: 'How many objectives may end incomplete from unexpected errors (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work and can increase target calls and run time.',
+  scenarioErrorPolicy: "An error is an attack that couldn't finish, not one the target defended against. By default, a run puts up with a few errors, skips a technique that keeps having them, and stops early when it looks misconfigured. Keep running still skips those techniques.",
   maxSeedGroups: 'The most seed groups to run, drawn at random from all the chosen datasets. A seed group is one objective with any prompts that go with it. Each objective can run through several techniques.',
   promptRepetitions: 'How many conversations receive the next prompt. Additional conversations copy the current history before sending.',
   privateTarget: 'Everyone can see and use a shared target. Only me keeps the target, and anything you build with it, visible and usable only by you.',

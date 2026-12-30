@@ -97,7 +97,6 @@ if TYPE_CHECKING:
         validate_own_decomposition,
     )
     from pyrit.models.embeddings import EmbeddingData, EmbeddingResponse, EmbeddingSupport, EmbeddingUsageInformation
-    from pyrit.models.error_policy import ERROR_POLICY_METADATA_KEY, ErrorPolicy
     from pyrit.models.finding import Finding, FindingCreate, FindingEvidence, is_finding_path_complete
     from pyrit.models.finding_fields import (
         DEFAULT_FINDING_FIELDS,
@@ -232,6 +231,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeEstimateKind,
         scenario_dataset_size_from_limit,
     )
+    from pyrit.models.scenario_error_policy import SCENARIO_ERROR_POLICY_METADATA_KEY, ScenarioErrorPolicy
     from pyrit.models.scenario_hierarchy import (
         ScenarioHierarchyDiagnostics,
         ScenarioHierarchyGroup,
@@ -688,8 +688,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingEvidence": "pyrit.models.finding",
     "is_finding_path_complete": "pyrit.models.finding",
     "ResolvedFindingEvidence": "pyrit.models.resolved_finding_evidence",
-    "ERROR_POLICY_METADATA_KEY": "pyrit.models.error_policy",
-    "ErrorPolicy": "pyrit.models.error_policy",
+    "SCENARIO_ERROR_POLICY_METADATA_KEY": "pyrit.models.scenario_error_policy",
+    "ScenarioErrorPolicy": "pyrit.models.scenario_error_policy",
     "DEFAULT_FINDING_FIELDS": "pyrit.models.finding_fields",
     "FindingField": "pyrit.models.finding_fields",
     "FindingFields": "pyrit.models.finding_fields",

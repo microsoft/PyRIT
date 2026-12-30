@@ -17,11 +17,11 @@ from pyrit.exceptions import ScenarioRunInProgressException, TargetUnhealthyErro
 from pyrit.exceptions.exceptions_helpers import summarize_exception
 from pyrit.memory import CentralMemory
 from pyrit.models import (
-    ERROR_POLICY_METADATA_KEY,
+    SCENARIO_ERROR_POLICY_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     SEED_GROUP_DRAW_METADATA_KEY,
-    ErrorPolicy,
     ScenarioDatasetPreparation,
+    ScenarioErrorPolicy,
     ScenarioResult,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
@@ -67,7 +67,7 @@ logger = logging.getLogger(__name__)
 class ScenarioRunner:
     """
     One run of a configured scenario: it prepares and saves the run's attacks, runs them within the scenario's
-    ``ErrorPolicy``, and resumes.
+    ``ScenarioErrorPolicy``, and resumes.
 
     The scenario only says what it needs and how to build its attacks. One scenario object is for one run: set its
     parameters before you create the runner, and create another scenario for another run.
@@ -120,7 +120,7 @@ class ScenarioRunner:
         #: Set by the configuration check, which is the first thing every run does.
         self._components: _ScenarioComponents
         #: Set when the run is prepared.
-        self._error_policy: ErrorPolicy
+        self._scenario_error_policy: ScenarioErrorPolicy
         self._planned_objectives: Counter[str | None]
         self._pending: ScenarioResult | None = None
         self._operation_id: uuid.UUID | None = None
@@ -208,8 +208,6 @@ class ScenarioRunner:
         else:
             await self._set_up_and_check_async()
             await self._prepare_new_run_async()
-        # Percentages are of the whole plan, and running drops the finished objectives from the attacks.
-        self._planned_objectives = await asyncio.to_thread(count_planned_objectives, self.atomic_attacks)
         self._prepared = True
 
     async def _set_up_and_check_async(self, stored_result: ScenarioResult | None = None) -> None:
@@ -232,13 +230,14 @@ class ScenarioRunner:
             )
 
     async def _prepare_new_run_async(self) -> None:
-        self._error_policy = self._components.settings.error_policy
         await self._components.datasets.require_stored_async()
         seed_groups = await self._components.seed_group_selector.select_async(for_launch=True)
         # The ID is chosen before building, so the attacks can already refer to the run.
         result_id = self._pending.id if self._pending is not None else uuid.uuid4()
         context = self._create_context(seed_groups, scenario_result_id=str(result_id))
         self.atomic_attacks = await self._build_attacks_async(context)
+        await self._count_planned_objectives_async()
+        self._scenario_error_policy = self._get_requested_error_policy()
         await self._save_new_run_async(result_id=result_id, context=context)
         self.scenario_result_id = str(result_id)
         logger.info(f"Created new scenario result with ID: {self.scenario_result_id}")
@@ -246,7 +245,6 @@ class ScenarioRunner:
     async def _restore_run_async(self, stored_result: ScenarioResult) -> None:
         result_id = str(stored_result.id)
         await self._set_up_and_check_async(stored_result)
-        self._error_policy = self._restore_error_policy(stored_result)
         plan = get_stored_run_plan(stored_result)
         # The seed groups come from the run, never from the datasets they were chosen from.
         seed_groups = await self._memory.get_planned_seed_groups_async(scenario_result_id=result_id)
@@ -274,14 +272,28 @@ class ScenarioRunner:
         self.atomic_attacks = match_attacks_to_plan(
             atomic_attacks=attacks, stored_plan=plan, scenario_result_id=result_id
         )
+        await self._count_planned_objectives_async()
+        self._scenario_error_policy = self._restore_scenario_error_policy(stored_result)
 
-    def _restore_error_policy(self, stored_result: ScenarioResult) -> ErrorPolicy:
+    async def _count_planned_objectives_async(self) -> None:
+        # Percentages are of the whole plan, and running drops the finished objectives from the attacks.
+        self._planned_objectives = await asyncio.to_thread(count_planned_objectives, self.atomic_attacks)
+
+    def _get_requested_error_policy(self) -> ScenarioErrorPolicy:
+        if (max_retries := self.scenario.params.get("max_retries")) is None:
+            return self._components.settings.scenario_error_policy
+        return ScenarioErrorPolicy.from_max_retries(max_retries, attack_count=self._planned_objectives.total())
+
+    def _restore_scenario_error_policy(self, stored_result: ScenarioResult) -> ScenarioErrorPolicy:
         # Runs saved before there was a policy use the scenario's.
-        if (saved := stored_result.metadata.get(ERROR_POLICY_METADATA_KEY)) is None:
-            return self._components.settings.error_policy
-        policy = ErrorPolicy.model_validate(saved)
-        requested = [name for name in ("error_policy", "max_retries") if self.scenario.params.get(name) is not None]
-        if requested and self._components.settings.error_policy != policy:
+        requested_policy = self._get_requested_error_policy()
+        if (saved := stored_result.metadata.get(SCENARIO_ERROR_POLICY_METADATA_KEY)) is None:
+            return requested_policy
+        policy = ScenarioErrorPolicy.model_validate(saved)
+        requested = [
+            name for name in ("scenario_error_policy", "max_retries") if self.scenario.params.get(name) is not None
+        ]
+        if requested and requested_policy != policy:
             raise ValueError(
                 f"This run was saved with another error policy ({policy!r}). Leave out {requested[0]} to resume it, "
                 "or start a new run."
@@ -403,7 +415,7 @@ class ScenarioRunner:
         metadata = {
             SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json", exclude_none=True),
             "incompatible_technique_policy": self._components.settings.incompatible_technique_policy.value,
-            ERROR_POLICY_METADATA_KEY: self._error_policy.model_dump(mode="json"),
+            SCENARIO_ERROR_POLICY_METADATA_KEY: self._scenario_error_policy.model_dump(mode="json"),
         }
         if (draw_report := self._components.seed_group_selector.draw_report) is not None:
             metadata[SEED_GROUP_DRAW_METADATA_KEY] = draw_report.model_dump(mode="json")
@@ -422,8 +434,9 @@ class ScenarioRunner:
         """
         Run the attacks and return the result. Call it again after a failure to continue the same run.
 
-        The scenario's ``ErrorPolicy`` says how many errors the run may have. While it is within those limits, the
-        unfinished objectives are retried once, except those of skipped techniques. Each call counts errors from zero.
+        The scenario's ``ScenarioErrorPolicy`` says how many errors the run may have. While it is within those limits,
+        the unfinished objectives are retried once, except those of skipped techniques. Each call counts errors from
+        zero.
         Every target the attacks use is health checked first and after each pass that had errors.
 
         Returns:
@@ -490,7 +503,9 @@ class ScenarioRunner:
         )
         await self._check_targets_async()
         unfinished = await self._drop_finished_objectives_async()
-        limits = _ErrorLimits(policy=self._error_policy, planned=self._planned_objectives, unfinished=unfinished)
+        limits = _ErrorLimits(
+            policy=self._scenario_error_policy, planned=self._planned_objectives, unfinished=unfinished
+        )
         failures = await self._run_pass_async(unfinished, limits=limits)
         self._limit_reasons = limits.reasons
         if failures and limits.stop_reason is None:

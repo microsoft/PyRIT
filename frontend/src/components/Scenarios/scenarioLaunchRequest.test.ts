@@ -25,7 +25,7 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
     scenario_name: 'garak.api_key',
     supported_parameter_names: [
       'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
-      'max_concurrency', 'max_retries', 'include_baseline', 'objective', 'prepended_conversation_id',
+      'max_concurrency', 'scenario_error_policy', 'include_baseline', 'objective', 'prepended_conversation_id',
     ],
     supported_parameters: [OBJECTIVE, HISTORY],
     uses_default_adversarial_target: true,
@@ -48,7 +48,7 @@ function makeInput(overrides: Partial<ScenarioLaunchInput> = {}): ScenarioLaunch
     includeBaseline: false,
     operationId: 'operation',
     maxConcurrency: 4,
-    maxRetries: 1,
+    scenarioErrorPolicy: { max_error_percent: 0 },
     labels: { team: 'red' },
     ...overrides,
   }
@@ -68,7 +68,7 @@ describe('scenario launch requests', () => {
       ...estimate.request,
       operation_id: 'operation',
       max_concurrency: 4,
-      max_retries: 1,
+      scenario_error_policy: { max_error_percent: 0 },
       labels: { team: 'red' },
     })
     expect(estimate.request).toEqual({
@@ -217,7 +217,6 @@ describe('scenario launch requests', () => {
     }],
     ['concurrency out of range', { maxConcurrency: 0 },
       { field: null, message: 'Max concurrency must be an integer from 1 to 100.' }],
-    ['fractional retries', { maxRetries: 1.5 }, { field: null, message: 'Max retries must be an integer from 0 to 20.' }],
   ])('rejects %s with the field and message the form shows', (_, overrides, problem) => {
     expect(buildRunRequest(makeInput(overrides))).toEqual({ ok: false, problems: [problem] })
   })
@@ -338,7 +337,7 @@ describe('scenario launch requests', () => {
 
   it('keeps run-only limits out of the estimate', () => {
     const before = buildEstimateRequest(makeInput())
-    const after = buildEstimateRequest(makeInput({ maxConcurrency: 0, maxRetries: -1 }))
+    const after = buildEstimateRequest(makeInput({ maxConcurrency: 0, scenarioErrorPolicy: null }))
 
     expect(after.ok).toBe(true)
     // An identical payload keeps the estimate key, so editing launch-only fields sends no new estimate.

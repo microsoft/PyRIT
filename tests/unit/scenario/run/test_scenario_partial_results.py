@@ -25,7 +25,7 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     ComponentIdentifier,
-    ErrorPolicy,
+    ScenarioErrorPolicy,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
     SeedObjective,
@@ -44,7 +44,7 @@ from pyrit.scenario import (
 from pyrit.scenario.run._scenario_run_pass import _ScenarioRunPass
 from pyrit.score import TrueFalseScorer
 
-_ALLOW_ERRORS = ErrorPolicy(max_error_percent=100, max_error_per_technique_percent=100)
+_ALLOW_ERRORS = ScenarioErrorPolicy(max_error_percent=100, skip_technique_if_errors_over_percent=None)
 
 
 def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -389,7 +389,7 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "error_policy": _ALLOW_ERRORS,
+                "scenario_error_policy": _ALLOW_ERRORS,
             }
         )
         runner = ScenarioRunner(scenario)
@@ -997,7 +997,7 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                "error_policy": _ALLOW_ERRORS,
+                "scenario_error_policy": _ALLOW_ERRORS,
             }
         )
         runner = ScenarioRunner(scenario)

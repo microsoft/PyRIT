@@ -111,9 +111,7 @@ import {
   type LaunchProblem,
   type LaunchProblemField,
   MAX_MAX_CONCURRENCY,
-  MAX_MAX_RETRIES,
   MIN_MAX_CONCURRENCY,
-  MIN_MAX_RETRIES,
   OBJECTIVE_PARAMETER_NAMES,
   type ScenarioLaunchInput,
   scenarioDynamicParameters,
@@ -126,6 +124,7 @@ import {
   usesCompatibleDatasetPicker,
   usesScenarioDatasets,
 } from './scenarioLaunchRequest'
+import ScenarioErrorPolicySelect from './ScenarioErrorPolicySelect'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
 import { BACK_TO_LAUNCH_LABEL, launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 import DatasetActions from './DatasetActions'
@@ -462,7 +461,7 @@ function ScenarioLaunchForm({
   const takesLinkedDatasets = supportsDatasets && declaredDatasetOptions.supports_overrides
     && declaredDatasetOptions.mode !== 'fixed'
   const supportsConcurrency = supportsParameter(scenario, 'max_concurrency')
-  const supportsRetries = supportsParameter(scenario, 'max_retries')
+  const supportsScenarioErrorPolicy = supportsParameter(scenario, 'scenario_error_policy')
   const isBaselineForbidden = scenario.baseline_policy === 'forbidden'
   const singleTechnique = scenario.max_concrete_techniques === 1
   const adversarialTargets = targets.filter(
@@ -516,7 +515,7 @@ function ScenarioLaunchForm({
     exactSeedGroups,
     datasetProblems,
     maxConcurrency,
-    maxRetries,
+    scenarioErrorPolicy,
     scenarioParamValues,
   } = form
   // Null while the scan draws from datasets. Each tab keeps its choices, and only the open one's are sent.
@@ -605,7 +604,7 @@ function ScenarioLaunchForm({
     datasetProblems,
     linkedDatasetError,
     maxConcurrency,
-    maxRetries,
+    scenarioErrorPolicy,
     includeBaseline: isBaselineForbidden ? false : baselineChecked,
     labels,
     operationId,
@@ -619,7 +618,7 @@ function ScenarioLaunchForm({
     isBaselineForbidden,
     labels,
     maxConcurrency,
-    maxRetries,
+    scenarioErrorPolicy,
     objectiveScorer,
     operationId,
     presetScenarioParams,
@@ -1355,7 +1354,7 @@ function ScenarioLaunchForm({
             )}
 
             {(generalParameters.length > 0 || scenario.uses_default_adversarial_target
-              || supportsConcurrency || supportsRetries) && (
+              || supportsConcurrency || supportsScenarioErrorPolicy) && (
             <section ref={parametersSectionRef} className={styles.section} aria-labelledby="parameters-section-title">
               <Text id="parameters-section-title" as="h2" size={400} weight="semibold">
                 Parameters
@@ -1388,17 +1387,14 @@ function ScenarioLaunchForm({
                     data-testid="max-concurrency-input"
                   />
                 </HelpField>}
-                {supportsRetries && <HelpField label="Max retries" help={HELP_DEFINITIONS.maxRetries}>
-                  <SingleStepSpinButton
-                    className={styles.numberInput}
-                    value={maxRetries}
-                    min={MIN_MAX_RETRIES}
-                    max={MAX_MAX_RETRIES}
+                {supportsScenarioErrorPolicy && (
+                  <ScenarioErrorPolicySelect
+                    value={scenarioErrorPolicy}
+                    savedPolicy={initialRun?.scenario_error_policy ?? null}
                     disabled={submitting}
-                    onChange={(_, data) => dispatch({ type: 'setMaxRetries', value: resolveSpinButtonValue(data, maxRetries) })}
-                    data-testid="max-retries-input"
+                    onChange={(policy) => dispatch({ type: 'setScenarioErrorPolicy', policy })}
                   />
-                </HelpField>}
+                )}
               </div>
             </section>
             )}

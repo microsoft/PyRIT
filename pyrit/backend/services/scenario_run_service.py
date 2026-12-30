@@ -70,8 +70,8 @@ from pyrit.memory import (
     SQLiteMemory,
 )
 from pyrit.models import (
-    ERROR_POLICY_METADATA_KEY,
     SCENARIO_CONVERSATIONS_METADATA_KEY,
+    SCENARIO_ERROR_POLICY_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     SCENARIO_RUN_STARTED_AT_METADATA_KEY,
     SEED_GROUP_DRAW_METADATA_KEY,
@@ -79,11 +79,11 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     ComponentIdentifier,
-    ErrorPolicy,
     ScenarioActiveConversation,
     ScenarioAttackResultDelta,
     ScenarioDatasetPreparation,
     ScenarioDatasetSettings,
+    ScenarioErrorPolicy,
     ScenarioHierarchyNode,
     ScenarioHierarchyProjection,
     ScenarioIdentifier,
@@ -196,7 +196,7 @@ _LAUNCH_REQUEST_FIELDS = (
     "objective_scorer",
     "seed_groups",
     "max_concurrency",
-    "error_policy",
+    "scenario_error_policy",
     "max_retries",
     "include_baseline",
 )
@@ -208,7 +208,7 @@ _OPTIONAL_LAUNCH_FIELDS = frozenset(
         "seed_groups",
         "technique_override",
         "objective_scorer",
-        "error_policy",
+        "scenario_error_policy",
     }
 )
 
@@ -794,8 +794,8 @@ class ScenarioRunService:
             # Launch records from before per-run target selection used the server default.
             raw_request = {"adversarial_target_name": None, **raw_request}
             # The run's own policy, which the request may have left to a default.
-            if (saved_error_policy := stored.metadata.get(ERROR_POLICY_METADATA_KEY)) is not None:
-                raw_request["error_policy"] = saved_error_policy
+            if (saved_scenario_error_policy := stored.metadata.get(SCENARIO_ERROR_POLICY_METADATA_KEY)) is not None:
+                raw_request["scenario_error_policy"] = saved_scenario_error_policy
         if not isinstance(raw_request, dict) or any(
             name not in raw_request for name in _LAUNCH_REQUEST_FIELDS if name not in _OPTIONAL_LAUNCH_FIELDS
         ):
@@ -860,6 +860,12 @@ class ScenarioRunService:
             # The identity sorts the names, but a run that stops on success depends on the order it tries them in.
             order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
             techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
+        scenario_error_policy = request.scenario_error_policy
+        if scenario_error_policy is None and request.max_retries is not None:
+            # Runs saved before there was a policy only have max_retries.
+            plan = self._load_run_plan(scenario_result=stored)
+            attack_count = sum(len(group.seed_group_ids) for group in plan.atomic_groups) if plan else 0
+            scenario_error_policy = ScenarioErrorPolicy.from_max_retries(request.max_retries, attack_count=attack_count)
         return request.model_copy(
             update={
                 "seed_groups": seed_groups,
@@ -870,9 +876,7 @@ class ScenarioRunService:
                 "techniques": techniques,
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
-                # Runs saved before there was a policy only have max_retries.
-                "error_policy": request.error_policy
-                or (ErrorPolicy.from_max_retries(request.max_retries) if request.max_retries is not None else None),
+                "scenario_error_policy": scenario_error_policy,
                 "max_retries": None,
             },
             deep=True,
@@ -1230,7 +1234,7 @@ class ScenarioRunService:
                     max_concurrency=request.max_concurrency
                     if "max_concurrency" in declared_names or "max_concurrency" in request.model_fields_set
                     else None,
-                    error_policy=request.error_policy,
+                    scenario_error_policy=request.scenario_error_policy,
                     max_retries=request.max_retries,
                     memory_labels=request.labels,
                     scenario_params=request.scenario_params,
