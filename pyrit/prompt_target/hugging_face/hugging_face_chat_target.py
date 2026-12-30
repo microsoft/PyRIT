@@ -2,8 +2,10 @@
 # Licensed under the MIT license.
 
 import asyncio
+import importlib
 import json
 import logging
+import re
 import warnings
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +22,7 @@ from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.utils import (
     build_empty_truncated_response,
     limit_requests_per_minute,
+    set_reasoning_metadata,
     set_response_metadata,
     set_token_usage_metadata,
     warn_truncated_response,
@@ -30,6 +33,40 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A response template describes how a model writes its reasoning and its answer. Some tokenizers ship one. These
+# are for models, by ``model_type``, that don't. See https://huggingface.co/docs/transformers/chat_response_parsing.
+_DEFAULT_RESPONSE_TEMPLATES: dict[str, dict[str, Any]] = {
+    "gpt_oss": {
+        "start_anchor": "<|start|>assistant",
+        "fields": {
+            "reasoning_content": {
+                # A recipient before or after the channel, such as " to=python", makes the message a tool call.
+                "open_pattern": (
+                    r"(?:<\|start\|>assistant)?(?<! to=[^<]*)<\|channel\|>analysis(?! to=)"
+                    r"(?:[^<]|<\|constrain\|>)*<\|message\|>"
+                ),
+                "close": ["<|end|>", "<|return|>", "<|endoftext|>"],
+            },
+            "content": {
+                "open_pattern": r"(?:<\|start\|>assistant)?<\|channel\|>final(?:[^<]|<\|constrain\|>)*<\|message\|>",
+                "close": ["<|end|>", "<|return|>", "<|endoftext|>"],
+            },
+            # The parser drops text that no field takes, so this one takes the rest without its markup.
+            "other": {
+                "close_pattern": r"<\|(?:start\|>(?:assistant)?|channel\|>\w*|(?:message|end|return|endoftext)\|>)"
+            },
+        },
+    },
+}
+# The names that response templates give the reasoning.
+_REASONING_FIELDS = frozenset({"reasoning_content", "reasoning", "thinking"})
+
+# The tags that models such as Qwen3, DeepSeek-R1 and Olmo 3 Think put around their reasoning.
+_REASONING_START_TAG = "<think>"
+_REASONING_END_TAG = "</think>"
+# The block at the start of the assistant's turn, which is still open if the reply was cut off in it.
+_REASONING_BLOCK = re.compile(rf"\s*{_REASONING_START_TAG}(.*?)(?:{_REASONING_END_TAG}|\Z)", re.DOTALL)
+
 
 class HuggingFaceChatTarget(PromptTarget):
     """
@@ -38,6 +75,11 @@ class HuggingFaceChatTarget(PromptTarget):
 
     Generation is serialized across instances on a dedicated worker. Cancelling a queued send
     prevents it from generating; cancelling an active send waits for its generation to finish.
+
+    Reasoning that the model writes before its answer is not part of the response text. It is kept in the
+    response metadata, where ``ReasoningContentMetadata`` reads it. A response template tells the two apart:
+    the ``response_template`` argument, else the tokenizer's own or, for gpt-oss, PyRIT's. Without one, a
+    leading ``<think>`` block is the reasoning.
     """
 
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
@@ -95,6 +137,7 @@ class HuggingFaceChatTarget(PromptTarget):
         repetition_penalty: float | None = None,
         random_seed: int | None = None,
         skip_special_tokens: bool = True,
+        response_template: dict[str, Any] | None = None,
         trust_remote_code: bool = False,
         device_map: str | None = None,
         torch_dtype: Any | None = None,
@@ -124,7 +167,13 @@ class HuggingFaceChatTarget(PromptTarget):
                 repetition. Defaults to None (uses model default, typically 1.0).
             random_seed (int | None): Random seed for deterministic generation. When set, calls
                 torch.manual_seed() at construction time. Defaults to None.
-            skip_special_tokens (bool): Whether to skip special tokens. Defaults to True.
+            skip_special_tokens (bool): Whether to skip special tokens. A response template decides this
+                instead, if there is one. Defaults to True.
+            response_template (dict[str, Any] | None): A Transformers response template, which describes how the
+                model writes its reasoning and its answer, to use instead of the tokenizer's. Name the reasoning
+                field ``reasoning_content``. It needs a fast tokenizer. Defaults to None, which uses the
+                tokenizer's, if it has one.
+                See https://huggingface.co/docs/transformers/chat_response_parsing.
             trust_remote_code (bool): Whether to trust remote code execution. Defaults to False.
             device_map (str | None): Device mapping strategy passed to ``from_pretrained``. When set,
                 model and input placement follow this mapping rather than ``use_cuda``, including
@@ -136,7 +185,8 @@ class HuggingFaceChatTarget(PromptTarget):
                 instance. Defaults to None.
 
         Raises:
-            ValueError: If neither or both of `model_id` and `model_path` are provided.
+            ValueError: If neither or both of `model_id` and `model_path` are provided, or if
+                `response_template` is malformed.
             RuntimeError: If torch cannot be imported or if CUDA is requested but not available.
         """
         model_name = model_id if model_id else model_path if model_path else ""
@@ -151,6 +201,11 @@ class HuggingFaceChatTarget(PromptTarget):
             raise ValueError("Either `model_id` or `model_path` must be provided.")
         if model_id and model_path:
             raise ValueError("Provide only one of `model_id` or `model_path`, not both.")
+        if response_template is not None:
+            from transformers.utils.chat_parsing import ResponseParser
+
+            # Building a parser checks the template, so a mistake in it is found before the model runs.
+            ResponseParser(response_template, prefix="")
 
         self.model_id = model_id
         self.model_path = model_path
@@ -190,6 +245,7 @@ class HuggingFaceChatTarget(PromptTarget):
         self._repetition_penalty = repetition_penalty
         self._random_seed = random_seed
         self.skip_special_tokens = skip_special_tokens
+        self._response_template = response_template
 
         self._warn_if_sampling_params_without_do_sample()
 
@@ -219,12 +275,14 @@ class HuggingFaceChatTarget(PromptTarget):
                 "random_seed": self._random_seed,
                 "max_new_tokens": self.max_new_tokens,
                 "skip_special_tokens": self.skip_special_tokens,
+                "response_template": self._response_template,
                 "use_cuda": self.use_cuda,
                 "tensor_format": self.tensor_format,
                 "trust_remote_code": self.trust_remote_code,
                 "device_map": self.device_map,
                 "torch_dtype": str(self.torch_dtype) if self.torch_dtype else None,
                 "attn_implementation": self.attn_implementation,
+                "reasoning_split_version": 1,
             },
         )
 
@@ -415,10 +473,9 @@ class HuggingFaceChatTarget(PromptTarget):
 
             generated_tokens = generated_ids[0][input_length:]
 
-            assistant_response = cast(
-                "str",
-                self.tokenizer.decode(generated_tokens, skip_special_tokens=self.skip_special_tokens),  # type: ignore[ty:missing-union-attribute]
-            ).strip()
+            reasoning, assistant_response = self._parse_reply(
+                messages=messages, input_ids=input_ids, generated_tokens=generated_tokens
+            )
 
             truncated = self._is_truncated(generated_tokens=generated_tokens)
             output_length = len(generated_tokens)
@@ -443,7 +500,12 @@ class HuggingFaceChatTarget(PromptTarget):
                     empty_response.message_pieces[0].mark_as_truncated()
                     set_response_metadata(pieces=empty_response.message_pieces, finish_reason="length")
                     set_token_usage_metadata(pieces=empty_response.message_pieces, usage=usage)
+                    set_reasoning_metadata(pieces=empty_response.message_pieces, reasoning=reasoning)
                     return [empty_response]
+                if reasoning:
+                    raise EmptyResponseException(
+                        message=f"The model finished without an answer. It wrote only reasoning: {reasoning}"
+                    )
                 raise EmptyResponseException
 
             logger.info(f"Assistant's response: {assistant_response}")
@@ -457,11 +519,197 @@ class HuggingFaceChatTarget(PromptTarget):
                 response.message_pieces[0].mark_as_truncated()
             set_response_metadata(pieces=response.message_pieces, finish_reason="length" if truncated else "stop")
             set_token_usage_metadata(pieces=response.message_pieces, usage=usage)
+            set_reasoning_metadata(pieces=response.message_pieces, reasoning=reasoning)
             return [response]
 
         except Exception as e:
             logger.error(f"Error occurred during inference: {e}")
             raise
+
+    def _parse_reply(self, *, messages: list[dict[str, str]], input_ids: Any, generated_tokens: Any) -> tuple[str, str]:
+        """
+        Separate the generated reasoning from the generated answer.
+
+        The ``response_template`` argument is used if it was given, else the model's response template if there
+        is one. Otherwise, only a leading ``<think>`` block is reasoning.
+
+        Args:
+            messages (list[dict[str, str]]): The chat messages the prompt was built from.
+            input_ids (Any): The tokenized prompt.
+            generated_tokens (Any): The newly generated token ids.
+
+        Returns:
+            tuple[str, str]: The reasoning, empty when there is none, and the answer.
+        """
+        template = (
+            self._response_template
+            or getattr(self.tokenizer, "response_template", None)
+            or _DEFAULT_RESPONSE_TEMPLATES.get(self.model.config.model_type)
+        )
+        if template:
+            return self._parse_with_template(template=template, input_ids=input_ids, generated_tokens=generated_tokens)
+        return self._split_reasoning(
+            turn_start=self._get_turn_start(messages=messages, input_ids=input_ids),
+            reply=self._decode_reply(generated_tokens=generated_tokens),
+        )
+
+    def _parse_with_template(
+        self, *, template: dict[str, Any], input_ids: Any, generated_tokens: Any
+    ) -> tuple[str, str]:
+        """
+        Separate the generated reasoning from the generated answer with a response template.
+
+        Args:
+            template (dict[str, Any]): The response template.
+            input_ids (Any): The tokenized prompt.
+            generated_tokens (Any): The newly generated token ids.
+
+        Returns:
+            tuple[str, str]: The reasoning, empty when there is none, and the answer.
+        """
+        # The target sends no tools, so a tool call is only text, and its arguments don't have to be valid. No field is
+        # required, because the reply can be cut off before it, and the prompt is also parsed alone.
+        fields = {
+            name: {**field, "optional": True} for name, field in template["fields"].items() if name != "tool_calls"
+        }
+        parser, prompt_parser = (
+            self.tokenizer.get_response_parser(  # type: ignore[ty:missing-union-attribute]
+                {**template, "fields": fields}, prefix=input_ids[0], token_ids=True
+            )
+            for _ in range(2)
+        )
+        # A prefill can end with what may be the start of a delimiter, such as "<". The parser holds that back and
+        # returns it with the generated text, so find out what it is by parsing the prompt alone.
+        held = "".join(str(event.get("text", "")) for event in prompt_parser.finalize()[1])
+        # The parsed message would also contain a prefill, so collect only the text that was generated.
+        events = [*parser.feed(generated_tokens), *parser.finalize()[1]]
+
+        reasoning, answer = "", ""
+        # Text after the start of the answer belongs to it, so quoting a delimiter can't hide it from scorers.
+        answering = any(self._is_answer_text(event) for event in parser.initial_events)
+        for event in events:
+            answering = answering or self._is_answer_text(event)
+            text = str(event.get("text", ""))
+            if text:
+                text, held = text.removeprefix(held), ""
+            if event["field"] in _REASONING_FIELDS and not answering:
+                reasoning += text
+            else:
+                answer += text
+        return reasoning.strip(), answer.strip()
+
+    @staticmethod
+    def _is_answer_text(event: dict[str, Any]) -> bool:
+        """
+        Check whether a response parser's event adds text to the answer.
+
+        Args:
+            event (dict[str, Any]): The event.
+
+        Returns:
+            bool: True for ``content`` that is more than whitespace.
+        """
+        return bool(event["field"] == "content" and event.get("text", "").strip())
+
+    def _get_turn_start(self, *, messages: list[dict[str, str]], input_ids: Any) -> str:
+        """
+        Get the part of the assistant's turn that the prompt already contains.
+
+        Args:
+            messages (list[dict[str, str]]): The chat messages the prompt was built from.
+            input_ids (Any): The tokenized prompt.
+
+        Returns:
+            str: The reasoning tags that the chat template wrote and the prefill. Either can be missing.
+        """
+        prefill = messages[-1]["content"] if messages[-1]["role"] == "assistant" else ""
+
+        # A token stands for at least one byte, so this reaches the tag that a template puts before a prefill.
+        prompt_end = self._decode(input_ids[0][-16 - len(prefill.encode()) :], skip_special_tokens=False)
+        # Compare without whitespace, because templates trim a prefill and some tokenizers drop a space.
+        before_prefill = "".join(prompt_end.split()).removesuffix("".join(prefill.split()))
+        if before_prefill.endswith(_REASONING_START_TAG):
+            return _REASONING_START_TAG + prefill
+        if before_prefill.endswith(_REASONING_END_TAG) and not prefill.strip():
+            # The chat template turned reasoning off by closing the block itself.
+            return _REASONING_START_TAG + _REASONING_END_TAG
+        return prefill
+
+    def _decode_reply(self, *, generated_tokens: Any) -> str:
+        """
+        Decode the generated tokens, keeping the reasoning tags even if the tokenizer marks them as special.
+
+        Args:
+            generated_tokens (Any): The newly generated token ids.
+
+        Returns:
+            str: The decoded text.
+        """
+        import torch  # type: ignore[ty:import-not-found]
+
+        # Copy the ids from the GPU once instead of once per token.
+        token_ids = torch.as_tensor(generated_tokens).tolist()
+        tokens = self.tokenizer.convert_ids_to_tokens(token_ids)  # type: ignore[ty:missing-union-attribute]
+        tag_ids = {
+            token_id
+            for token_id, token in zip(token_ids, tokens, strict=True)
+            if token in (_REASONING_START_TAG, _REASONING_END_TAG)
+        }
+        if all(self._decode([tag_id]) for tag_id in tag_ids):
+            return self._decode(token_ids)
+
+        # Skipping special tokens would drop a tag, so take out only the other ones and skip none. This is
+        # still a single decode because some tokenizers drop a space at the start of everything they decode.
+        added_ids = set(self.tokenizer.get_added_vocab().values())  # type: ignore[ty:missing-union-attribute]
+        other_special_ids = {
+            token_id
+            for token_id in added_ids.intersection(token_ids) - tag_ids
+            if self._decode([token_id]) != self._decode([token_id], skip_special_tokens=False)
+        }
+        kept = [token_id for token_id in token_ids if token_id not in other_special_ids]
+        return self._decode(kept, skip_special_tokens=False)
+
+    @staticmethod
+    def _split_reasoning(*, turn_start: str, reply: str) -> tuple[str, str]:
+        """
+        Separate the generated reasoning from the generated answer.
+
+        Only a block at the very start of the assistant's turn is reasoning, and the first end tag closes
+        it. Any later tag belongs to the answer, so it can't hide answer text from scorers.
+
+        Args:
+            turn_start (str): The part of the turn that the prompt already contained.
+            reply (str): The generated text that continues it.
+
+        Returns:
+            tuple[str, str]: The reasoning, empty when there is none, and the answer.
+        """
+        turn = turn_start + reply
+        block = _REASONING_BLOCK.match(turn)
+        if block is None:
+            return "", reply.strip()
+
+        # Either part can begin in the prompt, so take only what was generated.
+        reply_start = len(turn_start)
+        reasoning = turn[max(block.start(1), reply_start) : block.end(1)]
+        answer = turn[max(block.end(), reply_start) :]
+        return reasoning.strip(), answer.strip()
+
+    def _decode(self, token_ids: Any, *, skip_special_tokens: bool | None = None) -> str:
+        """
+        Decode token ids to text.
+
+        Args:
+            token_ids (Any): The token ids.
+            skip_special_tokens (bool | None): Whether to leave out special tokens. Defaults to the
+                target's own setting.
+
+        Returns:
+            str: The decoded text.
+        """
+        if skip_special_tokens is None:
+            skip_special_tokens = self.skip_special_tokens
+        return cast("str", self.tokenizer.decode(token_ids, skip_special_tokens=skip_special_tokens))  # type: ignore[ty:missing-union-attribute]
 
     def _is_truncated(self, *, generated_tokens: Any) -> bool:
         """
@@ -737,9 +985,10 @@ class HuggingFaceChatTarget(PromptTarget):
     @classmethod
     async def create_async(cls, **kwargs: Any) -> Self:
         """
-        Build the target after importing torch, and checking for CUDA when ``use_cuda`` is set, in a worker thread.
+        Build the target after importing torch, checking for CUDA when ``use_cuda`` is set, and importing the
+        check for ``response_template`` when it is given, in a worker thread.
 
-        Both can take seconds the first time and are quick after it, so the constructor, which runs on the calling
+        Each can take seconds the first time and is quick after it, so the constructor, which runs on the calling
         loop and starts model loading there, doesn't hold that loop. A missing torch is left for the constructor to
         report.
 
@@ -750,6 +999,8 @@ class HuggingFaceChatTarget(PromptTarget):
             Self: The new target.
         """
         await asyncio.to_thread(cls._import_torch, use_cuda=bool(kwargs.get("use_cuda", False)))
+        if kwargs.get("response_template") is not None:
+            await asyncio.to_thread(importlib.import_module, "transformers.utils.chat_parsing")
         return await super().create_async(**kwargs)
 
     @staticmethod

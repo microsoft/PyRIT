@@ -26,6 +26,7 @@ from sqlalchemy import (
     Unicode,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mssql import DATETIME2
 from sqlalchemy.dialects.sqlite import CHAR
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -429,6 +430,13 @@ class UTCDateTime(TypeDecorator[datetime]):
         if value is not None and value.tzinfo is None:
             return value.replace(tzinfo=UTC)
         return value
+
+
+class _ObservationDateTime(UTCDateTime):
+    """Preserve observation microseconds on SQL Server with the existing UTC conversion."""
+
+    impl = DateTime().with_variant(DATETIME2(precision=6), "mssql")
+    cache_ok = True
 
 
 class Base(DeclarativeBase):
@@ -1161,7 +1169,8 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     ``MemoryInterface._persist_target_identifier``). ``ConversationEntry`` references a
     row here via ``target_identifier_hash``. The promoted scalar columns (``endpoint`` /
     ``model_name`` / ``underlying_model_name`` / ``temperature`` / ``top_p`` /
-    ``max_requests_per_minute`` / ``http_request_fingerprint`` / ``supported_auth_modes``)
+    ``reasoning_effort`` / ``max_requests_per_minute`` / ``http_request_fingerprint`` /
+    ``supported_auth_modes``)
     are surfaced for querying; ``identifier_json`` remains the source of truth on reload.
     Inner targets of a
     multi-target are linked via ``TargetIdentifierChildren`` (and also live inline in
@@ -1185,6 +1194,7 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     underlying_model_name: Mapped[str | None] = mapped_column(String, nullable=True)
     temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     top_p: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     max_requests_per_minute: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     http_request_fingerprint: Mapped[str | None] = mapped_column(String, nullable=True)
     supported_auth_modes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
@@ -1780,7 +1790,8 @@ class ObservationEntry(Base):
         String(64), ForeignKey(f"{ObservationSourceIdentifierEntry.__tablename__}.hash"), nullable=False
     )
     acquisition = mapped_column(String(16), nullable=False)
-    observed_at = mapped_column(UTCDateTime, nullable=False)
+    observed_at = mapped_column(_ObservationDateTime, nullable=False)
+    is_explicitly_retained: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     scorable: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     scorable_content_id: Mapped[uuid.UUID | None] = mapped_column(
         CustomUUID,

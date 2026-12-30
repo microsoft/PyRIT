@@ -9,7 +9,6 @@ import math
 import re
 import time
 from typing import TYPE_CHECKING, Any, Self, cast
-from urllib.parse import urlparse
 
 import jwt
 import msal
@@ -33,6 +32,7 @@ if TYPE_CHECKING:
 
 from pyrit.auth.auth_config import REFRESH_TOKEN_BEFORE_MSEC
 from pyrit.auth.authenticator import Authenticator
+from pyrit.common.azure_endpoint import parse_azure_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -60,35 +60,28 @@ _AZURE_ML_HOSTNAME_SUFFIXES = (".inference.ml.azure.com",)
 
 def is_azure_openai_endpoint(endpoint: str | None) -> bool:
     """
-    Return True if ``endpoint`` resolves to a known Azure OpenAI / AI Foundry host.
-
-    Uses a strict hostname-suffix check (not a substring search) so an Entra ID
-    token is only minted for a Microsoft-operated endpoint.
+    Check whether an Azure OpenAI / AI Foundry URL is eligible for Entra ID authentication.
 
     Args:
         endpoint (str | None): The endpoint URL to validate.
 
     Returns:
-        bool: True if the endpoint's hostname ends with a recognised Azure suffix.
+        bool: True for HTTPS on a recognised Azure host, without user info and with no port or port 443.
     """
-    hostname = (urlparse(endpoint or "").hostname or "").lower()
-    return any(hostname.endswith(suffix) for suffix in _AZURE_OPENAI_HOSTNAME_SUFFIXES)
+    return parse_azure_endpoint(endpoint=endpoint, hostname_suffixes=_AZURE_OPENAI_HOSTNAME_SUFFIXES) is not None
 
 
 def is_azure_ml_endpoint(endpoint: str | None) -> bool:
     """
-    Return True if ``endpoint`` resolves to a known AML managed online host.
-
-    Uses a strict hostname-suffix check (not a substring search).
+    Check whether an Azure ML managed online URL is eligible for Entra ID authentication.
 
     Args:
         endpoint (str | None): The endpoint URL to validate.
 
     Returns:
-        bool: True if the endpoint's hostname ends with a recognised AML suffix.
+        bool: True for HTTPS on a recognised AML host, without user info and with no port or port 443.
     """
-    hostname = (urlparse(endpoint or "").hostname or "").lower()
-    return any(hostname.endswith(suffix) for suffix in _AZURE_ML_HOSTNAME_SUFFIXES)
+    return parse_azure_endpoint(endpoint=endpoint, hostname_suffixes=_AZURE_ML_HOSTNAME_SUFFIXES) is not None
 
 
 def _get_token_expiry(token: str) -> int:

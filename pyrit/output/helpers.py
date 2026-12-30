@@ -24,6 +24,7 @@ from pyrit.models import (
     ScorerSelectionReport,
 )
 from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
+from pyrit.output.attack_result.json import JsonAttackResultMemoryPrinter
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
 from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
 from pyrit.output.conversation.html import HtmlConversationMemoryPrinter
@@ -41,6 +42,7 @@ from pyrit.output.scenario_result.json import (
     build_scenario_full_document,
     build_scenario_full_payload,
 )
+from pyrit.output.scenario_result.markdown import MarkdownScenarioResultMemoryPrinter
 from pyrit.output.scenario_result.pretty import PrettyScenarioResultMemoryPrinter
 from pyrit.output.scenario_result.steps import collect_linked_steps_async
 from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemoryPrinter
@@ -71,8 +73,8 @@ async def output_attack_async(
 
     Args:
         result (AttackResult): The attack result to print.
-        format (OutputFormat): Output format — "pretty" or "markdown". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty"; auto-detects
+        format (OutputFormat): Output format — "pretty", "markdown", or "json". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
             (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
         include_auxiliary_scores (bool): Whether to include auxiliary scores. Defaults to False.
         include_pruned_conversations (bool): Whether to include pruned conversations. Defaults to False.
@@ -88,9 +90,10 @@ async def output_attack_async(
             If blurring fails for any reason (I/O error, decode error, etc.), a warning
             is logged and a plain-text link to the original is emitted instead of an
             inline image — the original is not silently rendered.
+            Ignored for "json" output, which keeps the original image paths.
             Defaults to False.
         blur_radius (int): Gaussian blur radius applied when ``blur_images`` is True.
-            Defaults to 20.
+            Ignored for "json" output. Defaults to 20.
         blurred_dir (str | PathLike | None): For "markdown" output, directory to write
             blurred copies into. Defaults to None (sibling of the original). Ignored
             when ``format != "markdown"``.
@@ -98,11 +101,13 @@ async def output_attack_async(
     Raises:
         ValueError: If ``format`` is not a supported value.
     """
-    if format not in ("pretty", "markdown"):
+    if format not in ("pretty", "markdown", "json"):
         raise ValueError(
-            f"Unsupported format for attack results: {format!r}. Only 'pretty' and 'markdown' are available."
+            f"Unsupported format for attack results: {format!r}. Only 'pretty', 'markdown', and 'json' are available."
         )
-    if format == "markdown":
+    if format == "json":
+        printer = JsonAttackResultMemoryPrinter(sink=sink or StdoutSink())
+    elif format == "markdown":
         printer = MarkdownAttackResultMemoryPrinter(
             sink=sink or get_default_sink(),
             blur_images=blur_images,
@@ -137,8 +142,9 @@ async def output_scenario_async(
 
     Args:
         result (ScenarioResult): The scenario result to print.
-        format (OutputFormat): Output format. Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
+            (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
         sort_groups_by_success_rate (bool): When True, the Per-Group Breakdown is sorted so
             that the group with the highest success rate appears first, unless different objective
             scorers judged the groups, which then stay unsorted with a notice. Defaults to False,
@@ -151,9 +157,16 @@ async def output_scenario_async(
         json_printer = JsonScenarioResultMemoryPrinter(sink=sink or StdoutSink())
         await json_printer.write_async(result)
         return
+    if format == "markdown":
+        md_printer = MarkdownScenarioResultMemoryPrinter(
+            sink=sink or get_default_sink(),
+            sort_groups_by_success_rate=sort_groups_by_success_rate,
+        )
+        await md_printer.write_async(result)
+        return
     if format != "pretty":
         raise ValueError(
-            f"Unsupported format for scenario results: {format!r}. Only 'pretty' and 'json' are available."
+            f"Unsupported format for scenario results: {format!r}. Only 'pretty', 'json', and 'markdown' are available."
         )
 
     printer = PrettyScenarioResultMemoryPrinter(
@@ -184,8 +197,9 @@ async def output_scenario_attacks_async(
         limit (int | None): Maximum number of attacks to show. Defaults to None.
         outcome (AttackOutcome | None): Keep only attacks with this outcome before applying
             ``limit``. Defaults to None (all outcomes).
-        format (OutputFormat): Output format — "pretty" or "json". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
+            (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
 
     Raises:
         ValueError: If ``format`` is not a supported value.
@@ -196,9 +210,15 @@ async def output_scenario_attacks_async(
             result, view="attacks", attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
         )
         return
+    if format == "markdown":
+        md_printer = MarkdownScenarioResultMemoryPrinter(sink=sink or get_default_sink())
+        await md_printer.write_async(
+            result, view="attacks", attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
+        )
+        return
     if format != "pretty":
         raise ValueError(
-            f"Unsupported format for scenario attacks: {format!r}. Only 'pretty' and 'json' are available."
+            f"Unsupported format for scenario attacks: {format!r}. Only 'pretty', 'json', and 'markdown' are available."
         )
     resolved_sink = sink or get_default_sink(StdoutSink)
     printer = PrettyScenarioResultMemoryPrinter(sink=resolved_sink)
@@ -477,8 +497,9 @@ async def output_scorer_async(
         scorer_identifier (ComponentIdentifier): The scorer identifier.
         harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
             "VIOLENT_CONTENT". None for objective scorers.
-        format (OutputFormat): Output format — "pretty", "json", or "html". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink.
+        format (OutputFormat): Output format — "pretty", "json", "markdown", or "html". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise, for
+            "markdown", and to StdoutSink for "pretty", "json", and "html".
 
     Raises:
         ValueError: If ``format`` is not a supported value.
@@ -489,12 +510,20 @@ async def output_scorer_async(
         json_printer = JsonScorerMemoryPrinter(sink=sink or StdoutSink())
         await json_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
         return
+    if format == "markdown":
+        from pyrit.output.scorer.markdown import MarkdownScorerMemoryPrinter
+
+        md_printer = MarkdownScorerMemoryPrinter(sink=sink or get_default_sink())
+        await md_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
+        return
     if format == "html":
         html_printer = HtmlScorerMemoryPrinter(sink=sink or StdoutSink())
         await html_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
         return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for scorer: {format!r}. Only 'pretty', 'json', and 'html' are available.")
+        raise ValueError(
+            f"Unsupported format for scorer: {format!r}. Only 'pretty', 'json', 'markdown', and 'html' are available."
+        )
 
     printer = PrettyScorerMemoryPrinter(sink=sink or get_default_sink(StdoutSink))
     await printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
@@ -575,7 +604,7 @@ async def output_scorer_selection_report_async(
     Print which objective scorer each planned atomic group will use, and why earlier candidates were passed over.
 
     Args:
-        report (ScorerSelectionReport): The report, from ``Scenario.get_scorer_selection_report()``.
+        report (ScorerSelectionReport): The report, from ``ScenarioRunner.get_scorer_selection_report()``.
         format (OutputFormat): Output format. Only "pretty" is supported, so it is the default.
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 

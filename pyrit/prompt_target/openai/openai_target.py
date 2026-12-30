@@ -48,6 +48,7 @@ from pyrit.models import (
     RequestGenerationConfig,
     RequestGenerationInfo,
 )
+from pyrit.prompt_target.common.discover_target_capabilities import PROBE_METADATA_KEY
 from pyrit.prompt_target.common.prompt_target import AuthMode, PromptTarget
 from pyrit.prompt_target.common.target_capabilities import CapabilityName, TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
@@ -1161,11 +1162,14 @@ class OpenAITarget(PromptTarget):
                 # If JSON serialization fails (e.g., contains non-serializable objects), use str()
                 payload_str = str(payload)[:200]
 
-            logger.warning(
-                f"BadRequestError request_id={request_id} is_content_filter={is_content_filter} payload={payload_str}"
+            request_piece = request.message_pieces[0] if request.message_pieces else None
+            # A provider refusing a feature is a normal result of a capability check.
+            is_capability_probe = request_piece is not None and PROBE_METADATA_KEY in request_piece.prompt_metadata
+            logger.log(
+                logging.DEBUG if is_capability_probe else logging.WARNING,
+                f"BadRequestError request_id={request_id} is_content_filter={is_content_filter} payload={payload_str}",
             )
 
-            request_piece = request.message_pieces[0] if request.message_pieces else None
             if request_piece is None:
                 raise ValueError("No message pieces in request") from e
             return handle_bad_request_exception(

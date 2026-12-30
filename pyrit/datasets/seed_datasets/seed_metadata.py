@@ -117,6 +117,30 @@ class SeedDatasetMetadata:
     # Fields that must have at most 1 element in real dataset metadata.
     SINGULAR_FIELDS: ClassVar[frozenset[str]] = frozenset({"size", "source_type"})
 
+    @classmethod
+    def from_class_attributes(cls, provider_class: type) -> Self | None:
+        """
+        Read the metadata a provider class declares as attributes named after these fields.
+
+        An attribute may be a single value, a list, or a set.
+
+        Args:
+            provider_class (type): The provider class.
+
+        Returns:
+            Self | None: The metadata, or None when the class declares none.
+        """
+        raw = {
+            field.name: value
+            for field in fields(cls)
+            if (value := getattr(provider_class, field.name, None)) is not None
+        }
+        if not raw:
+            return None
+        metadata = cls(**cls._coerce_metadata_values(raw_metadata=raw))
+        cls._validate_singular_fields(metadata=metadata)
+        return metadata
+
     @staticmethod
     def _coerce_metadata_values(*, raw_metadata: dict[str, Any]) -> dict[str, Any]:
         """

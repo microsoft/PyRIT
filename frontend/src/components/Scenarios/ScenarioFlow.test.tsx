@@ -22,6 +22,9 @@ jest.mock('@/hooks/useScenarioRunProgress', () => ({
 }))
 
 jest.mock('@/services/api', () => ({
+  datasetsApi: {
+    listDifferingFromPackaged: jest.fn().mockResolvedValue({ names: [] }),
+  },
   scenariosApi: {
     listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [{
       name: 'harmbench', dataset_name: 'harmbench', loaded: true, provider_available: true,
@@ -35,6 +38,10 @@ jest.mock('@/services/api', () => ({
     getScenario: jest.fn(),
     listCatalog: jest.fn(),
     listModules: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 0, pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
     startRun: jest.fn(),
   },
   scenarioPresetsApi: {
@@ -80,13 +87,15 @@ const SCENARIO: RegisteredScenario = {
     tags: [],
   }],
   default_datasets: ['harmbench'],
+  exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
+  seed_group_generators: [],
   baseline_policy: 'enabled',
   include_baseline_by_default: true,
   uses_default_adversarial_target: true,
   supported_parameters: [],
   supported_parameter_names: [
     'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
-    'max_concurrency', 'max_retries', 'include_baseline',
+    'max_concurrency', 'scenario_error_policy', 'include_baseline',
   ],
   default_run_size: {
     dataset_size: { kind: 'bounded', value: 1 },
@@ -253,7 +262,6 @@ describe('Scenario catalog-to-run integration', () => {
       target_name: TARGET.target_registry_name,
       techniques: expectedEstimateRequest.techniques,
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: expectedEstimateRequest.include_baseline,
       labels: { operator: 'integration-test' },
       prepare_in_background: true,

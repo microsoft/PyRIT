@@ -38,6 +38,8 @@ const CURSOR_GENERATION_KEY = 'cursorGeneration'
 
 export interface SeedBrowserQuery {
   readonly search: string
+  /** The datasets to search, when a search covers several. Empty searches all of them. */
+  readonly datasetNames: readonly string[]
   readonly modalities: readonly string[]
   readonly seedTypes: readonly SeedType[]
   readonly harmCategories: readonly string[]
@@ -108,6 +110,8 @@ export function seedBrowserQueryFromSearchParams(params: URLSearchParams): SeedB
   const seedGroup = oneValue(params, SEED_GROUP_PARAM)
   return {
     search,
+    // One dataset's own page searches that dataset, so the URL names no datasets to search.
+    datasetNames: [],
     modalities: listed(params.getAll(MODALITY_PARAM)),
     seedTypes: seedTypesFrom(params),
     harmCategories: listed(params.getAll(HARM_CATEGORY_PARAM)),
@@ -138,6 +142,7 @@ export function seedBrowserSearchParams(datasetName: string | null, query: SeedB
 
 export function seedFiltersActive(query: SeedBrowserQuery): boolean {
   return query.search !== ''
+    || query.datasetNames.length > 0
     || query.modalities.length > 0
     || query.seedTypes.length > 0
     || query.harmCategories.length > 0
@@ -155,6 +160,7 @@ export function clearedSeedFilters(query: SeedBrowserQuery): SeedBrowserQuery {
   return {
     ...query,
     search: '',
+    datasetNames: [],
     modalities: [],
     seedTypes: [],
     harmCategories: [],
