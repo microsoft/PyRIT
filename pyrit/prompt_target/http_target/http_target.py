@@ -83,7 +83,7 @@ class HTTPTarget(PromptTarget):
 
     not_saveable_reason: ClassVar[str | None] = "Its raw HTTP request can carry credentials."
 
-    # Recorded in the identifier: increment it when the handling of error statuses changes.
+    # Counts in the identifier and the evaluation hash: increment it when the handling of error statuses changes.
     _ERROR_STATUS_VERSION: ClassVar[int] = 1
 
     @classmethod

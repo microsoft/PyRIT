@@ -11,7 +11,14 @@ import httpx
 import pytest
 
 from pyrit.exceptions import RateLimitException
-from pyrit.models import Message, MessagePiece, RequestTraceContext, TargetHealthProblem
+from pyrit.models import (
+    ComponentIdentifier,
+    Message,
+    MessagePiece,
+    ObjectiveTargetEvaluationIdentifier,
+    RequestTraceContext,
+    TargetHealthProblem,
+)
 from pyrit.prompt_target import HTTPXAPITarget
 
 
@@ -735,7 +742,15 @@ async def test_send_prompt_async_blocked_response_keeps_provider_text_async(patc
     assert json.loads(piece.converted_value)["message"] == body.replace("sk-secret", "[REDACTED]")
 
 
-def test_identifier_records_error_status_version(patch_central_database):
-    target = HTTPXAPITarget(http_url="https://example.com/v1")
+def test_error_status_version_counts_in_both_hashes(patch_central_database):
+    """A result saved before error statuses were checked can be a scored error page, so it must not match."""
+    identifier = HTTPXAPITarget(http_url="https://example.com/v1").get_identifier()
+    params = {name: value for name, value in identifier.params.items() if name != "error_status_version"}
+    before = ComponentIdentifier(class_name=identifier.class_name, class_module=identifier.class_module, params=params)
 
-    assert target.get_identifier().params["error_status_version"] == 1
+    assert identifier.params["error_status_version"] == 1
+    assert identifier.hash != before.hash
+    assert (
+        ObjectiveTargetEvaluationIdentifier(identifier).eval_hash
+        != ObjectiveTargetEvaluationIdentifier(before).eval_hash
+    )

@@ -954,10 +954,16 @@ def test_copies_with_different_url_credentials_do_not_share_health(patch_central
     assert not first._shares_health_with(second)
 
 
-def test_identifier_records_error_status_version(patch_central_database):
+def test_error_status_version_counts_in_both_hashes(patch_central_database):
+    """A result saved before error statuses were checked can be a scored error page, so it must not match."""
     target = HTTPTarget(http_request=_ERROR_REQUEST)
+    identifier = target.get_identifier()
+    params = {name: value for name, value in identifier.params.items() if name != "error_status_version"}
+    before = ComponentIdentifier(class_name=identifier.class_name, class_module=identifier.class_module, params=params)
 
-    assert target.get_identifier().params["error_status_version"] == 1
+    assert identifier.params["error_status_version"] == 1
+    assert identifier.hash != before.hash
+    assert _target_eval_hash(target) != ObjectiveTargetEvaluationIdentifier(before).eval_hash
 
 
 async def test_send_prompt_async_error_names_the_request_after_redirects_async(patch_central_database):
