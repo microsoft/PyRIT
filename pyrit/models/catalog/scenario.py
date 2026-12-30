@@ -611,6 +611,10 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
         max_length=MAX_CURSOR_LENGTH,
         description="The next_cursor of the previous page, valid only with the same datasets and filters",
     )
+    include_rejected: bool = Field(
+        False,
+        description="List the rows this scan rejects, which are left out of a page by default",
+    )
 
 
 class RunScenarioRequest(_RequestWithSeedGroups, _ScenarioLaunchOptions):

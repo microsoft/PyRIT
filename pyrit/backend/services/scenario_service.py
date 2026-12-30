@@ -132,7 +132,7 @@ def _metadata_to_registered_scenario(
         dataset_options=metadata.dataset_options,
         dataset_defaults=metadata.dataset_defaults,
         exact_selection=ScenarioExactSelection(unsupported_reason=metadata.exact_selection_unsupported_reason),
-        seed_group_generators=_find_seed_group_generators(metadata),
+        seed_group_generators=find_seed_group_generators(metadata),
         generates_default_seed_groups=metadata.generates_default_seed_groups,
         supported_parameters=[
             parameter.for_external_catalog()
@@ -148,7 +148,13 @@ def _metadata_to_registered_scenario(
     )
 
 
-def _find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
+def find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
+    """
+    Name the generators that can write seed groups a scenario runs.
+
+    Returns:
+        list[str]: Every registered generator whose seed groups meet the scenario's requirements.
+    """
     if metadata.generator_unsupported_reason is not None:
         return []
     return [
@@ -160,6 +166,10 @@ def _find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
 
 class ScenarioService:
     """Expose Scenario metadata and scenario-owned run-size planning."""
+
+    #: How many stored rows one search reads while it looks past the rows the scan rejects. A dataset
+    #: whose rows this scan can't run returns a short page instead of reading the whole dataset.
+    _MAX_SEARCH_ROWS = 200
 
     def __init__(self) -> None:
         """Initialize registry access and the per-scenario default-estimate cache."""
@@ -409,7 +419,11 @@ class ScenarioService:
         listing, and its rows are built into seed groups from the members the page read, so the search reads
         them once. The scenario's readiness checks those seed groups, so each row is marked with the issues an
         exact list of the page's rows reports. A row that can't form one seed group is marked ``rejected``.
-        Rows with issues stay listed, so ``total`` and paging stay exact.
+
+        A rejected row is one this scan won't send at all, so the page leaves it out and reads on until it
+        holds a full page, nothing is left, or it has read :attr:`_MAX_SEARCH_ROWS`. ``include_rejected``
+        lists those rows instead, with their reasons. A row a technique skips or adapts always stays listed.
+        ``total`` counts the matching rows before any is left out.
 
         Returns:
             ScenarioSeedGroupSearchResponse | None: The marked page, or None for an unknown scenario.
@@ -431,22 +445,55 @@ class ScenarioService:
                 raise SeedGroupSelectionError(code="unsupported", detail=reason)
             readiness_checker = scenario.readiness_checker
             await self._require_loaded_async(request.dataset_names)
-            page, members = await get_dataset_service().list_seed_groups_async(
-                dataset_names=request.dataset_names,
-                limit=request.limit,
-                cursor=request.cursor,
-                search=request.search,
-                data_types=request.data_types,
-                harm_categories=request.harm_categories,
-                seed_types=request.seed_types,
-            )
-            issues = await self._mark_rows_async(readiness_checker=readiness_checker, items=page.items, members=members)
+            items: list[SeedGroupSummary] = []
+            issues: list[SeedGroupIssue] = []
+            cursor, read, total = request.cursor, 0, 0
+            # The next page starts after every row read, left out or not, so no row is read twice.
+            pagination = PaginationInfo(limit=request.limit, has_more=False, prev_cursor=request.cursor)
+            while True:
+                page, members = await get_dataset_service().list_seed_groups_async(
+                    dataset_names=request.dataset_names,
+                    limit=request.limit - len(items),
+                    cursor=cursor,
+                    search=request.search,
+                    data_types=request.data_types,
+                    harm_categories=request.harm_categories,
+                    seed_types=request.seed_types,
+                )
+                found = await self._mark_rows_async(
+                    readiness_checker=readiness_checker, items=page.items, members=members
+                )
+                read += len(page.items)
+                total, cursor = page.total, page.pagination.next_cursor
+                pagination = page.pagination.model_copy(update={"limit": request.limit, "prev_cursor": request.cursor})
+                if request.include_rejected:
+                    items, issues = list(page.items), found
+                    break
+                self._keep_rows(found, page_items=page.items, items=items, issues=issues)
+                if not page.items or len(items) >= request.limit or cursor is None or read >= self._MAX_SEARCH_ROWS:
+                    break
         return ScenarioSeedGroupSearchResponse(
-            items=page.items,
-            pagination=page.pagination,
-            total=page.total,
+            items=items,
+            pagination=pagination,
+            total=total,
             seed_group_issues=issues,
         )
+
+    @staticmethod
+    def _keep_rows(
+        found: Sequence[SeedGroupIssue],
+        *,
+        page_items: Sequence[SeedGroupSummary],
+        items: list[SeedGroupSummary],
+        issues: list[SeedGroupIssue],
+    ) -> None:
+        """Add the rows this scan can send, with their issues renumbered to their place in the page."""
+        rejected = {issue.index for issue in found if issue.outcome is SeedGroupOutcome.REJECTED}
+        for index, item in enumerate(page_items):
+            if index in rejected:
+                continue
+            issues.extend(issue.model_copy(update={"index": len(items)}) for issue in found if issue.index == index)
+            items.append(item)
 
     async def _mark_rows_async(
         self,

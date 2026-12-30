@@ -11,6 +11,7 @@ import {
 } from '@fluentui/react-components'
 
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
+import type { PreviewLine } from '@/components/PromptGeneration/generatorUi'
 import type { ExactSeedGroup, ExactSeedGroupProblem } from '@/components/Datasets/exactSeedGroups'
 import SelectedSeedGroupsList from '@/components/Datasets/SelectedSeedGroupsList'
 import type { ReadinessFailure } from '@/hooks/useReadinessCheck'
@@ -60,7 +61,7 @@ interface ScenarioRunPreviewDialogProps {
   /** The exact list and what the server says about its rows, or null when the run draws from datasets. */
   exactList?: { seedGroups: readonly ExactSeedGroup[], problems: ReadonlyMap<string, readonly ExactSeedGroupProblem[]> } | null
   /** What the run writes when it starts, as labels and values, or null when it doesn't generate. */
-  generation?: readonly (readonly [label: string, value: string])[] | null
+  generation?: readonly PreviewLine[] | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */

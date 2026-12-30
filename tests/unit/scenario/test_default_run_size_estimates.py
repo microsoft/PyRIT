@@ -406,6 +406,9 @@ def test_encoding_keeps_converter_and_prompt_configuration_factors() -> None:
     ("query", "expected"),
     [
         (None, 5),
+        (SeedGroupQuery(max_seed_groups=1), 1),
+        (SeedGroupQuery(max_seed_groups=8), 5),
+        (SeedGroupQuery(max_seed_groups="all"), 5),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"], max_seed_groups=8), 8),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"]), None),
     ],

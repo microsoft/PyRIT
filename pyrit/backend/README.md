@@ -309,16 +309,16 @@ A run can have a target write its seed groups when it launches:
 
 `generator` and `request` are those of a [dataset generation](#prompt-generations), without the dataset. A required
 target role that `targets` leaves out gets the run's adversarial target. The catalog's `seed_group_generators`
-names the generators a scenario can use. A scenario with `generates_default_seed_groups` always writes its own, so
-leave `seed_groups` out, or name stored datasets in a query.
+names the generators a scenario can use. A scenario with `generates_default_seed_groups` writes its own when a query
+names no stored datasets. The query's `max_seed_groups` then limits how many it writes, and filters are refused.
 
 Readiness and the estimate write nothing. Readiness's `seed_group_issues` says which techniques can't run what the
 generator writes, with `index` 0 for all of it. If the target fails, nothing reaches the objective target: the run fails
 with the reason, or the launch returns 502 without `prepare_in_background`. The seed groups are saved with the run
 and aren't stored as a dataset. Resume sends the same ones, and
-`GET /api/scenarios/runs/{id}/launch-configuration` returns them as a list if each is only an objective. It returns
-the request if they hold more, as ASSERT's do, or if the run stopped before they were written. A preset saves the
-request, so each launch writes new ones.
+`GET /api/scenarios/runs/{id}/launch-configuration` returns them as a list if each is only an objective without
+conditions. It returns the request if they hold more, as ASSERT's do, or if the run stopped before they were written.
+It leaves out the run's `operation` label. A preset saves the request, so each launch writes new ones.
 
 ### A list of seed groups
 
@@ -335,17 +335,23 @@ with rows for the scenario. An exact list can hold rows from any dataset.
 
 The request takes the estimate's scan settings (`techniques`, `technique_override`,
 `include_baseline`, targets, `scenario_params`, `objective_scorer`), the filters `search`,
-`seed_types`, `harm_categories`, and `data_types`, and `limit` and `cursor` for paging.
-Rows come newest first.
+`seed_types`, `harm_categories`, and `data_types`, `limit` and `cursor` for paging, and
+`include_rejected`. Rows come newest first.
 
 The response is the page `GET /api/datasets/seeds` returns, with the same rows, plus
 `seed_group_issues`. Each row is one stored seed group with its `dataset_name`, `group_id`,
-and `fingerprint`. `total` counts every match. Rows are marked,
-not hidden: `seed_group_issues` gives the issues readiness reports for an exact list of the
-page's rows under the same settings, by position in `items`, and a row that can't be a seed
+and `fingerprint`. `seed_group_issues` gives the issues readiness reports for an exact list of
+the page's rows under the same settings, by position in `items`, and a row that can't be a seed
 group at all, such as one without an objective, is marked `rejected` with its reason. Marks
 that depend on the objective target appear when `target_name` is sent or a default objective
 target is set, as at launch.
+
+A row marked `rejected` is one this scan won't send at all: the scenario's own rules refuse it,
+or no selected technique can use it. Such a row is left out of the page, and the search reads on
+until the page is full, the matches end, or it has read 200 rows; a page can be short. Send
+`include_rejected` to list those rows with their reasons instead. `total` counts every match
+before any row is left out, so it is larger than the rows a caller can page through, and the next
+cursor starts after every row read, left out or not.
 
 A scenario that can't run an exact list returns 400 `unsupported` with its reason. Whether
 the scan settings can run at all, such as a technique selection that leaves out one the
@@ -455,9 +461,7 @@ or keep an uploaded file. A saved converter or scorer can use this server's keys
 the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
 `AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
-converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
-Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
-converter sends requests and how it signs in. A private converter or scorer can't be saved (**422**). A taken
+converter copy made with `source` can't be saved, and neither can a private converter or scorer (**422**). A taken
 converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
 **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
@@ -515,12 +519,14 @@ save one:
   Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
   cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
-  another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
-  (`source`), and who saved it can't change (**422**). The entry is rebuilt through
+  another kind's `auth_mode` or `server_credential`). A parameter's number that a browser only wrote another way, such
+  as 2 for 2.0, stays as it was saved. So does a whole number above 2**53 that rounds to the same value in a browser:
+  9007199254740992 sent for a saved 9007199254740993 changes nothing. Its class or attack type and who saved it can't
+  change (**422**). The entry is rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
   saved, the **403** for settings only an administrator can use, the checks for a server credential this server
   lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be
-  used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
+  used; see Target health). The running entry stays registered
   until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
   settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
   `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry

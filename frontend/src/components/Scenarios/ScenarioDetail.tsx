@@ -79,7 +79,7 @@ import { targetModelName } from '@/utils/targetIdentity'
 
 import ExactSeedGroupList from './ExactSeedGroupList'
 import GenerateSeedGroupsTab from './GenerateSeedGroupsTab'
-import { generationPreview, parseLaunchGeneration } from './seedGroupGeneration'
+import { generationPreview, generatorProblem, parseLaunchGeneration } from './seedGroupGeneration'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioLaunchProblems from './ScenarioLaunchProblems'
@@ -534,11 +534,10 @@ function ScenarioLaunchForm({
     ...generation,
     targets: { ...generation.targets, [generator.name]: defaultTargetSelection(generator, generationTarget) },
   } : generation), [generation, generationTarget, generator])
-  const generatorsProblem = generators.loading ? 'Loading generators...'
-    : generators.error ? `Generators could not be loaded: ${generators.error}`
-      : generator ? null : `No generator is named "${generation.generator}".`
+  const generatorsProblem = generatorProblem(generators, generation.generator, scenario.seed_group_generators)
+  // A generator this scenario can't use has its own problem, so the draft it holds is not sent.
   const seedGroupGeneration = useMemo(() => (seedGroupTab !== 'generate' ? null
-    : generator ? parseLaunchGeneration(shownGeneration, generator)
+    : generator && generatorsProblem === null ? parseLaunchGeneration(shownGeneration, generator)
       : { generation: null, errors: generatorsProblem ? [generatorsProblem] : [] }
   ), [generator, generatorsProblem, seedGroupTab, shownGeneration])
   const seedGroupList = useMemo(() => exactList?.map(({ entry }) => entry) ?? null, [exactList])
@@ -751,9 +750,11 @@ function ScenarioLaunchForm({
     enabled: runtime.ready && !staleSelection && datasetSelectionMessage === null,
     delayMs: ESTIMATE_DEBOUNCE_MS,
   })
-  // A scenario that writes its own seed groups takes what it needs under Parameters.
+  // A scenario that writes its own seed groups takes what it needs under Parameters. A maximum that a rerun or a
+  // preset brings along still applies, so it stays visible.
   const datasetsShown = !drawsFromDatasets || (supportsDatasets && !scenario.generates_default_seed_groups)
     || queriedDatasetNames(seedGroupEdits, datasetDefaults).length > 0 || (omittedLinkedNames?.length ?? 0) > 0
+    || seedGroupEdits.max_seed_groups != null
   const datasetQueryShown = supportsDatasets && datasetsShown && drawsFromDatasets
   const readinessIssues = shownReadiness === null ? null : shownReadiness.issues
   // A rejected request is one more problem, since another try fails the same way; a server or network failure is not,

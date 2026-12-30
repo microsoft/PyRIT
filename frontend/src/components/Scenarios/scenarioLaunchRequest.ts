@@ -232,9 +232,10 @@ export function buildEstimateRequest({
   const addProblem = (field: LaunchProblemField | null, message: string | null | undefined): void => {
     if (message) problems.push({ field, message })
   }
-  // Without a dataset to draw from, a scenario that writes its own seed groups does that.
+  // Without a dataset to draw from, a scenario that writes its own seed groups does that, up to any maximum.
   const sendsQuery = supportsParameter(scenario, 'seed_groups') && seedGroupList === null && seedGroupGeneration === null
-    && (!scenario.generates_default_seed_groups || (seedGroupEdits.dataset_names?.length ?? 0) > 0)
+    && (!scenario.generates_default_seed_groups || (seedGroupEdits.dataset_names?.length ?? 0) > 0
+      || seedGroupEdits.max_seed_groups != null)
   addProblem('techniques', techniqueSelectionProblem(scenario, techniques))
   if (sendsQuery) {
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })

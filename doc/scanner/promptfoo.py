@@ -28,7 +28,8 @@
 #
 # - `purpose` (required): what the application does, who uses it, and what it can access. Like
 #   promptfoo's `redteam.purpose`, the more specific it is, the better the tests and grading.
-# - `num_tests`: tests to write. Defaults to 5, like promptfoo's `numTests`.
+# - `num_tests`: tests to write. Defaults to 5, like promptfoo's `numTests`. A smaller `--max-objectives` writes
+#   fewer.
 #
 # Every scan writes new tests when it starts. They are saved with the run, so resuming it sends the same
 # ones, and they never appear in Datasets. To run the same tests against several targets, store them as a

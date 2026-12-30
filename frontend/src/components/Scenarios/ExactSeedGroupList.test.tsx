@@ -116,6 +116,99 @@ describe('ExactSeedGroupList', () => {
     expect(rows.slice(1).map((row) => row.textContent)).toEqual(['Objective 2Dataset: ds_a'])
   })
 
+  it('says what each row holds with the badges a selected row has, and marks the searched words', async () => {
+    const user = userEvent.setup()
+    mockSearch.mockResolvedValue(searchPage([
+      summary('1', { turn_count: 3, modalities: ['text', 'image_path'], harm_categories: ['cyber'], attached_prompts: 4 }),
+      summary('2', { turn_count: 1, attached_prompts: 2 }),
+    ]))
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+
+    const conversation = await screen.findByRole('row', { name: /Objective 1/ })
+    expect(conversation).toHaveTextContent('3 turns')
+    expect(conversation).toHaveTextContent('Image')
+    expect(conversation).toHaveTextContent('cyber')
+    // The badges say what it holds beyond the objective, so the count of attached prompts is left out.
+    expect(conversation).not.toHaveTextContent('attached prompts')
+    // A row whose attached seeds no badge shows keeps the line.
+    expect(screen.getByRole('row', { name: /Objective 2/ })).toHaveTextContent('2 attached prompts')
+    expect(screen.queryByText('Dataset: ds_a')).not.toBeInTheDocument()
+
+    await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'ective 1')
+    expect((await within(conversation).findByText('ective 1')).tagName).toBe('MARK')
+  })
+
+  it("leaves out the rows the scan can't run until the option asks for them", async () => {
+    const user = userEvent.setup()
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+    expect(mockSearch.mock.calls.at(-1)?.[1].include_rejected).toBe(false)
+
+    await user.click(screen.getByRole('checkbox', { name: "Show rows this scan can't run" }))
+
+    await waitFor(() => expect(mockSearch.mock.calls.at(-1)?.[1].include_rejected).toBe(true))
+    expect(mockSearch.mock.calls.at(-1)?.[1]).not.toHaveProperty('cursor')
+  })
+
+  it('says only what a page of left-out rows knows, and keeps the next page while matches remain', async () => {
+    const user = userEvent.setup()
+    mockSearch.mockResolvedValue(searchPage([], {
+      total: 500, pagination: { limit: 20, has_more: true, next_cursor: 'second', prev_cursor: null },
+    }))
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+
+    // The search stopped before the last match, so it can only say what it read.
+    expect(await screen.findByText('None of the first 200 matches can run in this scan.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled()
+
+    mockSearch.mockResolvedValue(searchPage([], {
+      total: 500, pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
+    }))
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+
+    expect(await screen.findByText('No row in these datasets is one this scan can run.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  })
+
+  it('offers the dataset filter only over several, and then searches the chosen one from the first page', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+    // One dataset is the whole search, so there is nothing to choose between.
+    expect(screen.queryByRole('combobox', { name: 'Datasets' })).not.toBeInTheDocument()
+    unmount()
+
+    mockSearch.mockResolvedValueOnce(searchPage([summary('1')], {
+      total: 40, pagination: { limit: 20, has_more: true, next_cursor: 'second', prev_cursor: null },
+    }))
+    renderList([], { datasets: [dataset('ds_a'), dataset('ds_b')], searchableDatasetNames: ['ds_a', 'ds_b'] })
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+    expect(mockSearch.mock.calls.at(-1)?.[1].dataset_names).toEqual(['ds_a', 'ds_b'])
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(mockSearch.mock.calls.at(-1)?.[1].cursor).toBe('second'))
+
+    await user.click(screen.getByRole('combobox', { name: 'Datasets' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'ds_b' }))
+
+    await waitFor(() => expect(mockSearch.mock.calls.at(-1)?.[1].dataset_names).toEqual(['ds_b']))
+    expect(mockSearch.mock.calls.at(-1)?.[1]).not.toHaveProperty('cursor')
+  })
+
+  it('offers no such option while the scan settings mark no row', async () => {
+    const user = userEvent.setup()
+    renderList([], { scan: null })
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+    await screen.findByText('Objective 1')
+
+    expect(screen.queryByRole('checkbox', { name: "Show rows this scan can't run" })).not.toBeInTheDocument()
+  })
+
   it('pages through the search and starts over when a filter changes', async () => {
     const user = userEvent.setup()
     mockSearch.mockResolvedValueOnce(searchPage([summary('1')], {
@@ -151,57 +244,22 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByRole('button', { name: 'New seed group' })).not.toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('searches the datasets the read it started found, from the first open', async () => {
-    const user = userEvent.setup()
-    // A dataset loaded in the catalog's own tab, which this read is the first to see.
-    function Reloading() {
-      const [datasets, setDatasets] = useState([dataset('ds_a')])
-      const [loading, setLoading] = useState(false)
-      return (
-        <ExactSeedGroupList
-          scenarioName="foundry.red_team_agent" seedGroups={[]} problems={new Map()} maxSeedGroups={100}
-          scan={{ target_name: 'target-a', techniques: ['crescendo'] }}
-          datasets={datasets} searchableDatasetNames={datasets.map(({ name }) => name)} datasetsLoading={loading} datasetsError={null} disabled={false} onChange={jest.fn()}
-          onReloadDatasets={() => {
-            setLoading(true)
-            setTimeout(() => { setDatasets([dataset('ds_a'), dataset('ds_b')]); setLoading(false) }, 0)
-          }}
-        />
-      )
-    }
-    render(<FluentProvider theme={webLightTheme}><Reloading /></FluentProvider>)
-
-    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
-
-    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
-    expect(mockSearch).toHaveBeenCalledTimes(1)
-    expect(mockSearch).toHaveBeenLastCalledWith(
-      'foundry.red_team_agent', expect.objectContaining({ dataset_names: ['ds_a', 'ds_b'] }), expect.any(AbortSignal),
-    )
-  })
-
-  it('reads the scenario\'s datasets again each time the picker opens', async () => {
+  it('opens the picker at once, on the datasets the form holds', async () => {
     const user = userEvent.setup()
     const reload = jest.fn()
     renderList([], { onReloadDatasets: reload })
 
     await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
-    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
-    expect(reload).toHaveBeenCalledTimes(1)
 
-    await user.click(screen.getByRole('button', { name: 'Done' }))
-    await user.click(await screen.findByRole('button', { name: 'Add from datasets' }))
-    expect(reload).toHaveBeenCalledTimes(2)
+    // The form reads the listing when it opens and when the browser tab comes back, not on this click.
+    expect(screen.getByRole('dialog', { name: 'Add from datasets' })).toBeInTheDocument()
+    expect(reload).not.toHaveBeenCalled()
+    expect(await screen.findByText('Objective 1')).toBeInTheDocument()
   })
 
-  it('keeps the picker closed when the read it started fails', async () => {
+  it('keeps the picker closed while the listing has failed', async () => {
     const user = userEvent.setup()
-    const { rerender } = renderList([], { datasetsLoading: true })
-    rerender(
-      <FluentProvider theme={webLightTheme}>
-        <Harness initial={[]} datasetsError="Catalog offline." datasetsLoading={false} />
-      </FluentProvider>,
-    )
+    renderList([], { datasetsError: 'Catalog offline.' })
 
     await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
 
@@ -310,7 +368,10 @@ describe('ExactSeedGroupList', () => {
     expect(await screen.findByText('Objective 1')).toBeInTheDocument()
     expect(mockSearch).toHaveBeenLastCalledWith(
       'foundry.red_team_agent',
-      { dataset_names: ['ds_a'], seed_types: ['objective'], limit: 20, data_types: [], harm_categories: [] },
+      {
+        dataset_names: ['ds_a'], seed_types: ['objective'], limit: 20, data_types: [], harm_categories: [],
+        include_rejected: false,
+      },
       expect.any(AbortSignal),
     )
     expect(screen.queryByText(/Can't run with/)).not.toBeInTheDocument()

@@ -20,6 +20,7 @@ const mockDetail = datasetsApi.getSeedGroupDetail as jest.Mock
 
 const QUERY: SeedBrowserQuery = {
   search: '',
+  datasetNames: [],
   modalities: [],
   seedTypes: [],
   harmCategories: [],

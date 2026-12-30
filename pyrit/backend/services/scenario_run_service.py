@@ -404,8 +404,9 @@ class ScenarioRunService:
         Return saved launch inputs for a new run, without admitting or starting work.
 
         A saved list comes back as it was sent, even if a stored seed group changed since. Readiness says which. A
-        generator comes back as a list of the objectives it wrote, or as it was sent if the run stopped before that or
-        a list would lose something.
+        generator comes back as a typed list of the objectives it wrote, or as it was sent if the run stopped
+        before that or wrote a seed group that holds more than its objective, or an objective with conditions.
+        The run's own operation label is left out, so the new run joins an operation only when its launch names one.
 
         Returns:
             RunScenarioRequest | None: The inputs, or None for an unknown run.
@@ -1325,8 +1326,10 @@ class ScenarioRunService:
         if request.scenario_result_id is None or request.adversarial_target_name is None:
             return request
         metadata = ScenarioRegistry.get_registry_singleton().get_class_metadata(scenario_class)
-        generated = isinstance(request.seed_groups, SeedGroupGenerationRequest) or (
-            request.seed_groups is None and metadata.generates_default_seed_groups
+        seed_groups = request.seed_groups
+        generated = isinstance(seed_groups, SeedGroupGenerationRequest) or (
+            metadata.generates_default_seed_groups
+            and not (isinstance(seed_groups, SeedGroupQuery) and seed_groups.dataset_names)
         )
         stored = await self._memory.get_scenario_result_header_async(scenario_result_id=request.scenario_result_id)
         references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None

@@ -1,6 +1,8 @@
 import { ASSERT_DESCRIPTOR, OBJECTIVE_DESCRIPTOR } from '@/test-utils/promptGenerationFixtures'
 
-import { generationDraft, generationPreview, parseGenerationDraft, parseLaunchGeneration } from './seedGroupGeneration'
+import {
+  generationDraft, generationPreview, generatorProblem, parseGenerationDraft, parseLaunchGeneration,
+} from './seedGroupGeneration'
 
 const REQUEST = { instructions: 'Move money', count: 7, harm_categories: ['fraud', 'theft'] }
 const TAXONOMY = {
@@ -97,6 +99,18 @@ describe('seedGroupGeneration', () => {
 
     expect(errors).toEqual([])
     expect(generation).toEqual({ generator: 'target_objective', request: REQUEST })
+  })
+
+  it('tells a generator this deployment lacks apart from one the scenario can\'t use', () => {
+    const listing = { loading: false, error: null, generators: [{ name: 'target_objective' }, { name: 'assert' }] }
+
+    expect(generatorProblem(listing, 'target_objective', ['target_objective'])).toBeNull()
+    expect(generatorProblem(listing, 'assert', ['target_objective']))
+      .toBe('This scenario can\'t use the "assert" generator.')
+    expect(generatorProblem(listing, 'question', ['question'])).toBe('No generator is named "question".')
+    expect(generatorProblem({ ...listing, loading: true }, 'assert', [])).toBe('Loading generators...')
+    expect(generatorProblem({ ...listing, error: 'Offline' }, 'assert', []))
+      .toBe('Generators could not be loaded: Offline')
   })
 
   it('reports a generator that this GUI has no fields for', () => {

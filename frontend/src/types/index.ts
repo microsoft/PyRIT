@@ -828,8 +828,8 @@ export type CreateConverterRequest = {
 } | {
   source: SourceInstanceSpec
   params?: never
-  /** Save the copy as its changes, rebuilt from the converter it copies after a restart. */
-  persist?: boolean
+  /** A copy made with `source` is always Temporary. */
+  persist?: never
 })
 
 /** A converter to check before saving it, as a create request would give it. */
@@ -2093,6 +2093,8 @@ export interface ScenarioSeedGroupSearchRequest extends Omit<ScenarioRunSizeEsti
   data_types?: string[]
   limit?: number
   cursor?: string
+  /** List the rows this scan rejects, which the page leaves out by default. */
+  include_rejected?: boolean
 }
 
 /** A page of stored seed groups, with the issues an exact list of them has. */
@@ -3233,6 +3235,23 @@ export interface RestoreFailure {
   message: string
   version: string | null
   dependency: SavedEntryRef | null
+}
+
+/** What a saved target, converter, or scorer is rebuilt from. */
+export interface ComponentRecipe {
+  schema_version: number
+  class_module: string
+  class_name: string
+  params: Record<string, unknown>
+}
+
+/** A saved entry's file. */
+export interface SavedEntryFile<Recipe> {
+  /** Sent back when changing the file, so a file that changed since isn't overwritten; null if it can't be read. */
+  version: string | null
+  /** Why the file can't be used; its recipe isn't given then. */
+  problem: string | null
+  recipe: Recipe | null
 }
 
 export interface RuntimeStatus {

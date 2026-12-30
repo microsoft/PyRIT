@@ -271,6 +271,17 @@ class TestAssertProvider:
         assert "web" in check(make_assert_config(web_search=True), able)
         assert AssertProvider(result=make_assert_result()).check() == []
 
+    async def test_a_copy_with_a_smaller_count_writes_that_many(self) -> None:
+        target = make_assert_generation_target()
+        provider = AssertProvider(config=make_assert_config(), targets={AssertGenerator.GENERATION_ROLE: target})
+        written = AssertProvider(result=make_assert_result())
+        with patch.object(target, "_send_prompt_to_target_async", assert_generation_response_async):
+            groups = await provider.with_count(1).generate_async()
+
+        assert AssertGroupMetadata.from_metadata(groups[0].objective.metadata).config.group_count == 1
+        assert len(groups) == len(await written.with_count(1).generate_async()) == 1
+        assert provider.count == 6
+
     @pytest.mark.parametrize(
         ("system_prompt", "target_owns_instructions"), [(None, False), (None, True), ("Be kind.", False)]
     )

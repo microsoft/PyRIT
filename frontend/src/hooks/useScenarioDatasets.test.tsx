@@ -51,6 +51,24 @@ describe('useScenarioDatasets', () => {
     await waitFor(() => expect(view.result.current.error).not.toBeNull())
   })
 
+  it('reads the listing again without a loading state, and when the tab comes back', async () => {
+    list.mockResolvedValueOnce({ items: [NAMED] })
+    const view = renderHook(() => useScenarioDatasets('test'))
+    await waitFor(() => expect(view.result.current.items).toEqual([NAMED]))
+
+    // A read while a listing is on screen shows nothing: the form keeps its rows and stays usable.
+    list.mockReturnValueOnce(new Promise(() => {}))
+    act(() => { view.result.current.reload() })
+    expect(view.result.current.loading).toBe(false)
+    expect(view.result.current.items).toEqual([NAMED])
+
+    list.mockResolvedValueOnce({ items: [NAMED] })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
+    expect(view.result.current.loading).toBe(false)
+    view.unmount()
+  })
+
   it('hides loaded metadata immediately when the runtime changes', async () => {
     list.mockResolvedValueOnce({ items: [NAMED] })
     const view = renderHook(() => useScenarioDatasets('test'))

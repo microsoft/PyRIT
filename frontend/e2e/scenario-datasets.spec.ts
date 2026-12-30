@@ -71,9 +71,14 @@ async function attachJson(testInfo: TestInfo, name: string, value: object): Prom
   await testInfo.attach(name, { path, contentType: 'application/json' })
 }
 
-function nextEstimate(page: Page, path: string = ESTIMATE_PATH): Promise<Response> {
+/**
+ * Waits for the next estimate or, with `route`, for the one the page at that route requests. The page being left can
+ * still receive its own estimate while `route` opens, and the browser discards that body with the old page.
+ */
+function nextEstimate(page: Page, path: string = ESTIMATE_PATH, route?: string): Promise<Response> {
   return page.waitForResponse((response: Response) =>
-    new URL(response.url()).pathname === path && response.request().method() === 'POST')
+    new URL(response.url()).pathname === path && response.request().method() === 'POST'
+    && (!route || response.request().headers().referer === new URL(route, response.url()).href))
 }
 
 async function expectBudget(response: Response | APIResponse, count: number): Promise<ScenarioRunSizeEstimateResponse> {
@@ -460,7 +465,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
   await search.focus()
   await search.pressSequentially('SEARCHABLE')
-  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable (Local files)'])
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable'])
   await capture(page, testInfo, 'dataset-search-keyboard', search)
   await search.press('ArrowDown')
   await search.press('Enter')
@@ -487,8 +492,9 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await expect(seedGroupLimit(page)).toHaveValue('4')
   await expect(datasetChip(page, 'acceptance_searchable')).toContainText('3')
 
-  const estimating = nextEstimate(page)
-  await page.goto(presetScannerRoutePath(SCENARIO, scenarioName))
+  const launchRoute = presetScannerRoutePath(SCENARIO, scenarioName)
+  const estimating = nextEstimate(page, ESTIMATE_PATH, launchRoute)
+  await page.goto(launchRoute)
   const response = await estimating
   const estimate = await expectBudget(response, 4)
   expect(response.request().postDataJSON().target_name).toBeUndefined()

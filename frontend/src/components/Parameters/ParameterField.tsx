@@ -4,7 +4,7 @@ import {
   Select,
   Textarea,
 } from '@fluentui/react-components'
-import type { Ref } from 'react'
+import { useState, type Ref } from 'react'
 
 import HelpField from '@/components/HelpField'
 import type { Parameter } from '@/types'
@@ -13,7 +13,9 @@ import { useParameterFieldStyles } from './ParameterField.styles'
 import {
   getInitialFormValues,
   getParameterControlKind,
+  hasLineBreak,
   isStructuredParameterFormValue,
+  KEPT_SETTING_HINT,
   parseJsonObjectFormValue,
   type ParameterFormValue,
 } from './parameterForm'
@@ -67,7 +69,11 @@ export default function ParameterField({
   controlRef,
 }: ParameterFieldProps) {
   const styles = useParameterFieldStyles()
-  const kind = getParameterControlKind(parameter)
+  // Text that has a line break gets a multi-line field, and keeps it when the user takes the last one out.
+  const [hadLineBreak, setHadLineBreak] = useState(false)
+  if (!hadLineBreak && hasLineBreak(value)) setHadLineBreak(true)
+  const declaredKind = getParameterControlKind(parameter)
+  const kind = declaredKind === 'text' && hadLineBreak && !parameter.sensitive ? 'multiline' : declaredKind
   const label = labelOverride ?? parameter.name
   const testId = `${testIdPrefix}-${parameter.name}`
   const defaultText = Array.isArray(parameter.default)
@@ -230,6 +236,14 @@ export default function ParameterField({
     )
   }
 
+  if (Array.isArray(value) && value.length > 0) {
+    return (
+      <HelpField label={label} help={help} required={parameter.required} hint={KEPT_SETTING_HINT}>
+        <Input className={styles.control} value={JSON.stringify(value)} readOnly appearance="filled-darker" data-testid={testId} />
+      </HelpField>
+    )
+  }
+
   const stringValue = typeof value === 'string' ? value : ''
   const emptyListSelected = allowEmptyList && kind === 'list' && Array.isArray(value) && value.length === 0
 
@@ -270,6 +284,8 @@ export default function ParameterField({
     .filter((part): part is string => Boolean(part)).join(' ') || undefined
 
   if (kind === 'multiline') {
+    // A text area gives every line break back as \n, so text with \r\n gets its own back.
+    const lineBreak = stringValue.includes('\r\n') ? '\r\n' : '\n'
     return (
       <HelpField
         label={label}
@@ -282,11 +298,11 @@ export default function ParameterField({
         <Textarea
           ref={fluentRef(controlRef)}
           className={styles.control}
-          value={stringValue}
+          value={stringValue.replace(/\r\n/g, '\n')}
           placeholder={placeholder}
           disabled={disabled}
           resize="vertical"
-          onChange={(_, data) => onChange(parameter.name, data.value)}
+          onChange={(_, data) => onChange(parameter.name, data.value.replace(/\n/g, lineBreak))}
           data-testid={testId}
         />
       </HelpField>

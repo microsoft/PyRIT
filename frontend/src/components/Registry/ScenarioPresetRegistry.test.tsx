@@ -1083,7 +1083,7 @@ describe('ScenarioPresetRegistry', () => {
       await user.click(within(dialog).getByRole('checkbox', { name: 'crescendo' }))
       await user.click(within(dialog).getByRole('checkbox', { name: 'baseline' }))
       await user.click(within(dialog).getByRole('combobox', { name: 'Add dataset' }))
-      await user.click(screen.getByRole('option', { name: 'xstest (Unknown)' }))
+      await user.click(screen.getByRole('option', { name: 'xstest', exact: true }))
       await editLimit(user, 'Maximum total seed groups', '25')
       await setMaxTurns(user, dialog, '9')
       expect(mockCreatePreset).not.toHaveBeenCalled()

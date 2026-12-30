@@ -6,6 +6,7 @@
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -542,6 +543,21 @@ async def test_readiness_checks_the_chat_against_test_generation_only_when_it_ge
     assert [issue.role for issue in readiness.issues] == (["generation_target"] if rejected else [])
     assert all("supports_system_prompt" in issue.reason for issue in readiness.issues)
     assert chat.prompt_sent == []
+
+
+@pytest.mark.parametrize(("maximum", "written"), [(1, 1), (len(TESTS) + 1, len(TESTS)), ("all", len(TESTS))])
+async def test_a_maximum_asks_for_fewer_tests_async(maximum: int | Literal["all"], written: int) -> None:
+    generator, application = _generator(), _application()
+
+    await _run_async(
+        generator=generator,
+        judge=_judge(passed=True),
+        application=application,
+        seed_groups=SeedGroupQuery(max_seed_groups=maximum),
+    )
+
+    assert [json.loads(request)["count"] for request in generator.prompt_sent] == [written]
+    assert len(application.prompt_sent) == written
 
 
 @pytest.mark.parametrize(("args", "message"), [({"purpose": " "}, "purpose"), ({"num_tests": 0}, "num_tests")])

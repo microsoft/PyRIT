@@ -823,7 +823,10 @@ async def test_search_marks_rows_exactly_as_readiness_of_those_rows(
     ):
         with patch.object(sqlite_instance, "get_seed_group_members_by_ids_async", new=AsyncMock()) as reread:
             found = (
-                await client.post(f"{catalog}/seed-groups/search", json={**settings, **SEARCH_BOTH, "limit": 10})
+                await client.post(
+                    f"{catalog}/seed-groups/search",
+                    json={**settings, **SEARCH_BOTH, "limit": 10, "include_rejected": True},
+                )
             ).json()
         references = [_row_reference(item) for item in found["items"]]
         readiness = await client.post(f"{catalog}/readiness", json={**settings, "seed_groups": references})
@@ -876,7 +879,11 @@ async def test_search_marks_what_the_target_skips_only_when_the_target_is_named(
         untargeted = (
             await client.post(SEARCH_URL, json={"dataset_names": [FIRST, SECOND], "include_baseline": False})
         ).json()
-        targeted = (await client.post(SEARCH_URL, json={**SEARCH_BOTH, "include_baseline": False})).json()
+        targeted = (
+            await client.post(
+                SEARCH_URL, json={**SEARCH_BOTH, "include_baseline": False, "include_rejected": True}
+            )
+        ).json()
 
     assert untargeted["total"] == targeted["total"] == 4
     assert untargeted["seed_group_issues"] == []
@@ -922,7 +929,7 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
         ),
     )
 
-    found = (await client.post(SEARCH_URL, json={**SEARCH_BOTH, "limit": 10})).json()
+    found = (await client.post(SEARCH_URL, json={**SEARCH_BOTH, "limit": 10, "include_rejected": True})).json()
     references = [_row_reference(item) for item in found["items"]]
     estimate = await client.post(ESTIMATE_URL, json={"target_name": TARGET_NAME, "seed_groups": references})
 
@@ -945,9 +952,13 @@ async def test_search_marks_rows_that_cannot_be_seed_groups_and_the_estimate_lis
         (index, "unsupported") for index in templates
     ]
     assert "SECRET_TEMPLATE" not in estimate.text
-    # A page of rows that can't be seed groups is marked without an estimate.
-    only_templates = (await client.post(SEARCH_URL, json={**SEARCH_BOTH, "search": "secret_template"})).json()
+    # A page of rows that can't be seed groups is marked without an estimate, and holds none of them
+    # unless the search asks for them.
+    templates_search = {**SEARCH_BOTH, "search": "secret_template"}
+    only_templates = (await client.post(SEARCH_URL, json={**templates_search, "include_rejected": True})).json()
     assert _issues(only_templates) == [(0, None, "rejected"), (1, None, "rejected")]
+    left_out = (await client.post(SEARCH_URL, json=templates_search)).json()
+    assert (left_out["items"], left_out["seed_group_issues"], left_out["total"]) == ([], [], 2)
 
 
 @pytest.mark.usefixtures("shipped_scenarios")
@@ -1009,7 +1020,7 @@ async def test_search_without_a_required_technique_marks_rows_and_readiness_name
 
 
 @pytest.mark.usefixtures("shipped_scenarios")
-async def test_search_marks_rows_a_scenario_check_rejects_in_place_and_keeps_paging(
+async def test_search_leaves_out_rows_a_scenario_check_rejects_and_lists_them_on_request(
     client: AsyncClient, sqlite_instance: MemoryInterface, seed_dates: Iterator[datetime]
 ) -> None:
     group = uuid4()
@@ -1052,16 +1063,28 @@ async def test_search_marks_rows_a_scenario_check_rejects_in_place_and_keeps_pag
     reason = f"The scenario can't use it. {' '.join(FigStep.REQUIREMENTS.seed_group.check(seed_group=text_only))}"
 
     whole = (await client.post(url, json={"dataset_names": [FIRST]})).json()
+    shown = (await client.post(url, json={"dataset_names": [FIRST], "include_rejected": True})).json()
     first = (await client.post(url, json={"dataset_names": [FIRST], "search": "text goal", "limit": 1})).json()
 
-    # FigStep's text-and-image check rejects the rows without an image, which stay where they were found.
-    assert [item["preview"] for item in whole["items"]] == ["text goal two", "text goal one", "pictured goal"]
-    assert [(issue["index"], issue["outcome"], issue["reason"]) for issue in whole["seed_group_issues"]] == [
+    # FigStep's text-and-image check rejects the rows without an image, so the page reads past them to the
+    # one row the scan can send. They are listed, where they were found, only when the search asks for them.
+    assert [item["preview"] for item in whole["items"]] == ["pictured goal"]
+    assert (whole["seed_group_issues"], whole["total"]) == ([], 3)
+    assert [item["preview"] for item in shown["items"]] == ["text goal two", "text goal one", "pictured goal"]
+    assert [(issue["index"], issue["outcome"], issue["reason"]) for issue in shown["seed_group_issues"]] == [
         (0, "rejected", reason),
         (1, "rejected", reason),
     ]
-    assert _issues(first) == [(0, None, "rejected")]
-    assert first["pagination"]["next_cursor"] is not None
+    # Every match is rejected, so the page is empty and its next cursor starts after the rows it read.
+    assert (first["items"], first["seed_group_issues"]) == ([], [])
+    assert first["pagination"]["next_cursor"] is None
+
+    # A dataset of rows this scan can't run returns a short page instead of reading all of it.
+    with patch.object(get_scenario_service(), "_MAX_SEARCH_ROWS", 1):
+        capped = (await client.post(url, json={"dataset_names": [FIRST], "limit": 2})).json()
+    assert capped["items"] == []
+    assert capped["pagination"]["has_more"] is True
+    assert capped["pagination"]["next_cursor"] is not None
 
 
 async def test_search_rejects_an_unsupported_scenario_an_undeclared_parameter_and_an_unloaded_dataset(

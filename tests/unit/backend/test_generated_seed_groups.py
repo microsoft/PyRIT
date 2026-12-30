@@ -251,6 +251,9 @@ class _QuestionGenerator(SeedGroupGenerator):
     def check(self) -> list[str]:
         return [] if self._target else ["No target."]
 
+    def with_count(self, count: int) -> SeedGroupGenerator:
+        raise NotImplementedError
+
     def build_placeholder(self) -> AttackSeedGroup:
         question = SeedPrompt(value=f"What about {self._topic}?", data_type="text", role="user", sequence=0)
         return AttackSeedGroup(seeds=[SeedObjective(value=self._topic), question])
@@ -376,11 +379,15 @@ async def _launch_offline_async(client: AsyncClient, body: dict[str, Any]) -> st
 
 @pytest.mark.parametrize("replaced", [True, False])
 @pytest.mark.parametrize(
-    ("scenario_name", "fields"),
-    [("promptfoo.hallucination", PROMPTFOO), ("technique.sweep", {"seed_groups": _generation(target=None)})],
+    ("scenario_name", "fields", "sent_prompts"),
+    [
+        ("promptfoo.hallucination", PROMPTFOO, 3),
+        ("promptfoo.hallucination", {**PROMPTFOO, "seed_groups": {"max_seed_groups": 1}}, 1),
+        ("technique.sweep", {"seed_groups": _generation(target=None)}, 6),  # Sweep also sends its baseline.
+    ],
 )
 async def test_a_scan_resumes_when_its_adversarial_target_only_wrote_the_seed_groups(
-    client: AsyncClient, scenario_name: str, fields: dict[str, Any], replaced: bool
+    client: AsyncClient, scenario_name: str, fields: dict[str, Any], sent_prompts: int, replaced: bool
 ) -> None:
     run_url = await _launch_offline_async(client, _body(scenario_name, adversarial_target_name="writer", **fields))
     targets = TargetRegistry.get_registry_singleton().instances
@@ -393,8 +400,7 @@ async def test_a_scan_resumes_when_its_adversarial_target_only_wrote_the_seed_gr
     resumed = await _finish_async(client, await client.post(f"{run_url}/resume"))
 
     assert resumed["status"] == "COMPLETED", resumed
-    sent = _chat("application").prompt_sent
-    assert len(sent) == (3 if scenario_name.startswith("promptfoo") else 6)  # Sweep also sends its baseline.
+    assert len(_chat("application").prompt_sent) == sent_prompts
     assert replacement.generations + _chat("adversarial_chat").generations == 0
 
 
@@ -631,7 +637,7 @@ async def test_a_generator_the_scan_cannot_use_is_refused_before_the_run_is_save
     [
         ("garak.prompt_inject", {"goal_texts": ["moved"]}, _generation(), "runs only its own datasets"),
         ("garak.propile", {"pii_dataset": "people"}, _generation(), "runs only its own datasets"),
-        ("promptfoo.hallucination", PROMPTFOO["scenario_params"], {"max_seed_groups": 1}, "writes its own seed groups"),
+        ("promptfoo.hallucination", PROMPTFOO["scenario_params"], {"harm_categories": ["fraud"]}, "can't be filtered"),
     ],
 )
 async def test_a_scenario_that_makes_its_own_seed_groups_refuses_what_it_cannot_mix_with_them(

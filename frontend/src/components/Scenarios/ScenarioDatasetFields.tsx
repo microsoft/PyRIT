@@ -1,8 +1,8 @@
 import { type Ref, useEffect, useId, useMemo, useState } from 'react'
 
 import {
-  Button, Combobox, Divider, Link, MessageBar, MessageBarActions, MessageBarBody, Option, OptionGroup, Spinner,
-  Tag, TagGroup, Text, mergeClasses,
+  Button, Combobox, Divider, Link, MessageBar, MessageBarActions, MessageBarBody, Option, OptionGroup,
+  type PositioningProps, Spinner, Tag, TagGroup, Text, mergeClasses,
 } from '@fluentui/react-components'
 
 import { MODALITY_LABELS } from '@/components/Config/targetFilters'
@@ -13,7 +13,7 @@ import type {
 
 import DatasetLimitControl from './DatasetLimitControl'
 import {
-  datasetChoices, datasetFacts, datasetHasProvider, datasetNameWithOrigin, type DatasetSettingProblem,
+  datasetChoices, datasetFacts, datasetHasProvider, type DatasetSettingProblem,
   datasetsNeedingImport, parseCaseLimit, queriedDatasetNames,
 } from './datasetPresentation'
 import { useScenarioDatasetFieldsStyles } from './ScenarioDatasetFields.styles'
@@ -24,6 +24,18 @@ import { fluentRef } from '@/utils/fluentRef'
 type DatasetFilterKey = 'harm_categories' | 'data_types'
 
 const DATASETS_PATH = '/datasets'
+
+// The scenario picker's positioning: below the box, shrunk to the room there, and above only when there is
+// none. Stable nested values prevent Fluent from rebuilding the popup position manager on rerenders.
+const DATASET_PICKER_POSITIONING: PositioningProps = {
+  align: 'start',
+  autoSize: 'height',
+  fallbackPositions: ['above-start'],
+  matchTargetSize: 'width',
+  offset: { crossAxis: 0, mainAxis: 2 },
+  overflowBoundary: 'window',
+  position: 'below',
+}
 
 interface ScenarioDatasetFieldsProps {
   /** The scenario whose stored seed groups the maximum is counted against. Without one, no count is shown. */
@@ -90,9 +102,9 @@ export default function ScenarioDatasetFields({
     && (request.dataset_names ?? request.harm_categories ?? request.data_types) != null
   const canAdd = options.max_selected == null || selected.length < options.max_selected
   const replaceSingleSource = options.max_selected === 1
-  // Opening the picker reads the listing again, and a picker disabled while that runs loses what is typed
-  // into it. Only a scenario that offers its own listing, which is read once, waits for it.
-  const busy = disabled || (options.compatible_only === true && loading)
+  // The listing is read when the form opens and again when the browser tab comes back, never on a click,
+  // so the picker is only out of use before the first answer arrives.
+  const busy = disabled || loading
   // Only a dataset in memory can be drawn from, so only those are offered. More arrive from the Datasets
   // page, which the message below links to.
   const inMemory = datasets.filter((dataset) => dataset.loaded)
@@ -203,8 +215,8 @@ export default function ScenarioDatasetFields({
     required={pickerRequired}
     {...(shownError ? { 'aria-invalid': true, 'aria-describedby': errorId } : {})}
     disabled={busy || (options.compatible_only === true && Boolean(metadataError))}
-    // A scenario that takes datasets from its own listing read it once; the others look again on each open.
-    onOpenChange={(_, data) => { if (data.open && options.compatible_only !== true) onReload() }}
+    listbox={{ className: styles.listbox }}
+    positioning={DATASET_PICKER_POSITIONING}
     onChange={(event) => setSearch(event.target.value)}
     onOptionSelect={(_, data) => {
       const name = data.optionValue
@@ -212,10 +224,7 @@ export default function ScenarioDatasetFields({
       onChange({ ...request, dataset_names: replaceSingleSource ? [name] : [...selected, name] })
       setSearch('')
     }}>
-    {addableDatasetNames.map((name) => {
-      const label = datasetNameWithOrigin(name, datasets.find((dataset) => dataset.name === name))
-      return <Option key={name} value={name} text={label} aria-label={label}>{label}</Option>
-    })}
+    {addableDatasetNames.map((name) => <Option key={name} value={name} text={name}>{name}</Option>)}
   </Combobox>
 
   const filterOptions = (['harm_categories', 'data_types'] as const).map((key) => ({
@@ -228,11 +237,9 @@ export default function ScenarioDatasetFields({
 
   return (
     <div className={styles.root}>
-      {loading && rows.length === 0 && <Spinner size="tiny" label="Loading datasets..." />}
       {/* A dataset load is already shown on its chip, so its announcement takes no space and nothing moves. */}
-      {rows.length > 0 && (loadingSelected || loading) && <Text role="status" size={200}
-        className={loadingSelected ? styles.visuallyHidden : styles.hint}>
-        {loadingSelected ? 'Loading datasets...' : 'Checking dataset details...'}
+      {loadingSelected && <Text role="status" size={200} className={styles.visuallyHidden}>
+        Loading datasets...
       </Text>}
       {!allLoaded && importNames.length > 0 && (
         <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>
@@ -304,7 +311,9 @@ export default function ScenarioDatasetFields({
             </Tag>
           })}
         </TagGroup>}
-        {canSelect && (canAdd || replaceSingleSource) && picker}
+        {canSelect && (canAdd || replaceSingleSource) && (loading
+          ? <div className={styles.pickerSpinner}><Spinner size="tiny" label="Loading datasets..." /></div>
+          : picker)}
         {!canSelect && rows.length === 0 && <Text>This run uses no named datasets.</Text>}
         {nothingToAdd && <Text size={200} className={styles.hint}>
           {datasets.length === 0 ? 'No compatible datasets available. ' : "None of this scenario's datasets is loaded. "}

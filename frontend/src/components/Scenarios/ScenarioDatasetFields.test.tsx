@@ -97,9 +97,7 @@ async function editMaximum(user: ReturnType<typeof userEvent.setup>, value: stri
 
 async function addDataset(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
   await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-  const dataset = DATASETS.find((item) => item.name === name)
-  const origin = dataset?.origins?.length ? 'Local files' : 'Unknown'
-  await user.click(screen.getByRole('option', { name: `${name} (${origin})`, exact: true }))
+  await user.click(screen.getByRole('option', { name, exact: true }))
 }
 
 /** The chip of one dataset, found by the name it shows. */
@@ -146,7 +144,7 @@ describe('ScenarioDatasetFields', () => {
     const user = userEvent.setup()
     render(<Harness />)
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['other (Local files)'])
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['other'])
 
     render(<Harness datasets={[REMOTE]} defaults={{ ...DEFAULTS, dataset_names: [] }} />)
     expect(screen.getAllByText("None of this scenario's datasets is loaded.", { exact: false })).not.toHaveLength(0)
@@ -373,14 +371,6 @@ describe('ScenarioDatasetFields', () => {
     expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeDisabled()
   })
 
-  it('reads the listing again when the picker opens', async () => {
-    const user = userEvent.setup()
-    const reload = jest.fn()
-    render(<Harness onReload={reload} />)
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    expect(reload).toHaveBeenCalledTimes(1)
-  })
-
   it('shows each failed load with a Retry for only the datasets that failed together', async () => {
     const user = userEvent.setup()
     const onRetryLoad = jest.fn()
@@ -449,8 +439,8 @@ describe('ScenarioDatasetFields', () => {
     render(<Harness options={{ ...OPTIONS, mode: 'subset', allowed_names: ['stored', 'other'], max_selected: 1 }}
       onChange={onChange} />)
     await user.click(screen.getByRole('combobox', { name: 'Choose dataset' }))
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['other (Local files)'])
-    await user.click(screen.getByRole('option', { name: 'other (Local files)', exact: true }))
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['other'])
+    await user.click(screen.getByRole('option', { name: 'other', exact: true }))
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual({ dataset_names: ['other'] })
   })
 
@@ -462,36 +452,39 @@ describe('ScenarioDatasetFields', () => {
     expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
   })
 
-  it('announces a metadata read and clears it after checking', () => {
+  it('waits for the first listing where the box will be, and says nothing above it', () => {
     const view = render(<Harness loading />)
-    expect(screen.getByRole('status')).toHaveTextContent('Checking dataset details...')
+    // The one spinner stands in the box's place, so the box doesn't move when the listing arrives.
+    expect(screen.getByText('Loading datasets...')).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
+
     view.rerender(<Harness />)
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    expect(screen.queryByText('Loading datasets...')).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeEnabled()
   })
 
-  it('takes what is typed into the picker while the listing is read again', async () => {
+  it('opens the picker without reading the listing, and is out of use only before the first one', async () => {
     const user = userEvent.setup()
-    // Opening the picker reads the listing again, so a picker disabled meanwhile would lose the typing.
-    render(<Harness loading datasets={[STORED, OTHER]} />)
+    const onReload = jest.fn()
+    // The form reads the listing when it opens and when the browser tab comes back, so a click waits
+    // for nothing and nothing moves under the pointer.
+    const view = render(<Harness loading datasets={[]} onReload={onReload} />)
+    expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
 
-    await user.type(screen.getByRole('combobox', { name: 'Add dataset' }), 'oth')
+    view.rerender(<Harness datasets={[STORED, OTHER]} onReload={onReload} />)
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
 
-    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toHaveValue('oth')
-    expect(screen.getByRole('option', { name: 'other (Local files)' })).toBeInTheDocument()
+    expect(onReload).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['other'])
   })
 
-  it('waits for the listing a compatible-only scenario reads once', () => {
-    render(<Harness loading options={{ ...OPTIONS, compatible_only: true }} />)
-
-    expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeDisabled()
-  })
-
-  it('names a chip by its dataset and shows where each choice came from in the picker', async () => {
+  it('names a chip and an option by the dataset alone', async () => {
     const user = userEvent.setup()
     render(<Harness datasets={[STORED, { ...OTHER, origins: [] }]} />)
     expect(within(chip('stored')).getByText('stored')).toBeInTheDocument()
     expect(screen.queryByText('stored (Local files)')).not.toBeInTheDocument()
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    expect(screen.getByRole('option', { name: 'other (Unknown)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'other', exact: true })).toBeInTheDocument()
   })
 })

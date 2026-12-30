@@ -92,6 +92,7 @@ export default function ScenarioPresetConfigControls({
   const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: false })
   const datasetsShown = !scenario.generates_default_seed_groups
     || queriedDatasetNames(config.seed_groups, datasetBaseline.defaults).length > 0
+    || config.seed_groups.max_seed_groups != null
   const dynamicParameters = useMemo(() => scenarioDynamicParameters(scenario), [scenario])
   const reportDatasetProblems = useCallback(
     (problems: DatasetSettingProblem[]) => onDatasetValidationChange(problems[0]?.message ?? null),
@@ -184,27 +185,6 @@ export default function ScenarioPresetConfigControls({
               testIdPrefix="preset-param"
             />
           ))}
-          {datasetProjectionLoading && <Spinner size="tiny" label="Updating dataset preview..." />}
-          <ReadinessMessages
-            subject="this preset"
-            checking={readiness.state === 'loading'}
-            issues={launchProblems}
-            failure={readinessFailure}
-            issuesLabel="Preset configuration issues"
-            errorLabel="Preset readiness error"
-            issuesTitle="This configuration can't launch:"
-            onRetry={retryReadiness}
-          />
-          {datasetProjectionError !== null && (
-            <MessageBar intent="warning">
-              <MessageBarBody>
-                {/* A problem readiness reports is shown once, above; the preview then only says it couldn't update. */}
-                {launchProblems.length > 0 || (readinessFailure !== null && !readinessRetryable(readinessFailure))
-                  ? 'Dataset preview could not be updated.'
-                  : `Dataset preview could not be updated: ${datasetProjectionError}`}
-              </MessageBarBody>
-            </MessageBar>
-          )}
           <SeedGroupTabs tabs={seedGroupTabs} selected={config.generation ? 'generate' : 'random'} disabled={disabled}
             onSelect={(tab) => {
               if (config.generation) setClosedGeneration(config.generation)
@@ -237,6 +217,29 @@ export default function ScenarioPresetConfigControls({
               />
             )}
           </SeedGroupTabs>
+          {/* What the server says about this configuration sits under the tray, as the launch form has it, so
+              a check that comes and goes doesn't move the tray. */}
+          {datasetProjectionLoading && <Spinner size="tiny" label="Updating dataset preview..." />}
+          <ReadinessMessages
+            subject="this preset"
+            checking={readiness.state === 'loading'}
+            issues={launchProblems}
+            failure={readinessFailure}
+            issuesLabel="Preset configuration issues"
+            errorLabel="Preset readiness error"
+            issuesTitle="This configuration can't launch:"
+            onRetry={retryReadiness}
+          />
+          {datasetProjectionError !== null && (
+            <MessageBar intent="warning">
+              <MessageBarBody>
+                {/* A problem readiness reports is shown once, above; the preview then only says it couldn't update. */}
+                {launchProblems.length > 0 || (readinessFailure !== null && !readinessRetryable(readinessFailure))
+                  ? 'Dataset preview could not be updated.'
+                  : `Dataset preview could not be updated: ${datasetProjectionError}`}
+              </MessageBarBody>
+            </MessageBar>
+          )}
         </div>
       </section>
     </>

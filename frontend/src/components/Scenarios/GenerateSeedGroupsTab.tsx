@@ -11,7 +11,7 @@ import type { PromptGeneratorsState } from '@/hooks/usePromptGenerators'
 import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
 import type { TargetInstance } from '@/types'
 
-import type { SeedGroupGenerationDraft } from './seedGroupGeneration'
+import { generatorProblem, type SeedGroupGenerationDraft } from './seedGroupGeneration'
 import { useTrayFieldStyles } from './TrayRow.styles'
 
 const useStyles = makeStyles({
@@ -48,7 +48,7 @@ export default function GenerateSeedGroupsTab({
     return (
       <MessageBar intent="error">
         <MessageBarBody>
-          Generators could not be loaded: {generators.error}
+          {generatorProblem(generators, value.generator, generatorNames)}
           <Button className={styles.retry} icon={<ArrowSyncRegular />} onClick={generators.retry}>Retry</Button>
         </MessageBarBody>
       </MessageBar>
@@ -57,10 +57,11 @@ export default function GenerateSeedGroupsTab({
   const { generator } = value
   const options = generators.generators.filter((item) => generatorNames.includes(item.name))
   const chosen = options.find((item) => item.name === generator)
+  const problem = generatorProblem(generators, generator, generatorNames)
   return (
     <div className={fieldStyles.fields}>
       <Field label="Generator" required orientation="horizontal" validationState={chosen ? 'none' : 'error'}
-        validationMessage={chosen ? null : `No generator is named "${generator}".`}>
+        validationMessage={problem}>
         <div className={styles.generator}>
           <Select className={styles.select} value={generator} disabled={disabled} aria-describedby={descriptionId}
             onChange={(_, data) => onChange({ ...value, generator: data.value })}>
@@ -68,6 +69,10 @@ export default function GenerateSeedGroupsTab({
             {options.map((item) => <option key={item.name} value={item.name}>{item.display_name}</option>)}
           </Select>
           {chosen && <Text id={descriptionId} size={200} className={styles.description}>{chosen.description}</Text>}
+          {/* Nothing to choose from says so, instead of leaving only a name the scan can't use. */}
+          {!chosen && options.length === 0 && <Text id={descriptionId} size={200} className={styles.description}>
+            This deployment has none of the generators this scenario can use.
+          </Text>}
         </div>
       </Field>
       {chosen && <GeneratorFieldsView key={generator} generator={generator} value={value.settings[generator]}

@@ -298,14 +298,19 @@ class SeedGroupListResponse(BaseModel):
 
 
 class ScenarioSeedGroupSearchResponse(SeedGroupListResponse):
-    """A page of stored seed groups found for a scenario, marked with the issues an exact list of them reports."""
+    """
+    A page of stored seed groups found for a scenario, marked with the issues an exact list of them reports.
+
+    A row the scan rejects is left out unless the search asks for it, so ``total`` counts the matching
+    rows before any is left out and is larger than the rows a caller can page through.
+    """
 
     seed_group_issues: list[SeedGroupIssue] = Field(
         default_factory=list,
         description=(
             "Why a selected technique or the baseline would skip or adapt a row, or why the scenario rejects it, "
             "by the row's position in items, as readiness of an exact list of these rows gives them. "
-            "Rows with issues stay listed"
+            "A row a technique skips or adapts stays listed"
         ),
     )
 

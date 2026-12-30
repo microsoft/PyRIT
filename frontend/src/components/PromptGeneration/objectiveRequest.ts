@@ -1,4 +1,5 @@
 import { asRecord, parseWholeNumber, readNumberText, readString, readStringList } from './generationFormHelpers'
+import type { PreviewLine } from './generatorUi'
 
 const DEFAULT_OBJECTIVE_COUNT = 20
 export const MAX_OBJECTIVE_COUNT = 1_000
@@ -44,7 +45,7 @@ export function parseObjectiveRequest(
 }
 
 /** The fields as labels and values, for a run preview. */
-export function objectiveRequestPreview(text: ObjectiveRequestText): (readonly [label: string, value: string])[] {
+export function objectiveRequestPreview(text: ObjectiveRequestText): PreviewLine[] {
   return [
     ['Instructions', text.instructions],
     ['Number of objectives', text.count],

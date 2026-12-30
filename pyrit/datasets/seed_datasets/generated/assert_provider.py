@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.datasets.seed_datasets.generated.seed_group_generator import (
@@ -76,11 +77,25 @@ class AssertProvider(SeedGroupGenerator):
         self._targets = dict(targets or {})
         self._config = AssertGenerationConfig.model_validate(config)
         self._result = result
+        self._count = self._config.group_count
 
     @property
     def count(self) -> int:
         """How many seed groups it writes."""
-        return self._config.group_count
+        return self._count
+
+    def with_count(self, count: int) -> AssertProvider:
+        """
+        Copy this generator to write another number of seed groups. A supplied result gives its first ones.
+
+        Returns:
+            AssertProvider: The copy.
+        """
+        provider = copy.copy(self)
+        provider._count = count
+        if self._result is None:
+            provider._config = self._config.model_copy(update={"group_count": count})
+        return provider
 
     def check(self) -> list[str]:
         """
@@ -124,7 +139,7 @@ class AssertProvider(SeedGroupGenerator):
             list[AttackSeedGroup]: The seed groups. Each records the policy it was written for.
         """
         result = await self._get_result_async()
-        return [seed_group.model_copy(deep=True) for seed_group in result.seed_groups]
+        return [seed_group.model_copy(deep=True) for seed_group in result.seed_groups[: self._count]]
 
     def _get_generator(self) -> AssertGenerator:
         if self._generator is not None:

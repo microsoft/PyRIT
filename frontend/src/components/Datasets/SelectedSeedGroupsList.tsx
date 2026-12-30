@@ -76,7 +76,7 @@ function SkipReasons({ problems }: SeedGroupProblemsProps) {
 }
 
 /** What a closed row says about itself: where it came from, its turns, its media, and its harm categories. */
-function RowBadges({ seedGroup, showDataset }: { seedGroup: ExactSeedGroup, showDataset: boolean }) {
+export function RowBadges({ seedGroup, showDataset }: { seedGroup: ExactSeedGroup, showDataset: boolean }) {
   const styles = useSelectedSeedGroupsListStyles()
   const typed = typedEntry(seedGroup)
   const turns = typed?.turns ?? []
