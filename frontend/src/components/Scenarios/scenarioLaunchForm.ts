@@ -49,13 +49,19 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
 /** Where a scan gets its seed groups: drawn from datasets, a list that all runs, or written when it starts. Only the open tab's are sent. */
 export type SeedGroupTab = 'random' | 'exact' | 'generate'
 
-/** The ways a scenario can take its seed groups. A preset can't hold an exact list. */
-export function scenarioSeedGroupTabs(scenario: RegisteredScenario, { exactList }: { exactList: boolean }): SeedGroupTab[] {
-  return [
-    'random',
-    ...(exactList && scenario.exact_selection.unsupported_reason === null ? ['exact' as const] : []),
-    ...(scenario.seed_group_generators.length > 0 ? ['generate' as const] : []),
-  ]
+/**
+ * The ways a scenario can take its seed groups. A preset can't hold an exact list. The selected tab always shows,
+ * so a saved choice the scenario can't use can be left for one that it can.
+ */
+export function scenarioSeedGroupTabs(
+  scenario: RegisteredScenario, { exactList, selected }: { exactList: boolean, selected: SeedGroupTab },
+): SeedGroupTab[] {
+  const usable = {
+    random: true,
+    exact: exactList && scenario.exact_selection.unsupported_reason === null,
+    generate: scenario.seed_group_generators.length > 0,
+  }
+  return (['random', 'exact', 'generate'] as const).filter((tab) => usable[tab] || tab === selected)
 }
 
 /** The related launch-form fields that change together through explicit actions. */

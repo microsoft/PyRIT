@@ -37,6 +37,7 @@ export function useMatchingSeedGroupCount(
         seed_types: ['objective'],
         harm_categories: [...harmCategories],
         data_types: [...dataTypes],
+        include_rejected: true,
         limit: 1,
       }, controller.signal).then(
         (response) => { if (!controller.signal.aborted) setAnswer({ asked, count: response.total }) },

@@ -305,7 +305,7 @@ export default function ScenarioDatasetFields({
                 || !permitted || incompatibleDatasetNames.includes(name))
             return <Tag key={name} value={name} disabled={disabled} appearance="brand" shape="circular"
               {...(removable ? { dismissible: true, 'aria-label': `Remove ${name}` } : {})}>
-              {/* The chip keeps the dataset's own name; the picker says where each one came from. */}
+              {/* A chip says the dataset's name and how many seed groups it holds, as the picker names it. */}
               <span className={styles.chipName}>{name}</span>
               <span className={styles.chipFact}>{datasetFact(name)}</span>
             </Tag>

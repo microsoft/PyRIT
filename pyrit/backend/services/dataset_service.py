@@ -43,7 +43,7 @@ from pyrit.datasets import (
     load_datasets_async,
 )
 from pyrit.exceptions.dataset_exception import DatasetAPIException
-from pyrit.memory import CentralMemory
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 from pyrit.memory.dataset_mutation import DatasetVersionConflictError, editable_seed
 from pyrit.models import (
@@ -295,15 +295,13 @@ class DatasetService:
         """
         dataset_names = list(dict.fromkeys(name or None for name in dataset_names))
         validate_text_search(value=search, pattern=value_pattern)
-        fingerprint = fingerprint_filters(
-            filters={
-                "dataset_names": sorted(name or "" for name in dataset_names),
-                "data_types": data_types or None,
-                "harm_categories": [category.lower() for category in harm_categories] if harm_categories else None,
-                "seed_types": seed_types or None,
-                "search": search or None,
-                "value_pattern": value_pattern,
-            }
+        fingerprint = self._fingerprint_seed_group_filters(
+            dataset_names=dataset_names,
+            search=search,
+            value_pattern=value_pattern,
+            data_types=data_types,
+            harm_categories=harm_categories,
+            seed_types=seed_types,
         )
         after = decode_keyset_cursor(cursor=cursor, fingerprint=fingerprint)
         if cursor and after is None:
@@ -339,16 +337,7 @@ class DatasetService:
             )
         else:
             groups, total, next_after = {}, 0, None
-        next_cursor = (
-            encode_keyset_cursor(
-                timestamp=next_after.timestamp,
-                identifier=next_after.identifier,
-                fingerprint=fingerprint,
-                tiebreaker=next_after.tiebreaker,
-            )
-            if next_after
-            else None
-        )
+        next_cursor = self._encode_seed_group_cursor(after=next_after, fingerprint=fingerprint) if next_after else None
         items = [
             await self._summarize_async(dataset_name=dataset_name, group_id=group_id, seeds=seeds)
             for (dataset_name, group_id), seeds in groups.items()
@@ -365,6 +354,74 @@ class DatasetService:
             total=total,
         )
         return page, list(groups.values())
+
+    def get_cursor_after(
+        self,
+        *,
+        members: Sequence[SeedRecord],
+        dataset_names: Sequence[str | None],
+        search: str | None = None,
+        value_pattern: str | None = None,
+        data_types: Sequence[PromptDataType] | None = None,
+        harm_categories: Sequence[str] | None = None,
+        seed_types: Sequence[SeedType] | None = None,
+    ) -> str:
+        """
+        Get the cursor that continues ``list_seed_groups_async`` after one of the rows it returned.
+
+        Args:
+            members (Sequence[SeedRecord]): The row's stored members, as returned beside the page.
+            dataset_names (Sequence[str | None]): The datasets listed.
+            search (str | None): The literal text searched for.
+            value_pattern (str | None): The LIKE pattern searched for instead.
+            data_types (Sequence[PromptDataType] | None): The data types matched.
+            harm_categories (Sequence[str] | None): The harm categories matched.
+            seed_types (Sequence[SeedType] | None): The seed types matched.
+
+        Returns:
+            str: A cursor for the same datasets and filters.
+        """
+        return self._encode_seed_group_cursor(
+            after=MemoryInterface.get_seed_group_position(members=members, seed_types=seed_types),
+            fingerprint=self._fingerprint_seed_group_filters(
+                dataset_names=dataset_names,
+                search=search,
+                value_pattern=value_pattern,
+                data_types=data_types,
+                harm_categories=harm_categories,
+                seed_types=seed_types,
+            ),
+        )
+
+    @staticmethod
+    def _fingerprint_seed_group_filters(
+        *,
+        dataset_names: Sequence[str | None],
+        search: str | None,
+        value_pattern: str | None,
+        data_types: Sequence[PromptDataType] | None,
+        harm_categories: Sequence[str] | None,
+        seed_types: Sequence[SeedType] | None,
+    ) -> str:
+        return fingerprint_filters(
+            filters={
+                "dataset_names": sorted({name or "" for name in dataset_names}),
+                "data_types": data_types or None,
+                "harm_categories": [category.lower() for category in harm_categories] if harm_categories else None,
+                "seed_types": seed_types or None,
+                "search": search or None,
+                "value_pattern": value_pattern,
+            }
+        )
+
+    @staticmethod
+    def _encode_seed_group_cursor(*, after: DecodedKeysetCursor, fingerprint: str) -> str:
+        return encode_keyset_cursor(
+            timestamp=after.timestamp,
+            identifier=after.identifier,
+            fingerprint=fingerprint,
+            tiebreaker=after.tiebreaker,
+        )
 
     async def get_seed_group_detail_async(
         self, *, dataset_name: str | None, group_id: UUID, editable: bool = False
@@ -492,7 +549,10 @@ class DatasetService:
             )
         }
         keys = {
-            identifier: (min(seed.date_added for seed in members), str(identifier))
+            identifier: (
+                MemoryInterface.get_seed_group_position(members=members, seed_types=seed_types).timestamp,
+                str(identifier),
+            )
             for identifier, members in matched.items()
         }
         ordered = sorted(matched, key=lambda identifier: keys[identifier], reverse=True)

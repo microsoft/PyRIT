@@ -46,6 +46,25 @@ describe('useScenarioDatasets', () => {
     await waitFor(() => expect(view.result.current.items[0]?.name).toBe('new'))
     await act(async () => { completeOld([NAMED]) })
     expect(view.result.current.items[0]?.name).toBe('new')
+  })
+
+  it('keeps the listing when the read for a returning tab fails, and reports a read that was asked for', async () => {
+    list.mockRejectedValueOnce(new Error('offline'))
+    const view = renderHook(() => useScenarioDatasets('test'))
+    await waitFor(() => expect(view.result.current.error).not.toBeNull())
+
+    list.mockResolvedValueOnce({ items: [NAMED] })
+    act(() => { view.result.current.reload() })
+    await waitFor(() => expect(view.result.current.items).toEqual([NAMED]))
+
+    let fail: (error: Error) => void = () => {}
+    list.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
+    await act(async () => { fail(new Error('offline')) })
+    expect(view.result.current.items).toEqual([NAMED])
+    expect(view.result.current.error).toBeNull()
+
     list.mockRejectedValueOnce(new Error('offline'))
     act(() => { view.result.current.reload() })
     await waitFor(() => expect(view.result.current.error).not.toBeNull())

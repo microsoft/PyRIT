@@ -136,6 +136,27 @@ async def test_list_seed_groups_reports_a_damaged_stored_seed_as_a_server_error_
 
 
 @pytest.mark.parametrize("editable", [False, True])
+async def test_seed_groups_with_an_objective_are_listed_by_its_date_async(
+    *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
+) -> None:
+    group, start = uuid4(), datetime(2026, 1, 1, tzinfo=UTC)
+    common: dict[str, Any] = {"dataset_name": DATASET, "added_by": "test"}
+    await _store(
+        sqlite_instance,
+        SeedPrompt(value="oldest", prompt_group_id=group, date_added=start, **common),
+        SeedObjective(value="newest", prompt_group_id=group, date_added=start + timedelta(days=2), **common),
+        SeedObjective(value="between", date_added=start + timedelta(days=1), **common),
+    )
+    params = {"dataset_name": DATASET, "editable": editable}
+
+    objectives = (await client.get(URL, params={**params, "seed_type": "objective"})).json()
+    everything = (await client.get(URL, params=params)).json()
+
+    assert [item["preview"] for item in objectives["items"]] == ["newest", "between"]
+    assert [item["preview"] for item in everything["items"]] == ["between", "newest"]
+
+
+@pytest.mark.parametrize("editable", [False, True])
 async def test_seed_group_pattern_cursor_is_bound_to_mode_and_pattern(
     *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
 ) -> None:

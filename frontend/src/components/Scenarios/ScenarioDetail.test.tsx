@@ -927,8 +927,12 @@ describe('ScenarioDetail', () => {
       })
 
       expect(await screen.findByRole('region', { name: 'Datasets' })).toBeInTheDocument()
+      // Clearing the box to type another number leaves the section where it is.
+      const maximum = screen.getByRole('textbox', { name: 'Maximum total seed groups' })
+      await user.clear(maximum)
+      await user.type(maximum, '2')
       await confirmRunPreview(user)
-      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ max_seed_groups: 1 })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ max_seed_groups: 2 })
     })
 
     it('says why it left out a linked dataset, and writes its own seed groups', async () => {

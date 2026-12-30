@@ -353,9 +353,7 @@ class TestAdvisoryIssues:
 
         assert await service.get_preset_async(name="quick_scan") is not None
 
-    async def test_a_preset_that_names_an_unregistered_generator_says_so(
-        self, service: ScenarioPresetService
-    ) -> None:
+    async def test_a_preset_that_names_an_unregistered_generator_says_so(self, service: ScenarioPresetService) -> None:
         generation = SeedGroupGenerationRequest(generator="nope", request={})
 
         saved = await service.save_preset_async(preset=_preset(seed_groups=generation), expected_version=None)
@@ -369,9 +367,7 @@ class TestAdvisoryIssues:
 
         saved = await service.save_preset_async(preset=_preset(seed_groups=generation), expected_version=None)
 
-        assert saved.issues == [
-            PresetIssue(field="seed_groups.request", message="instructions: Field required")
-        ]
+        assert saved.issues == [PresetIssue(field="seed_groups.request", message="instructions: Field required")]
 
     async def test_a_preset_whose_scenario_cannot_run_what_its_generator_writes_says_so(
         self, service: ScenarioPresetService, scenario_registry: MagicMock
@@ -388,8 +384,7 @@ class TestAdvisoryIssues:
             PresetIssue(
                 field="seed_groups.generator",
                 message=(
-                    f"Scenario '{SCENARIO_NAME}' can't run the seed groups that generator "
-                    "'target_objective' writes."
+                    f"Scenario '{SCENARIO_NAME}' can't run the seed groups that generator 'target_objective' writes."
                 ),
             )
         ]

@@ -165,11 +165,18 @@ describe('ExactSeedGroupList', () => {
     expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled()
 
     mockSearch.mockResolvedValue(searchPage([], {
+      total: 500, pagination: { limit: 20, has_more: true, next_cursor: 'third', prev_cursor: null },
+    }))
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('None of the next 200 matches can run in this scan.')).toBeInTheDocument()
+
+    mockSearch.mockResolvedValue(searchPage([], {
       total: 500, pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
     }))
     await user.click(screen.getByRole('button', { name: 'Next page' }))
 
-    expect(await screen.findByText('No row in these datasets is one this scan can run.')).toBeInTheDocument()
+    // Earlier pages may have held rows this scan can run.
+    expect(await screen.findByText('No more rows this scan can run.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
   })
 
@@ -356,6 +363,15 @@ describe('ExactSeedGroupList', () => {
     })
   })
 
+  it('says that no row of the datasets can run when the first page is the only one', async () => {
+    const user = userEvent.setup()
+    mockSearch.mockResolvedValue(searchPage([], { total: 3 }))
+    renderList()
+    await user.click(screen.getByRole('button', { name: 'Add from datasets' }))
+
+    expect(await screen.findByText('No row in these datasets is one this scan can run.')).toBeInTheDocument()
+  })
+
   it('finds rows but marks none while the scan settings are incomplete', async () => {
     const user = userEvent.setup()
     mockSearch.mockResolvedValue(searchPage([summary('1')], {
@@ -370,7 +386,8 @@ describe('ExactSeedGroupList', () => {
       'foundry.red_team_agent',
       {
         dataset_names: ['ds_a'], seed_types: ['objective'], limit: 20, data_types: [], harm_categories: [],
-        include_rejected: false,
+        // Without marks nothing would say that rows are missing, so none is left out.
+        include_rejected: true,
       },
       expect.any(AbortSignal),
     )
