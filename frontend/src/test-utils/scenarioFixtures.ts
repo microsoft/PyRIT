@@ -35,7 +35,7 @@ export function makeScenario(overrides: Partial<RegisteredScenario> = {}): Regis
     supported_parameters: [],
     supported_parameter_names: overrides.supported_parameter_names ?? [
       'objective_target', 'scenario_techniques', 'technique_converters', 'seed_groups',
-      'memory_labels', 'max_concurrency', 'max_retries', 'include_baseline',
+      'memory_labels', 'max_concurrency', 'scenario_error_policy', 'include_baseline',
       ...(overrides.supported_parameters ?? []).map((parameter) => parameter.name),
     ],
     default_run_size: {

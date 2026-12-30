@@ -292,6 +292,17 @@ saved entry that couldn't be restored keeps PyRIT from becoming ready; an
 administrator can delete its file from the list on the **Configuration** page,
 then select **Reinitialize PyRIT** or restart the backend.
 
+The edit icon on a saved converter's row changes its settings, but not its name
+or type. On other rows it's grayed out and says why, and a temporary converter
+also has a **Temporary** badge by its name. Chats and runs that use the converter
+from then on get the new settings; work already running, and other entries that
+use it, keep the old ones until PyRIT is reinitialized or the backend restarts. A
+cleared number, list, or choice goes back to its default; cleared text stays
+empty. A list the dialog can't show as comma-separated text, such as one with a
+comma in an entry, stays as saved. If the converter changed since the dialog read
+it, **Look again** puts your changes on top of its latest settings. It names each
+setting that someone else changed too, since saving replaces their value.
+
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
 
@@ -355,7 +366,8 @@ Before a target is created, the backend checks it. If the provider rejects its
 credentials, has no such model or deployment, or can't be reached, the target
 isn't created and the dialog says why. When a target stops working later, the
 Targets table shows it: a lock when its credentials are rejected, or an error
-icon with the reason when it can't be used for another reason. See
+icon with the reason when it can't be used for another reason. A warning icon
+means that detecting its capabilities failed, so it kept the ones it had. See
 [target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the
@@ -370,9 +382,8 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
-converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+edit, adds a Temporary copy under a new name. To keep a converter, create it with
+**New Converter**. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
@@ -388,12 +399,16 @@ Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
-Use **Auto-detect capabilities** to select targets and run live checks. Results
+Use **Auto-detect capabilities** to select targets and run live checks. The backend
+checks one target at a time and continues if you leave the page; the table shows
+which targets are waiting or being checked, including those checked when the
+backend starts. Results
 apply automatically for the current backend session. Checks can incur provider
 charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
-capabilities.
+capabilities. To detect every shared target when the backend starts, use the
+[`detect_target_capabilities` initializer](../getting_started/pyrit_conf.md#target-capability-detection).
 See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 

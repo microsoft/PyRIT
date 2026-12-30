@@ -12,7 +12,8 @@ import { exactSeedGroup, type ExactSeedGroup } from '@/components/Datasets/exact
 import { sameTarget } from '@/utils/targetIdentity'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
-import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
+import { copiedErrorSetting, type ScenarioErrorSetting } from './scenarioErrorSetting'
+import { DEFAULT_MAX_CONCURRENCY } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
   techniques: ScenarioTechniqueSummary[]
@@ -59,7 +60,8 @@ export interface ScenarioLaunchFormState {
   exactSeedGroups: readonly ExactSeedGroup[]
   datasetProblems: DatasetSettingProblem[]
   maxConcurrency: number
-  maxRetries: number
+  /** Null leaves it to the server, whose initializers may set one. */
+  scenarioErrorPolicy: ScenarioErrorSetting | null
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -87,7 +89,7 @@ export type ScenarioLaunchFormAction =
   | { type: 'changeExactSeedGroups', change: (seedGroups: readonly ExactSeedGroup[]) => readonly ExactSeedGroup[] }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'setMaxConcurrency', value: number }
-  | { type: 'setMaxRetries', value: number }
+  | { type: 'setScenarioErrorPolicy', policy: ScenarioErrorSetting | null }
   | { type: 'setParam', name: string, value: ParameterFormValue }
   | { type: 'clearPrependedConversation' }
 
@@ -154,7 +156,7 @@ export function initialScenarioLaunchForm({
     ...initialSeedGroups(initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames),
     datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
-    maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,
+    scenarioErrorPolicy: copiedErrorSetting(initialRun),
     scenarioParamValues: getInitialFormValues(dynamicParameters, {
       ...(preset?.preset.scenario_params ?? {}),
       ...(initialRun?.scenario_params ?? {}),
@@ -241,8 +243,8 @@ export function reduceScenarioLaunchForm(
       return { ...state, datasetProblems: action.problems }
     case 'setMaxConcurrency':
       return { ...state, maxConcurrency: action.value }
-    case 'setMaxRetries':
-      return { ...state, maxRetries: action.value }
+    case 'setScenarioErrorPolicy':
+      return { ...state, scenarioErrorPolicy: action.policy }
     case 'setParam':
       return { ...state, scenarioParamValues: { ...state.scenarioParamValues, [action.name]: action.value } }
     case 'clearPrependedConversation':

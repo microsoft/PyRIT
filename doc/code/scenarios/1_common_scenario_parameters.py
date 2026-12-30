@@ -12,7 +12,7 @@
 # # Common Scenario Parameters
 #
 # This guide covers the key parameters for configuring scenarios programmatically: datasets,
-# techniques, baseline execution, and custom scorers. All examples use `RedTeamAgent` but the
+# techniques, baseline execution, error handling, and custom scorers. All examples use `RedTeamAgent` but the
 # patterns apply to any scenario. The last section,
 # [Reporting Every Conversation](#reporting-every-conversation), shows how to print each attack's
 # conversation and save a full HTML report.
@@ -310,6 +310,16 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # baseline skips groups it can't use under either policy.
 #
 # [Technique Requirements](./6_technique_requirements.ipynb) lists what each technique needs.
+
+# %% [markdown]
+# ## Error Policy
+#
+# `scenario_error_policy` says how a run handles attacks that couldn't finish, for example because the
+# target timed out. By default, a run stops if more than 20% of its attacks have errors, and skips the rest
+# of a technique if more than 10% of that technique's attacks do. While you develop a technique, stop at the
+# first error instead, with `ScenarioErrorPolicy(max_error_percent=0)`, or
+# `--scenario-error-policy max_error_percent=0` on the CLI. [Resiliency](../setup/2_resiliency.ipynb)
+# describes every setting.
 
 # %% [markdown]
 # ## Trials Per Objective

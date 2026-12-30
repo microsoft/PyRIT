@@ -5483,59 +5483,46 @@ describe("ChatWindow Integration", () => {
       expect(createArgs.system_prompt).toBeUndefined();
     });
 
-    it("clears a retained system prompt when switching to an unsupported target", async () => {
+    it.each([
+      ["its target turns out not to support one", mockTarget.target_registry_name],
+      ["another target doesn't support one", "no_support_b"],
+    ])("keeps a typed system prompt and says to remove it when %s", async (_case: string, unsupportedName: string) => {
       const user = userEvent.setup();
       primeSendMocks();
-
-      const supportedA: TargetInstance = {
+      const unsupportedTarget: TargetInstance = {
         ...mockTarget,
-        target_registry_name: "supports_a",
-        capabilities: buildCapabilities({ supports_system_prompt: true }),
-      };
-      const unsupportedB: TargetInstance = {
-        ...mockTarget,
-        target_registry_name: "no_support_b",
+        target_registry_name: unsupportedName,
         capabilities: buildCapabilities({ supports_system_prompt: false }),
       };
-      const supportedC: TargetInstance = {
-        ...mockTarget,
-        target_registry_name: "supports_c",
-        capabilities: buildCapabilities({ supports_system_prompt: true }),
-      };
-
-      const { rerender } = render(
+      const chatWith = (activeTarget: TargetInstance) => (
         <TestWrapper>
-          <ChatWindow {...defaultProps} activeTarget={supportedA} />
+          <ChatWindow {...defaultProps} activeTarget={activeTarget} />
         </TestWrapper>
       );
-
+      const { rerender } = render(chatWith(supportedTarget));
       await user.click(screen.getByRole("button", { name: /system prompt/i }));
-      await user.type(
-        screen.getByRole("textbox", { name: /system prompt/i }),
-        "You are helpful"
-      );
-
-      // Switch to an unsupported target (should clear), then to another
-      // supporting one so the cleared value is observable on send.
-      rerender(
-        <TestWrapper>
-          <ChatWindow {...defaultProps} activeTarget={unsupportedB} />
-        </TestWrapper>
-      );
-      rerender(
-        <TestWrapper>
-          <ChatWindow {...defaultProps} activeTarget={supportedC} />
-        </TestWrapper>
-      );
-
+      const systemPrompt = screen.getByRole("textbox", { name: /system prompt/i });
+      await user.type(systemPrompt, "You are helpful");
       await user.type(screen.getByPlaceholderText("Type prompt here"), "Hello");
-      await user.click(screen.getByRole("button", { name: "Send message" }));
 
-      await waitFor(() => {
-        expect(mockedAttacksApi.createAttack).toHaveBeenCalled();
-      });
-      const createArgs = mockedAttacksApi.createAttack.mock.calls[0][0];
-      expect(createArgs.system_prompt).toBeUndefined();
+      rerender(chatWith(unsupportedTarget));
+
+      expect(systemPrompt).toHaveValue("You are helpful");
+      expect(screen.getByTestId("system-prompt-reason")).toHaveTextContent(
+        "This target does not support system prompts. Remove yours to send."
+      );
+      const send = screen.getByRole("button", { name: "Send message" });
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      await user.click(send);
+      expect(mockedAttacksApi.createAttack).not.toHaveBeenCalled();
+
+      await user.clear(systemPrompt);
+      expect(screen.getByTestId("system-prompt-reason")).toHaveTextContent(
+        /^This target does not support system prompts\.$/
+      );
+      await user.click(send);
+      await waitFor(() => expect(mockedAttacksApi.createAttack).toHaveBeenCalled());
+      expect(mockedAttacksApi.createAttack.mock.calls[0][0].system_prompt).toBeUndefined();
     });
 
     it("preserves the system prompt across supporting targets", async () => {

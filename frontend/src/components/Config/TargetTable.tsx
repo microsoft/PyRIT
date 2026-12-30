@@ -27,6 +27,7 @@ import {
   ErrorCircleFilled,
   KeyFilled,
   LockClosedFilled,
+  WarningFilled,
 } from '@fluentui/react-icons'
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
@@ -223,13 +224,32 @@ function HealthStatus({ target }: { target: TargetInstance }) {
   )
 }
 
-/** Render who can use the target and what the last request or health check showed about it. */
+/**
+ * An orange warning icon labeled with why capability detection failed. An unhealthy target shows only its health icon,
+ * which already explains the failure.
+ */
+function DetectionFailedIndicator({ target }: { target: TargetInstance }) {
+  const styles = useTargetTableStyles()
+  const error = target.capability_detection_error
+  if (!error || target.health?.status === 'unhealthy') {
+    return null
+  }
+  const label = `Capability detection failed: ${error}`
+  return (
+    <Tooltip content={label} relationship="label">
+      <WarningFilled className={styles.detectionFailedIcon} role="img" aria-label={label} tabIndex={0} />
+    </Tooltip>
+  )
+}
+
+/** Render who can use the target, what the last request or health check showed, and whether detection failed. */
 function AccountCell({ target }: { target: TargetInstance }) {
   const styles = useTargetTableStyles()
   return (
     <span className={styles.accountCell}>
       <Text size={200}>{TARGET_ACCOUNT_LABELS[targetAccount(target)]}</Text>
       <HealthStatus target={target} />
+      <DetectionFailedIndicator target={target} />
     </span>
   )
 }
@@ -366,7 +386,7 @@ export default function TargetTable({
   )
   const noTargetsMatch = displayedTargets.length > 0 && filteredTargets.length === 0
   const isSelected = (target: TargetInstance): boolean => detecting
-    ? Boolean(detectionResults[target.target_registry_name])
+    ? detectionResults[target.target_registry_name]?.requested === true
     : !excludedTargets.has(target.target_registry_name)
   const selectedTargets = filteredTargets.filter(isSelected)
   const selectionVisible = selecting || detecting

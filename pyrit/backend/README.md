@@ -79,20 +79,22 @@ its database collation.
 - `POST /api/targets/{id}/check-health` - Check the target now, with a test request when its class takes one (a
   round robin through its inner targets, each sent one when its class takes them) and otherwise from what its
   requests showed, and return it with the result in `health` (see Target health below). An unknown target returns 404
-- `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
-  apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
-  Detection probes the registered target with task-local probe settings, so
-  concurrent requests and the target's configuration are unaffected. It has a
-  four-minute operation deadline, releases its probe conversations afterward, and
-  returns the updated target. Changes last only for the current backend session.
-  An unsupported composite target returns 400, an unknown target 404, a changed or
-  busy target 409, an inconclusive check 502, and an operation timeout 504.
+- `POST /api/targets/{id}/detect-capabilities` - Start live capability checks of the
+  registered target. Send `{"expected_hash": "<identifier hash>"}`. Returns 202 with the
+  target at once; the checks continue without the client. Targets are checked one at a
+  time, and one that is already queued isn't queued again. Read the target to follow
+  `capability_detection_state` (`waiting`, `checking`, or null). When it's null again, the
+  result is applied and `capabilities_detected` is true, or `capability_detection_error`
+  says why the target kept its capabilities. Shutting down or applying configuration stops the checks and records neither. A target's checks can take up to four minutes and don't affect concurrent
+  requests. Changes last only for the current backend session. An unsupported composite
+  target returns 400, an unknown target 404, and a changed target 409.
   Checks send provider requests and can incur charges. Request acceptance does
   not verify full feature behavior; features without probes keep declared values.
   Shared target discovery first requires a successful control request with a
   declared input. A failed control request is inconclusive, not evidence that
   features are unsupported, and leaves the target unchanged.
-  For round-robin targets, each child is checked the same way. The parent
+  For round-robin targets, each child is checked the same way, except that one already
+  queued on its own is checked only then. The parent
   reports shared input combinations and feature support, and all possible outputs.
   Only the selected parent is updated, after every child check succeeds; child
   configuration and round-robin rotation stay unchanged. The four-minute deadline
@@ -432,9 +434,7 @@ or keep an uploaded file. A saved converter or scorer can use this server's keys
 the configuration do, except that a saved scorer can't send this server's key to an endpoint it sets, so
 `AzureContentFilterScorer` is saved without an `endpoint`. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
-converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
-Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
-converter sends requests and how it signs in. A private converter or scorer can't be saved (**422**). A taken
+converter copy made with `source` can't be saved, and neither can a private converter or scorer (**422**). A taken
 converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
 **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
@@ -492,12 +492,14 @@ save one:
   Replace a saved entry's recipe: send the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. The recipe replaces the saved one whole, so a field left out is
   cleared, except `owner`, which keeps who saved the entry (**422** for a recipe that isn't valid, including one with
-  another kind's `auth_mode`, `server_credential`, or `source`). Its class or attack type, the converter a copy copies
-  (`source`), and who saved it can't change (**422**). The entry is rebuilt through
+  another kind's `auth_mode` or `server_credential`). A parameter's number that a browser only wrote another way, such
+  as 2 for 2.0, stays as it was saved. So does a whole number above 2**53 that rounds to the same value in a browser:
+  9007199254740992 sent for a saved 9007199254740993 changes nothing. Its class or attack type and who saved it can't
+  change (**422**). The entry is rebuilt through
   the API that creates one, so the same checks and codes apply, such as the typed **400** for settings that can't be
   saved, the **403** for settings only an administrator can use, the checks for a server credential this server
   lists, and for a target the test request a new one gets (**400** with the reason when it shows the target can't be
-  used; see Target health); a copy is rebuilt from the converter it copies as that converter is now. The running entry stays registered
+  used; see Target health). The running entry stays registered
   until the rebuilt one replaces it in one step, and a run, chat, or other entry that already uses it keeps its old
   settings until it finishes or the configuration is applied again. The response has the recipe as written, its new
   `version`, and `running`. **404** when no running saved entry the caller can see has the name. **409** when the entry

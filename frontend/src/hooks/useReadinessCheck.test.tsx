@@ -1,8 +1,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 
+import { capabilities } from '@/test-utils/promptGenerationFixtures'
+import { makeTarget } from '@/test-utils/targetFixtures'
 import type { ScenarioReadiness } from '@/types'
 
-import { type Readiness, readinessRetryable, useReadinessCheck } from './useReadinessCheck'
+import {
+  type Readiness, readinessRetryable, RegisteredTargetsContext, useReadinessCheck,
+} from './useReadinessCheck'
 
 interface Props {
   request: string | null
@@ -113,6 +117,31 @@ describe('useReadinessCheck', () => {
     await waitFor(() => expect(result.current.readiness).toEqual({ state: 'ready', readiness: READY }))
     expect(check).toHaveBeenCalledTimes(2)
     expect(check).toHaveBeenLastCalledWith('third', expect.any(AbortSignal))
+  })
+
+  it('checks again when what any registered target supports changes, not when the targets are only listed again', async () => {
+    const check = jest.fn().mockResolvedValueOnce(BLOCKED).mockResolvedValueOnce(READY)
+    const target = makeTarget({
+      target_registry_name: 'only_in_a_preset', capabilities: capabilities({ supports_multi_turn: false }),
+    })
+    let targets = [makeTarget({ target_registry_name: 'other' }), target]
+    const { result, rerender } = renderHook(
+      () => useReadinessCheck({ request: 'a', requestKey: 'a', check, enabled: true }),
+      { wrapper: ({ children }) => (
+        <RegisteredTargetsContext.Provider value={targets}>{children}</RegisteredTargetsContext.Provider>
+      ) },
+    )
+    await waitFor(() => expect(result.current.readiness).toEqual({ state: 'ready', readiness: BLOCKED }))
+
+    targets = [...targets]
+    rerender()
+    expect(result.current.readiness).toEqual({ state: 'ready', readiness: BLOCKED })
+
+    targets = [targets[0], { ...target, capabilities: capabilities({ supports_multi_turn: true }) }]
+    rerender()
+    expect(result.current.readiness).toEqual({ state: 'loading' })
+    await waitFor(() => expect(result.current.readiness).toEqual({ state: 'ready', readiness: READY }))
+    expect(check).toHaveBeenCalledTimes(2)
   })
 
   it('stops the check in flight when the form goes away', () => {

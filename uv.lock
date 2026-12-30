@@ -6138,7 +6138,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'gcg'", specifier = ">=2.7.0" },
     { name = "torch", marker = "extra == 'huggingface'", specifier = ">=2.7.0" },
     { name = "tqdm", specifier = ">=4.67.1" },
-    { name = "transformers", specifier = ">=5.0.0rc3" },
+    { name = "transformers", specifier = ">=5.25.0" },
     { name = "treelib", specifier = ">=1.7.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.53.0" },
     { name = "wcwidth", specifier = ">=0.2.14" },

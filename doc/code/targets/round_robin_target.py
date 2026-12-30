@@ -17,7 +17,9 @@
 #
 # **Key considerations:**
 # - All inner targets must be the same concrete class (e.g., all `OpenAIChatTarget`).
-# - All inner targets must have identical TargetConfigurations (capabilities, policy, and normalization pipeline)
+# - All inner targets must have identical TargetConfigurations (capabilities, policy, and normalization pipeline).
+#   They are compared as declared, so detection doesn't change which targets can be combined. After it, the round robin
+#   supports what all of its inner targets support.
 # - All inner targets must support multi-turn conversations and editable history.
 # - Inner targets must have the same behavioral parameters (model, temperature, top_p) used for evaluation hashing. This allows
 # users to evaluate round-robin targets for scoring and attack evaluation with confidence that results are comparable to using the
