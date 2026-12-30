@@ -239,8 +239,6 @@ test('dataset sources load automatically and are separate from Parameters', asyn
   await total.fill('12')
   await section.screenshot({ path: testInfo.outputPath('datasets-custom.png') })
   await total.fill('0')
-  // Reset clears only the dataset selection, so a maximum edit doesn't offer it.
-  await expect(section.getByRole('button', { name: 'Reset datasets' })).toHaveCount(0)
   await expect(section.getByRole('alert')).toContainText('Maximum total seed groups must be a positive integer')
   // Launch scan stays enabled and lists the invalid limit with a way back to it.
   await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
@@ -280,7 +278,7 @@ test('native Azure ML advanced controls retain steps and reset to default guidan
   await expect(resetTemperature).toHaveAttribute('placeholder', 'Defaults to 1.0')
 })
 
-test('dataset rows add immediately, edit in place, share filters, and reset without loading', async ({ page }) => {
+test('dataset chips are added and taken out at once, and share their filters', async ({ page }) => {
   await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
@@ -294,11 +292,11 @@ test('dataset rows add immediately, edit in place, share filters, and reset with
   await page.getByRole('option', { name: 'Image', exact: true }).click()
   await expect(section.getByRole('button', { name: 'Remove filter Image' })).toBeVisible()
   await expect(section.getByText('Filters:', { exact: true })).toHaveCount(0)
-  await section.getByRole('button', { name: 'Reset datasets' }).click()
+  // A dataset taken out can be put back from the same picker, without loading it again.
+  await section.getByRole('combobox', { name: 'Add dataset' }).click()
+  await page.getByRole('option', { name: 'harmbench (Unknown)', exact: true }).click()
   await expect(chips.getByText('harmbench', { exact: true })).toBeVisible()
-  // harmbench loaded when the page opened; resetting back to it does not load it again.
   await expect(chips).toContainText('200')
-  // Resetting puts the scenario's datasets back; the filters the scan asks for stay as they are.
   await expect(section.getByRole('button', { name: 'Remove filter Image' })).toBeVisible()
 })
 

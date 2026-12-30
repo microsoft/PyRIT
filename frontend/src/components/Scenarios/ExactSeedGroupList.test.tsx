@@ -113,7 +113,7 @@ describe('ExactSeedGroupList', () => {
     await user.click(screen.getByRole('button', { name: 'Done' }))
 
     const rows = within(await screen.findByRole('region', { name: 'Selected seed groups' })).getAllByRole('row')
-    expect(rows.slice(1).map((row) => row.textContent)).toEqual(['Objective 2ds_a'])
+    expect(rows.slice(1).map((row) => row.textContent)).toEqual(['Objective 2Dataset: ds_a'])
   })
 
   it('pages through the search and starts over when a filter changes', async () => {
@@ -267,7 +267,10 @@ describe('ExactSeedGroupList', () => {
       objective: 'Name the painter', harm_categories: [],
       turns: [{ role: 'user', text: null, media: [{ data_type: 'image_path', value: 'pyrit-upload:1', mime_type: 'image/png' }] }],
     }]))
-    expect(await screen.findByText('user: [image]')).toBeInTheDocument()
+    const row = await screen.findByRole('row', { name: /Name the painter/ })
+    expect(within(row).getByText('New')).toBeInTheDocument()
+    expect(within(row).getByText('1 turn')).toBeInTheDocument()
+    expect(within(row).getByText('Image')).toBeInTheDocument()
   })
 
   it('keeps the typed seed group open when its file cannot be uploaded', async () => {

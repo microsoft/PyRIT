@@ -140,7 +140,7 @@ function initialSeedGroups(
   return {
     seedGroupTab: datasetNames === undefined ? savedTab : 'random',
     seedGroupEdits: datasetNames === undefined ? query : { ...query, dataset_names: [...datasetNames] },
-    exactSeedGroups: Array.isArray(saved) ? saved.map(exactSeedGroup) : [],
+    exactSeedGroups: Array.isArray(saved) ? saved.map((entry) => exactSeedGroup(entry)) : [],
     generation: generationDraft(generation, generators),
   }
 }

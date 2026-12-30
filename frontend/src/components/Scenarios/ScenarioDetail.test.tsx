@@ -897,7 +897,7 @@ describe('ScenarioDetail', () => {
       renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
 
       expect(await screen.findByRole('tab', { name: 'Exact list' })).toHaveAttribute('aria-selected', 'true')
-      expect(listedRows()[0]).toHaveTextContent(`${groupId(1)}harmbench`)
+      expect(listedRows()[0]).toHaveTextContent(`${groupId(1)}Dataset: harmbench`)
       await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].seed_groups).toEqual(seedGroupList))
       const dialog = await openRunPreview(user)
       expect(within(dialog).getByText('3 selected seed groups')).toBeInTheDocument()
@@ -3221,8 +3221,10 @@ describe('ScenarioDetail', () => {
     expect(mockEstimateRun.mock.calls.some((call) =>
       call[1].scenario_params?.scope === 'one' && call[1].seed_groups === undefined,
     )).toBe(true)
-    await user.click(screen.getByRole('button', { name: 'Reset datasets' }))
-    await screen.findByText('remote', { exact: true })
+    // The datasets the narrowed scope rejects are still there to take out, one chip at a time.
+    await user.click(screen.getByRole('button', { name: 'Remove harmbench' }))
+    await user.click(screen.getByRole('button', { name: 'Remove ds_a' }))
+    await waitFor(() => expect(screen.queryByText(/Select a permitted source/)).not.toBeInTheDocument())
   })
 
   it('lists an invalid maximum, and Go to datasets moves to it rather than Add dataset', async () => {
@@ -4834,7 +4836,8 @@ describe('ScenarioDetail', () => {
         ] })
         renderDetail(`${ASSERT_PATH}?dataset=own_set`)
 
-        expect(await screen.findByText('Not loaded')).toBeInTheDocument()
+        // Nothing fetches it now, but the launch loads the scan's datasets.
+        expect(await screen.findByText('Loads at launch')).toBeInTheDocument()
         expect(screen.queryByTestId('omitted-linked-datasets')).not.toBeInTheDocument()
         await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
         await confirmRunPreview(user)

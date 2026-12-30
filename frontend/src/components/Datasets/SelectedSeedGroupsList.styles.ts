@@ -19,7 +19,17 @@ export const useSelectedSeedGroupsListStyles = makeStyles({
     overflowWrap: 'anywhere',
   },
   name: lineClamp(3),
-  datasetCell: { width: '30%' },
+  context: {
+    ...lineClamp(1),
+    color: tokens.colorNeutralForeground3,
+  },
+  badges: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalXS,
+    paddingTop: tokens.spacingVerticalXXS,
+  },
   actionsCell: { width: '3em' },
   problem: { color: tokens.colorNeutralForeground3 },
   blockingProblem: { color: tokens.colorPaletteRedForeground1 },

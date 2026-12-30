@@ -4,7 +4,7 @@ import { Button, Link, MessageBar, MessageBarActions, MessageBarBody, Text } fro
 import { AddRegular, ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
 import {
-  exactSeedGroup, storedSeedGroup, type ExactSeedGroup, type ExactSeedGroupProblem,
+  exactSeedGroup, releaseSeedGroupPreviews, storedSeedGroup, type ExactSeedGroup, type ExactSeedGroupProblem,
 } from '@/components/Datasets/exactSeedGroups'
 import SeedEditDrawer from '@/components/Datasets/SeedEditDrawer'
 import SeedGroupPickerDialog from '@/components/Datasets/SeedGroupPickerDialog'
@@ -83,9 +83,12 @@ export default function ExactSeedGroupList({
   }
   const remove = (removed: string): void => {
     if (seedGroups.length === 1 && !picking) focusAddButton()
-    onChange((current) => current.filter(({ key }) => key !== removed))
+    onChange((current) => {
+      for (const row of current) if (row.key === removed) releaseSeedGroupPreviews(row)
+      return current.filter(({ key }) => key !== removed)
+    })
   }
-  const editor = useTypedSeedGroupEditor((seedGroup) => { add(exactSeedGroup(seedGroup)) })
+  const editor = useTypedSeedGroupEditor((seedGroup, previews) => { add(exactSeedGroup(seedGroup, previews)) })
   const searchable = datasets.filter((dataset) => searchableDatasetNames.includes(dataset.name))
   const emptyDatasets = datasets.length === 0
     ? 'No compatible datasets available.'
@@ -113,14 +116,14 @@ export default function ExactSeedGroupList({
   // of those reads run at a time. The text read is the stored seed group's latest, which is what a row whose
   // version changed offers.
   const [readErrors, setReadErrors] = useState<ReadonlyMap<string, ApiError>>(new Map())
-  const findUnread = (): ExactSeedGroup[] => seedGroups.filter(({ entry, text }) => text === null && !('objective' in entry))
+  const findUnread = (): ExactSeedGroup[] => seedGroups.filter(({ entry, stored }) => stored === null && !('objective' in entry))
   const [unread, setUnread] = useState(findUnread)
   useEffect(() => {
     const controller = new AbortController()
     for (const row of unread) {
       readLatest(row, controller.signal).then((latest) => {
         if (controller.signal.aborted || !latest) return
-        onChange((current) => current.map((item) => (item.key === row.key ? { ...item, text: latest.text } : item)))
+        onChange((current) => current.map((item) => (item.key === row.key ? { ...item, stored: latest.stored } : item)))
       }, (error: unknown) => {
         if (!controller.signal.aborted) setReadErrors((current) => new Map(current).set(row.key, toApiError(error)))
       })
@@ -129,7 +132,7 @@ export default function ExactSeedGroupList({
   }, [unread, onChange])
 
   const missingKeys = new Set([...readErrors].filter(([, error]) => error.status === 404).map(([key]) => key))
-  const failedRows = seedGroups.filter(({ key, text }) => text === null && readErrors.has(key) && !missingKeys.has(key))
+  const failedRows = seedGroups.filter(({ key, stored }) => stored === null && readErrors.has(key) && !missingKeys.has(key))
   const readAgain = (): void => {
     // Setting the rows stops the reads still running, so those rows are read again too.
     setUnread(findUnread().filter(({ key }) => !missingKeys.has(key)))

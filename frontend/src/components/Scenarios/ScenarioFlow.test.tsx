@@ -38,6 +38,10 @@ jest.mock('@/services/api', () => ({
     getScenario: jest.fn(),
     listCatalog: jest.fn(),
     listModules: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 0, pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
     startRun: jest.fn(),
   },
   scenarioPresetsApi: {

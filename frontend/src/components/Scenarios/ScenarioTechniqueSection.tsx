@@ -24,6 +24,8 @@ interface ScenarioTechniqueSectionProps {
   selectionError: string | null
   /** What a listed Launch scan found about the selected techniques, beyond the selection error; the list announces it. */
   issues?: readonly string[]
+  /** What a technique won't run of the exact list, by technique name. */
+  seedGroupNotes?: ReadonlyMap<string, string> | undefined
   /** The section Go to techniques scrolls to. */
   sectionRef?: Ref<HTMLElement>
   /** The first technique that can be selected; Go to techniques focuses it. */
@@ -49,6 +51,7 @@ export default function ScenarioTechniqueSection({
   selectionOverLimit,
   selectionError,
   issues = [],
+  seedGroupNotes,
   sectionRef,
   focusRef,
   disabled,
@@ -214,6 +217,11 @@ export default function ScenarioTechniqueSection({
                     )
                   })}
                 </div>
+              )}
+              {seedGroupNotes?.get(technique.name) && (
+                <Text size={200} className={styles.errorText} data-testid={`technique-seed-groups-${technique.name}`}>
+                  {seedGroupNotes.get(technique.name)}
+                </Text>
               )}
               {technique.disabled && (
                 <Text id={baselineUnavailableId} size={200} className={styles.hint}>

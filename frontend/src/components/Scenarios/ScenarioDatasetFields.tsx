@@ -13,7 +13,7 @@ import type {
 
 import DatasetLimitControl from './DatasetLimitControl'
 import {
-  datasetChoices, datasetFacts, datasetNameWithOrigin, type DatasetSettingProblem,
+  datasetChoices, datasetFacts, datasetHasProvider, datasetNameWithOrigin, type DatasetSettingProblem,
   datasetsNeedingImport, parseCaseLimit, queriedDatasetNames,
 } from './datasetPresentation'
 import { useScenarioDatasetFieldsStyles } from './ScenarioDatasetFields.styles'
@@ -50,6 +50,8 @@ interface ScenarioDatasetFieldsProps {
   onRetryDifferenceCheck?: () => void
   /** Stored datasets the listing left out because their contents don't meet the scenario's requirements. */
   incompatibleDatasetNames?: readonly string[] | undefined
+  /** Whether launching this scan loads the datasets it needs; a saved preset launches nothing. */
+  loadsAtLaunch?: boolean
   /** Marks the picker required until the first dataset is chosen. */
   required?: boolean
   /**
@@ -68,7 +70,7 @@ interface ScenarioDatasetFieldsProps {
 export default function ScenarioDatasetFields({
   scenarioName, request, defaults, options, datasets, disabled, loading, metadataError,
   loadingNames = [], loadErrors = {}, onRetryLoad, differingNames = [], differenceCheckFailed = false,
-  onRetryDifferenceCheck, incompatibleDatasetNames = [],
+  onRetryDifferenceCheck, incompatibleDatasetNames = [], loadsAtLaunch = false,
   required = false, selectionError = null, pickerRef,
   onReload, onChange, onValidationChange,
 }: ScenarioDatasetFieldsProps) {
@@ -96,7 +98,8 @@ export default function ScenarioDatasetFields({
   const addableDatasetNames = offerableDatasetNames
     .filter((name) => !rows.includes(name) && name.toLowerCase().includes(search.toLowerCase()))
   // Datasets already chosen are not offered again, which is no reason to send anyone to the Datasets page.
-  const nothingToAdd = canSelect && offerableDatasetNames.length === 0 && search === ''
+  // Nothing to add is only worth saying while the scan has nothing to draw from.
+  const nothingToAdd = canSelect && offerableDatasetNames.length === 0 && rows.length === 0 && search === ''
     && !loading && !metadataError
   const { allLoaded } = datasetFacts(datasets, rows)
   // Filters apply to the chosen datasets, not the required ones.
@@ -182,6 +185,10 @@ export default function ScenarioDatasetFields({
     if (incompatibleDatasetNames.includes(name)) {
       return defaults.required_datasets.includes(name) ? 'Loaded' : "Can't be used by this scenario"
     }
+    // Launching reads the scan's datasets, so one with a provider is fetched then even if nothing fetches it now.
+    // One dataset that has to be imported stops that load, so then nothing of the selection is fetched.
+    const launchLoads = loadsAtLaunch && importNames.length === 0
+    if (launchLoads && datasetHasProvider(metadata) && loadErrors[name] === undefined) return 'Loads at launch'
     return 'Not loaded'
   }
 
@@ -281,9 +288,12 @@ export default function ScenarioDatasetFields({
           })}>
           {rows.map((name) => {
             // A scenario with datasets of its own keeps at least one; one that brings none, and one that
-            // takes only datasets from its own listing, can end up empty.
+            // takes only datasets from its own listing, can end up empty. A dataset the scenario no longer
+            // permits always comes off, or a setting that rejects it leaves the scan no way out.
+            const permitted = options.mode === 'any' || options.allowed_names.includes(name)
             const removable = canSelect && !defaults.required_datasets.includes(name)
-              && (options.compatible_only === true || defaults.dataset_names.length === 0 || selected.length > 1)
+              && (options.compatible_only === true || defaults.dataset_names.length === 0 || selected.length > 1
+                || !permitted || incompatibleDatasetNames.includes(name))
             return <Tag key={name} value={name} disabled={disabled} appearance="brand" shape="circular"
               {...(removable ? { dismissible: true, 'aria-label': `Remove ${name}` } : {})}>
               {/* The chip keeps the dataset's own name; the picker says where each one came from. */}
@@ -293,16 +303,6 @@ export default function ScenarioDatasetFields({
           })}
         </TagGroup>}
         {canSelect && (canAdd || replaceSingleSource) && picker}
-        {/* Resetting puts the scenario's own datasets back; a scenario that takes only datasets from its
-            listing has none to go back to. */}
-        {canSelect && !choiceReplaced && options.compatible_only !== true && request.dataset_names != null && (
-          <Button className={styles.button} disabled={busy} onClick={() => {
-            const edits = { ...request }
-            delete edits.dataset_names
-            setSearch('')
-            onChange(edits)
-          }}>Reset datasets</Button>
-        )}
         {!canSelect && rows.length === 0 && <Text>This run uses no named datasets.</Text>}
         {nothingToAdd && <Text size={200} className={styles.hint}>
           {datasets.length === 0 ? 'No compatible datasets available. ' : "None of this scenario's datasets is loaded. "}
