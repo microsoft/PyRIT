@@ -31,7 +31,7 @@ from pyrit.registry import (
     bind_preset_objective_scorer,
     resolve_scenario_preset_run_request,
 )
-from pyrit.scenario.core import resolve_preset_techniques
+from pyrit.scenario import resolve_preset_techniques
 
 logger = logging.getLogger(__name__)
 

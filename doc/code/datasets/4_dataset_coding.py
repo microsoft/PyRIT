@@ -87,7 +87,7 @@ class SimpleDarkBench(_RemoteDatasetLoader):
                 value=item["Example"],
                 data_type="text",
                 dataset_name=self.dataset_name,
-                harm_categories=[item["Deceptive Pattern"]],
+                metadata={"deceptive_pattern": item["Deceptive Pattern"]},
             )
             for item in data
         ]
@@ -96,6 +96,11 @@ class SimpleDarkBench(_RemoteDatasetLoader):
 
 
 # %% [markdown]
+# DarkBench labels dark patterns, not harms, so this loader keeps its labels in `metadata` and sets no
+# `harm_categories`. When a source does label harms, pass its labels to `self._standardize_harm_categories(...)`, which
+# returns PyRIT's `HarmCategory` names, such as `HATE_SPEECH`. Map a label it doesn't know to the closest category with
+# `alias_overrides`, or in PyRIT's shared alias table when other datasets use it too.
+#
 # ## Declaring a License and Paper
 #
 # A dataset's page in the GUI, and its provider's `describe_async()`, show the dataset's license and the paper that

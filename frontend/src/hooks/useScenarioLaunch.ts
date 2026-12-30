@@ -2,7 +2,7 @@ import { type SubmitEvent, type RefObject, useRef, useState } from 'react'
 
 import type { BuildRunRequestResult, LaunchProblem } from '@/components/Scenarios/scenarioLaunchRequest'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, toApiError } from '@/services/errors'
+import { apiErrorMessage, seedGroupSelectionProblems, selectionProblemsMessage, toApiError } from '@/services/errors'
 import type { ScenarioRunSummary } from '@/types'
 
 interface UseScenarioLaunchInput {
@@ -16,6 +16,8 @@ interface UseScenarioLaunchInput {
   awaitingReadiness: boolean
   /** Checks the request again, or null while the form's own fields have problems, which another check can't clear. */
   recheckReadiness: (() => void) | null
+  /** Takes the server's refusal of the request's exact seed groups, so the form marks their rows. */
+  onSelectionRefused: (err: unknown) => void
   /**
    * Brings the list of problems into view and focuses its first entry. The form owns the list and its scroll
    * area; Launch scan calls it once the list has rendered.
@@ -65,6 +67,7 @@ export function useScenarioLaunch({
   requestResult,
   awaitingReadiness,
   recheckReadiness,
+  onSelectionRefused,
   revealProblems,
   submitBlocked,
   launchBlocked,
@@ -148,7 +151,10 @@ export function useScenarioLaunch({
       setPreviewOpen(false)
       onLaunched(summary)
     } catch (err) {
-      setApiError(apiErrorMessage(toApiError(err)))
+      const error = toApiError(err)
+      const selectionProblems = seedGroupSelectionProblems(error)
+      setApiError(selectionProblemsMessage(selectionProblems ?? []) ?? apiErrorMessage(error))
+      if (selectionProblems) onSelectionRefused(err)
       setPreviewOpen(false)
       focusSoon(apiErrorRef)
     } finally {

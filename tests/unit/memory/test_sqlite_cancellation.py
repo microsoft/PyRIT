@@ -33,17 +33,16 @@ from unit.mocks import get_mock_scorer_identifier
 
 @pytest.fixture(params=["in-memory", "file"])
 async def sqlite_memory_async(
-    *, sqlite_instance: SQLiteMemory, request: pytest.FixtureRequest, tmp_path: Path
+    *, sqlite_instance: SQLiteMemory, request: pytest.FixtureRequest, migrated_db_path: Path, tmp_path: Path
 ) -> AsyncGenerator[SQLiteMemory, None]:
     if request.param == "in-memory":
         yield sqlite_instance
         return
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "cancellation.db", silent=True, _defer_initialization=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     memory.results_path = str(tmp_path)
     try:
-        await memory.initialize_async()
         yield memory
     finally:
         await memory.dispose_engine_async()
