@@ -72,10 +72,15 @@ export function readinessFailure(err: unknown): ReadinessFailure {
 
 /** What the request's targets support, for its key: readiness reads it, and detection can change it at any time. */
 export function requestedTargetCapabilities(
-  request: Pick<ScenarioRunSizeEstimateRequest, 'target_name' | 'adversarial_target_name'>, targets: TargetInstance[],
+  request: Pick<ScenarioRunSizeEstimateRequest, 'target_name' | 'adversarial_target_name' | 'scoring_target_name'>,
+  targets: TargetInstance[],
 ): (TargetCapabilities | null | undefined)[] {
-  // Without an adversarial target, the server uses the one registered as adversarial_chat.
-  const names = [request.target_name, request.adversarial_target_name ?? 'adversarial_chat']
+  // The server uses these registered targets for the roles that the request leaves out.
+  const names = [
+    request.target_name,
+    request.adversarial_target_name ?? 'adversarial_chat',
+    request.scoring_target_name ?? 'objective_scorer_chat',
+  ]
   return targets
     .filter(({ target_registry_name: name }) => names.includes(name))
     .map(({ capabilities }) => capabilities)

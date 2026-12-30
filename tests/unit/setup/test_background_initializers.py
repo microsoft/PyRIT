@@ -144,7 +144,7 @@ async def test_a_wrong_setting_stops_setup_before_any_background_initializer_sta
         )
     await _finish_async()
 
-    assert ran == ["normal"] if raises else ["normal", "other"]
+    assert ran == (["normal"] if raises else ["normal", "other"])
 
 
 async def test_an_initializer_that_runs_last_is_waited_for_after_the_others_async() -> None:

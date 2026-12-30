@@ -41,7 +41,9 @@ describe('useSuiteReadiness', () => {
   it.each([
     ['the objective target', 'objective-target', SECOND],
     ['the server default adversarial target', 'adversarial_chat', SECOND],
+    ['the server default scoring target', 'objective_scorer_chat', SECOND],
     ['the selected adversarial target', 'adversary', { ...SECOND, adversarial_target_name: 'adversary' }],
+    ['the selected scoring target', 'judge', { ...SECOND, scoring_target_name: 'judge' }],
   ])('checks again when what %s supports changes, but not for other targets', async (_role, used, request) => {
     getReadiness.mockResolvedValue(READY)
     const target = (name: string, multiTurn: boolean) => makeTarget({
