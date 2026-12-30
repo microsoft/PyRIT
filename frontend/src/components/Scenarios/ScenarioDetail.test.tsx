@@ -131,7 +131,7 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
     supported_parameters: [],
     supported_parameter_names: overrides.supported_parameter_names ?? [
       'objective_target', 'scenario_techniques', 'technique_converters', 'seed_groups',
-      'memory_labels', 'max_concurrency', 'max_retries', 'include_baseline',
+      'memory_labels', 'max_concurrency', 'scenario_error_policy', 'include_baseline',
       ...(overrides.supported_parameters ?? []).map((parameter) => parameter.name),
     ],
     default_run_size: {
@@ -664,7 +664,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       scenario_name: 'technique.execute', max_concrete_techniques: 1, default_datasets: [],
       uses_default_adversarial_target: false,
-      supported_parameter_names: ['objective_target', 'scenario_techniques', 'max_concurrency', 'max_retries'],
+      supported_parameter_names: ['objective_target', 'scenario_techniques', 'max_concurrency', 'scenario_error_policy'],
     }))
     renderDetail('/scanner/launch/technique.execute')
     await user.click(await screen.findByRole('radio', { name: 'default_technique', exact: true }))
@@ -677,6 +677,7 @@ describe('ScenarioDetail', () => {
   it('prefills a rerun without replacing its saved server-default adversarial target', async () => {
     const user = userEvent.setup()
     const preferred = makeAdversarialTarget('preferred-adversarial')
+    const savedPolicy = { max_error_percent: 20, skip_technique_if_errors_over_percent: null, max_starting_errors: 5 }
     renderDetail('/scanner/launch/foundry.red_team_agent', {
       targets: [makeTarget('target-a'), makeTarget('target-b'), preferred],
       defaultAdversarialTarget: preferred,
@@ -684,7 +685,7 @@ describe('ScenarioDetail', () => {
       initialRun: {
         scenario_name: 'foundry.red_team_agent', target_name: 'target-b',
         adversarial_target_name: null, techniques: ['crescendo'], include_baseline: false,
-        max_concurrency: 3, max_retries: 2,
+        max_concurrency: 3, scenario_error_policy: savedPolicy,
       },
     })
     expect(await screen.findByRole('combobox', { name: 'Objective Target' })).toHaveValue('target-b')
@@ -693,12 +694,38 @@ describe('ScenarioDetail', () => {
     expect(screen.getByRole('checkbox', { name: 'default_technique', exact: true })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'baseline', exact: true })).not.toBeChecked()
     expect(screen.getByRole('spinbutton', { name: 'Max concurrency' })).toHaveValue('3')
-    expect(screen.getByRole('spinbutton', { name: 'Max retries' })).toHaveValue('2')
+    expect(screen.getByRole('combobox', { name: 'When attacks have errors' })).toHaveDisplayValue('Same as the original run')
+    expect(screen.getByText("Its error limits: 20% of the run's attacks, none for a technique, 5 errors at the start."))
+      .toBeInTheDocument()
     await confirmRunPreview(user)
     expect(mockStartRun.mock.calls[0][0]).toEqual(expect.objectContaining({
-      target_name: 'target-b', techniques: ['crescendo'], include_baseline: false, max_concurrency: 3, max_retries: 2,
+      target_name: 'target-b', techniques: ['crescendo'], include_baseline: false, max_concurrency: 3, scenario_error_policy: savedPolicy,
     }))
     expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
+  })
+
+  it.each([
+    ['sends it back', 3, null, 'Same as the original run', 'Its error limits: 3 errors.', { max_retries: 3 }],
+    ['shows none allowed as stopping', 0, null, 'Stop at the first error', null, { max_retries: 0 }],
+    ['drops it for a chosen policy', 3, 'Stop at the first error', 'Stop at the first error', null, {
+      scenario_error_policy: { max_error_percent: 0 },
+    }],
+  ])('keeps the max_retries of a copied run that was never planned: %s', async (_, maxRetries, choice, shown, hint, sent) => {
+    const user = userEvent.setup()
+    renderDetail('/scanner/launch/foundry.red_team_agent', {
+      sourceRunId: '123e4567-e89b-12d3-a456-426614174000',
+      initialRun: {
+        scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'],
+        scenario_error_policy: null, max_retries: maxRetries,
+      },
+    })
+    const select = await screen.findByRole('combobox', { name: 'When attacks have errors' })
+    if (choice) await user.selectOptions(select, choice)
+    expect(select).toHaveDisplayValue(shown)
+    expect(screen.queryAllByText(hint ?? /^Its error limits/)).toHaveLength(hint ? 1 : 0)
+    await confirmRunPreview(user)
+    const { scenario_error_policy, max_retries } = mockStartRun.mock.calls[0][0]
+    expect({ scenario_error_policy, max_retries }).toEqual({ scenario_error_policy: undefined, max_retries: undefined, ...sent })
   })
 
   describe('an exact list of seed groups', () => {
@@ -1355,7 +1382,7 @@ describe('ScenarioDetail', () => {
     ['scenario_techniques', 'default_technique', ['techniques']],
     ['include_baseline', 'baseline', ['include_baseline']],
     ['max_concurrency', 'Max concurrency', ['max_concurrency']],
-    ['max_retries', 'Max retries', ['max_retries']],
+    ['scenario_error_policy', 'When attacks have errors', ['scenario_error_policy']],
     ['memory_labels', null, ['labels']],
     ['objective_target', 'Objective Target', ['target_name']],
   ])('omits controls and request aliases for undeclared %s', async (
@@ -1436,12 +1463,10 @@ describe('ScenarioDetail', () => {
     await setSeedGroupLimit(user, '0')
     await user.click(screen.getAllByRole('button', { name: 'Filter harm category cyber' })[0])
     await user.click(screen.getAllByRole('button', { name: 'Filter data type Text' })[0])
-    for (const label of ['Max concurrency', 'Max retries']) {
-      const input = screen.getByRole('spinbutton', { name: label })
-      await user.clear(input)
-      await user.type(input, '500')
-      await user.tab()
-    }
+    const concurrency = screen.getByRole('spinbutton', { name: 'Max concurrency' })
+    await user.clear(concurrency)
+    await user.type(concurrency, '500')
+    await user.tab()
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const problems = screen.getByTestId('launch-problems')
     expect(problems).toHaveTextContent('Maximum total seed groups must be a positive integer.Go to datasets')
@@ -1791,7 +1816,6 @@ describe('ScenarioDetail', () => {
       prepare_in_background: true,
       scenario_name: 'foundry.red_team_agent',
       max_concurrency: 10,
-      max_retries: 0,
       labels: { operator: 'roakey' },
     })
     if (!name) expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
@@ -2315,7 +2339,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       max_concrete_techniques: 1, default_datasets: [],
       supported_parameter_names: [
-        'objective_target', 'scenario_techniques', 'include_baseline', 'max_concurrency', 'max_retries',
+        'objective_target', 'scenario_techniques', 'include_baseline', 'max_concurrency', 'scenario_error_policy',
         'objective', 'prepended_conversation_id', 'apply_converters_to_prepended_history', 'retries_on_objective_failure',
       ],
       supported_parameters: [
@@ -2885,7 +2909,7 @@ describe('ScenarioDetail', () => {
     const request = mockStartRun.mock.calls[0][0]
     expect(request).not.toHaveProperty('seed_groups')
     expect(request.max_concurrency).toBe(10)
-    expect(request.max_retries).toBe(0)
+    expect(request).not.toHaveProperty('scenario_error_policy')
   })
 
   it('shows the combined configured dataset selection limit without submitting it as an override', async () => {
@@ -3153,8 +3177,6 @@ describe('ScenarioDetail', () => {
   it.each([
     ['Max concurrency', '500', 'Max concurrency must be an integer from 1 to 100.'],
     ['Max concurrency', '1.5', 'Max concurrency must be an integer from 1 to 100.'],
-    ['Max retries', '21', 'Max retries must be an integer from 0 to 20.'],
-    ['Max retries', '1.5', 'Max retries must be an integer from 0 to 20.'],
   ])('validates %s typed as %s before launching', async (label, value, message) => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
@@ -3169,26 +3191,24 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
-  it('commits typed stepper values and sends the values shown after mouse and keyboard steps', async () => {
+  it('sends the chosen error policy and the concurrency shown after mouse and keyboard steps', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    const retries = await screen.findByRole('spinbutton', { name: 'Max retries' })
-    const concurrency = screen.getByRole('spinbutton', { name: 'Max concurrency' })
+    const concurrency = await screen.findByRole('spinbutton', { name: 'Max concurrency' })
 
-    await user.clear(retries)
-    await user.type(retries, '3')
-    await user.tab()
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'When attacks have errors' }), 'Stop at the first error',
+    )
     await user.clear(concurrency)
     await user.type(concurrency, '12{ArrowUp}')
     await user.tab()
-    await user.click(screen.getAllByRole('button', { name: 'Increment value' })[1])
-    expect(retries).toHaveValue('4')
-    expect(concurrency).toHaveValue('13')
+    await user.click(screen.getAllByRole('button', { name: 'Increment value' })[0])
+    expect(concurrency).toHaveValue('14')
     await confirmRunPreview(user)
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalledWith(expect.objectContaining({
-      max_retries: 4,
-      max_concurrency: 13,
+      scenario_error_policy: { max_error_percent: 0 },
+      max_concurrency: 14,
     })))
   })
 
@@ -3210,7 +3230,6 @@ describe('ScenarioDetail', () => {
       techniques: ['default_technique'],
       prepare_in_background: true,
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: true,
       labels: { operator: 'roakey', team: 'red' },
       operation_id: 'operation-1',
@@ -3302,7 +3321,6 @@ describe('ScenarioDetail', () => {
       target_name: 'target-a',
       techniques: ['prompt_sending'],
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: false,
       labels: { operator: 'roakey' },
       scenario_params: {
@@ -3668,7 +3686,6 @@ describe('ScenarioDetail', () => {
         techniques: ['crescendo', CONVERTER_TOKEN],
         prepare_in_background: true,
         max_concurrency: 10,
-        max_retries: 0,
         include_baseline: true,
         labels: { operator: 'roakey' },
       })

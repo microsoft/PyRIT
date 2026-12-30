@@ -22,6 +22,7 @@ from sqlalchemy import ARRAY, DateTime, Integer, String, create_engine, event, i
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.dialects.sqlite import CHAR, JSON
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlalchemy.sql.sqltypes import NullType
 
 from pyrit.common import Singleton
@@ -1576,15 +1577,18 @@ def test_file_backed_database_is_not_serialized(
     assert memory._connection_lock is None
 
 
-async def test_file_backed_sessions_use_30_second_busy_timeout_async(
+async def test_file_backed_sessions_use_2_minute_busy_timeout_async(
     isolated_memory_factory: Callable[..., SQLiteMemory], tmp_path: Path
 ) -> None:
     memory = isolated_memory_factory(db_path=tmp_path / "busy-timeout.db", skip_schema_migration=True)
 
     with closing(memory._get_sync_session()) as session:
-        assert session.execute(text("PRAGMA busy_timeout")).scalar_one() == 30_000
+        assert session.execute(text("PRAGMA busy_timeout")).scalar_one() == 120_000
     async with await memory.get_session_async() as session:
-        assert (await session.execute(text("PRAGMA busy_timeout"))).scalar_one() == 30_000
+        assert (await session.execute(text("PRAGMA busy_timeout"))).scalar_one() == 120_000
+    pool = memory._get_async_engine().pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    assert pool.timeout() == 120
 
 
 async def test_file_backed_scenario_writes_wait_for_another_connections_lock_async(

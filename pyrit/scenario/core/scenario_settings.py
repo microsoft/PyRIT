@@ -13,6 +13,7 @@ from pyrit.models import (
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
+    ScenarioErrorPolicy,
     SeedGroupQuery,
 )
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
@@ -48,7 +49,7 @@ class ScenarioSettings:
         incompatible_technique_policy (IncompatibleTechniquePolicy): Whether a technique that can't run is skipped.
         trials_per_objective (int): How many times each technique sends each objective.
         max_concurrency (int): The most objectives to run at once.
-        max_retries (int): How many objectives may fail before the run does.
+        scenario_error_policy (ScenarioErrorPolicy): When the run gives up because of errors.
     """
 
     objective_target: PromptTarget | None = None
@@ -61,7 +62,7 @@ class ScenarioSettings:
     incompatible_technique_policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP
     trials_per_objective: int = 1
     max_concurrency: int = 4
-    max_retries: int = 0
+    scenario_error_policy: ScenarioErrorPolicy = field(default_factory=ScenarioErrorPolicy)
 
     def __post_init__(self) -> None:
         """

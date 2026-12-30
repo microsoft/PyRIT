@@ -67,7 +67,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    {"registry_name": "<scorer registry name>", "identifier_hash": "<identifier.hash>"}`.
 6. Size the plan with `estimate_scenario_run_size`: pass `scenario_name`, as `body` the start
    request you plan without its `scenario_name` and without run-only fields such as `labels`,
-   `operation_id`, `max_concurrency`, and `max_retries` (only the start takes those),
+   `operation_id`, `max_concurrency`, and `scenario_error_policy` (only the start takes those),
    and `response_fields: ["total_attack_count", "maximum_attack_count"]`. The first is about how
    many attacks the plan makes; without it, the second is the most it can make, and with neither
    you can't tell the size. Keep the baseline: results are compared with it. Keep the default

@@ -90,7 +90,7 @@ const SCENARIO: RegisteredScenario = {
   supported_parameters: [],
   supported_parameter_names: [
     'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
-    'max_concurrency', 'max_retries', 'include_baseline',
+    'max_concurrency', 'scenario_error_policy', 'include_baseline',
   ],
   default_run_size: {
     dataset_size: { kind: 'bounded', value: 1 },
@@ -257,7 +257,6 @@ describe('Scenario catalog-to-run integration', () => {
       target_name: TARGET.target_registry_name,
       techniques: expectedEstimateRequest.techniques,
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: expectedEstimateRequest.include_baseline,
       labels: { operator: 'integration-test' },
       prepare_in_background: true,

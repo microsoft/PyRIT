@@ -20,6 +20,8 @@ import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import ScenarioErrorPolicySelect from '@/components/Scenarios/ScenarioErrorPolicySelect'
+import { errorSettingFields, type ScenarioErrorSetting } from '@/components/Scenarios/scenarioErrorSetting'
 import ReadinessMessages from '@/components/Scenarios/ReadinessMessages'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRuntime } from '@/hooks/useRuntime'
@@ -27,11 +29,8 @@ import { type SuiteReadiness, useSuiteReadiness } from '@/hooks/useSuiteReadines
 import SingleStepSpinButton from '@/components/Parameters/SingleStepSpinButton'
 import {
   DEFAULT_MAX_CONCURRENCY,
-  DEFAULT_MAX_RETRIES,
   MAX_MAX_CONCURRENCY,
-  MAX_MAX_RETRIES,
   MIN_MAX_CONCURRENCY,
-  MIN_MAX_RETRIES,
   resolveSpinButtonValue,
 } from '@/components/Scenarios/scenarioRunLimits'
 import { scenarioSuitesApi } from '@/services/api'
@@ -190,7 +189,7 @@ export default function LaunchSuiteDialog({
   }
   const adversarialTargetName = selectedAdversarialTargetName ?? defaultAdversarialTargetName
   const [maxConcurrency, setMaxConcurrency] = useState(DEFAULT_MAX_CONCURRENCY)
-  const [maxRetries, setMaxRetries] = useState(DEFAULT_MAX_RETRIES)
+  const [scenarioErrorPolicy, setScenarioErrorPolicy] = useState<ScenarioErrorSetting | null>(null)
   const [scorerOverride, setScorerOverride] = useState<RegisteredComponentReference | null>(null)
   // Readiness checks the scenario versions the card showed, which are also what the launch runs.
   const readinessRequest = useMemo<ScenarioSuiteReadinessRequest>(() => ({
@@ -236,7 +235,7 @@ export default function LaunchSuiteDialog({
       ...readinessRequest,
       target_name: targetName,
       max_concurrency: maxConcurrency,
-      max_retries: maxRetries,
+      ...errorSettingFields(scenarioErrorPolicy),
       ...(operationId ? { operation_id: operationId } : {}),
       ...(Object.keys(labels).length > 0 ? { labels } : {}),
     }
@@ -357,17 +356,12 @@ export default function LaunchSuiteDialog({
                   data-testid="suite-max-concurrency-input"
                 />
               </HelpField>
-              <HelpField label="Max retries per run" help={HELP_DEFINITIONS.maxRetries}>
-                <SingleStepSpinButton
-                  className={styles.numberInput}
-                  value={maxRetries}
-                  min={MIN_MAX_RETRIES}
-                  max={MAX_MAX_RETRIES}
-                  disabled={submitting}
-                  onChange={(_, data) => setMaxRetries(resolveSpinButtonValue(data, maxRetries))}
-                  data-testid="suite-max-retries-input"
-                />
-              </HelpField>
+              <ScenarioErrorPolicySelect
+                label="When a run's attacks have errors"
+                value={scenarioErrorPolicy}
+                disabled={submitting}
+                onChange={setScenarioErrorPolicy}
+              />
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={onDismiss} disabled={submitting}>
