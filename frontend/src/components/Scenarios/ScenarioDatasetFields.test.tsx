@@ -151,6 +151,24 @@ describe('ScenarioDatasetFields', () => {
     expect(screen.getAllByRole('link', { name: 'Datasets' })).not.toHaveLength(0)
   })
 
+  it("offers the scenario's own dataset again after it is removed, though it isn't loaded", async () => {
+    const user = userEvent.setup()
+    const defaults = { ...DEFAULTS, dataset_names: ['stored', 'remote'] }
+    const unloaded = { ...REMOTE, name: 'unloaded', dataset_name: 'unloaded' }
+    const view = render(<Harness defaults={defaults} datasets={[...DATASETS, unloaded]} loadsAtLaunch />)
+    await user.click(screen.getByRole('button', { name: 'Remove remote' }))
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['other', 'remote'])
+    await user.click(screen.getByRole('option', { name: 'remote' }))
+    expect(within(chip('remote')).getByText('Loads at launch')).toBeInTheDocument()
+
+    // One the scenario can't use isn't worth putting back.
+    view.rerender(<Harness defaults={defaults} incompatibleDatasetNames={['remote']} />)
+    await user.click(screen.getByRole('button', { name: 'Remove remote' }))
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['other'])
+  })
+
   it('says a dataset is still loading, not loaded, or ruled out by the scenario', () => {
     const defaults = { ...DEFAULTS, dataset_names: ['stored', 'remote'] }
     const view = render(<Harness defaults={defaults} loadingNames={['remote']} />)

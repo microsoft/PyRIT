@@ -105,10 +105,11 @@ export default function ScenarioDatasetFields({
   // The listing is read when the form opens and again when the browser tab comes back, never on a click,
   // so the picker is only out of use before the first answer arrives.
   const busy = disabled || loading
-  // Only a dataset in memory can be drawn from, so only those are offered. More arrive from the Datasets
-  // page, which the message below links to.
+  // Only the datasets in memory are offered, and the scenario's own, so a removed one can be put back before
+  // it is loaded. More arrive from the Datasets page, which the message below links to.
   const inMemory = datasets.filter((dataset) => dataset.loaded)
-  const offerableDatasetNames = datasetChoices(inMemory, [], options)
+  const offerableDatasetNames = datasetChoices(
+    inMemory, defaults.dataset_names.filter((name) => !incompatibleDatasetNames.includes(name)), options)
   const addableDatasetNames = offerableDatasetNames
     .filter((name) => !rows.includes(name) && name.toLowerCase().includes(search.toLowerCase()))
   // Datasets already chosen are not offered again, which is no reason to send anyone to the Datasets page.
