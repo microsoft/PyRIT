@@ -109,14 +109,14 @@ class _Generator(SeedGroupGenerator):
     def check(self) -> list[str]:
         return [self._problem] if self._problem else []
 
-    def _build_objective(self, value: str) -> SeedObjective:
-        return SeedObjective(value=value)
+    def build_placeholder(self) -> AttackSeedGroup:
+        return AttackSeedGroup(seeds=[SeedObjective(value="placeholder")])
 
-    async def _generate_objectives_async(self) -> list[SeedObjective]:
+    async def generate_async(self) -> list[AttackSeedGroup]:
         self.calls += 1
         if self._error:
             raise self._error
-        return self._objectives
+        return [AttackSeedGroup(seeds=[objective]) for objective in self._objectives]
 
 
 def _configure(

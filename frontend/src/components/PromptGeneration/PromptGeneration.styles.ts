@@ -139,6 +139,7 @@ export const usePromptGenerationStyles = makeStyles({
     paddingLeft: `calc(16px + 2 * ${tokens.spacingHorizontalS} + ${tokens.spacingHorizontalXS})`,
   },
   control: {
+    minWidth: 0,
     maxWidth: '40rem',
     ...mobileTouchTargetHeight,
     '& > input, & > select': {

@@ -1,16 +1,11 @@
 import { Field, Input, Textarea } from '@fluentui/react-components'
 
+import type { GeneratorFieldsProps } from './generatorUi'
 import { MAX_OBJECTIVE_COUNT, type ObjectiveRequestText } from './objectiveRequest'
 import { usePromptGenerationStyles } from './PromptGeneration.styles'
 
-interface ObjectiveRequestFieldsProps {
-  readonly value: ObjectiveRequestText
-  readonly disabled: boolean
-  readonly onChange: (value: ObjectiveRequestText) => void
-}
-
 /** What objectives to write, and how many. */
-export default function ObjectiveRequestFields({ value, disabled, onChange }: ObjectiveRequestFieldsProps) {
+export default function ObjectiveRequestFields({ value, disabled, onChange }: GeneratorFieldsProps<ObjectiveRequestText>) {
   const styles = usePromptGenerationStyles()
   return (
     <>

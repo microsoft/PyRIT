@@ -4,7 +4,6 @@ import type {
   RegisteredComponentReference,
   RegisteredScenario,
   RunScenarioRequest,
-  ScenarioDatasetOptions,
   ScenarioDatasetSettings,
   ScenarioRunSizeEstimateRequest,
   SeedGroupSelectionEntry,
@@ -13,7 +12,7 @@ import type {
 } from '@/types'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
-import { parseGenerationDraft, type SeedGroupGenerationDraft } from './seedGroupGeneration'
+import type { ParsedGeneration } from './seedGroupGeneration'
 
 /**
  * Common/opaque parameters the base scenario declares via
@@ -51,11 +50,6 @@ export const OBJECTIVE_PARAMETER_NAMES = new Set(['objective', 'harm_categories'
 
 export function supportsParameter(scenario: RegisteredScenario, name: string): boolean {
   return scenario.supported_parameter_names.includes(name)
-}
-
-/** Whether a newly generated dataset can be selected: the scenario takes datasets and accepts any dataset name. */
-export function acceptsAnyNamedDataset(scenario: RegisteredScenario, options: ScenarioDatasetOptions): boolean {
-  return supportsParameter(scenario, 'seed_groups') && options.supports_overrides && options.mode === 'any'
 }
 
 /** A scenario that checks stored contents offers only the server's compatible choices, without general dataset actions. */
@@ -142,7 +136,7 @@ export interface ScenarioLaunchInput {
   /** The exact list, sent in place of the query; null while the form draws from datasets. */
   seedGroupList?: SeedGroupSelectionEntry[] | null
   /** What to write when the scan starts, sent in place of the query; null while the form doesn't generate. */
-  seedGroupGeneration?: SeedGroupGenerationDraft | null
+  seedGroupGeneration?: ParsedGeneration | null
   /** Every dataset setting the table reports it can't use. */
   datasetProblems: readonly DatasetSettingProblem[]
   /**
@@ -246,9 +240,7 @@ export function buildEstimateRequest({
     for (const problem of datasetProblems) problems.push({ field: 'datasets', ...problem })
   }
   if (seedGroupList?.length === 0) addProblem('datasets', 'Add at least one seed group.')
-  const generated = seedGroupGeneration && parseGenerationDraft(seedGroupGeneration)
-  for (const error of generated?.errors ?? []) addProblem('datasets', error)
-  if (seedGroupGeneration?.targetName === '') addProblem('datasets', 'Select a generation target.')
+  for (const error of seedGroupGeneration?.errors ?? []) addProblem('datasets', error)
   addProblem(null, linkedDatasetError)
   addProblem(null, techniqueEditError)
   addProblem('scorer', scorerError)
@@ -294,8 +286,8 @@ export function buildEstimateRequest({
   }
   if (seedGroupList !== null) {
     request.seed_groups = seedGroupList
-  } else if (generated?.generation) {
-    request.seed_groups = generated.generation
+  } else if (seedGroupGeneration?.generation) {
+    request.seed_groups = seedGroupGeneration.generation
   } else if (sendsQuery && Object.keys(seedGroupEdits).length > 0) {
     request.seed_groups = seedGroupEdits
   }

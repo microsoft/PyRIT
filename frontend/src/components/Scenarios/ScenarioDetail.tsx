@@ -13,8 +13,6 @@ import {
   Select,
   Spinner,
   Switch,
-  Tab,
-  TabList,
   Text,
   Tooltip,
 } from '@fluentui/react-components'
@@ -30,6 +28,7 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ConversationEditor, { type ConversationEditorHandle } from '@/components/Chat/ConversationEditor'
+import { defaultTargetSelection } from '@/components/PromptGeneration/generationFormHelpers'
 import type { ExactSeedGroup } from '@/components/Datasets/exactSeedGroups'
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
@@ -38,6 +37,7 @@ import { useConversationDraft } from '@/hooks/useConversationDraft'
 import { useDatasetAutoLoad } from '@/hooks/useDatasetAutoLoad'
 import { useDatasetsDifferingFromPackaged } from '@/hooks/useDatasetsDifferingFromPackaged'
 import { useExactSeedGroupProblems } from '@/hooks/useExactSeedGroupProblems'
+import { usePromptGenerators } from '@/hooks/usePromptGenerators'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
@@ -79,12 +79,14 @@ import { targetModelName } from '@/utils/targetIdentity'
 
 import ExactSeedGroupList from './ExactSeedGroupList'
 import GenerateSeedGroupsTab from './GenerateSeedGroupsTab'
+import { generationPreview, parseLaunchGeneration } from './seedGroupGeneration'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioLaunchProblems from './ScenarioLaunchProblems'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import { readinessProblems, withReadinessProblems } from './scenarioReadiness'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
+import SeedGroupTabs from './SeedGroupTabs'
 import {
   datasetHasProvider, type DatasetSettingProblem, datasetsNeedingImport,
   datasetTotalLimit, queriedDatasetNames, scenarioDatasetDefaults, scenarioDatasetOptions,
@@ -100,7 +102,7 @@ import {
   type ScenarioLaunchFormAction,
   type ScenarioLaunchFormRules,
   type ScenarioLaunchFormState,
-  type SeedGroupTab,
+  scenarioSeedGroupTabs,
   type SelectableTechnique,
   uniqueTechniqueOptions,
 } from './scenarioLaunchForm'
@@ -108,7 +110,6 @@ import {
   buildEstimateRequest,
   buildRunRequest,
   CONVERSATION_PARAMETER_NAMES,
-  acceptsAnyNamedDataset,
   type LaunchProblem,
   type LaunchProblemField,
   MAX_MAX_CONCURRENCY,
@@ -129,7 +130,7 @@ import {
 } from './scenarioLaunchRequest'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
 import { BACK_TO_LAUNCH_LABEL, launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
-import DatasetActions from './DatasetActions'
+import BrowseDatasetsButton from './BrowseDatasetsButton'
 import { fluentRef } from '@/utils/fluentRef'
 
 function targetOptionLabel(target: TargetInstance): string {
@@ -522,9 +523,25 @@ function ScenarioLaunchForm({
     scenarioParamValues,
   } = form
   // Each tab keeps its choices, and only the open one's are sent. The others are null.
+  const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: true })
   const drawsFromDatasets = seedGroupTab === 'random'
   const exactList = seedGroupTab === 'exact' ? exactSeedGroups : null
-  const seedGroupGeneration = seedGroupTab === 'generate' ? generation : null
+  const generators = usePromptGenerators()
+  const generator = generators.generators.find((item) => item.name === generation.generator)
+  // A run that names no generation target used its adversarial one.
+  const sourceAdversarialName = initialRun?.adversarial_target_name ?? defaultAdversarialTarget?.target_registry_name
+  const generationTarget = targets.find((target) => target.target_registry_name === sourceAdversarialName) ?? null
+  const shownGeneration = useMemo(() => (generator && !(generator.name in generation.targets) ? {
+    ...generation,
+    targets: { ...generation.targets, [generator.name]: defaultTargetSelection(generator, generationTarget) },
+  } : generation), [generation, generationTarget, generator])
+  const generatorsProblem = generators.loading ? 'Loading generators...'
+    : generators.error ? `Generators could not be loaded: ${generators.error}`
+      : generator ? null : `No generator is named "${generation.generator}".`
+  const seedGroupGeneration = useMemo(() => (seedGroupTab !== 'generate' ? null
+    : generator ? parseLaunchGeneration(shownGeneration, generator)
+      : { generation: null, errors: generatorsProblem ? [generatorsProblem] : [] }
+  ), [generator, generatorsProblem, seedGroupTab, shownGeneration])
   const seedGroupList = useMemo(() => exactList?.map(({ entry }) => entry) ?? null, [exactList])
   const setSeedGroupEdits = useCallback(
     (edits: SeedGroupQuery) => dispatch({ type: 'setSeedGroupEdits', edits }),
@@ -953,6 +970,9 @@ function ScenarioLaunchForm({
   const datasetIssues = listedAt('datasets', [
     datasetSelectionMessage, selectionRejection, ...datasetProblems.map((problem) => problem.message),
   ])
+  const datasetIssueTexts = datasetIssues.map((issue) => (
+    <Text key={issue} block className={styles.errorText} data-testid="dataset-launch-issue">{issue}</Text>
+  ))
 
   const beginConversation = async (parameterName: string, edit: boolean): Promise<void> => {
     if (conversationBusy || previewOpen || isSubmitting()) return
@@ -1309,60 +1329,49 @@ function ScenarioLaunchForm({
                       : 'Seed groups used by this scan. It runs each of them, without limits or filters.'}
                   </ContextualHelpLabel>
                 </Text>
-                {/* A generated dataset is picked on the Random tab, and opening the generator would leave the
-                    page with the exact list on it. */}
-                <DatasetActions
-                  scenarioName={scenario.scenario_name}
-                  canGenerate={drawsFromDatasets && acceptsAnyNamedDataset(scenario, datasetOptions)}
-                />
               </div>
-              {scenario.exact_selection.unsupported_reason === null && (
-                <TabList aria-label="Seed groups" selectedValue={seedGroupTab} disabled={submitting}
-                  onTabSelect={(_event, data) => dispatch({ type: 'setSeedGroupTab', tab: data.value as SeedGroupTab })}>
-                  <Tab value="random">Random from datasets</Tab>
-                  <Tab value="exact">Exact list</Tab>
-                  {scenario.supports_generated_objectives && <Tab value="generate">Generate</Tab>}
-                </TabList>
-              )}
-              {/* Shown beside the selection it changed, like the listing's loading, error and empty states. */}
-              {drawsFromDatasets && omittedLinkedNames !== null && omittedLinkedNames.length > 0 && (
-                <MessageBar intent="warning" data-testid="omitted-linked-datasets">
-                  <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
-                </MessageBar>
-              )}
-              {missingDatasets.length > 0 && (
-                <Text size={200} className={styles.hint} data-testid="datasets-loaded-at-launch">
-                  The dataset selection is checked when the scan starts, after {missingDatasets.join(', ')}
-                  {missingDatasets.length === 1 ? ' loads' : ' load'}.
-                </Text>
-              )}
-              {datasetIssues.map((issue) => (
-                <Text key={issue} block className={styles.errorText} data-testid="dataset-launch-issue">{issue}</Text>
-              ))}
-              {exactList !== null ? <ExactSeedGroupList
-                scenarioName={scenario.scenario_name} seedGroups={exactList} problems={exactListProblems}
-                maxSeedGroups={scenario.exact_selection.max_seed_groups}
-                scan={exactListScan}
-                datasets={datasetMetadata.items} searchableDatasetNames={datasetMetadata.searchableDatasetNames}
-                datasetsLoading={datasetMetadata.loading || datasetMetadata.loadingNames.length > 0}
-                datasetsError={datasetMetadata.error}
-                onReloadDatasets={datasetMetadata.reload} disabled={submitting} onChange={changeExactSeedGroups}
-              /> : seedGroupGeneration !== null ? <GenerateSeedGroupsTab
-                value={seedGroupGeneration} targets={targets} disabled={submitting}
-                onChange={(value) => dispatch({ type: 'setGeneration', generation: value })}
-              /> : <ScenarioDatasetTable
-                request={seedGroupEdits} defaults={datasetDefaults}
-                options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
-                datasets={datasetMetadata.items} disabled={submitting}
-                loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
-                loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
-                differingNames={datasetDifferences.names} differenceCheckFailed={datasetDifferences.failed}
-                onRetryDifferenceCheck={datasetDifferences.retry}
-                {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
-                compatibleOnly={compatibleDatasetsOnly} incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
-                required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
-                onReload={datasetMetadata.reload} onChange={setSeedGroupEdits} onValidationChange={setDatasetProblems}
-              />}
+              <SeedGroupTabs tabs={seedGroupTabs} selected={seedGroupTab} disabled={submitting}
+                onSelect={(tab) => dispatch({ type: 'setSeedGroupTab', tab })}>
+                {drawsFromDatasets && <BrowseDatasetsButton />}
+                {/* Shown beside the selection it changed, like the listing's loading, error and empty states. */}
+                {drawsFromDatasets && omittedLinkedNames !== null && omittedLinkedNames.length > 0 && (
+                  <MessageBar intent="warning" data-testid="omitted-linked-datasets">
+                    <MessageBarBody>{omittedLinkedDatasetsMessage(omittedLinkedNames)}</MessageBarBody>
+                  </MessageBar>
+                )}
+                {missingDatasets.length > 0 && (
+                  <Text size={200} className={styles.hint} data-testid="datasets-loaded-at-launch">
+                    The dataset selection is checked when the scan starts, after {missingDatasets.join(', ')}
+                    {missingDatasets.length === 1 ? ' loads' : ' load'}.
+                  </Text>
+                )}
+                {exactList === null && datasetIssueTexts}
+                {exactList !== null ? <ExactSeedGroupList
+                  scenarioName={scenario.scenario_name} seedGroups={exactList} problems={exactListProblems}
+                  maxSeedGroups={scenario.exact_selection.max_seed_groups}
+                  scan={exactListScan}
+                  datasets={datasetMetadata.items} searchableDatasetNames={datasetMetadata.searchableDatasetNames}
+                  datasetsLoading={datasetMetadata.loading || datasetMetadata.loadingNames.length > 0}
+                  datasetsError={datasetMetadata.error}
+                  onReloadDatasets={datasetMetadata.reload} disabled={submitting} onChange={changeExactSeedGroups}
+                >{datasetIssueTexts}</ExactSeedGroupList> : seedGroupGeneration !== null ? <GenerateSeedGroupsTab
+                  value={shownGeneration} generatorNames={scenario.seed_group_generators} generators={generators}
+                  targets={targets} disabled={submitting}
+                  onChange={(value) => dispatch({ type: 'setGeneration', generation: value })}
+                /> : <ScenarioDatasetTable
+                  request={seedGroupEdits} defaults={datasetDefaults}
+                  options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
+                  datasets={datasetMetadata.items} disabled={submitting}
+                  loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
+                  loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
+                  differingNames={datasetDifferences.names} differenceCheckFailed={datasetDifferences.failed}
+                  onRetryDifferenceCheck={datasetDifferences.retry}
+                  {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
+                  compatibleOnly={compatibleDatasetsOnly} incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
+                  required={datasetRequired} selectionError={datasetPickerError} pickerRef={datasetPickerRef}
+                  onReload={datasetMetadata.reload} onChange={setSeedGroupEdits} onValidationChange={setDatasetProblems}
+                />}
+              </SeedGroupTabs>
             </section>
             )}
 
@@ -1497,7 +1506,7 @@ function ScenarioLaunchForm({
             } : null}
             techniqueOverride={techniqueEditor.override}
             exactList={exactList && { seedGroups: exactList, problems: exactListProblems }}
-            generation={seedGroupGeneration}
+            generation={seedGroupGeneration && generator ? generationPreview(shownGeneration, generator) : null}
             datasets={datasetQueryShown ? {
               names: previewDatasets,
               custom: previewDatasets.length > 0,

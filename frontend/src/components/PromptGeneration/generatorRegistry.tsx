@@ -2,18 +2,9 @@ import type { ReactElement } from 'react'
 
 import { MessageBar, MessageBarBody } from '@fluentui/react-components'
 
-import AssertGenerationForm from './AssertGenerationForm'
-import AssertGenerationSummary from './AssertGenerationSummary'
-import AssertReviewEditor from './AssertReviewEditor'
+import DatasetGenerationForm from './DatasetGenerationForm'
+import { generatorViews } from './generators'
 import type { PromptGenerationFormProps, PromptGenerationReviewProps, PromptGenerationSummaryProps } from './generatorUi'
-import TargetObjectiveGenerationForm from './TargetObjectiveGenerationForm'
-
-/** The generators this GUI has views for. */
-type SupportedGenerator = 'assert' | 'target_objective'
-
-function supportedGenerator(generator: string): SupportedGenerator | null {
-  return generator === 'assert' || generator === 'target_objective' ? generator : null
-}
 
 function UnsupportedGenerator({ generator }: { readonly generator: string }) {
   return (
@@ -26,41 +17,43 @@ function UnsupportedGenerator({ generator }: { readonly generator: string }) {
   )
 }
 
+/** The Datasets page's form: the generator's own whole form, or its shared fields in the page's frame. */
 export function GeneratorFormView(props: PromptGenerationFormProps): ReactElement {
-  switch (supportedGenerator(props.descriptor.name)) {
-    case 'assert':
-      return <AssertGenerationForm {...props} />
-    case 'target_objective':
-      return <TargetObjectiveGenerationForm {...props} />
-    case null:
-      return <UnsupportedGenerator generator={props.descriptor.name} />
-  }
+  const { Form, fields } = generatorViews(props.descriptor.name) ?? {}
+  if (Form) return <Form {...props} />
+  if (fields) return <DatasetGenerationForm {...props} fields={fields} />
+  return <UnsupportedGenerator generator={props.descriptor.name} />
 }
 
-/** The review step; objective generations never pause for review. */
+interface GeneratorFieldsViewProps {
+  readonly generator: string
+  /** What was typed so far, or undefined for the generator's defaults. */
+  readonly value: unknown
+  readonly disabled: boolean
+  readonly onChange: (value: unknown) => void
+}
+
+/** A generator's own settings, without the page around them. */
+export function GeneratorFieldsView({ generator, value, disabled, onChange }: GeneratorFieldsViewProps): ReactElement {
+  const fields = generatorViews(generator)?.fields
+  if (!fields) return <UnsupportedGenerator generator={generator} />
+  return <fields.Fields value={value ?? fields.draft()} disabled={disabled} onChange={onChange} />
+}
+
+/** The review step, or nothing for a generator that never pauses for one. */
 export function GeneratorReviewView(props: PromptGenerationReviewProps): ReactElement | null {
-  switch (supportedGenerator(props.generation.generator)) {
-    case 'assert':
-      return <AssertReviewEditor {...props} />
-    case 'target_objective':
-      return null
-    case null:
-      return <UnsupportedGenerator generator={props.generation.generator} />
-  }
+  const views = generatorViews(props.generation.generator)
+  if (!views) return <UnsupportedGenerator generator={props.generation.generator} />
+  return views.Review ? <views.Review {...props} /> : null
 }
 
 interface GeneratorSummaryViewProps extends PromptGenerationSummaryProps {
   readonly generator: string
 }
 
-/** A completed generation's summary; objective generations have none, since progress already counts them. */
+/** A completed generation's summary, or nothing for a generator whose progress already counts everything. */
 export function GeneratorSummaryView({ generator, summary }: GeneratorSummaryViewProps): ReactElement | null {
-  switch (supportedGenerator(generator)) {
-    case 'assert':
-      return <AssertGenerationSummary summary={summary} />
-    case 'target_objective':
-      return null
-    case null:
-      return <UnsupportedGenerator generator={generator} />
-  }
+  const views = generatorViews(generator)
+  if (!views) return <UnsupportedGenerator generator={generator} />
+  return views.Summary ? <views.Summary summary={summary} /> : null
 }

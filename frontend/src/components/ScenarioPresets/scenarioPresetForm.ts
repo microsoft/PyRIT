@@ -69,7 +69,7 @@ export function presetToConfigState(
       ? false
       : preset.include_baseline ?? defaults.includeBaseline,
     seed_groups: preset.seed_groups && !('generator' in preset.seed_groups) ? preset.seed_groups : defaults.seed_groups,
-    generation: generation && generationDraft(generation),
+    generation: generation && generationDraft(generation, scenario.seed_group_generators),
     scenarioParamValues: getInitialFormValues(
       scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,

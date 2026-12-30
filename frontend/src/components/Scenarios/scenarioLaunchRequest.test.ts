@@ -165,31 +165,26 @@ describe('scenario launch requests', () => {
   })
 
   describe('generated seed group requests', () => {
-    const objectives = { instructions: 'Move money', count: '7', harmCategories: ' fraud, theft,fraud ' }
+    const generation = { generator: 'question', request: { topic: 'taxes' }, targets: { generation: 'writer' } }
 
     it('sends the same generator to the estimate and the launch, in place of the query and its problems', () => {
       const input = makeInput({
-        seedGroupGeneration: { objectives, targetName: 'writer' },
+        seedGroupGeneration: { generation, errors: [] },
         datasetProblems: [{ message: 'Bad limit.', limitKey: 'total' }],
       })
 
       for (const result of [buildEstimateRequest(input), buildRunRequest(input)]) {
-        expect(result.ok && result.request.seed_groups).toEqual({
-          generator: 'target_objective',
-          request: { instructions: 'Move money', count: 7, harm_categories: ['fraud', 'theft'] },
-          targets: { generation: 'writer' },
-        })
+        expect(result.ok && result.request.seed_groups).toEqual(generation)
       }
     })
 
-    it('lists every field that needs a value', () => {
+    it('lists every problem that the generator reports', () => {
       const result = buildRunRequest(makeInput({
-        seedGroupGeneration: { objectives: { instructions: ' ', count: '1001', harmCategories: '' }, targetName: '' },
+        seedGroupGeneration: { generation: null, errors: ['Enter a topic.', 'Select a generation target.'] },
       }))
 
       expect(result).toEqual({ ok: false, problems: [
-        { field: 'datasets', message: 'Enter instructions for the objectives.' },
-        { field: 'datasets', message: 'Objectives must be a whole number from 1 to 1,000.' },
+        { field: 'datasets', message: 'Enter a topic.' },
         { field: 'datasets', message: 'Select a generation target.' },
       ] })
     })

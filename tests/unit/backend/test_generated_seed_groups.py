@@ -5,7 +5,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -22,12 +22,24 @@ from pyrit.backend.services import (
     get_scenario_run_service,
     get_scenario_service,
     get_scenario_suite_service,
+    scenario_configuration_resolver,
+    scenario_service,
     scenario_suite_execution_service,
 )
+from pyrit.backend.services.prompt_generation_adapters import TargetObjectiveGenerationAdapter
 from pyrit.backend.services.scenario_run_service import reset_scenario_run_service_async
+from pyrit.datasets import SeedGroupGenerator
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, ScenarioPreset, SeedGroupGenerationRequest
-from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
+from pyrit.models import (
+    AttackSeedGroup,
+    Message,
+    MessagePiece,
+    ScenarioPreset,
+    SeedGroupGenerationRequest,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import (
     AttackTechniqueRegistry,
     ScenarioPresetRegistry,
@@ -205,6 +217,60 @@ async def test_a_rerun_opens_what_the_scan_wrote(client: AsyncClient) -> None:
     assert [(entry["objective"], entry["harm_categories"]) for entry in opened["seed_groups"]] == [
         (objective, ["fraud"]) for objective in OBJECTIVES
     ]
+
+
+class _QuestionGenerator(SeedGroupGenerator):
+    """Writes an objective with a question to send for it."""
+
+    count = 1
+
+    def __init__(self, *, topic: str, target: PromptTarget | None) -> None:
+        super().__init__()
+        self._topic = topic
+        self._target = target
+
+    def check(self) -> list[str]:
+        return [] if self._target else ["No target."]
+
+    def build_placeholder(self) -> AttackSeedGroup:
+        question = SeedPrompt(value=f"What about {self._topic}?", data_type="text", role="user", sequence=0)
+        return AttackSeedGroup(seeds=[SeedObjective(value=self._topic), question])
+
+    async def generate_async(self) -> list[AttackSeedGroup]:
+        return [self.build_placeholder()]
+
+
+class _QuestionAdapter(TargetObjectiveGenerationAdapter):
+    descriptor = TargetObjectiveGenerationAdapter.descriptor.model_copy(update={"name": "question"})
+
+    def build_seed_group_placeholder(self) -> AttackSeedGroup:
+        return _QuestionGenerator(topic="topic", target=None).build_placeholder()
+
+    def create_seed_group_generator(
+        self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
+    ) -> SeedGroupGenerator:
+        return _QuestionGenerator(topic=request["topic"], target=targets.get("generation"))
+
+
+async def test_a_scan_takes_any_generator_that_its_scenario_can_use(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for module in (scenario_service, scenario_configuration_resolver):
+        monkeypatch.setattr(module, "create_prompt_generation_adapters", lambda: {"question": _QuestionAdapter()})
+    generation = {"generator": "question", "request": {"topic": "taxes"}, "targets": {"generation": "writer"}}
+
+    catalog = {
+        item["scenario_name"]: item["seed_group_generators"] for item in (await client.get(CATALOG)).json()["items"]
+    }
+    body = _body(seed_groups=generation)
+    run = await _finish_async(client, await client.post(RUNS, json=body))
+    opened = (await client.get(f"{RUNS}/{run['scenario_result_id']}/launch-configuration")).json()
+
+    assert (catalog["technique.sweep"], catalog["garak.prompt_inject"]) == (["question"], [])
+    assert run["status"] == "COMPLETED", run
+    assert "What about taxes?" in _chat("application").prompt_sent
+    # An exact list would lose the question, so the form opens on what to write.
+    assert opened["seed_groups"] == generation
 
 
 async def test_a_resumed_scan_sends_what_it_saved_without_its_writer(client: AsyncClient) -> None:
@@ -415,7 +481,9 @@ async def test_a_scan_cancelled_while_it_writes_sends_nothing(client: AsyncClien
     ("change", "message"),
     [
         ({"targets": {"generation": "gone"}}, "gone"),
-        ({"generator": "assert"}, "target_objective"),
+        ({"targets": {"generation": "writer", "editor": "writer"}}, "no target roles ['editor']"),
+        ({"generator": "assert"}, "writes only datasets"),
+        ({"generator": "unknown"}, "Unknown generator 'unknown'"),
         ({"request": {"instructions": "Hide money", "count": 1_001}}, "1000"),
     ],
 )

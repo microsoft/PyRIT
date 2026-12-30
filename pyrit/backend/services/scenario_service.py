@@ -26,6 +26,7 @@ from pyrit.backend.models.datasets import (
     SeedGroupSummary,
 )
 from pyrit.backend.services.dataset_service import get_dataset_service
+from pyrit.backend.services.prompt_generation_adapters import create_prompt_generation_adapters
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.seed_group_selection import (
     ResolvedStoredSeedGroup,
@@ -131,7 +132,7 @@ def _metadata_to_registered_scenario(
         dataset_options=metadata.dataset_options,
         dataset_defaults=metadata.dataset_defaults,
         exact_selection=ScenarioExactSelection(unsupported_reason=metadata.exact_selection_unsupported_reason),
-        supports_generated_objectives=metadata.supports_generated_objectives,
+        seed_group_generators=_find_seed_group_generators(metadata),
         generates_default_seed_groups=metadata.generates_default_seed_groups,
         supported_parameters=[
             parameter.for_external_catalog()
@@ -145,6 +146,19 @@ def _metadata_to_registered_scenario(
         default_run_size=estimate,
         requirements=metadata.requirements,
     )
+
+
+def _find_seed_group_generators(metadata: ScenarioMetadata) -> list[str]:
+    if metadata.exact_selection_unsupported_reason is not None:
+        return []
+    placeholders = {
+        name: adapter.build_seed_group_placeholder() for name, adapter in create_prompt_generation_adapters().items()
+    }
+    return [
+        name
+        for name, placeholder in placeholders.items()
+        if placeholder is not None and not metadata.seed_group_requirements.check(seed_group=placeholder)
+    ]
 
 
 class ScenarioService:

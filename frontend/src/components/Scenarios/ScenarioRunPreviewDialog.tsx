@@ -20,7 +20,6 @@ import ReadinessMessages from './ReadinessMessages'
 import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import { ScenarioRunEstimateDetails } from './ScenarioRunEstimate'
 import { estimateFromState, formatEffectiveParameterPreview } from './scenarioLaunchPresentation'
-import type { SeedGroupGenerationDraft } from './seedGroupGeneration'
 
 /** The library's answer to whether the previewed scan can launch. */
 export interface ReadinessPreview {
@@ -60,8 +59,8 @@ interface ScenarioRunPreviewDialogProps {
   datasets: DatasetSelectionPreview | null
   /** The exact list and what the server says about its rows, or null when the run draws from datasets. */
   exactList?: { seedGroups: readonly ExactSeedGroup[], problems: ReadonlyMap<string, readonly ExactSeedGroupProblem[]> } | null
-  /** What the run writes when it starts, or null when it doesn't generate. */
-  generation?: SeedGroupGenerationDraft | null
+  /** What the run writes when it starts, as labels and values, or null when it doesn't generate. */
+  generation?: readonly (readonly [label: string, value: string])[] | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
@@ -160,12 +159,7 @@ export default function ScenarioRunPreviewDialog({
                 <dt>Datasets</dt>
                 <dd>
                   <dl className={styles.parameterPreview}>
-                    {[
-                      ['Instructions', generation.objectives.instructions],
-                      ['Number of objectives', generation.objectives.count],
-                      ['Harm categories', generation.objectives.harmCategories || 'None'],
-                      ['Generation target', generation.targetName],
-                    ].map(([label, value]) => (
+                    {generation.map(([label, value]) => (
                       <div className={styles.parameterPreviewRow} key={label}>
                         <dt>{label}</dt>
                         <dd>{value}</dd>

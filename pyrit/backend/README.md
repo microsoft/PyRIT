@@ -307,8 +307,9 @@ A run can have a target write its seed groups when it launches:
                  "targets": {"generation": "my_writer"}}}
 ```
 
-Without `targets`, the run's adversarial target writes them. The catalog's `supports_generated_objectives`
-says whether a scenario can run them. A scenario with `generates_default_seed_groups` always writes its own, so
+`generator` and `request` are those of a [dataset generation](#prompt-generations), without the dataset. A required
+target role that `targets` leaves out gets the run's adversarial target. The catalog's `seed_group_generators`
+names the generators a scenario can use. A scenario with `generates_default_seed_groups` always writes its own, so
 leave `seed_groups` out, or name stored datasets in a query.
 
 Readiness and the estimate write nothing. If the target fails, nothing reaches the objective target: the run fails

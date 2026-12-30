@@ -511,8 +511,8 @@ class RegisteredScenario(BaseModel):
         default_factory=ScenarioExactSelection,
         description="Whether the scenario runs an exact list of seed groups, and why not",
     )
-    supports_generated_objectives: bool = Field(
-        False, description="Whether the scenario can run the objectives a target_objective generator writes"
+    seed_group_generators: list[str] = Field(
+        default_factory=list, description="Names of the generators that can write a run's seed groups when it launches"
     )
     generates_default_seed_groups: bool = Field(
         False, description="Whether a run that doesn't choose any seed groups writes new ones"

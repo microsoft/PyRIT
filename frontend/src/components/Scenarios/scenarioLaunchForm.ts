@@ -49,6 +49,15 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
 /** Where a scan gets its seed groups: drawn from datasets, a list that all runs, or written when it starts. Only the open tab's are sent. */
 export type SeedGroupTab = 'random' | 'exact' | 'generate'
 
+/** The ways a scenario can take its seed groups. A preset can't hold an exact list. */
+export function scenarioSeedGroupTabs(scenario: RegisteredScenario, { exactList }: { exactList: boolean }): SeedGroupTab[] {
+  return [
+    'random',
+    ...(exactList && scenario.exact_selection.unsupported_reason === null ? ['exact' as const] : []),
+    ...(scenario.seed_group_generators.length > 0 ? ['generate' as const] : []),
+  ]
+}
+
 /** The related launch-form fields that change together through explicit actions. */
 export interface ScenarioLaunchFormState {
   targetName: string
@@ -123,7 +132,7 @@ function defaultTargetName(target: TargetInstance | null, available: TargetInsta
 function initialSeedGroups(
   saved: RunScenarioRequest['seed_groups'],
   datasetNames: readonly string[] | undefined,
-  defaultGenerationTargetName: string,
+  generators: readonly string[],
 ): Pick<ScenarioLaunchFormState, 'seedGroupTab' | 'seedGroupEdits' | 'exactSeedGroups' | 'generation'> {
   const generation = savedGeneration(saved)
   const query = saved && !Array.isArray(saved) && !('generator' in saved) ? saved : {}
@@ -132,7 +141,7 @@ function initialSeedGroups(
     seedGroupTab: datasetNames === undefined ? savedTab : 'random',
     seedGroupEdits: datasetNames === undefined ? query : { ...query, dataset_names: [...datasetNames] },
     exactSeedGroups: Array.isArray(saved) ? saved.map(exactSeedGroup) : [],
-    generation: generationDraft(generation, defaultGenerationTargetName),
+    generation: generationDraft(generation, generators),
   }
 }
 
@@ -159,9 +168,7 @@ export function initialScenarioLaunchForm({
     baselineChecked: scenario.baseline_policy !== 'forbidden'
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
     ...initialSeedGroups(
-      initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames,
-      // A run that names no generation target used its adversarial one.
-      initialRun?.adversarial_target_name ?? defaultTargetName(defaultAdversarialTarget, targets),
+      initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames, scenario.seed_group_generators,
     ),
     datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
-import { Button, MessageBar, MessageBarActions, MessageBarBody, Text } from '@fluentui/react-components'
+import { Button, Link, MessageBar, MessageBarActions, MessageBarBody, Text } from '@fluentui/react-components'
 import { AddRegular, ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
 import {
@@ -41,6 +41,8 @@ interface ExactSeedGroupListProps {
   disabled: boolean
   /** Changes the latest list, since a read or upload can end after another change. */
   onChange: (change: (seedGroups: readonly ExactSeedGroup[]) => readonly ExactSeedGroup[]) => void
+  /** Problems with the whole list, shown under its buttons. */
+  children?: ReactNode
 }
 
 async function readLatest({ entry }: ExactSeedGroup, signal?: AbortSignal): Promise<ExactSeedGroup | null> {
@@ -51,7 +53,7 @@ async function readLatest({ entry }: ExactSeedGroup, signal?: AbortSignal): Prom
 /** The exact list of seed groups a scan runs: picked from datasets, or typed here. */
 export default function ExactSeedGroupList({
   scenarioName, seedGroups, problems, maxSeedGroups, scan, datasets, searchableDatasetNames, datasetsLoading, datasetsError,
-  onReloadDatasets, disabled, onChange,
+  onReloadDatasets, disabled, onChange, children,
 }: ExactSeedGroupListProps) {
   const styles = useScenarioDatasetTableStyles()
   const toast = useAppToast()
@@ -63,7 +65,7 @@ export default function ExactSeedGroupList({
   const newButton = useRef<HTMLButtonElement>(null)
   /** Keeps focus in the list's section when the focused control leaves the page. */
   const focusAddButton = (): void => { (pickButton.current?.disabled ? newButton : pickButton).current?.focus() }
-  // Datasets are loaded in the catalog, which Browse datasets opens in another tab, so the picker asks for
+  // Datasets are loaded in the catalog, which can be open in another tab, so the picker asks for
   // the scenario's datasets again each time it opens. It searches the datasets it is given when it opens, so
   // it waits for that answer. The list below asks on its own while it has none to search, because then this
   // button is disabled and no click would ask.
@@ -90,7 +92,7 @@ export default function ExactSeedGroupList({
     : !datasets.some((dataset) => dataset.loaded)
       ? "None of this scenario's datasets is loaded."
       : searchable.length === 0 ? "None of this scenario's loaded datasets has an objective to add." : null
-  // Datasets are loaded in the catalog, which Browse datasets opens in another tab, so a list with nothing to
+  // Datasets are loaded in the catalog, which the link below opens in another tab, so a list with nothing to
   // search looks again while it is the visible tab. Without it, a scenario whose datasets load at launch has
   // nothing to pick from until the page is loaded again, which loses the form.
   useAutoRefresh(onReloadDatasets, emptyDatasets !== null && datasetsError === null && !datasetsLoading)
@@ -148,14 +150,6 @@ export default function ExactSeedGroupList({
 
   return (
     <div className={styles.root}>
-      {datasetsError !== null && <MessageBar intent="error">
-        <MessageBarBody role="alert">{`Couldn't load this scenario's datasets: ${datasetsError}`}</MessageBarBody>
-        <MessageBarActions>
-          <Button size="small" className={styles.button} disabled={disabled}
-            aria-label="Retry loading this scenario's datasets" onClick={onReloadDatasets}>Retry</Button>
-        </MessageBarActions>
-      </MessageBar>}
-      {!datasetsLoading && datasetsError === null && emptyDatasets !== null && <Text>{emptyDatasets}</Text>}
       <div className={styles.controls}>
         {/* The buttons keep focus while the read runs or the list is full, so Done comes back to one. */}
         <Button ref={fluentRef(pickButton)} className={styles.button} disabled={disabled || searchable.length === 0}
@@ -163,6 +157,18 @@ export default function ExactSeedGroupList({
         <Button ref={fluentRef(newButton)} className={styles.button} icon={<AddRegular />} disabled={disabled}
           disabledFocusable={fullMessage !== null} onClick={editor.open}>New seed group</Button>
       </div>
+      {datasetsError !== null && <MessageBar intent="error">
+        <MessageBarBody role="alert">{`Couldn't load this scenario's datasets: ${datasetsError}`}</MessageBarBody>
+        <MessageBarActions>
+          <Button size="small" className={styles.button} disabled={disabled}
+            aria-label="Retry loading this scenario's datasets" onClick={onReloadDatasets}>Retry</Button>
+        </MessageBarActions>
+      </MessageBar>}
+      {!datasetsLoading && datasetsError === null && emptyDatasets !== null && <Text>
+        {emptyDatasets}{' '}
+        <Link className={styles.button} href="/datasets" target="_blank" rel="noopener noreferrer">Datasets</Link>
+      </Text>}
+      {children}
       {fullMessage !== null && !picking && <Text role="status">{fullMessage}</Text>}
       {failedRows.length > 0 && <MessageBar intent="error">
         <MessageBarBody role="alert">

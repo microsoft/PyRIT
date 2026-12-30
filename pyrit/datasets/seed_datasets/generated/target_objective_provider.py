@@ -5,9 +5,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.datasets.seed_datasets.generated.seed_group_generator import NO_TARGET, SeedGroupGenerator
+from pyrit.datasets.seed_datasets.generated.seed_group_generator import (
+    NO_TARGET,
+    PLACEHOLDER_OBJECTIVE,
+    SeedGroupGenerator,
+)
 from pyrit.executor.promptgen import TargetObjectiveGenerator
-from pyrit.models import SeedDataset, SeedObjective, SeedOrigin, TargetObjectiveGenerationRequest
+from pyrit.models import AttackSeedGroup, SeedDataset, SeedObjective, SeedOrigin, TargetObjectiveGenerationRequest
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -96,15 +100,27 @@ class TargetObjectiveProvider(SeedGroupGenerator):
         )
         return self.package_result(dataset_name=name, result=result, request=request)
 
-    def _build_objective(self, value: str) -> SeedObjective:
-        return _build_objective(value, harm_categories=self._harm_categories)
+    def build_placeholder(self) -> AttackSeedGroup:
+        """
+        Build a seed group like those it writes: an objective with the harm categories.
 
-    async def _generate_objectives_async(self) -> list[SeedObjective]:
+        Returns:
+            AttackSeedGroup: The seed group.
+        """
+        return AttackSeedGroup(seeds=[_build_objective(PLACEHOLDER_OBJECTIVE, harm_categories=self._harm_categories)])
+
+    async def generate_async(self) -> list[AttackSeedGroup]:
+        """
+        Write new objectives that belong to no dataset. Nothing is stored.
+
+        Returns:
+            list[AttackSeedGroup]: One seed group for each objective.
+        """
         # The request isn't recorded on each objective here: a run saves it once.
         result = await self._generate_async()
         evidence = {"generation_conversation_id": result.conversation_id}
         return [
-            _build_objective(value, harm_categories=self._harm_categories, metadata=evidence)
+            AttackSeedGroup(seeds=[_build_objective(value, harm_categories=self._harm_categories, metadata=evidence)])
             for value in result.objectives
         ]
 

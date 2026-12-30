@@ -2053,10 +2053,11 @@ export type SeedGroupSelectionEntry = StoredSeedGroupReference | SeedGroupInput
 
 /** New seed groups to write when a scan starts. They are saved with the scan, not in a dataset. */
 export interface SeedGroupGenerationRequest {
-  generator: 'target_objective'
-  request: TargetObjectiveGenerationRequest
-  /** Omitted for the scan's adversarial target. */
-  targets?: { generation?: string }
+  generator: string
+  /** The generator's own settings, in its own shape. */
+  request: Record<string, unknown>
+  /** The target for each of the generator's roles. A required role left out uses the scan's adversarial target. */
+  targets?: Record<string, string>
 }
 
 /** A query that seed groups are drawn from, a generator that writes them, or a list of seed groups that all run. */
@@ -2172,8 +2173,8 @@ export interface RegisteredScenario {
   dataset_defaults?: ScenarioDatasetSettings
   /** Whether the scenario can run an exact list of seed groups, and how many it can hold. */
   exact_selection: { unsupported_reason: string | null; max_seed_groups: number }
-  /** Whether the scenario can run objectives written when the scan starts. */
-  supports_generated_objectives: boolean
+  /** The generators that can write seed groups for the scenario when a scan starts, by name. */
+  seed_group_generators: string[]
   /** Whether the scenario writes its own seed groups, from its parameters, unless a scan names datasets. */
   generates_default_seed_groups: boolean
   baseline_policy: 'enabled' | 'disabled' | 'forbidden'
@@ -3828,11 +3829,4 @@ export interface AssertGenerationResultSummary {
   coverage: AssertCoverage | null
   categories: Array<{ name: string; permissible: boolean; groups: number }>
   edited_stages: string[]
-}
-
-/** The `request` of a `target_objective` generation. */
-export interface TargetObjectiveGenerationRequest {
-  instructions: string
-  count: number
-  harm_categories: string[]
 }

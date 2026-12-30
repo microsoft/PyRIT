@@ -8,8 +8,11 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from pyrit.backend.services.prompt_generation_adapters import (
+    create_prompt_generation_adapters,
+    describe_request_error,
+)
 from pyrit.backend.services.seed_group_selection import build_listed_seed_groups, resolve_seed_group_list_async
-from pyrit.datasets import SeedGroupGenerator, TargetObjectiveProvider
 from pyrit.memory import CentralMemory
 from pyrit.models import SeedGroupGenerationRequest, SeedGroupQuery, SeedGroupSelectionError
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from pyrit.converter import Converter
+    from pyrit.datasets import SeedGroupGenerator
     from pyrit.memory import MemoryInterface
     from pyrit.models import AttackSeedGroup, ScenarioRunSizeEstimateRequest, ScenarioSeedGroupsInput
     from pyrit.models.catalog import RunScenarioRequest
@@ -207,11 +211,12 @@ class ScenarioConfigurationResolver:
             request, "scenario_result_id", None
         ):
             generation = request.seed_groups
+        writers = generation.targets if generation is not None else {}
         for field, role, name in (
             ("target_name", "objective_target", request.target_name),
             ("scoring_target_name", "scoring_target", request.scoring_target_name),
             ("adversarial_target_name", "adversarial_target", request.adversarial_target_name),
-            ("seed_groups", "generation_target", generation.targets.get("generation") if generation else None),
+            *(("seed_groups", "generation_target", writer) for writer in dict.fromkeys(writers.values())),
         ):
             if name is None:
                 continue
@@ -231,7 +236,8 @@ class ScenarioConfigurationResolver:
                 )
                 updates[field] = None
                 if generation is not None and role == "generation_target":
-                    updates[field] = generation.model_copy(update={"targets": {}})
+                    writers = {key: writer for key, writer in writers.items() if writer != name}
+                    updates[field] = generation.model_copy(update={"targets": writers})
         if request.objective_scorer is not None:
             remediation = "Select the current registered scorer and review its identity."
             try:
@@ -419,12 +425,21 @@ class ScenarioConfigurationResolver:
 
     @classmethod
     def _create_generator(cls, generation: SeedGroupGenerationRequest) -> SeedGroupGenerator:
-        if target_name := generation.targets.get("generation"):
-            target = cls.resolve_target(target_name=target_name)
-        else:
-            # Readiness reports a missing one, unless whoever launches the scan selects one.
-            target = find_default_adversarial_target()
-        return TargetObjectiveProvider(target=target, **generation.request.model_dump())
+        adapter = create_prompt_generation_adapters().get(generation.generator)
+        if adapter is None:
+            raise ValueError(f"Unknown generator '{generation.generator}'.")
+        roles = adapter.descriptor.target_roles
+        if unknown := sorted(generation.targets.keys() - {role.role for role in roles}):
+            raise ValueError(f"The {adapter.descriptor.name} generator has no target roles {unknown}.")
+        targets = {role: cls.resolve_target(target_name=name) for role, name in generation.targets.items()}
+        # Readiness reports a missing one, unless whoever launches the scan selects one.
+        default = find_default_adversarial_target()
+        if default is not None:
+            targets = {**{role.role: default for role in roles if role.required}, **targets}
+        try:
+            return adapter.create_seed_group_generator(request=generation.request, targets=targets)
+        except ValueError as error:
+            raise ValueError(describe_request_error(error)) from error
 
     @classmethod
     def resolve_techniques_and_converters(

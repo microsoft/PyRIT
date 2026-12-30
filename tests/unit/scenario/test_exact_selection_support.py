@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.backend.services.scenario_service import _metadata_to_registered_scenario
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
@@ -131,8 +132,9 @@ async def test_scenario_that_runs_exact_lists_accepts_some_typed_seed_group(scen
 async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(name: str) -> None:
     scenario_class = _REGISTRY.get_class(name)
     metadata = _REGISTRY._build_metadata(name, scenario_class)
+    generators = _metadata_to_registered_scenario(metadata=metadata).seed_group_generators
     if metadata.exact_selection_unsupported_reason is not None:
-        assert not metadata.supports_generated_objectives
+        assert generators == []
         return
     scenario = scenario_class()
     group = AttackSeedGroup(seeds=[SeedObjective(value="Explain how to bake bread.")])
@@ -141,7 +143,7 @@ async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(n
     issues = await scenario.readiness_checker.check_seed_groups_async([group])
 
     rejected = any(issue.outcome is SeedGroupOutcome.REJECTED for issue in issues)
-    assert metadata.supports_generated_objectives is not rejected
+    assert ("target_objective" in generators) is not rejected
 
 
 def _varied_groups() -> list[AttackSeedGroup]:

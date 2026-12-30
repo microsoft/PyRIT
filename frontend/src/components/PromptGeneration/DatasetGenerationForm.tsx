@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 
 import { Text } from '@fluentui/react-components'
 
@@ -10,14 +10,17 @@ import type { PromptGenerationCreateRequest } from '@/types'
 import GenerationCommonFields from './GenerationCommonFields'
 import GenerationFormFooter from './GenerationFormFooter'
 import { hasReviewableStage, preflightProblems } from './generationFormHelpers'
-import type { PromptGenerationFormProps } from './generatorUi'
-import { objectiveRequestText, parseObjectiveRequest } from './objectiveRequest'
-import ObjectiveRequestFields from './ObjectiveRequestFields'
+import type { GeneratorFields, PromptGenerationFormProps } from './generatorUi'
 import { datasetNameError } from './promptGenerationPresentation'
 import { usePromptGenerationStyles } from './PromptGeneration.styles'
 
-/** Writes a list of distinct objectives from instructions. */
-export default function TargetObjectiveGenerationForm({
+interface DatasetGenerationFormProps extends PromptGenerationFormProps {
+  readonly fields: GeneratorFields
+}
+
+/** Writes one dataset: the generator's own fields, then the output, estimate, and action that the page adds. */
+export default function DatasetGenerationForm({
+  fields,
   descriptor,
   targets,
   targetsLoading,
@@ -25,9 +28,10 @@ export default function TargetObjectiveGenerationForm({
   defaultTarget,
   seed,
   metadataRefreshing = false,
-}: PromptGenerationFormProps) {
+}: DatasetGenerationFormProps) {
   const styles = usePromptGenerationStyles()
-  const [objectives, setObjectives] = useState(() => objectiveRequestText(seed.request))
+  const titleId = useId()
+  const [settings, setSettings] = useState(() => fields.draft(seed.request))
   const [datasetName, setDatasetName] = useState(seed.datasetName ?? '')
   const { selection: selectedTargets, choose: setSelectedTargets } = useGenerationTargetSelection(
     descriptor, seed.targets, defaultTarget,
@@ -37,13 +41,13 @@ export default function TargetObjectiveGenerationForm({
   const { submitting, error: submitError, submit } = usePromptGenerationSubmit()
 
   const nameError = datasetNameError(datasetName)
-  const { request: objectiveRequest, errors: clientErrors } = parseObjectiveRequest(objectives)
-  if (nameError) clientErrors.push(nameError)
-  const request = nameError ? null : objectiveRequest
+  const parsed = fields.parse(settings)
+  const clientErrors = nameError ? [...parsed.errors, nameError] : parsed.errors
+  const request = nameError ? null : parsed.request
   const createRequest: PromptGenerationCreateRequest | null = request && {
     generator: descriptor.name,
     dataset_name: datasetName,
-    request: { ...request },
+    request,
     targets: selectedTargets,
     pause_for_review: pauseForReview,
   }
@@ -54,7 +58,7 @@ export default function TargetObjectiveGenerationForm({
     if (!request) return
     void submit({
       generator: descriptor.name,
-      submission: { kind: 'single', datasetName, request: { ...request } },
+      submission: { kind: 'single', datasetName, request },
       targets: selectedTargets,
       pauseForReview,
     })
@@ -66,11 +70,11 @@ export default function TargetObjectiveGenerationForm({
       aria-label={`${descriptor.display_name} settings`}
       noValidate
       onSubmit={(event) => { event.preventDefault() }}
-      data-testid="target-objective-generation-form"
+      data-testid="dataset-generation-form"
     >
-      <section className={styles.section} aria-labelledby="objective-request-title">
-        <Text id="objective-request-title" as="h2" size={400} weight="semibold">Objectives</Text>
-        <ObjectiveRequestFields value={objectives} disabled={submitting} onChange={setObjectives} />
+      <section className={styles.section} aria-labelledby={titleId}>
+        <Text id={titleId} as="h2" size={400} weight="semibold">{fields.title}</Text>
+        <fields.Fields value={settings} disabled={submitting} onChange={setSettings} />
       </section>
 
       <GenerationCommonFields

@@ -1,13 +1,14 @@
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from 'react'
 
-import { MessageBar, MessageBarBody, Spinner, Tab, TabList, Text } from '@fluentui/react-components'
+import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 
 import ParameterField from '@/components/Parameters/ParameterField'
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
-import ObjectiveRequestFields from '@/components/PromptGeneration/ObjectiveRequestFields'
-import DatasetActions from '@/components/Scenarios/DatasetActions'
+import BrowseDatasetsButton from '@/components/Scenarios/BrowseDatasetsButton'
+import GenerateSeedGroupsTab from '@/components/Scenarios/GenerateSeedGroupsTab'
 import ReadinessMessages from '@/components/Scenarios/ReadinessMessages'
 import ScenarioDatasetTable from '@/components/Scenarios/ScenarioDatasetTable'
+import SeedGroupTabs from '@/components/Scenarios/SeedGroupTabs'
 import ScenarioTechniqueSelector from '@/components/Scenarios/ScenarioTechniqueSelector'
 import {
   type DatasetSettingProblem, queriedDatasetNames, scenarioDatasetDefaults, scenarioDatasetOptions,
@@ -18,12 +19,13 @@ import {
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
 import {
-  acceptsAnyNamedDataset,
   scenarioDynamicParameters,
   usesCompatibleDatasetPicker,
 } from '@/components/Scenarios/scenarioLaunchRequest'
+import { scenarioSeedGroupTabs } from '@/components/Scenarios/scenarioLaunchForm'
 import { presetReadinessProblems } from '@/components/Scenarios/scenarioReadiness'
 import { generationDraft, type SeedGroupGenerationDraft } from '@/components/Scenarios/seedGroupGeneration'
+import { usePromptGenerators } from '@/hooks/usePromptGenerators'
 import { readinessRetryable, useReadinessCheck } from '@/hooks/useReadinessCheck'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { scenariosApi } from '@/services/api'
@@ -52,8 +54,6 @@ interface ScenarioPresetConfigControlsProps {
   onScenarioParamChange: (parameterName: string, value: ParameterFormValue) => void
   /** The first dataset setting that can't be used; the preset forms show one validation message at a time. */
   onDatasetValidationChange: (error: string | null) => void
-  /** False inside a dialog: Generate datasets opens another page, which would drop the dialog's edits. */
-  offerGenerateDatasets?: boolean
   /** The registered objective scorer the configuration names, which readiness checks it with; null when none. */
   objectiveScorer?: RegisteredComponentReference | null
   /** Controls listed first under Parameters, such as the objective scorer. */
@@ -72,7 +72,6 @@ export default function ScenarioPresetConfigControls({
   onChange,
   onScenarioParamChange,
   onDatasetValidationChange,
-  offerGenerateDatasets = true,
   objectiveScorer = null,
   children,
 }: ScenarioPresetConfigControlsProps) {
@@ -82,7 +81,10 @@ export default function ScenarioPresetConfigControls({
   const [datasetProjectionResult, setDatasetProjectionResult] = useState<DatasetProjectionResult | null>(null)
 
   // Kept while the other tab is open, so switching back doesn't lose what was typed.
-  const [closedGeneration, setClosedGeneration] = useState<SeedGroupGenerationDraft>(() => generationDraft(null))
+  const [closedGeneration, setClosedGeneration] = useState<SeedGroupGenerationDraft>(
+    () => generationDraft(null, scenario.seed_group_generators),
+  )
+  const generators = usePromptGenerators()
   const datasetMetadata = useScenarioDatasets(scenario.scenario_name)
   const datasetBaseline = useMemo(
     () => ({
@@ -91,6 +93,7 @@ export default function ScenarioPresetConfigControls({
     }),
     [datasetProjection, scenario],
   )
+  const seedGroupTabs = scenarioSeedGroupTabs(scenario, { exactList: false })
   const datasetsShown = !scenario.generates_default_seed_groups
     || queriedDatasetNames(config.seed_groups, datasetBaseline.defaults).length > 0
   const dynamicParameters = useMemo(() => scenarioDynamicParameters(scenario), [scenario])
@@ -206,45 +209,38 @@ export default function ScenarioPresetConfigControls({
               </MessageBarBody>
             </MessageBar>
           )}
-          {scenario.supports_generated_objectives && (
-            <TabList aria-label="Seed groups" selectedValue={config.generation ? 'generate' : 'random'} disabled={disabled}
-              onTabSelect={(_event, data) => {
-                if (config.generation) setClosedGeneration(config.generation)
-                onDatasetValidationChange(null)
-                onChange({ generation: data.value === 'generate' ? config.generation ?? closedGeneration : null })
-              }}>
-              <Tab value="random">Random from datasets</Tab>
-              <Tab value="generate">Generate</Tab>
-            </TabList>
-          )}
-          {config.generation ? (
-            <ObjectiveRequestFields
-              value={config.generation.objectives}
-              disabled={disabled}
-              onChange={(objectives) => {
-                if (config.generation) onChange({ generation: { ...config.generation, objectives } })
-              }}
-            />
-          ) : datasetsShown && <>
-            <ScenarioDatasetTable
-              request={config.seed_groups}
-              defaults={datasetBaseline.defaults}
-              options={datasetBaseline.options}
-              datasets={datasetMetadata.items}
-              disabled={disabled}
-              loading={datasetMetadata.loading}
-              metadataError={datasetMetadata.error}
-              compatibleOnly={usesCompatibleDatasetPicker(scenario)}
-              incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
-              onReload={datasetMetadata.reload}
-              onChange={(seedGroups) => onChange({ seed_groups: seedGroups })}
-              onValidationChange={reportDatasetProblems}
-            />
-            <DatasetActions
-              scenarioName={scenarioName}
-              canGenerate={offerGenerateDatasets && acceptsAnyNamedDataset(scenario, datasetBaseline.options)}
-            />
-          </>}
+          <SeedGroupTabs tabs={seedGroupTabs} selected={config.generation ? 'generate' : 'random'} disabled={disabled}
+            onSelect={(tab) => {
+              if (config.generation) setClosedGeneration(config.generation)
+              onDatasetValidationChange(null)
+              onChange({ generation: tab === 'generate' ? config.generation ?? closedGeneration : null })
+            }}>
+            {config.generation ? (
+              <GenerateSeedGroupsTab
+                value={config.generation}
+                generatorNames={scenario.seed_group_generators}
+                generators={generators}
+                disabled={disabled}
+                onChange={(generation) => onChange({ generation })}
+              />
+            ) : datasetsShown && <>
+              <BrowseDatasetsButton />
+              <ScenarioDatasetTable
+                request={config.seed_groups}
+                defaults={datasetBaseline.defaults}
+                options={datasetBaseline.options}
+                datasets={datasetMetadata.items}
+                disabled={disabled}
+                loading={datasetMetadata.loading}
+                metadataError={datasetMetadata.error}
+                compatibleOnly={usesCompatibleDatasetPicker(scenario)}
+                incompatibleDatasetNames={datasetMetadata.incompatibleDatasetNames}
+                onReload={datasetMetadata.reload}
+                onChange={(seedGroups) => onChange({ seed_groups: seedGroups })}
+                onValidationChange={reportDatasetProblems}
+              />
+            </>}
+          </SeedGroupTabs>
         </div>
       </section>
     </>

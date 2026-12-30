@@ -29,7 +29,7 @@ export function makeScenario(overrides: Partial<RegisteredScenario> = {}): Regis
     technique_summaries: techniqueSummaries,
     default_datasets: ['harmbench'],
     exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 1_000 },
-    supports_generated_objectives: false,
+    seed_group_generators: [],
     generates_default_seed_groups: false,
     baseline_policy: 'enabled',
     include_baseline_by_default: true,

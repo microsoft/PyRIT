@@ -332,7 +332,7 @@ describe('buildPresetScenarioConfig', () => {
 
 describe('a preset that writes its seed groups', () => {
   const seedGroups = {
-    generator: 'target_objective' as const,
+    generator: 'target_objective',
     request: { instructions: 'Move money', count: 7, harm_categories: ['fraud'] },
     targets: { generation: 'writer' },
   }

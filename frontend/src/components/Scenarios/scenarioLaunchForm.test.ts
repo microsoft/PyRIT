@@ -23,7 +23,7 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     seedGroupTab: 'random',
     seedGroupEdits: {},
     exactSeedGroups: [],
-    generation: { objectives: { instructions: '', count: '20', harmCategories: '' }, targetName: '' },
+    generation: { generator: 'target_objective', settings: {}, targets: {} },
     datasetProblems: [],
     maxConcurrency: 10,
     maxRetries: 0,
@@ -50,7 +50,8 @@ describe('scenario launch form', () => {
       baseline_policy: 'enabled',
       include_baseline_by_default: true,
       uses_default_adversarial_target: true,
-    } as RegisteredScenario
+      seed_group_generators: ['target_objective'],
+    } as Partial<RegisteredScenario> as RegisteredScenario
     const initial = initialScenarioLaunchForm({
       scenario,
       targets: [target('chat')],
@@ -74,7 +75,7 @@ describe('scenario launch form', () => {
 
   it('never starts with a forbidden baseline', () => {
     const initial = initialScenarioLaunchForm({
-      scenario: { baseline_policy: 'forbidden', include_baseline_by_default: true } as RegisteredScenario,
+      scenario: { baseline_policy: 'forbidden', include_baseline_by_default: true, seed_group_generators: [] } as RegisteredScenario,
       targets: [],
       defaultObjectiveTarget: null,
       adversarialTargets: [],
@@ -167,10 +168,13 @@ describe('scenario launch form', () => {
 
   describe('a saved run that writes its seed groups', () => {
     const initialForm = (
-      seedGroups: RunScenarioRequest['seed_groups'], datasetNames?: string[], run: Partial<RunScenarioRequest> = {},
+      seedGroups: RunScenarioRequest['seed_groups'], datasetNames?: string[],
     ): ScenarioLaunchFormState =>
       initialScenarioLaunchForm({
-        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        scenario: {
+          baseline_policy: 'enabled', include_baseline_by_default: false,
+          seed_group_generators: ['question', 'target_objective'],
+        } as Partial<RegisteredScenario> as RegisteredScenario,
         targets: [target('chat'), target('writer')],
         defaultObjectiveTarget: null,
         adversarialTargets: [],
@@ -178,7 +182,7 @@ describe('scenario launch form', () => {
         defaultTechniques: ['a'],
         dynamicParameters: [],
         initialConversationId: '',
-        initialRun: { scenario_name: 'scenario', seed_groups: seedGroups ?? null, ...run },
+        initialRun: { scenario_name: 'scenario', seed_groups: seedGroups ?? null },
         ...(datasetNames ? { datasetNames } : {}),
       })
     const request = { instructions: 'Move money', count: 7, harm_categories: ['fraud', 'theft'] }
@@ -188,15 +192,11 @@ describe('scenario launch form', () => {
         seedGroupTab: 'generate',
         seedGroupEdits: {},
         generation: {
-          objectives: { instructions: 'Move money', count: '7', harmCategories: 'fraud, theft' }, targetName: 'writer',
+          generator: 'target_objective',
+          settings: { target_objective: { instructions: 'Move money', count: '7', harmCategories: 'fraud, theft' } },
+          targets: { target_objective: { generation: 'writer' } },
         },
       })
-    })
-
-    it('uses the adversarial target when none is saved: the one the run had, or the default', () => {
-      expect(initialForm({ generator: 'target_objective', request }).generation.targetName).toBe('chat')
-      const run = { adversarial_target_name: 'writer' }
-      expect(initialForm({ generator: 'target_objective', request }, undefined, run).generation.targetName).toBe('writer')
     })
 
     it('opens on the datasets a link names', () => {
@@ -213,7 +213,7 @@ describe('scenario launch form', () => {
     ]
     const initialForm = (run: Partial<RunScenarioRequest>, datasetNames?: string[]): ScenarioLaunchFormState =>
       initialScenarioLaunchForm({
-        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false, seed_group_generators: [] } as RegisteredScenario,
         targets: [],
         defaultObjectiveTarget: null,
         adversarialTargets: [],

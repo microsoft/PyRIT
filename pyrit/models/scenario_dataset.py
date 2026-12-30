@@ -15,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    JsonValue,
     Tag,
     field_validator,
     model_validator,
@@ -22,7 +23,7 @@ from pydantic import (
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
 from pyrit.models.literals import PromptDataType
-from pyrit.models.prompt_generation import TargetNameStr, TargetObjectiveCreateRequest
+from pyrit.models.prompt_generation import GeneratorNameStr, TargetNameStr, TargetRoleStr
 from pyrit.models.request_limits import (
     MAX_DATASET_NAME_LENGTH,
     MAX_IDENTIFIER_LENGTH,
@@ -345,11 +346,14 @@ class SeedGroupGenerationRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    generator: Literal["target_objective"]
-    request: TargetObjectiveCreateRequest
-    targets: dict[Literal["generation"], TargetNameStr] = Field(
+    generator: GeneratorNameStr
+    request: dict[str, JsonValue] = Field(..., description="The generator's own settings, which it checks")
+    targets: dict[TargetRoleStr, TargetNameStr] = Field(
         default_factory=dict,
-        description="Registered name of the target that writes them. Omit for the run's adversarial target.",
+        description=(
+            "Registered target name for each of the generator's target roles. The run's adversarial target fills a "
+            "required role that is left out."
+        ),
     )
 
 

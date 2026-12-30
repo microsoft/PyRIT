@@ -1067,8 +1067,7 @@ describe('ScenarioPresetRegistry', () => {
       expect(within(dialog).getByRole('checkbox', { name: 'crescendo' })).not.toBeChecked()
       expect(within(dialog).getByRole('checkbox', { name: 'baseline' })).toBeChecked()
       expect(within(dialog).getByTestId('preset-param-max_turns')).toHaveValue(5)
-      const actions = within(dialog).getByRole('group', { name: 'Dataset actions' })
-      expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual(['Browse datasets'])
+      expect(within(dialog).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
       expect(mockCreatePreset).not.toHaveBeenCalled()
     })
 

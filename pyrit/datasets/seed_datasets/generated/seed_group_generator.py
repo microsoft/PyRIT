@@ -6,15 +6,18 @@ from __future__ import annotations
 from abc import abstractmethod
 
 from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
-from pyrit.models import AttackSeedGroup, SeedDataset, SeedObjective
+from pyrit.models import AttackSeedGroup, SeedDataset
 
 #: What ``check`` says of a generator that was given no target.
 NO_TARGET = "No target is selected to write the seed groups."
 
+#: The objective of a placeholder.
+PLACEHOLDER_OBJECTIVE = "The objective is written when the scan launches."
+
 
 class SeedGroupGenerator(SeedDatasetProvider):
     """
-    A provider that writes new objectives, to store as a dataset or for a scan to run without storing one.
+    A provider that writes new seed groups, to store as a dataset or for a scan to run without storing one.
 
     Give it to a scan as ``seed_groups``. The scan calls ``generate_async`` when it launches. Until then it only asks
     what the other members say, and they never call a model.
@@ -63,23 +66,6 @@ class SeedGroupGenerator(SeedDatasetProvider):
         """
 
     @abstractmethod
-    def _build_objective(self, value: str) -> SeedObjective:
-        """
-        Build one of the objectives it writes, without a dataset name.
-
-        Returns:
-            SeedObjective: The objective.
-        """
-
-    @abstractmethod
-    async def _generate_objectives_async(self) -> list[SeedObjective]:
-        """
-        Write the objectives, without a dataset name.
-
-        Returns:
-            list[SeedObjective]: The new objectives.
-        """
-
     def build_placeholder(self) -> AttackSeedGroup:
         """
         Build a seed group like those it writes, to check whether a scan can use them before it writes any.
@@ -87,8 +73,8 @@ class SeedGroupGenerator(SeedDatasetProvider):
         Returns:
             AttackSeedGroup: The seed group. Only its text is a placeholder.
         """
-        return AttackSeedGroup(seeds=[self._build_objective("The objective is written when the scan launches.")])
 
+    @abstractmethod
     async def generate_async(self) -> list[AttackSeedGroup]:
         """
         Write new seed groups that belong to no dataset. Nothing is stored.
@@ -96,7 +82,6 @@ class SeedGroupGenerator(SeedDatasetProvider):
         Returns:
             list[AttackSeedGroup]: The seed groups.
         """
-        return [AttackSeedGroup(seeds=[objective]) for objective in await self._generate_objectives_async()]
 
     async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
         """
@@ -106,10 +91,8 @@ class SeedGroupGenerator(SeedDatasetProvider):
             cache (bool): Accepted because every provider takes it. What is written is never cached.
 
         Returns:
-            SeedDataset: The objectives, with references to the conversation that wrote them.
+            SeedDataset: The seeds of every seed group.
         """
         name = self.dataset_name
-        objectives = await self._generate_objectives_async()
-        return SeedDataset(
-            dataset_name=name, seeds=[objective.model_copy(update={"dataset_name": name}) for objective in objectives]
-        )
+        seeds = [seed for seed_group in await self.generate_async() for seed in seed_group.seeds]
+        return SeedDataset(dataset_name=name, seeds=[seed.model_copy(update={"dataset_name": name}) for seed in seeds])

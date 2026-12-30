@@ -7,6 +7,7 @@ import { createMemoryRouter, RouterProvider, Link, useLocation, useNavigate } fr
 
 import { promptGeneratorsApi, scenarioPresetsApi, scenariosApi } from '@/services/api'
 import { deferred } from '@/test-utils/deferred'
+import { OBJECTIVE_DESCRIPTOR } from '@/test-utils/promptGenerationFixtures'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type {
@@ -194,7 +195,7 @@ beforeEach(() => {
   for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockGetReadiness, mockListGenerators]) {
     mock.mockReset()
   }
-  mockListGenerators.mockResolvedValue({ items: [] })
+  mockListGenerators.mockResolvedValue({ items: [OBJECTIVE_DESCRIPTOR] })
   mockUseNavigate.mockReturnValue(mockNavigate)
 
   mockGetScenario.mockResolvedValue(SCENARIO)
@@ -654,10 +655,11 @@ describe('ScenarioPresetEditor edit mode', () => {
 
   it('saves what to generate in place of the datasets, without a target', async () => {
     const user = userEvent.setup()
-    mockGetScenario.mockResolvedValue(makeScenario({ supports_generated_objectives: true }))
+    mockGetScenario.mockResolvedValue(makeScenario({ seed_group_generators: ['target_objective'] }))
     renderEdit()
 
     await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+    expect(await screen.findByRole('combobox', { name: 'Generator' })).toHaveValue('target_objective')
     expect(screen.queryByRole('combobox', { name: 'Add dataset' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Generation target' })).not.toBeInTheDocument()
     await user.type(screen.getByRole('textbox', { name: 'Instructions' }), 'Move money')
@@ -674,7 +676,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     })
   })
 
-  it('offers no Generate tab when the scenario needs more than an objective', async () => {
+  it('offers no Generate tab for a scenario that no generator can write for', async () => {
     renderEdit()
 
     expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
@@ -684,46 +686,7 @@ describe('ScenarioPresetEditor edit mode', () => {
   it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
     renderEdit()
 
-    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-    expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
-    expect(screen.getAllByRole('link', { name: 'Browse datasets' })).toHaveLength(1)
-  })
-
-  it("offers Generate datasets for the preset's scenario once its generators load", async () => {
-    const generators = deferred<{ items: unknown[] }>()
-    mockListGenerators.mockReturnValue(generators.promise)
-    renderEdit()
-
-    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-    expect(within(actions).getByRole('button', { name: 'Generate datasets' })).toHaveAttribute('aria-disabled', 'true')
-    await act(async () => {
-      generators.resolve({ items: [{
-        name: 'objective', display_name: 'Objective dataset', description: 'Objectives.',
-        stages: [], target_roles: [], follow_up_scenario: STORED_PRESET.scenario_name,
-      }] })
-    })
-
-    expect(await within(actions).findByRole('link', { name: 'Generate datasets' }))
-      .toHaveAttribute('href', '/datasets/generate/new?generator=objective')
-    expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Browse datasets', 'Generate datasets',
-    ])
-  })
-
-  it('offers only Browse datasets when the scenario takes only named datasets', async () => {
-    mockGetScenario.mockResolvedValue(makeScenario({
-      dataset_options: {
-        mode: 'subset', allowed_names: ['harmbench', 'xstest'], max_selected: null,
-        total_limit: true, supports_overrides: true, filters: true,
-      },
-    }))
-    renderEdit()
-
-    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-    expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toBeInTheDocument()
-    expect(within(actions).queryByRole('button', { name: 'Generate datasets' })).not.toBeInTheDocument()
-    expect(within(actions).queryByRole('link', { name: 'Generate datasets' })).not.toBeInTheDocument()
-    expect(mockListGenerators).not.toHaveBeenCalled()
+    expect(await screen.findByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
   })
 
   it('refuses to save while the dataset control reports an invalid limit', async () => {

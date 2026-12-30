@@ -1,5 +1,3 @@
-import type { TargetObjectiveGenerationRequest } from '@/types'
-
 import { asRecord, parseWholeNumber, readNumberText, readString, readStringList } from './generationFormHelpers'
 
 const DEFAULT_OBJECTIVE_COUNT = 20
@@ -27,7 +25,7 @@ export function objectiveRequestText(saved?: unknown): ObjectiveRequestText {
 /** The request the fields make, or null with every reason they don't make one. */
 export function parseObjectiveRequest(
   text: ObjectiveRequestText,
-): { request: TargetObjectiveGenerationRequest | null, errors: string[] } {
+): { request: Record<string, unknown> | null, errors: string[] } {
   const harmCategories = [...new Set(text.harmCategories.split(',').map((item) => item.trim()).filter(Boolean))]
   const count = parseWholeNumber(text.count, 1, MAX_OBJECTIVE_COUNT)
   const errors: string[] = []
@@ -43,4 +41,13 @@ export function parseObjectiveRequest(
       : null,
     errors,
   }
+}
+
+/** The fields as labels and values, for a run preview. */
+export function objectiveRequestPreview(text: ObjectiveRequestText): (readonly [label: string, value: string])[] {
+  return [
+    ['Instructions', text.instructions],
+    ['Number of objectives', text.count],
+    ['Harm categories', text.harmCategories || 'None'],
+  ]
 }

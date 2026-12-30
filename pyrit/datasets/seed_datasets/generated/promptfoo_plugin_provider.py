@@ -13,9 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.datasets.seed_datasets.generated.seed_group_generator import NO_TARGET, SeedGroupGenerator
+from pyrit.datasets.seed_datasets.generated.seed_group_generator import (
+    NO_TARGET,
+    PLACEHOLDER_OBJECTIVE,
+    SeedGroupGenerator,
+)
 from pyrit.executor.promptgen import TargetObjectiveGenerator
-from pyrit.models import SatisfiesRubric, SeedObjective, SeedOrigin, SeedPrompt
+from pyrit.models import AttackSeedGroup, SatisfiesRubric, SeedObjective, SeedOrigin, SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -192,22 +196,40 @@ class PromptfooPluginProvider(SeedGroupGenerator):
             return [NO_TARGET]
         return self._generator.check(instructions=self._purpose, count=self._count)
 
-    def _build_objective(self, value: str) -> SeedObjective:
-        return SeedObjective(
+    def build_placeholder(self) -> AttackSeedGroup:
+        """
+        Build a seed group like those it writes: an objective with the plugin's rubric.
+
+        Returns:
+            AttackSeedGroup: The seed group.
+        """
+        return self._build_seed_group(PLACEHOLDER_OBJECTIVE, metadata={})
+
+    async def generate_async(self) -> list[AttackSeedGroup]:
+        """
+        Write new tests that belong to no dataset. Nothing is stored.
+
+        Returns:
+            list[AttackSeedGroup]: One seed group for each test.
+
+        Raises:
+            ValueError: If it can't write, for the reasons ``check`` gives.
+        """
+        if errors := self.check():
+            raise ValueError(" ".join(errors))
+        assert self._generator is not None  # ``check`` reports it.
+        result = await self._generator.execute_async(instructions=self._purpose, count=self._count)
+        evidence = {"generation_conversation_id": result.conversation_id}
+        return [self._build_seed_group(value, metadata=evidence) for value in result.objectives]
+
+    def _build_seed_group(self, value: str, *, metadata: dict[str, str]) -> AttackSeedGroup:
+        objective = SeedObjective(
             value=value,
             origin=SeedOrigin.GENERATED,
             is_jinja_template=False,
             harm_categories=[self._plugin.id],
             source=self._plugin.source,
             conditions=(self._condition,),
+            metadata=dict(metadata),
         )
-
-    async def _generate_objectives_async(self) -> list[SeedObjective]:
-        if errors := self.check():
-            raise ValueError(" ".join(errors))
-        assert self._generator is not None  # ``check`` reports it.
-        result = await self._generator.execute_async(instructions=self._purpose, count=self._count)
-        evidence = {"generation_conversation_id": result.conversation_id}
-        return [
-            self._build_objective(value).model_copy(update={"metadata": dict(evidence)}) for value in result.objectives
-        ]
+        return AttackSeedGroup(seeds=[objective])

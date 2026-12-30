@@ -22,7 +22,6 @@ from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.datasets import SeedGroupGenerator
 from pyrit.models import (
-    AttackSeedGroup,
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
     ScenarioIdentifier,
@@ -30,7 +29,7 @@ from pyrit.models import (
     ScenarioRequirementsSummary,
     ScenarioRunSizeEstimate,
     ScenarioTechniqueSummary,
-    SeedObjective,
+    SeedGroupRequirements,
     class_name_to_snake_case,
 )
 from pyrit.registry.components.attack_technique_registry import AttackTechniqueRegistry
@@ -106,9 +105,8 @@ class ScenarioMetadata(RegistryMetadata):
     # Why the scenario can't run an exact list of seed groups, or None when it can.
     exact_selection_unsupported_reason: str | None = field(kw_only=True, default=None)
 
-    # Whether the scenario can run seed groups that are only an objective, like those a generator writes from a
-    # user's instructions.
-    supports_generated_objectives: bool = field(kw_only=True, default=False)
+    # What every seed group of a run needs, which says whether the scenario can use what a generator writes.
+    seed_group_requirements: SeedGroupRequirements = field(kw_only=True, default_factory=SeedGroupRequirements)
 
     # Whether a run that doesn't choose any seed groups writes new ones.
     generates_default_seed_groups: bool = field(kw_only=True, default=False)
@@ -347,8 +345,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             uses_default_adversarial_target=instance.uses_default_adversarial_target,
             max_concrete_techniques=instance.MAX_CONCRETE_TECHNIQUES,
             exact_selection_unsupported_reason=exact_selection_unsupported_reason,
-            supports_generated_objectives=exact_selection_unsupported_reason is None
-            and not requirements.seed_group.check(seed_group=AttackSeedGroup(seeds=[SeedObjective(value="objective")])),
+            seed_group_requirements=requirements.seed_group,
             generates_default_seed_groups=isinstance(instance.get_default_seed_groups(), SeedGroupGenerator),
             requirements=requirements.describe(),
         )

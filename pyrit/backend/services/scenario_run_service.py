@@ -428,7 +428,12 @@ class ScenarioRunService:
             entries = request.seed_groups if isinstance(request.seed_groups, list) else [None]
             names = {entry.dataset_name if isinstance(entry, StoredSeedGroupReference) else None for entry in entries}
             seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="unread", dataset_name=name)]) for name in names]
-        elif isinstance(seed_groups, list) and isinstance(request.seed_groups, SeedGroupGenerationRequest):
+        elif (
+            isinstance(seed_groups, list)
+            and isinstance(request.seed_groups, SeedGroupGenerationRequest)
+            # A list can't hold more than an objective here, so other seed groups come back as what to write.
+            and all(len(group.seeds) == 1 and not group.objective.conditions for group in seed_groups)
+        ):
             written = [
                 SeedGroupInput(objective=group.objective.value, harm_categories=group.objective.harm_categories or [])
                 for group in seed_groups
