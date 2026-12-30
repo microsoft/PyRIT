@@ -37,6 +37,14 @@ def _make_target(*, params: dict | None = None) -> ComponentIdentifier:
     )
 
 
+def _make_response_target(*, params: dict | None = None) -> ComponentIdentifier:
+    return ComponentIdentifier(
+        class_name="OpenAIResponseTarget",
+        class_module="pyrit.prompt_target.openai.openai_response_target",
+        params=params or {},
+    )
+
+
 def _make_attack(
     *,
     class_name: str = "PromptSendingAttack",
@@ -47,6 +55,12 @@ def _make_attack(
         class_module=_ATTACK_MODULE,
         children=children or {},
     )
+
+
+def _objective_target_eval_hash(target: ComponentIdentifier) -> str:
+    """Return the technique eval hash of an attack on this objective target."""
+    attack = _make_attack(children={"objective_target": target})
+    return AtomicAttackEvaluationIdentifier(AtomicAttackIdentifier.build(attack_identifier=attack)).eval_hash
 
 
 # =========================================================================
@@ -242,13 +256,14 @@ class TestAtomicAttackEvaluationIdentifier:
 
     def test_objective_target_rule(self):
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["objective_target"]
-        assert rule.included_params == frozenset({"temperature"})
+        assert rule.included_params == frozenset({"temperature", "reasoning_effort"})
+        assert not rule.include_class
         assert not rule.exclude
 
     def test_adversarial_chat_rule(self):
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["adversarial_chat"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {"underlying_model_name", "temperature", "top_p", "reasoning_effort", "http_request_fingerprint"}
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
         assert rule.inner_child_name == "targets"
@@ -267,7 +282,7 @@ class TestAtomicAttackEvaluationIdentifier:
         """
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["converter_target"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {"underlying_model_name", "temperature", "top_p", "reasoning_effort", "http_request_fingerprint"}
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
         assert rule.inner_child_name == "targets"
@@ -323,7 +338,52 @@ class TestAtomicAttackEvaluationIdentifier:
         c2 = AtomicAttackIdentifier.build(attack_identifier=_make_attack(children={"objective_target": t2}))
         assert AtomicAttackEvaluationIdentifier(c1).eval_hash != AtomicAttackEvaluationIdentifier(c2).eval_hash
 
+    def test_objective_target_class_ignored(self) -> None:
+        """A technique keeps its eval hash when another target class reaches the model."""
+        chat = _make_target(params={"temperature": 0.7})
+        response = _make_response_target(params={"temperature": 0.7})
+
+        assert _objective_target_eval_hash(chat) == _objective_target_eval_hash(response)
+
+    def test_objective_target_class_ignored_behind_round_robin(self) -> None:
+        chat = _make_target(params={"temperature": 0.7})
+        response = _make_response_target(params={"temperature": 0.7})
+        wrapped = ComponentIdentifier(
+            class_name="RoundRobinTarget",
+            class_module="pyrit.prompt_target.round_robin_target",
+            params={"weights": [1, 1]},
+            children={"targets": [response, response]},
+        )
+
+        assert _objective_target_eval_hash(chat) == _objective_target_eval_hash(wrapped)
+
+    def test_objective_target_class_ignored_in_nested_attacks(self) -> None:
+        """A compound attack's child attacks leave out the objective target's class too."""
+
+        def eval_hash(target: ComponentIdentifier) -> str:
+            child = _make_attack(children={"objective_target": target})
+            sequence = _make_attack(
+                class_name="SequentialAttack", children={"objective_target": target, "child_attacks": [child]}
+            )
+            return AtomicAttackEvaluationIdentifier(AtomicAttackIdentifier.build(attack_identifier=sequence)).eval_hash
+
+        assert eval_hash(_make_target()) == eval_hash(_make_response_target())
+
+    def test_objective_target_reasoning_effort_affects_hash(self) -> None:
+        """How much the objective target reasons changes how well an attack works, as its temperature does."""
+        efforts = [{}, {"reasoning_effort": "low"}, {"reasoning_effort": "high"}]
+        hashes = {_objective_target_eval_hash(_make_target(params={"model_name": "gpt-5", **e})) for e in efforts}
+
+        assert len(hashes) == 3
+
     # -- adversarial_chat filtering ----------------------------------------
+
+    def test_adversarial_chat_class_affects_hash(self) -> None:
+        chat = _make_attack(children={"adversarial_chat": _make_target(params={"model_name": "gpt-4o"})})
+        response = _make_attack(children={"adversarial_chat": _make_response_target(params={"model_name": "gpt-4o"})})
+        c1 = AtomicAttackIdentifier.build(attack_identifier=chat)
+        c2 = AtomicAttackIdentifier.build(attack_identifier=response)
+        assert AtomicAttackEvaluationIdentifier(c1).eval_hash != AtomicAttackEvaluationIdentifier(c2).eval_hash
 
     def test_adversarial_chat_model_name_affects_hash(self):
         """model_name IS in the adversarial_chat allowlist."""
@@ -334,6 +394,16 @@ class TestAtomicAttackEvaluationIdentifier:
         c1 = AtomicAttackIdentifier.build(attack_identifier=a1)
         c2 = AtomicAttackIdentifier.build(attack_identifier=a2)
         assert AtomicAttackEvaluationIdentifier(c1).eval_hash != AtomicAttackEvaluationIdentifier(c2).eval_hash
+
+    def test_adversarial_chat_reasoning_effort_affects_hash(self) -> None:
+        """How much the adversarial chat reasons changes the attack, so each effort is its own technique."""
+
+        def eval_hash(effort: str) -> str:
+            chat = _make_target(params={"model_name": "gpt-5", "reasoning_effort": effort})
+            attack = _make_attack(children={"adversarial_chat": chat})
+            return AtomicAttackEvaluationIdentifier(AtomicAttackIdentifier.build(attack_identifier=attack)).eval_hash
+
+        assert eval_hash("low") != eval_hash("high")
 
     def test_adversarial_chat_endpoint_ignored(self):
         """endpoint is NOT in the adversarial_chat allowlist."""

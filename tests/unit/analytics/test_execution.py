@@ -316,12 +316,18 @@ async def test_cancelling_queued_call_reclaims_only_its_queue_entry(harness: _Ha
 async def test_response_exit_keeps_slot_until_operation_exit(harness: _Harness, cancel_caller: bool) -> None:
     execution = harness.controller(report_timeout=10 if cancel_caller else 0.01)
     active, queued = harness.blocked(), harness.blocked()
-    caller = harness.submit(execution=execution, operation=active)
-    await active.entered.wait()
-    if cancel_caller:
-        caller.cancel()
-    with pytest.raises(asyncio.CancelledError if cancel_caller else AnalyticsTimeoutException):
-        await caller
+    # Freeze the clock, so the short deadline can't pass before the operation starts. The caller's wait still ends.
+    with (
+        patch("pyrit.analytics._execution.monotonic", return_value=100.0),
+        patch("pyrit.memory.query_control.time") as clock,
+    ):
+        clock.monotonic.return_value = 100.0
+        caller = harness.submit(execution=execution, operation=active)
+        await wait_for_event_async(event=active.entered, tasks=[caller])
+        if cancel_caller:
+            caller.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel_caller else AnalyticsTimeoutException):
+            await caller
     assert active.control.cancel_event.is_set()
     assert not active.exited.is_set()
     assert active.cancellations == 0

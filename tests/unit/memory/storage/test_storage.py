@@ -349,6 +349,7 @@ async def test_azure_blob_storage_io_write_file_with_relative_path():
         ("recording.wav", "audio/wav"),
         ("movie.mp4", "video/mp4"),
         ("report.pdf", "application/pdf"),
+        ("backup.tgz", "application/octet-stream"),
     ],
 )
 async def test_azure_blob_storage_io_write_file_sets_content_type_from_extension(path, expected_content_type):

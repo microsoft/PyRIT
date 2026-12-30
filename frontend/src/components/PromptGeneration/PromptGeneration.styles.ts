@@ -139,6 +139,7 @@ export const usePromptGenerationStyles = makeStyles({
     paddingLeft: `calc(16px + 2 * ${tokens.spacingHorizontalS} + ${tokens.spacingHorizontalXS})`,
   },
   control: {
+    minWidth: 0,
     maxWidth: '40rem',
     ...mobileTouchTargetHeight,
     '& > input, & > select': {
@@ -149,6 +150,22 @@ export const usePromptGenerationStyles = makeStyles({
   },
   wideControl: {
     width: '100%',
+  },
+  // A scenario's tray keeps the count small and lets the field beside it take the rest of the line.
+  trayFieldRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    columnGap: tokens.spacingHorizontalXXL,
+    rowGap: tokens.spacingVerticalM,
+    '& > *:last-child': { flexGrow: 1 },
+  },
+  countControl: { maxWidth: '110px' },
+  // A name beside its own box, for a field that follows a short one on the same line. The repeated
+  // class beats the tray's wide name column, and a narrow screen still stacks the name above the box.
+  labelBesideBox: {
+    '&&.fui-Field': { gridTemplateColumns: 'auto 1fr', columnGap: tokens.spacingHorizontalM },
+    [NARROW_VIEWPORT_QUERY]: { '&&.fui-Field': { gridTemplateColumns: '1fr' } },
   },
   actions: {
     display: 'flex',

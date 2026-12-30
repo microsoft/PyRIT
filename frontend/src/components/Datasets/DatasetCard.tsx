@@ -5,7 +5,7 @@ import { Link, useLocation } from 'react-router'
 
 import ModalityIcons from '@/components/Modality/ModalityIcons'
 import type { DatasetInfo } from '@/types'
-import { chatOriginFromNavigationState, datasetDetailPath } from '@/utils/routeParams'
+import { chatOriginFromNavigationState, datasetDetailPath, datasetQueryName } from '@/utils/routeParams'
 
 import { useDatasetCardStyles } from './DatasetCard.styles'
 import { storedModalities, storedSize } from './datasetFacts'
@@ -67,7 +67,7 @@ export default function DatasetCard({ dataset }: DatasetCardProps) {
     <article className={styles.card} aria-labelledby={titleId}>
       <h2 id={titleId} className={styles.title}>
         <Link
-          to={datasetDetailPath(dataset.selection_key)}
+          to={datasetDetailPath(datasetQueryName(dataset))}
           state={{ ...(chatOrigin ? { chatOrigin } : {}), catalogPath }}
           className={styles.cardLink}
           aria-describedby={descriptionId}

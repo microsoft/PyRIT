@@ -82,10 +82,19 @@ flowchart LR
         G_created_at["created_at (TIMESTAMP)"]
         G_updated_at["updated_at (TIMESTAMP)"]
   end
+ subgraph AgentConversationEntries["AgentConversationEntries"]
+        A_id["id (UUID)"]
+        A_operator["operator (VARCHAR)"]
+        A_owner_principal["owner_principal (VARCHAR)"]
+        A_title["title (VARCHAR)"]
+        A_created_at["created_at (TIMESTAMP)"]
+        A_updated_at["updated_at (TIMESTAMP)"]
+  end
     S_value_sha256 -- N:N relationship to query --> P_original_value_sha256
     P_id -- 1:N relationship to query --> Sc_prompt_request_response_id
     P_conversation_id -- N:1 relationship to query --> C_conversation_id
     G_dataset_name -- creates once, by name --> S_dataset_name
+    P_conversation_id -- N:1 relationship to query --> A_id
 
     style S_value_sha256 fill:#ff8800ff
     style P_id fill:#14a519ff

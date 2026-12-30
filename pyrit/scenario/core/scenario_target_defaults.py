@@ -12,11 +12,21 @@ _adversarial_target_override: ContextVar[PromptTarget | None] = ContextVar("adve
 
 
 class TargetRoleConfigurationError(ValueError):
-    """A required named target role has not been configured."""
+    """A required named target role is not configured, or its target can't serve the role."""
 
-    def __init__(self, *, role: str) -> None:
-        """Identify the missing role and its supported explicit setup paths."""
+    def __init__(self, *, role: str, reason: str | None = None) -> None:
+        """
+        Identify the role and why it can't be used.
+
+        Args:
+            role (str): The target role, such as ``scoring_target``.
+            reason (str | None): Why the configured target can't serve the role. ``None`` means no target is
+                configured, and the message lists the supported setup paths.
+        """
         self.role = role
+        if reason is not None:
+            super().__init__(f"Target role '{role}' can't be used: {reason}")
+            return
         super().__init__(
             f"Required target role '{role}' is not configured. "
             "Create and select a target for this role, register a target under this name, "
@@ -111,6 +121,19 @@ def get_default_adversarial_target() -> PromptTarget:
         preferred_target_key="adversarial_chat",
         required_capabilities={CapabilityName.MULTI_TURN},
     )
+
+
+def find_default_adversarial_target() -> PromptTarget | None:
+    """
+    Look for a default adversarial chat target, for a caller that can go on without one and report it later.
+
+    Returns:
+        PromptTarget | None: The target. None if none is registered, or if it can't hold a conversation.
+    """
+    try:
+        return get_default_adversarial_target()
+    except ValueError:
+        return None
 
 
 def _get_default_chat_target(

@@ -22,6 +22,15 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.models.agent_conversation import (
+        CoPyRITAgentConversation,
+        CoPyRITAgentLookup,
+        CoPyRITAgentMessageContext,
+        CoPyRITAgentMessageDetails,
+        CoPyRITAgentTurnEnd,
+        CoPyRITAgentTurnOutcome,
+        CoPyRITPageReference,
+    )
     from pyrit.models.analytics import (
         AttackAnalyticsCell,
         AttackAnalyticsConverterDirection,
@@ -68,6 +77,7 @@ if TYPE_CHECKING:
         ScenarioRunSizeEstimateRequest,
         ScenarioRunSizeEstimateStatus,
         ScenarioRunSizeFactor,
+        ScenarioSeedGroupSearchRequest,
         ScenarioSuite,
         ScenarioSuiteEntry,
         ScenarioTechniqueSummary,
@@ -156,7 +166,7 @@ if TYPE_CHECKING:
     )
     from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
     from pyrit.models.messages.conversation_retry import ConversationRetry, ConversationRetryReason
-    from pyrit.models.operation import Operation, OperationCreate, OperationUsage
+    from pyrit.models.operation import Operation, OperationActivity, OperationCreate, OperationUsage
     from pyrit.models.parameter import (
         ComponentType,
         Parameter,
@@ -172,10 +182,12 @@ if TYPE_CHECKING:
         PromptGenerationProgress,
         PromptGenerationRecord,
         PromptGenerationStatus,
+        TargetObjectiveCreateRequest,
         TargetObjectiveGenerationRequest,
     )
     from pyrit.models.prompt_generation_estimate import PromptGenerationEstimate, PromptGenerationStageEstimate
     from pyrit.models.question_answering import QuestionAnsweringDataset, QuestionAnsweringEntry, QuestionChoice
+    from pyrit.models.requirement_summary import RequirementSummary, ScenarioRequirementsSummary
     from pyrit.models.resolved_finding_evidence import ResolvedFindingEvidence
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
@@ -189,23 +201,26 @@ if TYPE_CHECKING:
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
     from pyrit.models.scenario_dataset import (
+        SEED_GROUP_DRAW_METADATA_KEY,
         STAGED_UPLOAD_PREFIX,
-        DatasetExampleEntry,
-        DatasetExampleProblem,
-        DatasetExampleReference,
-        DatasetExampleSelection,
-        DatasetExampleSelectionError,
-        DatasetExampleSelectionErrorCode,
-        DatasetFetchPolicy,
         DatasetSelectionMode,
-        DatasetSourceInput,
         ScenarioDatasetOptions,
-        ScenarioDatasetRequest,
         ScenarioDatasetSettings,
-        ScenarioDatasetSourceSettings,
+        ScenarioSeedGroupsInput,
+        SeedGroupDrawDatasetReport,
+        SeedGroupDrawReport,
+        SeedGroupDrawSkipReason,
+        SeedGroupGenerationRequest,
         SeedGroupInput,
         SeedGroupInputMedia,
         SeedGroupInputTurn,
+        SeedGroupLimit,
+        SeedGroupQuery,
+        SeedGroupSelectionEntry,
+        SeedGroupSelectionError,
+        SeedGroupSelectionErrorCode,
+        SeedGroupSelectionProblem,
+        StoredSeedGroupReference,
     )
     from pyrit.models.scenario_dataset_preparation import ScenarioDatasetPreparation
     from pyrit.models.scenario_dataset_size_estimate import (
@@ -218,6 +233,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeEstimateKind,
         scenario_dataset_size_from_limit,
     )
+    from pyrit.models.scenario_error_policy import ScenarioErrorPolicy
     from pyrit.models.scenario_hierarchy import (
         ScenarioHierarchyDiagnostics,
         ScenarioHierarchyGroup,
@@ -480,6 +496,18 @@ if TYPE_CHECKING:
         ToolLoopStop,
         ToolLoopStopReason,
     )
+    from pyrit.models.work_item_publication import (
+        WorkItemPublishDestination,
+        WorkItemPublishedItem,
+        WorkItemPublishFailure,
+        WorkItemPublishPreview,
+        WorkItemPublishPreviewItem,
+        WorkItemPublishProblem,
+        WorkItemPublishReference,
+        WorkItemPublishRequester,
+        WorkItemPublishResult,
+        WorkItemPublishSkip,
+    )
 
 _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
@@ -488,6 +516,13 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DecompositionSnapshot": "pyrit.models.seeds.objective_decomposition_metadata",
     "DecompositionStepMetadata": "pyrit.models.seeds.objective_decomposition_metadata",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
+    "CoPyRITAgentConversation": "pyrit.models.agent_conversation",
+    "CoPyRITAgentLookup": "pyrit.models.agent_conversation",
+    "CoPyRITAgentMessageContext": "pyrit.models.agent_conversation",
+    "CoPyRITAgentMessageDetails": "pyrit.models.agent_conversation",
+    "CoPyRITAgentTurnEnd": "pyrit.models.agent_conversation",
+    "CoPyRITAgentTurnOutcome": "pyrit.models.agent_conversation",
+    "CoPyRITPageReference": "pyrit.models.agent_conversation",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorPreset": "pyrit.models.seeds.assert_generation",
@@ -527,6 +562,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "PromptGenerationProgress": "pyrit.models.prompt_generation",
     "PromptGenerationRecord": "pyrit.models.prompt_generation",
     "PromptGenerationStatus": "pyrit.models.prompt_generation",
+    "TargetObjectiveCreateRequest": "pyrit.models.prompt_generation",
     "TargetObjectiveGenerationRequest": "pyrit.models.prompt_generation",
     "PromptGenerationEstimate": "pyrit.models.prompt_generation_estimate",
     "PromptGenerationStageEstimate": "pyrit.models.prompt_generation_estimate",
@@ -550,23 +586,26 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ConversationObservationPayload": "pyrit.models.score",
     "AllAvailableDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
     "BoundedDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
-    "DatasetExampleEntry": "pyrit.models.scenario_dataset",
-    "DatasetExampleProblem": "pyrit.models.scenario_dataset",
-    "DatasetExampleReference": "pyrit.models.scenario_dataset",
-    "DatasetExampleSelection": "pyrit.models.scenario_dataset",
-    "DatasetExampleSelectionError": "pyrit.models.scenario_dataset",
-    "DatasetExampleSelectionErrorCode": "pyrit.models.scenario_dataset",
-    "DatasetFetchPolicy": "pyrit.models.scenario_dataset",
     "DatasetSelectionMode": "pyrit.models.scenario_dataset",
-    "DatasetSourceInput": "pyrit.models.scenario_dataset",
+    "SEED_GROUP_DRAW_METADATA_KEY": "pyrit.models.scenario_dataset",
     "STAGED_UPLOAD_PREFIX": "pyrit.models.scenario_dataset",
     "ScenarioDatasetOptions": "pyrit.models.scenario_dataset",
-    "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
-    "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
+    "ScenarioSeedGroupsInput": "pyrit.models.scenario_dataset",
+    "SeedGroupDrawDatasetReport": "pyrit.models.scenario_dataset",
+    "SeedGroupDrawReport": "pyrit.models.scenario_dataset",
+    "SeedGroupDrawSkipReason": "pyrit.models.scenario_dataset",
+    "SeedGroupLimit": "pyrit.models.scenario_dataset",
+    "SeedGroupGenerationRequest": "pyrit.models.scenario_dataset",
+    "SeedGroupQuery": "pyrit.models.scenario_dataset",
     "SeedGroupInput": "pyrit.models.scenario_dataset",
     "SeedGroupInputMedia": "pyrit.models.scenario_dataset",
     "SeedGroupInputTurn": "pyrit.models.scenario_dataset",
+    "SeedGroupSelectionEntry": "pyrit.models.scenario_dataset",
+    "SeedGroupSelectionError": "pyrit.models.scenario_dataset",
+    "SeedGroupSelectionErrorCode": "pyrit.models.scenario_dataset",
+    "SeedGroupSelectionProblem": "pyrit.models.scenario_dataset",
+    "StoredSeedGroupReference": "pyrit.models.scenario_dataset",
     "ScenarioDatasetPreparation": "pyrit.models.scenario_dataset_preparation",
     "DatasetLimitInput": "pyrit.models.scenario_dataset_size_estimate",
     "DatasetLimitState": "pyrit.models.scenario_dataset_size_estimate",
@@ -653,12 +692,23 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingEvidence": "pyrit.models.finding",
     "is_finding_path_complete": "pyrit.models.finding",
     "ResolvedFindingEvidence": "pyrit.models.resolved_finding_evidence",
+    "ScenarioErrorPolicy": "pyrit.models.scenario_error_policy",
     "DEFAULT_FINDING_FIELDS": "pyrit.models.finding_fields",
     "FindingField": "pyrit.models.finding_fields",
     "FindingFields": "pyrit.models.finding_fields",
     "FindingFieldType": "pyrit.models.finding_fields",
     "FindingSeverityColor": "pyrit.models.finding_fields",
     "FindingValuesError": "pyrit.models.finding_fields",
+    "WorkItemPublishDestination": "pyrit.models.work_item_publication",
+    "WorkItemPublishedItem": "pyrit.models.work_item_publication",
+    "WorkItemPublishFailure": "pyrit.models.work_item_publication",
+    "WorkItemPublishPreview": "pyrit.models.work_item_publication",
+    "WorkItemPublishPreviewItem": "pyrit.models.work_item_publication",
+    "WorkItemPublishProblem": "pyrit.models.work_item_publication",
+    "WorkItemPublishReference": "pyrit.models.work_item_publication",
+    "WorkItemPublishRequester": "pyrit.models.work_item_publication",
+    "WorkItemPublishResult": "pyrit.models.work_item_publication",
+    "WorkItemPublishSkip": "pyrit.models.work_item_publication",
     "ConversationType": "pyrit.models.messages.conversation_reference",
     "ContentEntryScorable": "pyrit.models.score",
     "ContentScorable": "pyrit.models.score",
@@ -721,6 +771,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "CanaryLeakageMetadata": "pyrit.models.score",
     "ObjectiveTargetEvaluationIdentifier": "pyrit.models.identifiers",
     "Operation": "pyrit.models.operation",
+    "OperationActivity": "pyrit.models.operation",
     "OperationCreate": "pyrit.models.operation",
     "OperationUsage": "pyrit.models.operation",
     "Parameter": "pyrit.models.parameter",
@@ -793,6 +844,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioRunSizeEstimate": "pyrit.models.catalog",
     "ScenarioRunSizeEstimateCondition": "pyrit.models.catalog",
     "ScenarioRunSizeEstimateRequest": "pyrit.models.catalog",
+    "ScenarioSeedGroupSearchRequest": "pyrit.models.catalog",
     "ScenarioRunSizeEstimateStatus": "pyrit.models.catalog",
     "ScenarioRunSizeFactor": "pyrit.models.catalog",
     "ScenarioTechniqueSummary": "pyrit.models.catalog",
@@ -913,6 +965,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "validate_registry_name": "pyrit.models.identifiers",
     "project_behavioral_identity": "pyrit.models.identifiers",
     "RetryEvent": "pyrit.models.retry_event",
+    "RequirementSummary": "pyrit.models.requirement_summary",
+    "ScenarioRequirementsSummary": "pyrit.models.requirement_summary",
 }
 
 __all__ = list(_LAZY_EXPORTS)
