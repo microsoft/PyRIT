@@ -44,7 +44,7 @@ def test_get_mime_type_ignores_content_type_of_compressed_file():
     with patch("pyrit.common.mime_type.guess_type", return_value=("application/x-tar", "gzip")):
         result = get_mime_type("backup.tgz")
 
-    assert result is None
+    assert result == "application/octet-stream"
 
 
 def test_get_mime_type_returns_none_when_unknown():

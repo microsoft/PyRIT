@@ -73,7 +73,7 @@ def get_mime_type(file_path: str | Path) -> str | None:
     # the uncompressed content and the compression separately. The file's bytes are compressed, so
     # that type would be wrong.
     if encoding is not None:
-        return None
+        return "application/octet-stream"
     return mime_type
 
 
