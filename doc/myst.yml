@@ -117,9 +117,12 @@ project:
         - file: contributing/7_notebooks.md
         - file: contributing/8_pre_commit.md
         - file: contributing/9_exception.md
-        - file: contributing/10_release_process.md
         - file: contributing/11_memory_models.md
         - file: contributing/12_requirements_and_capabilities.md
+    - file: maintainers/README.md
+      children:
+        - file: maintainers/1_release_process.md
+        - file: maintainers/2_documentation_site.md
     - file: gui/0_gui.md
     - file: scanner/0_scanner.md
       children:

@@ -521,7 +521,7 @@ UI state stays retained until you explicitly reload; failed mutations are not re
 
 Wheel/sdist builds prepare matching bundled assets automatically. A standalone
 `npm run build` is a local build, not approval to publish dirty sources. See the
-[release gate](../doc/contributing/10_release_process.md#coordinated-api-release-gate).
+[compatibility rules](../pyrit/backend/README.md#strict-lockstep-compatibility).
 
 The backend uses `pyrit_backend` CLI which supports initializers:
 
