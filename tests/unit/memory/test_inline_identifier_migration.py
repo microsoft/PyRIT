@@ -12,6 +12,7 @@ import uuid
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -2034,40 +2035,45 @@ async def test_upgraded_identifier_listings_skip_the_rows_kept_for_legacy_values
     assert legacy_lookup == []
 
 
+def _seed_rows_sharing_values(connection: Connection, *, copies: int) -> None:
+    """Seed ``copies`` rows of each legacy value the upgrade looks up and each stamp it copies."""
+    for copy in range(copies):
+        _insert_score(connection, inline=json.dumps(_PRE_V1_SCORER))
+        _insert_score(connection, inline=json.dumps(_UNLINKED_SCORER.with_eval_hash(_CURRENT_EVAL_HASH).model_dump()))
+        # The backfilled conversation records its writer's version only in its inline target.
+        conversations = {"pre-v1": json.dumps(_PRE_V1_TARGET), "backfilled": _CHAT_TARGET.model_dump_json()}
+        for name, inline in conversations.items():
+            connection.execute(
+                text('INSERT INTO "Conversations" (conversation_id, target_identifier) VALUES (:id, :inline)'),
+                {"id": f"conversation-{name}-{copy}", "inline": inline},
+            )
+        _insert_piece(
+            connection,
+            piece_id=str(uuid.uuid4()),
+            conversation_id=f"conversation-piece-{copy}",
+            inline=json.dumps([_PRE_V1_CONVERTER]),
+            pyrit_version="1.0.0",
+        )
+
+
 def _round_trips_to_upgrade(*, copies: int) -> int:
     """
-    Count the round trips the upgrade makes for ``copies`` rows of each value many rows share.
+    Count the round trips the upgrade makes when ``copies`` rows share each value.
 
-    Each statement is a round trip, and so is each parameter set of an executemany, which pyodbc sends one at a time.
+    Returns:
+        int: The statements the upgrade sent, counting each parameter set of an executemany, which pyodbc sends
+            one at a time.
     """
     with _sqlite_database("inline-identifier-round-trips.db") as (engine, _):
         with engine.begin() as connection:
-            for copy in range(copies):
-                _insert_score(connection, inline=json.dumps(_PRE_V1_SCORER))
-                _insert_score(
-                    connection, inline=json.dumps(_UNLINKED_SCORER.with_eval_hash(_CURRENT_EVAL_HASH).model_dump())
-                )
-                # The backfilled conversation records its writer's version only in its inline target.
-                conversations = {"pre-v1": json.dumps(_PRE_V1_TARGET), "backfilled": _CHAT_TARGET.model_dump_json()}
-                for name, inline in conversations.items():
-                    connection.execute(
-                        text('INSERT INTO "Conversations" (conversation_id, target_identifier) VALUES (:id, :inline)'),
-                        {"id": f"conversation-{name}-{copy}", "inline": inline},
-                    )
-                _insert_piece(
-                    connection,
-                    piece_id=str(uuid.uuid4()),
-                    conversation_id=f"conversation-piece-{copy}",
-                    inline=json.dumps([_PRE_V1_CONVERTER]),
-                    pyrit_version="1.0.0",
-                )
+            _seed_rows_sharing_values(connection, copies=copies)
         round_trips = 0
 
-        def count(conn, cursor, statement, parameters, context, executemany) -> None:
+        def count(*, parameters: Any, executemany: bool, **kwargs: Any) -> None:
             nonlocal round_trips
             round_trips += len(parameters) if executemany else 1
 
-        event.listen(engine, "before_cursor_execute", count)
+        event.listen(engine, "before_cursor_execute", count, named=True)
         with engine.begin() as connection:
             command.upgrade(_config(connection), _REVISION)
         return round_trips
