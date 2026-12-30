@@ -189,7 +189,7 @@ _LAZY_IMPORT_SPOT_CHECKS = [
         "pyrit.score.observation",
         "SavedObservationSource",
         "pyrit.score.observation.saved_observation_source",
-        "pyrit.score.observation.program_execution_source",
+        "pyrit.score.observation.local_file_surface_source",
     ),
     (
         "pyrit.models",

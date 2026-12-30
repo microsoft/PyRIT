@@ -15,10 +15,6 @@ if TYPE_CHECKING:
     from pyrit.models import ComponentIdentifier, ProgramExecutionScorable
 
 
-class _NoProgramError(ValueError):
-    """The named message holds a blocked or failed response instead of a program."""
-
-
 class _ProgramTextResolver:
     """Read program text without changing the caller's reference."""
 
@@ -52,8 +48,8 @@ class _ProgramTextResolver:
             str: The resolved program, converted only for a message reference when configured.
 
         Raises:
-            _NoProgramError: If the named message holds a blocked or failed response.
-            ValueError: If the reference cannot be resolved to one text piece or conversion fails.
+            ValueError: If the named message holds a blocked or failed response, the reference
+                cannot be resolved to one text piece, or conversion fails.
         """
         reference = scorable.program
         if isinstance(reference, ContentScorable):
@@ -69,7 +65,7 @@ class _ProgramTextResolver:
         )
         piece = message.get_piece()
         if piece.has_error():
-            raise _NoProgramError(f"the program message holds a {piece.response_error} response, not a program")
+            raise ValueError(f"the program message holds a {piece.response_error} response, not a program")
         if piece.converted_value_data_type != "text":
             raise ValueError(f"A program must be text, not {piece.converted_value_data_type}.")
         if isinstance(reference, MessageScorable) and self._converter is not None:

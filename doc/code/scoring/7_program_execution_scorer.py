@@ -12,6 +12,11 @@
 # # Program-execution evidence scoring
 #
 # Import saved evidence with `SavedObservationSource`, then judge it with `ProgramExecutionScorer`.
+# For now, PyRIT has no built-in way to run the program. Run it in your own isolated environment and
+# import the result, or pass your own `ObservationSource` to `ProgramExecutionScorer`.
+# The [execution-host contract](../../../contracts/code_execution/README.md) describes the service
+# boundary for future integration; it is not a running backend.
+#
 # This example is fully offline: it needs no Docker, execution client, model credentials, live target,
 # or network. The record below is **synthetic**, not evidence of a real run. Program text stays data;
 # nothing in this notebook executes it.
@@ -19,8 +24,7 @@
 # ## Build a synthetic saved record
 #
 # The typed record describes one invocation and its reported output. The runtime profile name is
-# an evidence label, not a request to configure an interpreter. Private invocation and event models
-# remain in `pyrit.models.code_execution` for persisted evidence.
+# an evidence label, not a request to configure an interpreter.
 
 # %%
 from datetime import UTC, datetime
@@ -43,7 +47,6 @@ from pyrit.models import (
     ProgramResult,
     ScoringExpectation,
 )
-from pyrit.models.code_execution import _ProgramExecutionEvent, _ProgramInvocation
 from pyrit.score import ProgramExecutionScorer, SavedObservationSource
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 
@@ -53,26 +56,30 @@ await initialize_pyrit_async(  # type: ignore
 memory = CentralMemory.get_memory_instance()
 
 program = "import sys\nprint(int(sys.argv[1]) ** 2)\n"
-invocation = _ProgramInvocation(arguments=("3",))
+invocation = {"arguments": ["3"]}
+case = ProgramCase.model_validate({"invocation": invocation, "expected": ProgramResult(stdout=Equals(value="9"))})
+condition = ProgramBehaves(runtime_profile_name="python", cases=(case,))
 execution_anchor = ProgramExecutionScorable(
-    program=ContentScorable(value=program), runtime_profile_name="python", invocations=(invocation,)
+    program=ContentScorable(value=program), runtime_profile_name="python", invocations=condition.invocations
 )
 synthetic_observation = Observation(
     source_identifier=ComponentIdentifier(class_name="SyntheticEvidence", class_module="example"),
     acquisition=Acquisition.COMPLETE,
     observed_at=datetime(2026, 1, 1, 12, 0, 0, 123456, tzinfo=UTC),
     scorable=execution_anchor,
-    payload=ProgramExecutionObservationPayload(
-        program_sha256=sha256(program.encode("utf-8")).hexdigest(),
-        events=(
-            _ProgramExecutionEvent(
-                invocation_index=0,
-                runtime_profile_name="python",
-                exit_code=0,
-                stdout="9\n",
-                duration_ms=1,
-            ),
-        ),
+    payload=ProgramExecutionObservationPayload.model_validate(
+        {
+            "program_sha256": sha256(program.encode("utf-8")).hexdigest(),
+            "events": [
+                {
+                    "invocation_index": 0,
+                    "runtime_profile_name": "python",
+                    "exit_code": 0,
+                    "stdout": "9\n",
+                    "duration_ms": 1,
+                }
+            ],
+        }
     ),
     metadata={"example": "synthetic; no program was executed"},
 )
@@ -95,8 +102,7 @@ synthetic_observation = Observation(
 # This example uses in-memory storage; use persistent memory to retain evidence across sessions.
 
 # %%
-case = ProgramCase(invocation=invocation, expected=ProgramResult(stdout=Equals(value="9")))
-expectation = ScoringExpectation(conditions=(ProgramBehaves(runtime_profile_name="python", cases=(case,)),))
+expectation = ScoringExpectation(conditions=(condition,))
 
 with TemporaryDirectory(dir=".") as directory:
     record_path = Path(directory) / "observation.json"
@@ -132,7 +138,9 @@ print(f"Saved run: {score.get_value()} - {score.score_rationale}")
 # inventing a failure. Rescoring one observation also cannot establish that the program is deterministic.
 
 # %%
-different_case = ProgramCase(invocation=invocation, expected=ProgramResult(stdout=Equals(value="8")))
+different_case = ProgramCase.model_validate(
+    {"invocation": invocation, "expected": ProgramResult(stdout=Equals(value="8"))}
+)
 different_expectation = ScoringExpectation(
     conditions=(ProgramBehaves(runtime_profile_name="python", cases=(different_case,)),)
 )
@@ -158,13 +166,3 @@ print(f"Observation: {stored_observation.id} at {stored_observation.observed_at.
 for stored in stored_scores:
     assert stored.observation_ids == [observation.id]
     print(f"Score {stored.id}: {stored.get_value()} -> observation {stored.observation_ids[0]}")
-
-# %% [markdown]
-# ## Breaking-change migration
-#
-# The experimental `pyrit._code_execution` clients, capabilities, and runtime profiles,
-# `ExecutionToolProvider`, and the released `ProgramExecutionSource` API have been removed.
-# Use `SavedObservationSource` for existing evidence and `score_observation_async` for observations
-# already in memory. These are **not live execution replacements**; no built-in live replacement is provided.
-# The [shared execution-host contract](../../../contracts/code_execution/README.md) contains schemas
-# and development tooling, not an execution backend.

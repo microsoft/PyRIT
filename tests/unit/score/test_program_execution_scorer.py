@@ -516,7 +516,7 @@ async def test_a_blocked_response_cannot_resolve_to_a_program_async(
     with pytest.raises(RuntimeError, match="blocked response") as error:
         await scorer.score_async(scorable=scorable, expectation=_expectation(*_SQUARES))
 
-    assert isinstance(error.value.__cause__, ValueError)
+    assert type(error.value.__cause__) is ValueError
 
 
 async def test_a_message_reference_must_name_one_piece_async(*, sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
