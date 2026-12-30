@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -163,7 +162,7 @@ class _ScenarioRunPass:
         name = attack.atomic_attack_name
         counter = _AttackErrorCounter(limits=self._limits, attack=attack) if self._limits is not None else None
         try:
-            with _gate_objectives(counter) if counter is not None else nullcontext():
+            with _gate_objectives(counter):
                 result = await attack.run_async(
                     executor=self._executor, return_partial_on_failure=True, operation_id=self._operation_id
                 )

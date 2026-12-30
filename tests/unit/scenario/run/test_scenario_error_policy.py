@@ -6,11 +6,12 @@
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.common.utils import to_sha256
 from pyrit.converter import SuffixAppendConverter
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
@@ -26,7 +27,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import AttackTechniqueFactory, Scenario, ScenarioRunner, ScenarioTechnique
+from pyrit.scenario import AtomicAttack, AttackTechniqueFactory, Scenario, ScenarioRunner, ScenarioTechnique
 from pyrit.score import SubStringScorer
 
 # The checks other than the one that a test is about.
@@ -185,6 +186,84 @@ async def test_a_broken_technique_is_skipped_and_only_the_others_are_retried_asy
 
     assert Counter(prompt.split()[-1] for prompt in target.prompt_sent) == {"[one]": 10}
     assert result.scenario_run_state == ScenarioRunState.COMPLETED
+
+
+async def test_objectives_with_a_reused_result_count_toward_the_whole_run_async() -> None:
+    runner, target = _make_runner(
+        _fail_first({"objective 8 [one]": 1, "objective 9 [one]": 1}),
+        techniques=["one"],
+        scenario_error_policy=ScenarioErrorPolicy(**{**_NO_LIMITS, "max_error_percent": 20}),
+    )
+    build_async = _Scenario._build_atomic_attacks_async
+
+    async def reuse_half_async(scenario: _Scenario, **kwargs: Any) -> list[AtomicAttack]:
+        [attack] = await build_async(scenario, **kwargs)
+        reused = attack.seed_groups[:5]
+        attack.drop_seed_groups_with_hashes(hashes={to_sha256(group.objective.value) for group in reused})
+        attack.cached_seed_groups = reused
+        return [attack]
+
+    with patch.object(_Scenario, "_build_atomic_attacks_async", reuse_half_async):
+        await runner.run_async()
+
+    # Two errors are 20% of the ten objectives, though 40% of the five this run sends.
+    assert len(target.prompt_sent) == 5 + 2
+
+
+async def test_a_broken_baseline_is_skipped_like_a_technique_async() -> None:
+    runner, target = _make_runner(
+        lambda prompt: "[" not in prompt, include_baseline=True, scenario_error_policy=ScenarioErrorPolicy()
+    )
+
+    with pytest.raises(ScenarioPartialFailureException):
+        await runner.run_async()
+
+    sent = Counter(prompt.split()[2:] == [] for prompt in target.prompt_sent)
+    assert sent == {True: 2, False: 40}
+    assert "Skipped technique 'baseline'" in str((await _get_stored_async(runner)).error_message)
+
+
+async def test_an_unnamed_technique_is_skipped_by_what_it_does_async() -> None:
+    runner, target = _make_runner(lambda prompt: "[one]" in prompt, scenario_error_policy=ScenarioErrorPolicy())
+
+    with (
+        patch.object(AtomicAttack, "technique_name", new_callable=PropertyMock, return_value=None),
+        pytest.raises(ScenarioPartialFailureException),
+    ):
+        await runner.run_async()
+
+    sent = Counter(prompt.split()[-1] for prompt in target.prompt_sent)
+    assert sent == {"[one]": 2, "[two]": 10, "[three]": 10, "[four]": 10}
+
+
+@pytest.mark.parametrize(
+    ("runs_first", "tries"),
+    [
+        # None of its ten objectives finished, so the run is over its limit.
+        pytest.param(False, 1, id="before_its_objectives"),
+        # Its one error is already counted, and the run may have one.
+        pytest.param(True, 2, id="after_its_objectives"),
+    ],
+)
+async def test_an_attack_that_raises_as_a_whole_counts_each_unfinished_objective_once_async(
+    runs_first: bool, tries: int
+) -> None:
+    runner, _ = _make_runner(
+        _fail_first({"objective 3 [one]": 1}),
+        scenario_error_policy=ScenarioErrorPolicy(**{**_NO_LIMITS, "max_error_percent": 1 if runs_first else 10}),
+    )
+    run_async = AtomicAttack.run_async
+
+    async def raise_for_one_async(attack: AtomicAttack, **kwargs: Any) -> Any:
+        result = await run_async(attack, **kwargs) if runs_first or attack.technique_name != "one" else None
+        if attack.technique_name == "one":
+            raise RuntimeError("The attack broke.")
+        return result
+
+    with patch.object(AtomicAttack, "run_async", raise_for_one_async), pytest.raises(RuntimeError):
+        await runner.run_async()
+
+    assert (await _get_stored_async(runner)).number_tries == tries
 
 
 @pytest.mark.parametrize(

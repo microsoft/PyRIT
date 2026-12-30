@@ -203,9 +203,10 @@ class TestParseArgs:
         args = pyrit_scan.parse_args(["run", "test_scenario", "--max-concurrency", "5"])
         assert args.max_concurrency == 5
 
-    def test_run_with_max_retries(self):
+    def test_run_with_max_retries(self, capsys: pytest.CaptureFixture[str]) -> None:
         args = pyrit_scan.parse_args(["run", "test_scenario", "--max-retries", "3"])
         assert args.max_retries == 3
+        assert "use --scenario-error-policy instead" in capsys.readouterr().err
 
     def test_run_with_memory_labels(self):
         args = pyrit_scan.parse_args(["run", "test_scenario", "--memory-labels", '{"key":"value"}'])

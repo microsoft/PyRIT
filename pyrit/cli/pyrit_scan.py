@@ -34,10 +34,10 @@ from pyrit.cli._cli_args import (
     build_parameters_from_api,
     build_scenario_error_policy_fields,
     build_seed_group_query_fields,
-    non_negative_int,
     parse_dataset_filter,
     parse_dataset_limit,
     parse_dataset_name,
+    parse_max_retries,
     parse_scenario_error_policy_setting,
     positive_int,
     validate_log_level_argparse,
@@ -347,7 +347,7 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
         metavar="KEY=VALUE",
         help=ARG_HELP["scenario_error_policy"],
     )
-    parser.add_argument("--max-retries", type=non_negative_int, help=ARG_HELP["max_retries"])
+    parser.add_argument("--max-retries", type=_argparse_validator(parse_max_retries), help=ARG_HELP["max_retries"])
     parser.add_argument("--memory-labels", type=str, help=ARG_HELP["memory_labels"])
     parser.add_argument("--operation-id", type=UUID, help="Saved Operation UUID (see list-operations)")
     parser.add_argument(

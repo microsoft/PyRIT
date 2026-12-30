@@ -197,9 +197,9 @@ class _AttackErrorCounter:
             self._limits.record_error(self._attack)
 
     def record_raised(self) -> None:
-        """Count the objectives that an attack left behind when it raised as a whole, and at least one."""
+        """Count the objectives that an attack left behind when it raised as a whole, so it has at least one error."""
         unreported = self._planned - self._errors - self._finished - self.not_started
-        for _ in range(max(unreported, 1)):
+        for _ in range(max(unreported, 0 if self._errors else 1)):
             self._errors += 1
             self._limits.record_error(self._attack)
 

@@ -127,7 +127,7 @@ class ScenarioRunner:
         self._labels: dict[str, str] = {}
         self._pass: _ScenarioRunPass | None = None
         #: What the error limits did, saved with the error of a run that failed.
-        self._limit_reasons: list[str] = []
+        self._limits: _ErrorLimits | None = None
         self._memory = CentralMemory.get_memory_instance()
 
     @property
@@ -493,7 +493,7 @@ class ScenarioRunner:
                 self._active_runs.discard(run_id)
 
     async def _run_passes_async(self) -> ScenarioResult:
-        self._limit_reasons = []
+        self._limits = None
         await copy_cached_results_async(
             memory=self._memory,
             scenario_result_id=str(self.scenario_result_id),
@@ -503,11 +503,10 @@ class ScenarioRunner:
         )
         await self._check_targets_async()
         unfinished = await self._drop_finished_objectives_async()
-        limits = _ErrorLimits(
+        self._limits = limits = _ErrorLimits(
             policy=self._scenario_error_policy, planned=self._planned_objectives, unfinished=unfinished
         )
         failures = await self._run_pass_async(unfinished, limits=limits)
-        self._limit_reasons = limits.reasons
         if failures and limits.stop_reason is None:
             failures = await self._retry_async(failures, limits=limits)
         if failures:
@@ -563,14 +562,9 @@ class ScenarioRunner:
 
     def _combine_errors(self, failures: Sequence[_AttackFailure]) -> Exception:
         errors = [failure.error for failure in failures]
-        error = (
-            errors[0]
-            if len(errors) == 1
-            else ExceptionGroup(f"Multiple atomic attacks failed in scenario '{self.scenario.name}'", errors)
-        )
-        for reason in self._limit_reasons:
-            error.add_note(reason)
-        return error
+        if len(errors) == 1:
+            return errors[0]
+        return ExceptionGroup(f"Multiple atomic attacks failed in scenario '{self.scenario.name}'", errors)
 
     async def _complete_async(self) -> ScenarioResult:
         await self._set_state_async(ScenarioRunState.COMPLETED)
@@ -617,7 +611,10 @@ class ScenarioRunner:
         )
 
     async def _mark_failed_async(self, error: Exception) -> None:
-        message = " ".join([*self._limit_reasons, summarize_exception(error)])
+        reasons = self._limits.reasons if self._limits is not None else []
+        for reason in reasons:
+            error.add_note(reason)
+        message = " ".join([*reasons, summarize_exception(error)])
         if error.__cause__ is not None:
             message = f"{message} Caused by {type(error.__cause__).__name__}: {str(error.__cause__)}"
         await self._set_state_async(ScenarioRunState.FAILED, error_message=message, error_type=type(error).__name__)

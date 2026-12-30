@@ -339,7 +339,6 @@ def resolve_env_files(*, env_file_paths: list[str]) -> list[Path]:
 # ---------------------------------------------------------------------------
 validate_database_argparse = _argparse_validator(validate_database)
 positive_int = _argparse_validator(lambda v: validate_integer(v, min_value=1))
-non_negative_int = _argparse_validator(lambda v: validate_integer(v, min_value=0))
 resolve_env_files_argparse = _argparse_validator(resolve_env_files)
 
 
@@ -383,6 +382,25 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
         print("Note: 'operation' in --memory-labels is deprecated; use --operation-id instead.", file=sys.stderr)
 
     return validated_labels
+
+
+def parse_max_retries(value: str) -> int:
+    """
+    Parse the deprecated ``--max-retries``, and say what to use instead.
+
+    Args:
+        value (str): The number of errors to allow.
+
+    Returns:
+        int: The number.
+
+    Raises:
+        ValueError: If it isn't a non-negative integer.
+    """
+    parsed = validate_integer(value, name="--max-retries", min_value=0)
+    # The server's DeprecationWarning doesn't reach the user.
+    print("Note: --max-retries is deprecated; use --scenario-error-policy instead.", file=sys.stderr)
+    return parsed
 
 
 def parse_scenario_error_policy_setting(arg: str) -> tuple[str, str | None]:
@@ -746,7 +764,7 @@ _MAX_CONCURRENCY_ARG = _ArgSpec(
 _MAX_RETRIES_ARG = _ArgSpec(
     flags=["--max-retries"],
     result_key="max_retries",
-    parser=lambda v: validate_integer(v, name="--max-retries", min_value=0),
+    parser=parse_max_retries,
 )
 _SCENARIO_ERROR_POLICY_ARG = _ArgSpec(
     flags=["--scenario-error-policy"],
