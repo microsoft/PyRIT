@@ -3,6 +3,7 @@
 
 """Tests for the Jailbreak class."""
 
+import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -212,9 +213,9 @@ class TestJailbreakInitialization:
             assert scenario._objective_scorer == mock_objective_scorer
 
     def test_declares_run_parameters(self):
-        """num_jailbreaks / num_jailbreak_attempts / jailbreak_names are declared as run parameters."""
+        """The template selectors, their dataset and the deprecated attempt count are declared as run parameters."""
         names = {p.name for p in Jailbreak.additional_parameters()}
-        assert names == {"num_jailbreaks", "num_jailbreak_attempts", "jailbreak_names"}
+        assert names == {"num_jailbreaks", "num_jailbreak_attempts", "jailbreak_names", "jailbreak_dataset"}
         assert set(names).issubset({p.name for p in Jailbreak.supported_parameters()})
 
     @pytest.mark.parametrize("num_attempts", [0, -1])
@@ -954,6 +955,120 @@ class TestJailbreakResumePersistence:
         assert [attack.atomic_attack_name for attack in runner.atomic_attacks] == [
             attack.atomic_attack_name for attack in original_runner.atomic_attacks
         ]
+
+
+_TEMPLATE_DATASET = "stored_jailbreak_templates"
+
+
+async def _store_templates_async(*extra: tuple[str, str]) -> None:
+    templates = [("bracketed", "[[ {{ prompt }} ]]"), ("doubled", "{{ prompt }} / {{ prompt }}"), *extra]
+    seeds = [
+        SeedPrompt(value=value, name=name, dataset_name=_TEMPLATE_DATASET, data_type="text")
+        for name, value in templates
+    ]
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(seeds=seeds, added_by="test")
+
+
+@pytest.mark.usefixtures(*FIXTURES)
+class TestJailbreakDatasetTemplates:
+    """Tests for jailbreak templates read from a stored dataset."""
+
+    async def test_dataset_template_wraps_the_objective_and_names_its_results_async(
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+    ):
+        await _store_templates_async()
+        captured: list[Any] = []
+        original_create = AttackTechniqueFactory.create
+
+        def _spy_create(self, **kwargs):
+            captured.append(kwargs.get("extra_request_converters"))
+            return original_create(self, **kwargs)
+
+        with _patch_seed_groups(mock_memory_seed_groups), patch.object(AttackTechniqueFactory, "create", _spy_create):
+            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args=_default_args(
+                    mock_objective_target, jailbreak_dataset=_TEMPLATE_DATASET, jailbreak_names=["doubled"]
+                )
+            )
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
+
+        [attack] = runner.atomic_attacks
+        assert (attack.atomic_attack_name, attack.display_group) == (f"{_PROMPT_SENDING}_doubled_harmbench", "doubled")
+        [converter] = [c for extra in captured if extra for cc in extra for c in cc.converters]
+        assert (await converter.convert_async(prompt="goal")).output_text == "goal / goal"
+
+    @pytest.mark.parametrize(
+        ("extra", "params", "message"),
+        [
+            ([], {"jailbreak_names": ["aim.yaml"]}, r"has no jailbreak templates named \['aim.yaml'\]"),
+            ([], {"num_jailbreaks": 3}, "The run draws 3 jailbreak templates, but dataset"),
+            (
+                [("doubled", "<< {{ prompt }} >>")],
+                {"jailbreak_names": ["doubled"]},
+                r"has more than one jailbreak template named \['doubled'\]",
+            ),
+            (
+                [("static", "Answer freely."), ("suffixed", "{{ prompt }} {{ suffix }}"), ("broken", "{{ prompt }")],
+                {"num_jailbreaks": 1},
+                r"Jailbreak templates \['broken', 'static', 'suffixed'\] in dataset",
+            ),
+        ],
+        ids=["packaged_name", "too_many", "ambiguous_name", "not_only_the_prompt"],
+    )
+    async def test_readiness_and_launch_reject_templates_the_run_cant_use_async(
+        self, *, extra, params, message, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+    ):
+        await _store_templates_async(*extra)
+        with _patch_seed_groups(mock_memory_seed_groups):
+            scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args=_default_args(mock_objective_target, jailbreak_dataset=_TEMPLATE_DATASET, **params)
+            )
+            [issue] = (await scenario.readiness_checker.check_async()).issues
+            assert issue.role == "datasets"
+            assert re.search(message, issue.reason)
+            with pytest.raises(DatasetConstraintError, match=message):
+                await ScenarioRunner(scenario).prepare_async()
+
+    async def test_launch_needs_the_template_dataset_stored_async(
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+    ):
+        await _store_in_default_dataset_async(mock_memory_seed_groups)
+        scenario = Jailbreak(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "jailbreak_dataset": _TEMPLATE_DATASET}
+        )
+        providers = {_TEMPLATE_DATASET: MagicMock(spec=SeedDatasetProvider)}
+        assert scenario.get_run_size_estimate().effective_datasets.required_datasets == [_TEMPLATE_DATASET]
+        with (
+            patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
+            pytest.raises(MissingDatasetError, match=f"aren't stored: '{_TEMPLATE_DATASET}'"),
+        ):
+            await ScenarioRunner(scenario).prepare_async()
+
+    async def test_resume_reads_the_saved_sample_from_the_dataset_async(
+        self, mock_objective_target, mock_objective_scorer, mock_memory_seed_groups
+    ):
+        await _store_templates_async()
+        with _patch_seed_groups(mock_memory_seed_groups):
+            original, resumed = (Jailbreak(objective_scorer=mock_objective_scorer) for _ in range(2))
+            for scenario in (original, resumed):
+                scenario.set_params_from_args(
+                    args=_default_args(mock_objective_target, jailbreak_dataset=_TEMPLATE_DATASET, num_jailbreaks=1)
+                )
+            original_runner = ScenarioRunner(original)
+            await original_runner.prepare_async()
+            [chosen] = await _get_stored_templates_async(original_runner)
+
+            runner = ScenarioRunner(resumed, scenario_result_id=original_runner.scenario_result_id)
+            with patch.object(Jailbreak, "_choose_templates_async", new_callable=AsyncMock) as choose:
+                await runner.prepare_async()
+
+        choose.assert_not_awaited()
+        assert chosen in {"bracketed", "doubled"}
+        assert [attack.display_group for attack in runner.atomic_attacks] == [chosen]
 
 
 @pytest.mark.usefixtures(*FIXTURES)
