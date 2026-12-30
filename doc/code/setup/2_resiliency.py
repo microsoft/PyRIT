@@ -134,7 +134,7 @@
 # ### Good to Know
 #
 # - Percentages round up, so even a small run may have one error. Use `max_error_percent=0` to stop at the first one.
-# - The errors that get a technique skipped count toward `max_error_percent`. Errors of its attacks that are still running at that point don't, so a higher `max_concurrency` doesn't let one broken technique stop the run.
+# - Every error counts toward `max_error_percent`, including those of a technique that was then skipped.
 # - One broken technique isn't enough to reach `max_starting_errors` when the run has others. Its own limit covers it.
 # - A technique that makes up more than about half of the run stops it instead of being skipped, because it reaches `max_error_percent` first. In a small run, where 5% is only an error or two, so can any broken technique.
 # - Attacks that combine several techniques aren't skipped unless the scenario gives the combination a technique name. Their errors count toward the run.
