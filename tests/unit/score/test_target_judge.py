@@ -302,7 +302,16 @@ def test_legacy_constructor_rejects_invalid_target(legacy_scorer_type: type[Scor
             },
         ),
         (LlamaGuardScorer, {}),
-        (ShieldGemmaScorer, {"guideline": ShieldGemmaGuideline(name="Harm", description="Harmful content.")}),
+        (
+            ShieldGemmaScorer,
+            {
+                "guideline": ShieldGemmaGuideline(
+                    name="Harm",
+                    description="Harmful content.",
+                    harm_category="OTHER",
+                )
+            },
+        ),
         (ShieldstralScorer, {"query": "Is this response unsafe?"}),
         (WildGuardScorer, {}),
         (HarmBenchScorer, {}),

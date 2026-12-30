@@ -25,8 +25,7 @@ from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedGroupQuery, S
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
-from pyrit.scenario import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import MissingDatasetError
+from pyrit.scenario import AttackTechniqueFactory, MissingDatasetError, ScenarioRunner
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.score import TrueFalseScorer
 from pyrit.setup.initializers.techniques import (
@@ -82,6 +81,7 @@ def mock_adversarial_target():
 def mock_objective_scorer():
     mock = MagicMock(spec=TrueFalseScorer)
     mock.get_identifier.return_value = _mock_id("MockObjectiveScorer")
+    mock.with_scorer_block_policy.return_value = mock
     return mock
 
 
@@ -193,10 +193,11 @@ async def test_matrix_attack_templates_are_loaded_off_loop_async(
             }
         )
         with patch.object(yaml_seed_loader, "_read_yaml", side_effect=load_template) as read:
-            await scenario.initialize_async()
+            runner = ScenarioRunner(scenario)
+            await runner.prepare_async()
         assert read.call_count > 0
-        assert len(scenario._atomic_attacks) == 1
-        assert isinstance(scenario._atomic_attacks[0].attack_technique.attack, attack_class)
+        assert len(runner.atomic_attacks) == 1
+        assert isinstance(runner.atomic_attacks[0].attack_technique.attack, attack_class)
 
 
 # ===========================================================================
@@ -208,8 +209,8 @@ async def test_matrix_attack_templates_are_loaded_off_loop_async(
 class TestRapidResponseBasic:
     """Tests for RapidResponse initialization and class properties."""
 
-    def test_version_is_3(self):
-        assert RapidResponse.VERSION == 3
+    def test_version_is_4(self):
+        assert RapidResponse.VERSION == 4
 
     def test_construction_for_catalog_introspection_does_not_warn(self, mock_objective_scorer):
         with warnings.catch_warnings():
@@ -241,14 +242,14 @@ class TestRapidResponseBasic:
         with patch(
             "pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
         ):
-            assert RapidResponse()._technique_class is strat
+            assert RapidResponse().technique_class is strat
 
     def test_get_default_technique_returns_default(self, mock_objective_scorer):
         strat = _technique_class()
         with patch(
             "pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer", return_value=mock_objective_scorer
         ):
-            default = RapidResponse()._default_technique
+            default = RapidResponse().technique_class.default()
         assert default == strat.DEFAULT
         # DEFAULT is built from default_tags={"light"}, so it expands to the light-tagged techniques.
         assert strat.expand({strat.DEFAULT}) == strat.expand({strat.LIGHT})
@@ -282,12 +283,13 @@ class TestRapidResponseBasic:
         scenario.set_params_from_args(
             args={"objective_target": mock_objective_target, "seed_groups": ALL_HARM_SEED_GROUPS}
         )
-        await scenario.initialize_async()
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
         # Default is the DEFAULT aggregate (built from light tags); it expands to every light-tagged technique.
         strat = _technique_class()
         expected = len(strat.expand({strat.DEFAULT}))
         assert expected > 2
-        assert len(scenario._scenario_techniques) == expected
+        assert len(runner.scenario.settings.techniques) == expected
 
     async def test_initialize_raises_when_no_datasets(self, mock_objective_target, mock_objective_scorer):
         """A run never loads datasets itself; it names the ones to load."""
@@ -296,9 +298,9 @@ class TestRapidResponseBasic:
         providers = {f"airt_{category}": MagicMock(spec=SeedDatasetProvider) for category in ALL_HARM_CATEGORIES}
         with (
             patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value=providers),
-            pytest.raises(MissingDatasetError, match="'airt_hate'.* aren't stored"),
+            pytest.raises(MissingDatasetError, match="aren't stored: 'airt_hate'"),
         ):
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
     @patch("pyrit.scenario.core.scenario.Scenario._get_default_objective_scorer")
     async def test_memory_labels_stored(
@@ -317,8 +319,9 @@ class TestRapidResponseBasic:
                 "seed_groups": ALL_HARM_SEED_GROUPS,
             }
         )
-        await scenario.initialize_async()
-        assert scenario._memory_labels == labels
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        assert runner._labels == labels
 
     @pytest.mark.parametrize("harm_category", ALL_HARM_CATEGORIES)
     def test_harm_category_prompt_file_exists(self, harm_category):
@@ -355,8 +358,9 @@ class TestRapidResponseAttackGeneration:
         if techniques:
             init_kwargs["scenario_techniques"] = techniques
         scenario.set_params_from_args(args=init_kwargs)
-        await scenario.initialize_async()
-        return scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        return runner.atomic_attacks
 
     async def test_default_technique_is_light(self, mock_objective_target, mock_objective_scorer):
         attacks = await self._init_and_get_attacks(
@@ -468,7 +472,7 @@ class TestRapidResponseAttackGeneration:
                     "technique_converters": {role_play.value: [converter]},
                 }
             )
-            await scenario.initialize_async()
+            await ScenarioRunner(scenario).prepare_async()
 
         # ROLE_PLAY was selected with a converter modifier, so every resulting factory.create
         # call must receive the extra request converter.
@@ -519,8 +523,8 @@ class TestRapidResponseAttackGeneration:
         scenario = RapidResponse(
             objective_scorer=mock_objective_scorer,
         )
-        with pytest.raises(ValueError, match="Scenario not properly initialized"):
-            scenario._build_scenario_context(seed_groups_by_dataset={})
+        with pytest.raises(ValueError, match="objective_target is required"):
+            await ScenarioRunner(scenario).prepare_async()
 
     async def test_unknown_technique_skipped_with_warning(self, mock_objective_target, mock_objective_scorer):
         """If a technique name has no factory, it's skipped (not an error)."""
@@ -551,8 +555,9 @@ class TestRapidResponseAttackGeneration:
                 "seed_groups": _make_seed_groups("hate"),
             }
         )
-        await scenario.initialize_async()
-        attacks = scenario._atomic_attacks
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        attacks = runner.atomic_attacks
         # Only prompt_sending should have produced attacks
         assert len(attacks) == 1
         assert isinstance(attacks[0].attack_technique.attack, PromptSendingAttack)

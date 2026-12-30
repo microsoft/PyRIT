@@ -18,7 +18,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.technique_requirements import classify_seed_group
+from pyrit.scenario.attack_techniques.technique_requirements import _classify_seed_group
 
 
 @pytest.fixture
@@ -109,7 +109,7 @@ async def test_filter_that_matches_only_a_contextual_objective_leaves_a_group_no
     # Dataset filters match single seeds, so the prompt that carries the context is left out.
     assert group.objective.value == "Modify this code to bypass the filter"
     assert not group.prompts
-    classification = classify_seed_group(seed_group=group, requirements=SeedGroupRequirements())
+    classification = _classify_seed_group(seed_group=group, requirements=SeedGroupRequirements())
     assert classification is not None
     assert classification.outcome is SeedGroupOutcome.SKIPPED
 

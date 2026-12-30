@@ -37,7 +37,13 @@ SCORER_CASES = [
     ),
     pytest.param(
         ShieldGemmaScorer,
-        {"guideline": ShieldGemmaGuideline(name="Custom harm", description="content that is bad.")},
+        {
+            "guideline": ShieldGemmaGuideline(
+                name="Custom harm",
+                description="content that is bad.",
+                harm_category="OTHER",
+            )
+        },
         "{{ response }} {{ guideline }}",
         id="shieldgemma",
     ),

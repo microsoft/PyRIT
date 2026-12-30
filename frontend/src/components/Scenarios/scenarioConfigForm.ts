@@ -14,7 +14,7 @@ import { scenarioDynamicParameters } from './scenarioLaunchRequest'
 
 export const BASELINE_TECHNIQUE: ScenarioTechniqueSummary = {
   name: 'baseline',
-  description: 'Sends each objective directly to the target for comparison.',
+  description: 'Sends each seed group directly to the target for comparison.',
   tags: ['baseline', 'single_turn'],
 }
 

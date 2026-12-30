@@ -55,6 +55,7 @@ function summary(overrides: Partial<SeedGroupSummary> & Pick<SeedGroupSummary, '
     attached_prompts: 0,
     harm_categories: ['hate'],
     has_unlabeled_harm: false,
+    fingerprint: 'f'.repeat(64),
     ...overrides,
   }
 }
@@ -97,6 +98,7 @@ const FIRST = summary({
   attached_prompts: 1,
   harm_categories: ['cybersecurity_credentials_and_privileged_information_disclosure'],
   has_unlabeled_harm: true,
+  fingerprint: 'f'.repeat(64),
 })
 const SECOND = summary({ group_id: 'seed-group-2', name: 'beta', preview: 'later preview' })
 const DUPLICATE = summary({ group_id: 'seed-group-1', name: 'alpha copy', preview: 'duplicate row' })

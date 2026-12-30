@@ -27,7 +27,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import SeedGroupQuery
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import initialize_from_config_async
 
@@ -70,12 +70,13 @@ scenario.set_params_from_args(  # type: ignore
     }
 )
 await scenario.load_datasets_async()  # type: ignore
-await scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {scenario.name}")
-print(f"Atomic attacks: {scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-scenario_result = await scenario.run_async()  # type: ignore
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -208,10 +209,11 @@ assert_scenario.set_params_from_args(  # type: ignore
     }
 )
 await assert_scenario.load_datasets_async()  # type: ignore
-await assert_scenario.initialize_async()  # type: ignore
-print(f"Atomic attacks: {assert_scenario.atomic_attack_count}")
+runner = ScenarioRunner(assert_scenario)
+await runner.prepare_async()  # type: ignore
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-assert_scenario_result = await assert_scenario.run_async()  # type: ignore
+assert_scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(assert_scenario_result)
