@@ -73,6 +73,7 @@ jest.mock('@/services/api', () => ({
     getScenario: jest.fn(),
     getRunHierarchy: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn().mockResolvedValue({ bindings: [], issues: [] }),
     startRun: jest.fn(),
     cancelRun: jest.fn(),
   },
@@ -94,11 +95,12 @@ const SCENARIO: RegisteredScenario = {
   all_techniques: ['test_technique'],
   technique_summaries: [{ name: 'test_technique', description: 'Test technique.', tags: [] }],
   default_datasets: [],
+  exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
   baseline_policy: 'forbidden',
   include_baseline_by_default: false,
   supported_parameters: [],
   supported_parameter_names: [
-    'objective_target', 'scenario_techniques', 'dataset_config', 'memory_labels',
+    'objective_target', 'scenario_techniques', 'seed_groups', 'memory_labels',
     'max_concurrency', 'max_retries', 'include_baseline',
   ],
   uses_default_adversarial_target: false,
@@ -158,6 +160,8 @@ async function launchScenario(user: ReturnType<typeof userEvent.setup>): Promise
   await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
   await user.click(screen.getByRole('button', { name: 'Launch scan' }))
   const dialog = await screen.findByRole('dialog')
+  // Confirm waits for readiness's answer.
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
   await user.click(within(dialog).getByRole('button', { name: 'Launch scan' }))
   await waitFor(() => expect(scenariosApi.startRun).toHaveBeenCalledTimes(1))
 }

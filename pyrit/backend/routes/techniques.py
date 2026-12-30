@@ -43,7 +43,7 @@ from pyrit.registry import (
     SavedEntryStorageError,
     delete_registry_entry_async,
 )
-from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
+from pyrit.scenario.attack_techniques.attack_technique_factory import TechniquePromptError
 
 router = APIRouter(prefix="/techniques", tags=["techniques"])
 

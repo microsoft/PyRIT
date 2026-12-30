@@ -120,7 +120,7 @@ sessions use separate workspaces.
 
 Suppose the task asks for a program that prints `hello`. The model chooses
 the executable's name and saves it as the submission's entry point. The
-example [`RunProgram`](proto/pyrit_contracts/example_execution/v1/process.proto) operation
+example [`RunProgram`](../proto/pyrit_contracts/example_execution/v1/process.proto) operation
 lets the task select `submission_entrypoint` without knowing that filename.
 An empty working directory starts the program at the submission root.
 
@@ -195,11 +195,11 @@ and rejects the request instead of silently choosing another program.
 
 ## Contract files
 
-- [`host.proto`](proto/pyrit_contracts/code_execution/v1/host.proto) defines service calls and
+- [`host.proto`](../proto/pyrit_contracts/code_execution/v1/host.proto) defines service calls and
   the lifetimes of workspaces, submissions and runs.
-- [`plan.proto`](proto/pyrit_contracts/code_execution/v1/plan.proto) defines advertised
+- [`plan.proto`](../proto/pyrit_contracts/code_execution/v1/plan.proto) defines advertised
   capabilities, ordered plan steps and required measurements.
-- [`common.proto`](proto/pyrit_contracts/code_execution/v1/common.proto) defines measurements,
+- [`common.proto`](../proto/pyrit_contracts/code_execution/v1/common.proto) defines measurements,
   coverage, artifact references and cleanup outcomes.
 
 The schema comments provide the detailed requirements for implementing
@@ -230,12 +230,13 @@ use the declared Protobuf package, such as `pyrit.code_execution.v1.ProcessMeasu
   by the generated message modules. Use `grpcio` at least as new as the
   version required by the generated gRPC modules. The two version numbers
   are independent.
-- **Other languages:** Use [`proto/`](proto/) as the import root for `protoc`
-  and the language's gRPC plugin. Both sides use compatible schema versions.
+- **Other languages:** From the repository root, use
+  [`contracts/proto/`](../proto/) as the import root for `protoc` and the
+  language's gRPC plugin. Both sides use compatible schema versions.
 
-For an operation defined outside this tree, pass both `proto/` and the
-extension's own schema root as `--proto_path` arguments to `protoc`. The
-Python helper above compiles one source tree at a time.
+For an operation defined outside this tree, pass both `contracts/proto/`
+and the extension's own schema root as `--proto_path` arguments to `protoc`.
+The Python helper above compiles one source tree at a time.
 
 The schema sources and documentation ship in the source distribution,
 rather than the Python wheel. A host can consume the sources from a pinned

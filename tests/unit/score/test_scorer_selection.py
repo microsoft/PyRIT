@@ -91,6 +91,30 @@ def test_combine_with_no_owners_adds_no_constraint():
     assert ScorerRequirements.combine() == ScorerRequirements()
 
 
+def test_describe_lists_capabilities_then_evaluation_then_condition_sets_in_a_stable_order():
+    requirements = ScorerRequirements(
+        required=frozenset({TRUE_FALSE, KEEPS_FLOAT}),
+        evaluation=CRISIS,
+        conditions=[{Refuses}, {OutputMatches, DisclosesSecret}],
+    )
+
+    assert [(item.name, item.description) for item in requirements.describe()] == [
+        ("preserves_float_scale_value", "a float value kept on each true/false verdict"),
+        ("true_false", "true/false verdicts"),
+        ("evaluation", f"the '{CRISIS}' evaluation"),
+        ("conditions:discloses_secret|output_matches", "support for DisclosesSecret or OutputMatches conditions"),
+        ("conditions:refuses", "support for Refuses conditions"),
+    ]
+    assert ScorerRequirements().describe() == []
+
+
+@pytest.mark.parametrize("capability", list(ScorerCapabilityName))
+def test_describe_has_a_phrase_for_every_capability(capability):
+    (summary,) = ScorerRequirements(required=frozenset({capability})).describe()
+    assert summary.name == capability.value
+    assert summary.description
+
+
 def test_combine_rejects_conflicting_evaluations():
     with pytest.raises(ConflictingScorerRequirementsError, match="cannot both decide success"):
         ScorerRequirements.combine(ScorerRequirements(evaluation=CRISIS), ScorerRequirements(evaluation=THERAPIST))

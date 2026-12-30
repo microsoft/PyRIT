@@ -16,6 +16,10 @@ if TYPE_CHECKING:
         compute_clustered_success_rate_ci,
     )
     from pyrit.analytics.conversation_analytics import ConversationAnalytics
+    from pyrit.analytics.decomposition_statistics import (
+        DecompositionAnswerComparison,
+        compute_decomposition_answer_comparisons,
+    )
     from pyrit.analytics.outcome_repeatability import (
         OutcomeRepeatability,
         OutcomeRepeatabilityCounts,
@@ -61,6 +65,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "compute_assert_policy_metrics_async": "pyrit.analytics.assert_policy_metrics",
     "NotAssertPolicyRunError": "pyrit.analytics.assert_policy_metrics",
     "compute_clustered_success_rate_ci": "pyrit.analytics.clustered_outcome_statistics",
+    "compute_decomposition_answer_comparisons": "pyrit.analytics.decomposition_statistics",
+    "DecompositionAnswerComparison": "pyrit.analytics.decomposition_statistics",
     "compute_outcome_repeatability": "pyrit.analytics.outcome_repeatability",
     "compute_outcome_statistics": "pyrit.analytics.outcome_statistics",
     "compute_paired_outcome_statistics": "pyrit.analytics.paired_outcome_statistics",
