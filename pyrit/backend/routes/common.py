@@ -12,13 +12,19 @@ from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.auth import AuthenticatedUser, has_admin_access
 from pyrit.backend.models import ProblemDetail
-from pyrit.backend.models.common import ENTRY_CHANGED_PROBLEM_TYPE, NotSaveableProblemDetail, validate_label_filter
+from pyrit.backend.models.common import (
+    ENTRY_CHANGED_PROBLEM_TYPE,
+    IDENTITY_CHANGE_PROBLEM_TYPE,
+    NotSaveableProblemDetail,
+    validate_label_filter,
+)
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.services.saved_entry_edit import (
     SavedEntryNotFoundError,
     get_saved_entry_async,
     update_saved_entry_async,
 )
+from pyrit.backend.services.target_service import TargetIdentityChangeError
 from pyrit.exceptions import TargetUnhealthyError
 from pyrit.models.catalog import RegistryRecipeKind, SavedEntryOwner
 from pyrit.registry import (
@@ -130,6 +136,7 @@ async def update_saved_entry_route_async(
     body: UpdateSavedEntryRequest,
     request: Request,
     running_only: bool,
+    require_same_identity: bool = False,
 ) -> SavedEntryUpdateResponse | JSONResponse:
     """
     Replace a saved entry's recipe for a route, as both the kind routes and the saved-entries routes do.
@@ -143,9 +150,12 @@ async def update_saved_entry_route_async(
         body (UpdateSavedEntryRequest): The version the caller read and the new recipe.
         request (Request): The incoming FastAPI request.
         running_only (bool): Whether only a running saved entry the caller can see counts, as on each kind's route.
+        require_same_identity (bool): Whether to refuse settings that would change a running target's identity.
+            Defaults to False.
 
     Returns:
-        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable problem response.
+        SavedEntryUpdateResponse | JSONResponse: The recipe as written, or a not-saveable or identity-change problem
+            response.
 
     Raises:
         HTTPException: 400, 403, 404, 409, 422, or 503, with the reason.
@@ -160,9 +170,19 @@ async def update_saved_entry_route_async(
             server_credentials=getattr(request.app.state, "server_credentials", ()),
             upload_directory=cast("str | None", getattr(request.app.state, "target_upload_directory", None)),
             running_only=running_only,
+            require_same_identity=require_same_identity,
         )
     except SavedEntryNotFoundError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+    except TargetIdentityChangeError as error:
+        problem = ProblemDetail(
+            type=IDENTITY_CHANGE_PROBLEM_TYPE,
+            title="Would change the identity",
+            status=status.HTTP_409_CONFLICT,
+            detail=str(error),
+            instance=str(request.url.path),
+        )
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=problem.model_dump(exclude_none=True))
     except (SavedEntryUnusableError, SavedEntryConflictError) as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
     except SavedEntryEditError as error:

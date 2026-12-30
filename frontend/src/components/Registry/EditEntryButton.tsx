@@ -18,16 +18,18 @@ interface EditEntryButtonProps {
   singular: string
   name: string
   origin: RegistryEntryOrigin | null | undefined
+  /** Why a saved entry can't be edited right now. */
+  disabledReason?: string | undefined
   /** Opens the entry's edit dialog. The button is given back the keyboard when the dialog closes. */
   onEdit: (button: HTMLButtonElement) => void
 }
 
-/** The button that changes a saved entry, for a row's actions column. For any other entry it's grayed out and says why. */
-export default function EditEntryButton({ singular, name, origin, onEdit }: EditEntryButtonProps) {
+/** The button that changes a saved entry, for a row's actions column. When it can't be edited it's grayed out and says why. */
+export default function EditEntryButton({ singular, name, origin, disabledReason, onEdit }: EditEntryButtonProps) {
   const styles = useEditEntryStyles()
   const restoreFocusTarget = useRestoreFocusTarget()
   if (!origin) return null
-  const reason = origin === 'saved' ? undefined : NOT_SAVED_REASONS[origin]
+  const reason = origin === 'saved' ? disabledReason : NOT_SAVED_REASONS[origin]
   // Beside the button, since above it the tooltip would cover the button of the row above.
   return (
     <Tooltip relationship="description" positioning="before" content={reason ?? 'Change its saved settings.'}>

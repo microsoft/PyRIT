@@ -3223,6 +3223,10 @@ export interface ComponentRecipe {
   class_module: string
   class_name: string
   params: Record<string, unknown>
+  /** How a saved target signs in. */
+  auth_mode?: TargetAuthMode
+  /** The server credential a saved target uses; its key stays on the server. */
+  server_credential?: string
 }
 
 /** A saved entry's file. */

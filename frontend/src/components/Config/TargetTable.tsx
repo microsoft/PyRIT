@@ -33,6 +33,7 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import DeleteEntryButton from '@/components/Registry/DeleteEntryButton'
+import EditEntryButton from '@/components/Registry/EditEntryButton'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
@@ -67,6 +68,8 @@ interface TargetTableProps {
   onSetDefaultAdversarialTarget: (target: TargetInstance | null) => void
   /** Called after a target is deleted, so the list can be loaded again and focus moved off its row. */
   onTargetDeleted?: () => void
+  /** Opens the edit dialog of a saved target, whose Edit button gets the keyboard back when it closes. */
+  onEditTarget?: (name: string, button: HTMLButtonElement) => void
   detection: TargetCapabilityDetection
 }
 
@@ -290,6 +293,7 @@ export default function TargetTable({
   defaultAdversarialTarget,
   onSetDefaultAdversarialTarget,
   onTargetDeleted,
+  onEditTarget,
   detection,
 }: TargetTableProps) {
   const styles = useTargetTableStyles()
@@ -621,6 +625,11 @@ export default function TargetTable({
                   </TableCell>
                   <TableCell className={actionCellClassName}>
                     <div className={styles.rowActions}>
+                      {onEditTarget && (
+                        <EditEntryButton singular="target" name={target.target_registry_name} origin={target.origin}
+                          disabledReason={detecting ? "It can't be edited while capabilities are being detected." : undefined}
+                          onEdit={(button) => { onEditTarget(target.target_registry_name, button) }} />
+                      )}
                       <Tooltip
                         content={hidden ? 'Show this target in your list again' : 'Hide this target from your list'}
                         relationship="description"

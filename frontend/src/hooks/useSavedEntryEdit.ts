@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { savedRecipesApi } from '@/services/api'
-import { apiErrorMessage, isEntryChangedError, notSaveableReason, toApiError } from '@/services/errors'
+import {
+  apiErrorMessage, isEntryChangedError, isIdentityChangeError, notSaveableReason, toApiError,
+} from '@/services/errors'
 import type { RegistryRecipeKind } from '@/types'
-import { isSameEntry, rebaseRecipe, type RecipeSettings } from '@/utils/savedRecipe'
+import { isSameEntry, LINKED_SETTINGS, rebaseRecipe, type RecipeSettings } from '@/utils/savedRecipe'
 
 /** Why a running entry's file can't be used, by the backend's reason, to end "Its saved file can't be used: ". */
 const FILE_PROBLEMS: Readonly<Record<string, string>> = {
@@ -29,6 +31,8 @@ export interface SavedEntryReading<Recipe> {
 /** Why a save was refused, or the file couldn't be read again. */
 export interface SavedEntryRefusal {
   readonly message: string
+  /** Whether a target would get a different identity, which the user can confirm. */
+  readonly identityChange?: boolean
 }
 
 export interface SavedEntryEdit<Recipe> {
@@ -40,8 +44,11 @@ export interface SavedEntryEdit<Recipe> {
   readonly outdated: boolean
   /** Reads the file again after it couldn't be read. */
   readonly retry: () => void
-  /** Saves the recipe in place of the one read. Resolves to why it was refused, or null once it's saved. */
-  readonly save: (recipe: Recipe) => Promise<SavedEntryRefusal | null>
+  /**
+   * Saves the recipe in place of the one read. Resolves to why it was refused, or null once it's saved. A target can
+   * be required to keep its identity, which existing chats are tied to.
+   */
+  readonly save: (recipe: Recipe, requireSameIdentity?: boolean) => Promise<SavedEntryRefusal | null>
   /** Reads the file again and puts the user's changes on top. Resolves to why it couldn't be read, or null. */
   readonly lookAgain: (edited: Recipe) => Promise<SavedEntryRefusal | null>
 }
@@ -87,15 +94,18 @@ export function useSavedEntryEdit<Recipe extends RecipeSettings>(
       setUnavailable(null)
       setAttempt((current) => current + 1)
     },
-    save: async (recipe) => {
+    save: async (recipe, requireSameIdentity) => {
       if (name === null || reading === null) return null
       try {
-        await savedRecipesApi.replace(kind, name, reading.version, recipe)
+        await savedRecipesApi.replace(kind, name, reading.version, recipe, requireSameIdentity)
         return null
       } catch (error) {
         const apiError = toApiError(error)
         setOutdated(isEntryChangedError(apiError) || apiError.status === 404)
-        return { message: notSaveableReason(apiError) ?? apiErrorMessage(apiError) }
+        return {
+          message: notSaveableReason(apiError) ?? apiErrorMessage(apiError),
+          identityChange: isIdentityChangeError(apiError),
+        }
       }
     },
     lookAgain: async (edited) => {
@@ -105,7 +115,7 @@ export function useSavedEntryEdit<Recipe extends RecipeSettings>(
         if (!isSameEntry(reading.saved, latest.recipe)) {
           return { message: `'${name}' was deleted, and another one was saved under its name. Close this and edit that one.` }
         }
-        const { recipe, alsoChanged } = rebaseRecipe(reading.saved, edited, latest.recipe)
+        const { recipe, alsoChanged } = rebaseRecipe(reading.saved, edited, latest.recipe, LINKED_SETTINGS)
         setReading({ saved: latest.recipe, draft: recipe, version: latest.version, alsoChanged })
         setOutdated(false)
         return null

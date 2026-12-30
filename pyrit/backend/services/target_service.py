@@ -69,6 +69,7 @@ from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALIT
 from pyrit.registry import (
     NotSaveableError,
     RegistryEntry,
+    RegistryEntryChangedError,
     SavedEntryBuilder,
     SavedEntryWrite,
     TargetRegistry,
@@ -77,10 +78,12 @@ from pyrit.registry import (
     creator_metadata,
     credential_update_metadata,
     get_class_saveability,
+    hold_saved_entry_lock_async,
     is_private_entry,
     prepare_saved_params_async,
     record_private_references,
     register_saved_entry,
+    running_saved_entry,
     save_then_register_async,
 )
 from pyrit.registry.instance_registry import (
@@ -98,6 +101,10 @@ _AUTH_MODE_PARAM = "auth_mode"
 
 class StaleTargetCursorError(ValueError):
     """The pagination cursor no longer names a registered target."""
+
+
+class TargetIdentityChangeError(Exception):
+    """An edit that has to keep a running target's identity would change it."""
 
 
 class TargetService:
@@ -704,6 +711,7 @@ class TargetService:
         expected_version: str,
         build_unregistered: SavedEntryBuilder,
         check_health: bool = False,
+        require_same_identity: bool = False,
     ) -> SavedEntryWrite:
         """
         Build the target a create request with ``persist`` describes, as creating it does, and save it in place of the
@@ -721,6 +729,8 @@ class TargetService:
                 entries that use the target.
             check_health (bool): Whether to first send the built target one test request, as creating a target does,
                 because it replaces the running one. Defaults to False, for a target that's only saved.
+            require_same_identity (bool): Whether to refuse settings that would change the running target's identity,
+                before the test request. Defaults to False.
 
         Returns:
             SavedEntryWrite: The recipe as written, and whether the target runs.
@@ -732,6 +742,10 @@ class TargetService:
             SavedEntryConflictError: If an entry other than the saved target has the name, or the new settings
                 conflict with another entry.
             SavedEntryStorageError: If saved entries can't be read or written.
+            RegistryEntryChangedError: If the saved target changed since ``expected_version``, or with
+                ``require_same_identity``, another save replaced the running one after its identity was compared.
+            TargetIdentityChangeError: With ``require_same_identity``, if the new settings would change the running
+                target's identity. Nothing is saved or replaced.
             TargetUnhealthyError: With ``check_health``, if a test request shows the target can't be used. Nothing is
                 saved or replaced.
         """
@@ -745,6 +759,7 @@ class TargetService:
             expected_version=expected_version,
             build_unregistered=build_unregistered,
             check_health=check_health,
+            require_same_identity=require_same_identity,
         )
         assert written is not None  # a create request with persist saves the target
         return written
@@ -761,6 +776,7 @@ class TargetService:
         expected_version: str | None = None,
         build_unregistered: SavedEntryBuilder | None = None,
         check_health: bool = False,
+        require_same_identity: bool = False,
     ) -> tuple[TargetInstance | UnregisteredTarget, SavedEntryWrite | None]:
         """
         Create a target as ``create_target_async`` describes, or for an edit, save it in place of a saved one.
@@ -836,22 +852,32 @@ class TargetService:
             # registered. The target records the result, so the response reports it in ``health``.
             written = None
             if request.persist:
+                compared = None
+                if require_same_identity:
+                    compared = await self._refuse_identity_change_async(name=target_registry_name, target=target_obj)
                 if check_health:
                     await _check_new_target_health_async(target_obj)
-                target, written = await self._save_and_register_async(
-                    name=target_registry_name,
-                    type_name=request.type,
-                    target_cls=target_cls,
-                    target_obj=target_obj,
-                    auth_mode=request.auth_mode,
-                    params=params,
-                    server_credential=request.server_credential,
-                    owner=owner,
-                    recipes_source=recipes_source,
-                    creator=creator,
-                    expected_version=expected_version,
-                    build_unregistered=build_unregistered,
-                )
+                async with hold_saved_entry_lock_async():
+                    running = running_saved_entry(instances=self._registry.instances, name=target_registry_name)
+                    if require_same_identity and running is not compared:
+                        raise RegistryEntryChangedError(
+                            f"Another save replaced target '{target_registry_name}' meanwhile. Look at it again before "
+                            "changing it."
+                        )
+                    target, written = await self._save_and_register_async(
+                        name=target_registry_name,
+                        type_name=request.type,
+                        target_cls=target_cls,
+                        target_obj=target_obj,
+                        auth_mode=request.auth_mode,
+                        params=params,
+                        server_credential=request.server_credential,
+                        owner=owner,
+                        recipes_source=recipes_source,
+                        creator=creator,
+                        expected_version=expected_version,
+                        build_unregistered=build_unregistered,
+                    )
             else:
                 allowed = self._credential_updates_allowed(
                     requested=request.allow_credential_updates,
@@ -871,6 +897,28 @@ class TargetService:
             # An edit of an entry that isn't running only rewrote its file, so nothing holds what was built to check it.
             await release_component_async(target_obj)
         return target, written
+
+    async def _refuse_identity_change_async(self, *, name: str, target: PromptTarget) -> RegistryEntry[Any] | None:
+        """
+        Refuse to give a running saved target another identity, which chats that use it are tied to.
+
+        It waits for its turn among saves, since another one may have written its file but not replaced the running
+        target yet.
+
+        Returns:
+            RegistryEntry[Any] | None: The running target it compared with, or None if none runs.
+
+        Raises:
+            TargetIdentityChangeError: If the target built with the new settings has another identity.
+        """
+        async with hold_saved_entry_lock_async():
+            running = running_saved_entry(instances=self._registry.instances, name=name)
+        if running is not None and running.instance.get_identifier().hash != target.get_identifier().hash:
+            raise TargetIdentityChangeError(
+                f"These settings change the identity of saved target '{name}', so chats that use it would need a new "
+                "attack."
+            )
+        return running
 
     async def build_target_async(
         self,
