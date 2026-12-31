@@ -38,6 +38,7 @@ from pyrit.models import (
     AttackTechniqueIdentifier,
     ComponentIdentifier,
     ConversationSummary,
+    DecompositionResultMetadata,
     ScenarioAtomicGroupProgress,
     ScenarioAttackResultDelta,
     ScenarioAttackTechniqueDetails,
@@ -926,6 +927,11 @@ class ScenarioProgressReadModel:
             if delta.atomic_attack_identifier is not None
             else [],
             result_role=result_metadata.result_role,
+            has_decomposition=(
+                result_metadata.result_role != AttackResultRole.TARGET_FACING
+                and DecompositionResultMetadata.METADATA_KEY in delta.attack_metadata
+                and "child_attack_result_ids" not in delta.attack_metadata
+            ),
             child_attack_result_ids=ScenarioProgressReadModel._read_child_attack_result_ids(
                 attack_metadata=delta.attack_metadata
             ),
@@ -1482,6 +1488,7 @@ class ScenarioProgressReadModel:
             parent_attack_result_id=parent_id,
             child_index=child_index,
             result_role=result.result_role,
+            has_decomposition=result.has_decomposition,
             attempt_index=result.attempt_index,
             atomic_attack_name=result.atomic_attack_name,
             atomic_group_id=result.atomic_group_id,
