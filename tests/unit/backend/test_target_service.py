@@ -1191,8 +1191,7 @@ class TestCreateTargetServerFallback:
 
         params = await self._built_params_async(request)
 
-        # Set, not left out, so an initializer default for headers can't fill them in.
-        assert params["headers"] == "{}"
+        assert "headers" not in params
         assert params["auth_mode"] == "none"
 
     async def test_a_listed_server_credential_is_allowed_without_admin(self, monkeypatch: pytest.MonkeyPatch) -> None:

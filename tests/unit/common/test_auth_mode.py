@@ -102,6 +102,7 @@ def minted() -> Generator[None, None, None]:
         ("identity", "key", None, "identity"),
         (None, "key", "identity", "api_key"),
         (None, None, "identity", "identity"),
+        (None, "", "identity", "identity"),
         (None, None, "none", "none"),
         (None, None, "", "api_key"),
         (None, None, None, "api_key"),
@@ -111,20 +112,30 @@ def test_resolve_auth_mode_order(auth_mode, credential, configured, expected) ->
     if configured is not None:
         os.environ[VARIABLE] = configured
 
-    resolved = resolve_auth_mode(auth_mode=auth_mode, credential=credential, environment_variable=VARIABLE)
+    resolved = resolve_auth_mode(
+        component_type=OpenAIChatTarget,
+        auth_mode=auth_mode,
+        credential=credential,
+        environment_variable=VARIABLE,
+    )
 
     assert resolved == expected
 
 
 def test_resolve_auth_mode_without_a_variable_uses_api_key() -> None:
-    assert resolve_auth_mode(auth_mode=None, credential=None, environment_variable=None) == "api_key"
+    assert (
+        resolve_auth_mode(component_type=OpenAIChatTarget, auth_mode=None, credential=None, environment_variable=None)
+        == "api_key"
+    )
 
 
 def test_resolve_auth_mode_names_the_variable_but_not_its_value() -> None:
     os.environ[VARIABLE] = "sk-pasted-secret"
 
     with pytest.raises(ValueError, match="TEST_AUTH_MODE must be one of: api_key, identity, none") as error:
-        resolve_auth_mode(auth_mode=None, credential=None, environment_variable=VARIABLE)
+        resolve_auth_mode(
+            component_type=OpenAIChatTarget, auth_mode=None, credential=None, environment_variable=VARIABLE
+        )
 
     assert "sk-pasted-secret" not in str(error.value)
 
@@ -133,7 +144,7 @@ def test_resolve_auth_mode_names_the_variable_but_not_its_value() -> None:
 def test_an_unknown_auth_mode_raises_instead_of_using_the_key(component) -> None:
     os.environ.update(OPENAI_CHAT_KEY="key", OPENAI_EMBEDDING_KEY="key")
 
-    with pytest.raises(ValueError, match="auth_mode='entra' is not supported"):
+    with pytest.raises(ValueError, match="does not support auth_mode='entra'"):
         component(endpoint=OPENAI, model_name="m", auth_mode="entra")
 
 

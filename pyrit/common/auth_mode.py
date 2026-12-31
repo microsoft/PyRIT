@@ -38,6 +38,7 @@ AUTH_MODES: tuple[AuthMode, ...] = ("api_key", "identity", "none")
 
 def resolve_auth_mode(
     *,
+    component_type: type[object],
     auth_mode: AuthMode | None,
     credential: object,
     environment_variable: str | None,
@@ -50,8 +51,10 @@ def resolve_auth_mode(
     passed is used, whatever the environment says. Then comes the environment variable, and last ``"api_key"``.
 
     Args:
+        component_type (type[object]): The component's class, named in the error.
         auth_mode (AuthMode | None): The mode from the caller or an initializer default.
-        credential (object): The API key, token provider, or SAS token the caller passed, or None.
+        credential (object): The API key, token provider, or SAS token the caller passed. An empty one
+            counts as not passed.
         environment_variable (str | None): The variable that holds the component's mode. A blank value
             counts as unset. None when the component has no variable.
         supported_auth_modes (Sequence[AuthMode]): The modes the component supports. Defaults to all.
@@ -65,10 +68,11 @@ def resolve_auth_mode(
     if auth_mode is not None:
         if auth_mode not in supported_auth_modes:
             raise ValueError(
-                f"auth_mode={auth_mode!r} is not supported here. Use one of: {', '.join(supported_auth_modes)}."
+                f"{component_type.__name__} does not support auth_mode={auth_mode!r}. "
+                f"Use one of: {', '.join(supported_auth_modes)}."
             )
         return auth_mode
-    if credential is not None or environment_variable is None:
+    if credential or environment_variable is None:
         return "api_key"
     configured = os.environ.get(environment_variable)
     if not configured:

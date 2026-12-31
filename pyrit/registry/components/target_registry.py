@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
+from pyrit.common.apply_defaults import keep_unset
 from pyrit.common.background_jobs import BackgroundJobs, JobEnding
 from pyrit.models import TargetIdentifier
 from pyrit.registry.instance_registry import is_private_entry
@@ -173,6 +174,10 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         The arguments are resolved as ``create_instance`` resolves them or, with ``external_input``, as
         ``create_instance_from_external_input`` does, so the target gets the values its constructor will.
 
+        External input can choose where the target sends requests, and a default can hold a credential from this
+        server. So connection settings the input leaves out never come from a default registered with
+        ``set_default_value``.
+
         Args:
             name (str): The catalog name to build.
             params (Mapping[str, object]): The constructor arguments.
@@ -197,7 +202,11 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             seam_base_type=self._seam_base_type(),
             allowed_path_params=allowed_path_params,
         )
-        return await cls.create_async(**resolved)
+        if not external_input:
+            return await cls.create_async(**resolved)
+        connection_settings = cls.COPY_LOCKED_PARAMETER_NAMES | cls.server_fallback_parameters.keys()
+        with keep_unset(class_type=cls, parameter_names=connection_settings):
+            return await cls.create_async(**resolved)
 
     def start_capability_detection(self, *, name: str) -> RegistryEntry[PromptTarget]:
         """

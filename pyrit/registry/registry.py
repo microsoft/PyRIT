@@ -1192,8 +1192,11 @@ class InstanceHoldingRegistry(Registry[InstanceT, MetadataT]):
             names = sorted(name for name, cls in self._classes.items() if cls is type(source))
         if not names:
             raise ValueError("The source component's class is no longer registered")
-        # A default registered after the source was built must not change what the source left unset.
+        # A default registered after the source was built must not change what the source left unset, or
+        # fill in what code clears with None. External input clears a value to get the current default.
         unset = {name for name, value in inputs.items() if value is None} - set(raw_params)
+        if not external_input:
+            unset |= {name for name, value in raw_params.items() if value is None}
         with keep_unset(class_type=type(source), parameter_names=unset):
             instance = self.create_instance(names[0], **{**inputs, **raw_params})
         if isinstance(instance, ReconstructionContext):

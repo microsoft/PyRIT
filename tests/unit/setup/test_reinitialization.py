@@ -17,6 +17,7 @@ from pyrit.common import get_global_default_values
 from pyrit.common.random_context import configure_random_seed, get_configured_random_seed
 from pyrit.memory import AzureSQLMemory, CentralMemory, SQLiteMemory
 from pyrit.models import FindingFields, ScenarioSuite
+from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import (
     AttackRegistry,
     InitializerRegistry,
@@ -275,7 +276,7 @@ def test_reinitialization_scope_restores_state_after_success_or_failure(fail: bo
     registry = TargetRegistry.get_registry_singleton()
     memory = CentralMemory.get_memory_instance()
     defaults = get_global_default_values()
-    defaults.set_default_value(class_type=ConfigurationLoader, parameter_name="operation", value="outside")
+    defaults.set_default_value(class_type=OpenAIChatTarget, parameter_name="temperature", value=0.1)
     expected_defaults = defaults.all_defaults
     environment = dict(os.environ)
     previous_seed = get_configured_random_seed()
@@ -285,7 +286,7 @@ def test_reinitialization_scope_restores_state_after_success_or_failure(fail: bo
         with _isolated_reinitialization_state():
             os.environ["PYRIT_REINIT_TEST_CAPTURED"] = "inside"
             assert TargetRegistry.get_registry_singleton() is not registry
-            defaults.set_default_value(class_type=ConfigurationLoader, parameter_name="operation", value="inside")
+            defaults.set_default_value(class_type=OpenAIChatTarget, parameter_name="temperature", value=0.2)
             configure_random_seed(seed=7)
             if fail:
                 raise RuntimeError("scope failure")

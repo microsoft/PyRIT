@@ -105,13 +105,13 @@ class GlobalDefaultValues:
             include_subclasses: Whether this default should apply to subclasses as well.
 
         Raises:
-            ValueError: If the class's constructor isn't decorated with ``@apply_defaults``, so the default
-                would never apply.
+            ValueError: If the class's constructor isn't decorated with ``@apply_defaults``.
         """
         if not getattr(class_type.__init__, _APPLY_DEFAULTS_ATTRIBUTE, False):
             raise ValueError(
                 f"{class_type.__name__} doesn't accept default values, because its constructor isn't decorated with "
-                f"@apply_defaults. Pass '{parameter_name}' to its constructor instead."
+                f"@apply_defaults. Pass '{parameter_name}' to its constructor, or set the default on a class whose "
+                "constructor is."
             )
         scope = DefaultValueScope(
             class_type=class_type,
@@ -129,7 +129,8 @@ class GlobalDefaultValues:
         )
         self._default_values.pop(opposite_scope, None)
         self._default_values[scope] = value
-        logger.debug("Set default value for %s.%s = %s", class_type.__name__, parameter_name, value)
+        # The value isn't logged, because it can be a key.
+        logger.debug("Set default value for %s.%s", class_type.__name__, parameter_name)
 
     def get_default_value(
         self,
@@ -185,27 +186,27 @@ class GlobalDefaultValues:
 # Global instance
 _global_default_values = GlobalDefaultValues()
 
-# The class being copied and the parameters its source left unset.
-_unset_in_source: ContextVar[tuple[type[object], frozenset[str]] | None] = ContextVar("unset_in_source", default=None)
+# The class being built and the parameters that take no default.
+_kept_unset: ContextVar[tuple[type[object], frozenset[str]] | None] = ContextVar("kept_unset", default=None)
 
 
 @contextmanager
 def keep_unset(*, class_type: type[object], parameter_names: Collection[str]) -> Generator[None, None, None]:
     """
-    Build a copy whose unset parameters stay unset, even when a default was registered after its source was built.
+    Build an instance without defaults for the named parameters, so one left unset stays unset.
 
     Args:
-        class_type (type[object]): The class being copied.
-        parameter_names (Collection[str]): The parameters that are None in the source.
+        class_type (type[object]): The class being built.
+        parameter_names (Collection[str]): The parameters that take no default.
 
     Yields:
-        None: Control while the copy is built.
+        None: Control while the instance is built.
     """
-    token = _unset_in_source.set((class_type, frozenset(parameter_names)))
+    token = _kept_unset.set((class_type, frozenset(parameter_names)))
     try:
         yield
     finally:
-        _unset_in_source.reset(token)
+        _kept_unset.reset(token)
 
 
 def get_global_default_values() -> GlobalDefaultValues:
@@ -382,15 +383,15 @@ def _apply_default_arguments(
     Raises:
         ValueError: If a required default placeholder cannot be resolved.
     """
-    unset_in_source = _unset_in_source.get()
-    kept = unset_in_source[1] if unset_in_source and unset_in_source[0] is class_type else frozenset()
+    kept_unset = _kept_unset.get()
+    kept = kept_unset[1] if kept_unset and kept_unset[0] is class_type else frozenset()
     for name, value in arguments.items():
         if name == "self" or name in kept or (value is not None and not isinstance(value, _RequiredValueSentinel)):
             continue
         found, default = _global_default_values.get_default_value(class_type=class_type, parameter_name=name)
         if found:
             arguments[name] = default
-            logger.debug("Applied default value for %s.%s = %s", class_type.__name__, name, default)
+            logger.debug("Applied default value for %s.%s", class_type.__name__, name)
         elif isinstance(value, _RequiredValueSentinel):
             raise ValueError(
                 f"{name} is required for {class_type.__name__}. "

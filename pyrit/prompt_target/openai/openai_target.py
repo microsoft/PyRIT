@@ -388,6 +388,7 @@ class OpenAITarget(PromptTarget):
             self._httpx_client_kwargs["default_headers"] = clean_request_headers(default_headers)
         self._set_openai_env_configuration_vars()
         auth_mode = resolve_auth_mode(
+            component_type=type(self),
             auth_mode=auth_mode,
             credential=api_key,
             environment_variable=self.auth_mode_environment_variable,

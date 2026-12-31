@@ -130,6 +130,7 @@ class PromptShieldTarget(PromptTarget):
                 requested and no key is available.
         """
         auth_mode = resolve_auth_mode(
+            component_type=type(self),
             auth_mode=auth_mode,
             credential=api_key,
             environment_variable=self.AUTH_MODE_ENVIRONMENT_VARIABLE,

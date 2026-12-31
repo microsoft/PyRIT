@@ -7,6 +7,7 @@ and its introspection helpers.
 """
 
 import asyncio
+import json
 import re
 import threading
 from collections.abc import Callable, Generator
@@ -23,6 +24,7 @@ from pyrit.prompt_target import (
     CopilotType,
     HuggingFaceChatTarget,
     OpenAIChatTarget,
+    OpenAITarget,
     PlaywrightCopilotTarget,
     PromptTarget,
     RoundRobinTarget,
@@ -591,3 +593,34 @@ class TestOpenAITargetDefaults:
         assert copy.get_identifier().hash == source.get_identifier().hash
         assert changed._temperature is None
         assert changed._top_p == 0.5
+
+    def test_a_default_does_not_fill_in_what_a_copy_clears(self, registry: TargetRegistry) -> None:
+        source = OpenAIChatTarget(**self._SETTINGS, extra_body_parameters={"tools": []})
+        set_default_value(
+            class_type=OpenAIChatTarget, parameter_name="extra_body_parameters", value={"tools": ["unwanted"]}
+        )
+        try:
+            copy = registry.recreate_instance(source=source, params={"extra_body_parameters": None})
+        finally:
+            reset_default_values()
+
+        assert copy._extra_body_parameters is None
+
+    @pytest.mark.parametrize("external_input", [True, False])
+    async def test_external_input_takes_no_connection_settings_from_defaults(
+        self, registry: TargetRegistry, temperature_default: Callable[[], None], external_input: bool
+    ) -> None:
+        temperature_default()
+        secret = {"X-Secret": "server"}
+        set_default_value(class_type=OpenAITarget, parameter_name="headers", value=json.dumps(secret))
+        set_default_value(
+            class_type=OpenAITarget, parameter_name="httpx_client_kwargs", value={"default_headers": secret}
+        )
+
+        target = await registry.create_instance_async(
+            name="OpenAIChatTarget", params=self._SETTINGS, external_input=external_input
+        )
+
+        assert target._temperature == 0.9
+        assert target._headers == ({} if external_input else secret)
+        assert target._httpx_client_kwargs == ({} if external_input else {"default_headers": secret})

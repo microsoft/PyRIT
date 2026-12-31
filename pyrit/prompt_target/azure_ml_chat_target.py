@@ -133,6 +133,7 @@ class AzureMLChatTarget(PromptTarget):
             ValueError: If ``auth_mode`` is not one of ``supported_auth_modes``.
         """
         auth_mode = resolve_auth_mode(
+            component_type=type(self),
             auth_mode=auth_mode,
             credential=api_key,
             environment_variable=self.auth_mode_environment_variable,

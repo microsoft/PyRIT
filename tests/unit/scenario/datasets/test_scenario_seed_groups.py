@@ -487,7 +487,7 @@ async def test_a_launch_with_only_a_default_target_loads_its_datasets_async() ->
         load.assert_not_awaited()
 
         await _store_async("a", "b", count=2)
-        set_default_value(class_type=_DrawingScenario, parameter_name="objective_target", value=MockPromptTarget())
+        set_default_value(class_type=Scenario, parameter_name="objective_target", value=MockPromptTarget())
         try:
             await registry.create_and_prepare_runner_async("test.scenario")
         finally:

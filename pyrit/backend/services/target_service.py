@@ -1308,11 +1308,10 @@ class TargetService:
         Keep this server's credentials away from a destination a non-administrator chooses.
 
         A target sent to a destination the caller sets (``destination_parameters``) would otherwise take
-        credentials from this server: an empty ``server_fallback_parameters`` value read from the environment
-        or an initializer default, or headers its client reads from ``server_header_variables``. For a
-        non-administrator, a fallback with a value that turns it off is set to that value, and any other is
-        refused. A server credential an administrator listed is only sent to its endpoint, so the parameter it
-        fills isn't a fallback.
+        credentials from this server: an empty ``server_fallback_parameters`` value read from the environment,
+        or headers its client reads from ``server_header_variables``. For a non-administrator, a fallback with
+        a value that turns it off is set to that value, and any other is refused. A server credential an
+        administrator listed is only sent to its endpoint, so the parameter it fills isn't a fallback.
 
         Args:
             request (TargetParametersRequest): The create request, for its type, auth mode, and server credential.
@@ -1332,6 +1331,8 @@ class TargetService:
                     f"This server sets {variable}, which '{request.type}' sends with every request, so creating "
                     "it with a destination you choose requires administrator access."
                 )
+        if request.auth_mode == "none":
+            return
         listed = target_cls.listed_credential_parameters
         provided = listed[0] if listed is not None and request.server_credential is not None else None
         for name, turned_off in target_cls.server_fallback_parameters.items():
@@ -1339,7 +1340,7 @@ class TargetService:
                 continue
             if turned_off is not None:
                 params[name] = turned_off
-            elif request.auth_mode == "api_key":
+            elif request.auth_mode != "identity":
                 raise PermissionError(
                     f"Creating '{request.type}' without '{name}' sends this server's stored credential to the "
                     f"destination you choose and requires administrator access. Supply your own '{name}', pick a "

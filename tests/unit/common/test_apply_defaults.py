@@ -83,7 +83,7 @@ def test_deferred_defaults_do_not_apply_to_undecorated_constructor() -> None:
     assert resolved == {"count": _Undecorated(count=None).count}
 
 
-def test_set_default_value_rejects_a_class_that_would_ignore_it() -> None:
+def test_set_default_value_rejects_a_class_without_the_decorator() -> None:
     with pytest.raises(ValueError, match="_Undecorated doesn't accept default values.*Pass 'count' to its constructor"):
         set_default_value(class_type=_Undecorated, parameter_name="count", value=42)
     assert get_global_default_values().all_defaults == {}
@@ -312,10 +312,11 @@ def test_lazy_logging_does_not_stringify_value_when_debug_disabled():
         log.setLevel(previous_level)
 
 
-def test_debug_messages_logged_with_ordinary_value(caplog):
+def test_debug_messages_name_the_parameter_but_not_its_value(caplog):
     caplog.set_level(logging.DEBUG, logger="pyrit.common.apply_defaults")
-    set_default_value(class_type=_LazyLogProbe, parameter_name="name", value="configured")
+    set_default_value(class_type=_LazyLogProbe, parameter_name="name", value="sk-secret")
     _LazyLogProbe()
     messages = [record.getMessage() for record in caplog.records]
-    assert "Set default value for _LazyLogProbe.name = configured" in messages
-    assert "Applied default value for _LazyLogProbe.name = configured" in messages
+    assert "Set default value for _LazyLogProbe.name" in messages
+    assert "Applied default value for _LazyLogProbe.name" in messages
+    assert "sk-secret" not in caplog.text

@@ -110,6 +110,7 @@ class AzureBlobStorageTarget(PromptTarget):
             TypeError: If the SAS token is not a string.
         """
         self._auth_mode = resolve_auth_mode(
+            component_type=type(self),
             auth_mode=auth_mode,
             credential=sas_token,
             environment_variable=self.AUTH_MODE_ENVIRONMENT_VARIABLE,

@@ -52,7 +52,7 @@ def test_initialization_with_required_parameters_from_env():
     os.environ[AzureBlobStorageTarget.SAS_TOKEN_ENVIRONMENT_VARIABLE] = "valid_sas_token"
     abs_target = AzureBlobStorageTarget()
     assert abs_target._container_url == os.environ[AzureBlobStorageTarget.AZURE_STORAGE_CONTAINER_ENVIRONMENT_VARIABLE]
-    assert abs_target._sas_token is None
+    assert abs_target._sas_token == "valid_sas_token"
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -170,16 +170,12 @@ async def test_create_container_client_uses_sas_token(azure_blob_storage_target:
     assert azure_blob_storage_target._credential is None
 
 
-async def test_create_container_client_rejects_non_string_sas_token(
-    azure_blob_storage_target: AzureBlobStorageTarget,
-):
-    azure_blob_storage_target._sas_token = lambda: "valid_sas_token"
-
-    with patch.object(AsyncContainerClient, "from_container_url", return_value=AsyncMock()) as mock_client:
-        with pytest.raises(TypeError, match="Azure Storage SAS token must be a string"):
-            await azure_blob_storage_target._create_container_client_async()
-
-    mock_client.assert_not_called()
+def test_initialization_rejects_non_string_sas_token(patch_central_database):
+    with pytest.raises(TypeError, match="Azure Storage SAS token must be a string"):
+        AzureBlobStorageTarget(
+            container_url="https://test.blob.core.windows.net/test",
+            sas_token=lambda: "valid_sas_token",  # type: ignore[ty:invalid-argument-type]
+        )
 
 
 def test_parse_url_raises_for_url_without_container(patch_central_database):
@@ -194,15 +190,13 @@ def test_parse_url_raises_for_url_without_container(patch_central_database):
 
 @patch.dict("os.environ", {AzureBlobStorageTarget.SAS_TOKEN_ENVIRONMENT_VARIABLE: ""})
 @pytest.mark.parametrize("auth_mode", [None, "api_key"], ids=["mode_unset", "api_key_mode"])
-async def test_create_container_client_without_a_sas_token_raises(patch_central_database, auth_mode):
+def test_initialization_without_a_sas_token_raises(patch_central_database, auth_mode):
     """Without a SAS token, the target raises. It never uses DefaultAzureCredential on its own."""
-    target = AzureBlobStorageTarget(container_url="https://test.blob.core.windows.net/test", auth_mode=auth_mode)
-
     with (
         patch("pyrit.prompt_target.azure_blob_storage_target.DefaultAzureCredential") as mock_credential_cls,
         pytest.raises(ValueError, match='No SAS token available .* auth_mode="identity"'),
     ):
-        await target._create_container_client_async()
+        AzureBlobStorageTarget(container_url="https://test.blob.core.windows.net/test", auth_mode=auth_mode)
 
     mock_credential_cls.assert_not_called()
 
