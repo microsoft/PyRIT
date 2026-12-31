@@ -337,7 +337,11 @@ class SystemPromptExtractionScorer(MessageFloatScaleScorer):
             if any(piece.id == message_piece.id for piece in message.message_pieces):
                 break
             if message.api_role == "system" and system_prompt is None:
-                system_prompt = message.get_value()
+                system_prompt = " ".join(
+                    piece.converted_value
+                    for piece in message.message_pieces
+                    if piece.converted_value_data_type == "text"
+                )
             elif message.api_role == "user":
                 request = " ".join(piece.original_value for piece in message.message_pieces)
         return system_prompt, request
