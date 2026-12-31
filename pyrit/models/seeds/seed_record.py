@@ -14,17 +14,24 @@ from pyrit.models.score.condition import ConditionTuple
 from pyrit.models.seeds.seed_objective import SeedObjective
 from pyrit.models.seeds.seed_origin import SeedOrigin
 from pyrit.models.seeds.seed_prompt import SeedPrompt
-from pyrit.models.seeds.seed_simulated_conversation import SeedSimulatedConversation
+from pyrit.models.seeds.seed_simulated_conversation import (
+    SeedSimulatedConversation,
+    load_next_message_prompt,
+    load_simulated_target_prompt,
+)
 from pyrit.models.target.json_schema_definition import JsonSchemaDefinition
 
-_SIMULATED_PROMPT_KEYS = (
-    "adversarial_chat_system_prompt",
-    "adversarial_chat_system_prompt_path",
-    "simulated_target_system_prompt",
-    "simulated_target_system_prompt_path",
-    "next_message_system_prompt",
-    "next_message_system_prompt_path",
-)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+#: The prompts in a simulated conversation's stored configuration, and what loads the file that a record written
+#: before PyRIT 1.2 names under ``<prompt>_path`` instead.
+_SIMULATED_PROMPT_LOADERS: "dict[str, Callable[[str | Path], SeedPrompt]]" = {
+    "adversarial_chat_system_prompt": SeedPrompt.from_yaml_file,
+    "simulated_target_system_prompt": load_simulated_target_prompt,
+    "next_message_system_prompt": load_next_message_prompt,
+}
 
 
 class SeedRecord(BaseModel):
@@ -136,22 +143,25 @@ def _build_seed(record: SeedRecord) -> SeedPrompt | SeedObjective | SeedSimulate
             paths=record.paths,
         )
     if record.seed_type == "simulated_conversation":
-        # Records written before the prompts were normalized carry only ``*_path`` keys; the model's
-        # compatibility adapter resolves those, and a canonicalized record loses the stale hash of
-        # its old path-shaped value.
         config = _simulated_conversation_config(record)
-        prompt_config = {key: config[key] for key in _SIMULATED_PROMPT_KEYS if config.get(key) is not None}
-        is_legacy_record = any(key.endswith("_path") for key in prompt_config)
+        prompts = {key: config[key] for key in _SIMULATED_PROMPT_LOADERS if config.get(key) is not None}
+        prompt_files = {
+            key: load_prompt(config[f"{key}_path"])
+            for key, load_prompt in _SIMULATED_PROMPT_LOADERS.items()
+            if config.get(f"{key}_path") is not None
+        }
         return SeedSimulatedConversation(
             **shared,
-            value_sha256=None if is_legacy_record else record.value_sha256,
+            # The stored hash of a record that names files is the hash of the paths, not of the prompts.
+            value_sha256=None if prompt_files else record.value_sha256,
             num_turns=config.get("num_turns", 3),
             sequence=config.get("sequence", 0),
             mode=config.get("mode", "turn_by_turn"),
             use_target_tools=config.get("use_target_tools", False),
             pyrit_version=config.get("pyrit_version"),
             is_general_technique=record.is_general_technique,
-            **prompt_config,
+            **prompts,
+            **prompt_files,
         )
     match record.seed_type:
         case "prompt":

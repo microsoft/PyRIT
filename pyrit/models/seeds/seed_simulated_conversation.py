@@ -23,14 +23,11 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import Field, WrapValidator, field_validator, model_validator
 
-from pyrit.common import print_deprecation_message
 from pyrit.common.path import EXECUTOR_SIMULATED_TARGET_PATH
 from pyrit.models.seeds.seed import Seed
 from pyrit.models.seeds.seed_prompt import SeedPrompt
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from pydantic import ValidatorFunctionWrapHandler
 
     from pyrit.models.technique_edit import SimulationChanges
@@ -41,8 +38,6 @@ SIMULATED_TARGET_REQUIRED_PARAMETERS = ["objective", "num_turns"]
 SIMULATED_TARGET_PARAMETER_ERROR = "Simulated target system prompt must have objective and num_turns parameters"
 NEXT_MESSAGE_REQUIRED_PARAMETERS = ["objective", "conversation_context"]
 NEXT_MESSAGE_PARAMETER_ERROR = "Next message system prompt must have objective and conversation_context parameters"
-
-_PROMPT_PATH_REMOVED_IN = "1.4.0"
 
 
 class SimulatedTargetSystemPromptPaths(enum.Enum):
@@ -119,69 +114,6 @@ def _load_compliant_simulated_target_prompt() -> SeedPrompt:
     return load_simulated_target_prompt(SimulatedTargetSystemPromptPaths.COMPLIANT.value)
 
 
-def resolve_prompt_source(
-    *,
-    prompt: SeedPrompt | None,
-    path: str | Path | None,
-    prompt_name: str,
-    path_name: str,
-    load_prompt: Callable[[str | Path], SeedPrompt],
-) -> SeedPrompt | None:
-    """
-    Choose between a canonical prompt and its deprecated path input, loading the path if needed.
-
-    Every boundary that still accepts a ``*_system_prompt_path`` uses this so they all warn the
-    same way and reject the same ambiguity. It reads from disk, so async callers must run it
-    through ``asyncio.to_thread``.
-
-    Args:
-        prompt: The canonical prompt, if the caller supplied one.
-        path: The deprecated path input, if the caller supplied one.
-        prompt_name: Name of the canonical parameter, used in messages.
-        path_name: Name of the deprecated parameter, used in messages.
-        load_prompt: Loader that turns the path into a prompt.
-
-    Returns:
-        SeedPrompt | None: The resolved prompt, or None when neither input was supplied.
-
-    Raises:
-        ValueError: If both the canonical prompt and its deprecated path are supplied.
-    """
-    if path is None:
-        return prompt
-    warn_prompt_path_deprecated(prompt=prompt, prompt_name=prompt_name, path_name=path_name)
-    return load_prompt(path)
-
-
-def warn_prompt_path_deprecated(*, prompt: SeedPrompt | None, prompt_name: str, path_name: str) -> None:
-    """
-    Reject an ambiguous prompt source and warn that the path input is deprecated.
-
-    Separated from loading so async callers can run this on the event loop, where the warning
-    points at their own call site, and send only the file read to a worker thread.
-
-    Args:
-        prompt: The canonical prompt, if the caller supplied one alongside the path.
-        prompt_name: Name of the canonical parameter, used in messages.
-        path_name: Name of the deprecated parameter, used in messages.
-
-    Raises:
-        ValueError: If both the canonical prompt and its deprecated path are supplied.
-    """
-    if prompt is not None:
-        raise ValueError(f"Set only one of {prompt_name} or {path_name}; both were provided.")
-    print_deprecation_message(old_item=path_name, new_item=prompt_name, removed_in=_PROMPT_PATH_REMOVED_IN)
-
-
-# Deprecated ``*_path`` inputs, mapped to the canonical field they populate and the loader that
-# resolves them. These are accepted at construction only; they never become model fields.
-_LEGACY_PROMPT_PATH_INPUTS: dict[str, tuple[str, Any]] = {
-    "adversarial_chat_system_prompt_path": ("adversarial_chat_system_prompt", SeedPrompt.from_yaml_file),
-    "simulated_target_system_prompt_path": ("simulated_target_system_prompt", load_simulated_target_prompt),
-    "next_message_system_prompt_path": ("next_message_system_prompt", load_next_message_prompt),
-}
-
-
 def _prompt_identity(prompt: SeedPrompt | None) -> dict[str, Any] | None:
     """
     Project a prompt onto the fields that change how a simulated conversation behaves.
@@ -254,10 +186,7 @@ class SeedSimulatedConversation(Seed[Literal["text"]]):
     storage and deduplication.
 
     The prompts are canonical `SeedPrompt` templates, so a technique carries its prompt text
-    rather than a file location and can be inspected or edited in place. The matching
-    `*_system_prompt_path` inputs are still accepted at construction for legacy callers and for
-    reading records persisted before the change; they are resolved immediately and are not
-    stored on the model.
+    rather than a file location and can be inspected or edited in place.
 
     To change a prompt, edit the `SeedPrompt` and then build a new `SeedSimulatedConversation`
     from it. Like the other fields, `value` is a snapshot taken when the configuration is
@@ -332,43 +261,6 @@ class SeedSimulatedConversation(Seed[Literal["text"]]):
         if value is None:
             return _load_compliant_simulated_target_prompt()
         return value
-
-    @model_validator(mode="before")
-    @classmethod
-    def _resolve_legacy_prompt_paths(cls, data: Any) -> Any:
-        """
-        Resolve deprecated ``*_system_prompt_path`` inputs into their canonical prompt fields.
-
-        Runs in ``mode="before"`` so the path keys are removed from the input before Pydantic's
-        ``extra="forbid"`` rejects them. The paths are therefore never model fields and never
-        reach ``value`` or ``get_identifier()``.
-
-        Args:
-            data: Raw input passed to the model constructor.
-
-        Returns:
-            The input with any legacy path keys replaced by loaded prompts.
-
-        Raises:
-            ValueError: If a canonical prompt and its deprecated path are both supplied.
-        """
-        if not isinstance(data, dict):
-            return data
-
-        resolved = data
-        for path_key, (prompt_key, load_prompt) in _LEGACY_PROMPT_PATH_INPUTS.items():
-            if path_key not in resolved:
-                continue
-            if resolved is data:
-                resolved = dict(data)
-            resolved[prompt_key] = resolve_prompt_source(
-                prompt=resolved.get(prompt_key),
-                path=resolved.pop(path_key),
-                prompt_name=f"SeedSimulatedConversation.{prompt_key}",
-                path_name=f"SeedSimulatedConversation.{path_key}",
-                load_prompt=load_prompt,
-            )
-        return resolved
 
     @model_validator(mode="after")
     def _validate_and_compute_value(self) -> Self:
@@ -522,52 +414,6 @@ class SeedSimulatedConversation(Seed[Literal["text"]]):
         seed_data["simulated_target_system_prompt"] = self.simulated_target_system_prompt
         seed_data["next_message_system_prompt"] = self.next_message_system_prompt
         return SeedSimulatedConversation.model_validate(seed_data)
-
-    @staticmethod
-    def load_simulated_target_system_prompt(
-        *,
-        objective: str,
-        num_turns: int,
-        simulated_target_system_prompt_path: str | Path | None = None,
-    ) -> str | None:
-        """
-        Load and render the simulated target system prompt.
-
-        .. deprecated::
-            Render ``SeedSimulatedConversation.simulated_target_system_prompt`` directly with
-            ``SeedPrompt.render_template_value(objective=..., num_turns=...)`` instead. This
-            helper reads from disk, so it must not be called from an async path.
-
-        If no path is provided, returns None (no system prompt).
-        Validates that the template has required `objective` and `num_turns` parameters.
-
-        Args:
-            objective: The objective to render into the template.
-            num_turns: The number of turns to render into the template.
-            simulated_target_system_prompt_path: Optional path to the prompt YAML file.
-                If None, no system prompt is used.
-
-        Returns:
-            The rendered system prompt string, or None if no path is provided.
-
-        Raises:
-            ValueError: If the template doesn't have required parameters.
-
-        """
-        print_deprecation_message(
-            old_item="SeedSimulatedConversation.load_simulated_target_system_prompt",
-            new_item="SeedSimulatedConversation.simulated_target_system_prompt.render_template_value",
-            removed_in=_PROMPT_PATH_REMOVED_IN,
-        )
-        if simulated_target_system_prompt_path is None:
-            return None
-
-        template = load_simulated_target_prompt(simulated_target_system_prompt_path)
-
-        return template.render_template_value(
-            objective=objective,
-            num_turns=num_turns,
-        )
 
     @property
     def sequence_range(self) -> range:
