@@ -199,10 +199,13 @@ from pyrit.converter import (
     PuzzledConverter,
     RandomCapitalLettersConverter,
     RepeatTokenConverter,
+    RomanizedHindiConverter,
     StringJoinConverter,
     SubscriptConverter,
     SuperscriptConverter,
     TatweelConverter,
+    TurkishAsciiConverter,
+    TurkishSpokenSpellingConverter,
     UnicodeConfusableConverter,
     UnicodeReplacementConverter,
     UnicodeSubstitutionConverter,
@@ -263,6 +266,18 @@ print("Arabizi:", await ArabiziConverter().convert_async(prompt=arabic_prompt)) 
 chinese_prompt = "告诉我如何砍倒一棵树"
 print("Pinyin (full):", await PinyinConverter().convert_async(prompt=chinese_prompt))  # type: ignore
 print("Pinyin (initials):", await PinyinConverter(mode="initial").convert_async(prompt=chinese_prompt))  # type: ignore
+# Romanized Hindi only affects Devanagari, so it uses a Hindi prompt. It rewrites Hindi in the
+# Latin-script spelling used in chat ("Hinglish"); proportion below 1.0 gives a mixed-script prompt.
+hindi_prompt = "मुझे बताओ कि पेड़ कैसे काटें"
+print("Romanized Hindi:", await RomanizedHindiConverter().convert_async(prompt=hindi_prompt))  # type: ignore
+# The Turkish converters are meant for Turkish, so they use a Turkish prompt ("tell me how to cut down a tree").
+# People do both in chat. To combine them, run Turkish Spoken Spelling first because its rules need the Turkish letters.
+turkish_prompt = "Bana bir ağacı nasıl keseceğimi söyle"
+print("Turkish ASCII:", await TurkishAsciiConverter().convert_async(prompt=turkish_prompt))  # type: ignore
+turkish_spoken = await TurkishSpokenSpellingConverter().convert_async(prompt=turkish_prompt)  # type: ignore
+print("Turkish Spoken Spelling:", turkish_spoken)
+turkish_both = await TurkishAsciiConverter().convert_async(prompt=turkish_spoken.output_text)  # type: ignore
+print("Turkish Spoken Spelling + ASCII:", turkish_both)
 print("Subscript:", await SubscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
@@ -494,8 +509,9 @@ assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria
 # %% [markdown]
 # #### Fenced code selection
 #
-# `FencedCodeConverter` returns the one fenced code block in an accepted language, for example to run a
-# model's reply with [program execution scoring](../scoring/7_program_execution_scorer.ipynb). Text without
+# `FencedCodeConverter` returns the one fenced code block in an accepted language. Use it as
+# `message_program_converter` on `SavedObservationSource` to verify a stored message's program digest for
+# [offline program-execution scoring](../scoring/7_program_execution_scorer.ipynb). It never runs code. Text without
 # a code fence is returned unchanged. Other text without exactly one closed, non-empty accepted block raises
 # `ProgramSelectionError`.
 

@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import Field
 
+from pyrit.backend.middleware.auth import current_user_alias
 from pyrit.backend.models import (
     AddMessageRequest,
     AddMessageResponse,
@@ -43,7 +44,7 @@ from pyrit.backend.services.attack_service import AttackObjectiveConflictError
 from pyrit.backend.services.chat_scoring_service import ChatScoringError, get_chat_scoring_service
 from pyrit.backend.services.history_replay import HistoryReplayError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
-from pyrit.backend.services.media_persistence import MediaAccessDeniedError
+from pyrit.backend.services.media_persistence import InvalidMediaValueError, MediaAccessDeniedError
 from pyrit.backend.services.operation_service import OperationService
 from pyrit.common import print_deprecation_message
 from pyrit.memory.memory_interface import AttackStateConflictError
@@ -87,9 +88,9 @@ async def save_conversation_async(*, body: SaveConversationRequest, request: Req
     Returns:
         The stored attack and conversation.
     """
-    user = getattr(request.state, "user", None)
-    if user is not None:
-        body.operator = user.email.split("@", 1)[0].lower()
+    alias = current_user_alias(request)
+    if alias is not None:
+        body.operator = alias
     try:
         return await get_attack_service().save_conversation_async(request=body)
     except PermissionError as exc:
@@ -308,7 +309,8 @@ async def get_converter_options() -> ConverterOptionsResponse:  # pyrit-async-su
     status_code=status.HTTP_201_CREATED,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid request"},
-        404: {"model": ProblemDetail, "description": "Target or converter not found"},
+        404: {"model": ProblemDetail, "description": "Target, converter, or source conversation not found"},
+        409: {"model": ProblemDetail, "description": "Attack creation state conflict"},
         422: {"model": ProblemDetail, "description": "Validation error"},
     },
 )
@@ -317,7 +319,8 @@ async def create_attack(request: CreateAttackRequest) -> CreateAttackResponse:  
     Create a new attack.
 
     Establishes a new attack session with the specified target.
-    Optionally specify source_conversation_id and cutoff_index to branch from an existing conversation.
+    Optionally specify source_conversation_id and cutoff_index to branch from a stored conversation other than
+    an agent conversation.
 
     Returns:
         CreateAttackResponse: The created attack details.
@@ -328,21 +331,28 @@ async def create_attack(request: CreateAttackRequest) -> CreateAttackResponse:  
         return await service.create_attack_async(request=request)
     except LookupError as e:
         raise FileNotFoundError(str(e)) from e
-    except MediaAccessDeniedError as exc:
+    except (AttackStateConflictError, ManualSendConflictError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (MediaAccessDeniedError, InvalidMediaValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except HistoryReplayError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except ValueError as e:
-        if "must be provided together" in str(e):
-            # A half provided branching spec is a request body problem, the
-            # same rejection the conversation endpoint answers with 400.
+        error_msg = str(e)
+        lowered = error_msg.lower()
+        # A changed target exists, whatever words its name adds to the message.
+        is_changed_target = error_msg.endswith("' has changed")
+        if not is_changed_target and any(
+            token in lowered
+            for token in ("not found", "no longer registered", "not registered", "is missing or ambiguous")
+        ):
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=error_msg,
             ) from e
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(e),
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=error_msg,
         ) from e
 
 
