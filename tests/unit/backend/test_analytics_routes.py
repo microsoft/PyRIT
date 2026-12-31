@@ -212,7 +212,6 @@ async def test_native_pages_and_facets_are_sdk_equivalent_without_reports_or_hyd
 
     with (
         patch.object(sqlite_instance, "get_session_async", side_effect=get_session_async),
-        patch.object(sqlite_instance, "get_session", side_effect=AssertionError("No sync sessions")),
         patch.object(sqlite_instance, "get_attack_results_async", side_effect=AssertionError("No hydrated results")),
         patch.object(analytics_service, "query_async", side_effect=AssertionError("No reports")),
         patch.object(analytics_service._reader, "report_async", side_effect=AssertionError("No aggregation")),

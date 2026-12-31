@@ -6,7 +6,6 @@ from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Generic, Literal, TypedDict, TypeVar, overload
 
 from pyrit.analytics.outcome_statistics import compute_outcome_statistics
-from pyrit.common import print_deprecation_message
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
@@ -20,7 +19,6 @@ from pyrit.models import (
 if TYPE_CHECKING:
     from pyrit.memory import MemoryInterface
 
-_SYNC_API_REMOVAL_VERSION = "1.4.0"
 _StatisticsT = TypeVar("_StatisticsT", bound=AttackStats)
 
 
@@ -29,18 +27,6 @@ class _AnalysisResult(TypedDict, Generic[_StatisticsT]):
 
     Overall: _StatisticsT
     By_attack_identifier: dict[str, _StatisticsT]
-
-
-def _compute_stats(*, successes: int, failures: int, undetermined: int, errors: int) -> AttackStats:
-    statistics = compute_outcome_statistics(
-        {
-            AttackOutcome.SUCCESS: successes,
-            AttackOutcome.FAILURE: failures,
-            AttackOutcome.UNDETERMINED: undetermined,
-            AttackOutcome.ERROR: errors,
-        }
-    )
-    return _as_attack_stats(statistics)
 
 
 def _as_attack_stats(statistics: OutcomeStatistics) -> AttackStats:
@@ -126,74 +112,6 @@ def analyze_results(
         "Overall": _as_attack_stats(overall_stats),
         "By_attack_identifier": {name: _as_attack_stats(statistics) for name, statistics in by_type_stats.items()},
     }
-
-
-def get_cached_results_for_technique(
-    memory_interface: "MemoryInterface",
-    *,
-    technique_eval_hash: str,
-    objective_target_eval_hash: str,
-    additional_filters: Sequence[IdentifierFilter] | None = None,
-) -> list[AttackResult]:
-    """
-    Return cached AttackResults matching a (technique × objective target) pair.
-
-    Memory is queried for AttackResults whose stamped
-    ``atomic_attack_identifier.eval_hash`` equals ``technique_eval_hash``,
-    then results are filtered in Python to those that still have that hash
-    under the current rules, and whose nested objective target produces the
-    requested ``objective_target_eval_hash`` (computed via
-    ``ObjectiveTargetEvaluationIdentifier``). Returned results are sorted
-    newest-first by ``timestamp`` so the most recent is at index 0.
-
-    No scenario scoping is applied; this is a behavioral cache spanning every
-    run that produced the same (technique × target) combination. Callers that
-    need scenario-level scoping should pass additional ``IdentifierFilter``s
-    or filter the returned list themselves.
-
-    Args:
-        memory_interface (MemoryInterface): The memory interface to query.
-            Analytics is stateless, so callers (e.g. scenarios) must pass
-            their own ``CentralMemory.get_memory_instance()``.
-        technique_eval_hash (str): Behavioral eval hash of the atomic-attack
-            technique, as produced by ``AtomicAttackEvaluationIdentifier.eval_hash``
-            (also exposed as ``AtomicAttack.technique_eval_hash``).
-        objective_target_eval_hash (str): Behavioral eval hash of the objective
-            target, as produced by ``ObjectiveTargetEvaluationIdentifier.eval_hash``.
-        additional_filters (Sequence[IdentifierFilter] | None): Extra
-            ``IdentifierFilter`` predicates appended to the SQL pre-filter.
-            Defaults to None.
-
-    Returns:
-        list[AttackResult]: Matching attack results sorted newest-first.
-            Empty list if no cache hit.
-    """
-    print_deprecation_message(
-        old_item="get_cached_results_for_technique",
-        new_item="get_cached_results_for_technique_async",
-        removed_in=_SYNC_API_REMOVAL_VERSION,
-    )
-    filters: list[IdentifierFilter] = [
-        IdentifierFilter(
-            identifier_type=IdentifierType.ATTACK,
-            property_path="$.eval_hash",
-            value=technique_eval_hash,
-        ),
-    ]
-    if additional_filters:
-        filters.extend(additional_filters)
-
-    candidates = memory_interface.get_attack_results(identifier_filters=filters)
-
-    matches = [
-        result
-        for result in candidates
-        if _technique_eval_hash_for(result) == technique_eval_hash
-        and _objective_target_eval_hash_for(result) == objective_target_eval_hash
-    ]
-
-    matches.sort(key=lambda r: r.timestamp, reverse=True)
-    return matches
 
 
 async def get_cached_results_for_technique_async(

@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Literal, overload
 
 from pyrit.analytics.outcome_statistics import compute_outcome_statistics
 from pyrit.analytics.result_analysis import _as_attack_stats
-from pyrit.common import print_deprecation_message
 from pyrit.memory import CentralMemory
 from pyrit.models import AttackResultMetadata
 from pyrit.models import AttackStats as AttackStats
@@ -29,58 +28,6 @@ class TechniqueAttempts(StrEnum):
     ALL = "all"
     FIRST = "first"
     LATER = "later"
-
-
-def compute_technique_stats(
-    *,
-    technique_eval_hashes: Sequence[str],
-    scenario_result_id: str | None = None,
-    targeted_harm_categories: Sequence[str] | None = None,
-    memory: MemoryInterface | None = None,
-) -> dict[str, AttackStats]:
-    """
-    Compute per-technique outcome statistics from persisted attack results.
-
-    Queries memory for all ``AttackResult`` rows whose
-    ``atomic_attack_identifier.eval_hash`` matches one of
-    ``technique_eval_hashes``, then aggregates outcomes into per-technique
-    ``AttackStats``. The eval hash is auto-stamped on every persisted result
-    by ``AtomicAttackEvaluationIdentifier`` and is the canonical primitive
-    for behavioral-equivalence aggregation (seeds excluded, scorer excluded,
-    only behavior-relevant target params included).
-
-    Args:
-        technique_eval_hashes (Sequence[str]): Eval hashes to aggregate.
-            Returned dict is keyed by these.
-        scenario_result_id (str | None): Restrict to a single scenario run.
-            Defaults to ``None`` (aggregate across all runs).
-        targeted_harm_categories (Sequence[str] | None): Restrict to results
-            whose attack targeted these harm categories. Defaults to ``None``.
-        memory (MemoryInterface | None): Memory backend to query. Defaults to
-            ``CentralMemory.get_memory_instance()``.
-
-    Returns:
-        dict[str, AttackStats]: Stats per technique eval hash. Hashes with no
-            historical results are omitted from the result.
-    """
-    print_deprecation_message(
-        old_item="compute_technique_stats",
-        new_item="compute_technique_stats_async",
-        removed_in="1.4.0",
-    )
-    if not technique_eval_hashes:
-        return {}
-
-    if memory is None:
-        memory = CentralMemory.get_memory_instance()
-    results = memory.get_attack_results(
-        atomic_attack_eval_hashes=list(technique_eval_hashes),
-        scenario_result_id=scenario_result_id,
-        targeted_harm_categories=targeted_harm_categories,
-    )
-
-    statistics = _aggregate_technique_stats(results=results, technique_eval_hashes=technique_eval_hashes)
-    return {key: _as_attack_stats(value) for key, value in statistics.items()}
 
 
 @overload

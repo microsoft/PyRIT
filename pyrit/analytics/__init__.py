@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from pyrit.analytics.result_analysis import (
         AttackStats,
         analyze_results,
-        get_cached_results_for_technique,
         get_cached_results_for_technique_async,
     )
     from pyrit.analytics.scenario_statistics import (
@@ -87,7 +86,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PairedOutcomeDetailSide": "pyrit.analytics.paired_outcome_statistics",
     "PairedOutcomeTransition": "pyrit.analytics.paired_outcome_statistics",
     "ExactTextMatching": "pyrit.analytics.text_matching",
-    "get_cached_results_for_technique": "pyrit.analytics.result_analysis",
     "get_cached_results_for_technique_async": "pyrit.analytics.result_analysis",
     "TextMatching": "pyrit.analytics.text_matching",
     "TechniqueAttempts": "pyrit.analytics.technique_analysis",
