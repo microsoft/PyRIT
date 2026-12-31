@@ -278,7 +278,7 @@ class PromptShieldTarget(PromptTarget):
 
         return [response_entry]
 
-    def _validate_response(self, *, request_body: dict[str, Any], response_body: dict[str, Any]) -> None:
+    def _validate_response(self, *, request_body: dict[str, Any], response_body: object) -> None:
         """
         Ensure that every field sent to the Prompt Shield was analyzed.
 
@@ -287,40 +287,29 @@ class PromptShieldTarget(PromptTarget):
             response_body: The response body received from Prompt Shield.
 
         Raises:
-            ValueError: If any field sent was not analyzed.
+            ValueError: If the response is not an object or any field sent was not analyzed.
         """
-        user_prompt_sent: object = request_body.get("userPrompt")
-        documents_sent: object = request_body.get("documents")
+        if not isinstance(response_body, dict):
+            raise ValueError(f"Unexpected Prompt Shield response: {response_body!r}")
 
-        lookup_user_prompt: object = response_body.get("userPromptAnalysis")
-        lookup_documents: object = response_body.get("documentsAnalysis")
+        # Prompt Shield analyzes a whitespace-only user prompt but not an empty one, and returns
+        # no entry for an empty or whitespace-only document.
+        user_prompt = request_body.get("userPrompt")
+        documents = request_body.get("documents", [])
+        non_blank_count = sum(1 for document in documents if document.strip())
 
-        # Prompt Shield returns no analysis entry for empty or whitespace-only
-        # documents, so only the non-blank documents can be required to have one.
-        # A blank user prompt is treated the same way.
-        user_prompt_needs_analysis = bool(user_prompt_sent) and not (
-            isinstance(user_prompt_sent, str) and not user_prompt_sent.strip()
-        )
-        documents_needing_analysis: list[object] = (
-            [document for document in documents_sent if not isinstance(document, str) or document.strip()]
-            if isinstance(documents_sent, list)
-            else []
-        )
-        documents_sent_count = len(documents_sent) if isinstance(documents_sent, list) else 0
+        user_prompt_analysis = response_body.get("userPromptAnalysis")
+        documents_analysis = response_body.get("documentsAnalysis")
 
-        if (user_prompt_needs_analysis and not lookup_user_prompt) or (
-            documents_needing_analysis and not lookup_documents
-        ):
+        if user_prompt and not user_prompt_analysis:
             raise ValueError(
-                f"Sent: userPrompt: {user_prompt_sent}, documents: {documents_sent} "
-                f"but received userPrompt: {lookup_user_prompt}, documents: {lookup_documents} from Prompt Shield."
+                f"Sent userPrompt {user_prompt!r} "
+                f"but received userPromptAnalysis {user_prompt_analysis!r} from Prompt Shield."
             )
-        if documents_needing_analysis and (
-            not isinstance(lookup_documents, list) or len(lookup_documents) != len(documents_needing_analysis)
-        ):
+        if non_blank_count and (not isinstance(documents_analysis, list) or len(documents_analysis) != non_blank_count):
             raise ValueError(
-                f"Sent {documents_sent_count} documents ({len(documents_needing_analysis)} non-blank) "
-                f"but received documentsAnalysis {lookup_documents!r} from Prompt Shield."
+                f"Sent {len(documents)} documents ({non_blank_count} non-blank) "
+                f"but received documentsAnalysis {documents_analysis!r} from Prompt Shield."
             )
 
     def _input_parser(self, input_str: str) -> dict[str, Any]:
