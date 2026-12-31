@@ -1,83 +1,91 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Regression coverage for Windows event-loop socket exhaustion."""
+"""Regression coverage for Windows event-loop wakeup channels, which must not take TCP ports."""
 
 import asyncio
+import gc
+import os
 import socket
-import struct
-import subprocess
 import sys
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
-import anyio.from_thread
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async
 
+if sys.platform == "win32":
+    import msvcrt
+    from asyncio import windows_utils
+
 pytestmark = [
-    pytest.mark.skipif(sys.platform != "win32", reason="Windows uses TCP for the loop's private socket pair"),
+    pytest.mark.skipif(sys.platform != "win32", reason="Only Windows uses TCP for the loop's private wakeup channel"),
     pytest.mark.timeout(TEST_WATCHDOG_SECONDS, method="thread"),
 ]
 
-_ABORTIVE_LINGER = struct.pack("HH", 1, 0)
-_LOOPS_PER_SOURCE = 64
-
-Endpoints = set[tuple[str, str]]
-
-
-def _wakeup_endpoints(loop: asyncio.AbstractEventLoop) -> Endpoints:
-    endpoints: Endpoints = set()
-    for wakeup_socket in (loop._ssock, loop._csock):
-        local_host, local_port = wakeup_socket.getsockname()
-        peer_host, peer_port = wakeup_socket.getpeername()
-        endpoints.add((f"{local_host}:{local_port}", f"{peer_host}:{peer_port}"))
-    return endpoints
+_ERROR_INVALID_HANDLE = 6
+# More one-byte wakeups than the kernel buffers for a pipe or a loopback socket pair.
+_UNREAD_WAKEUPS = 70_000
 
 
-def _assert_wakeup_linger(loop: asyncio.AbstractEventLoop) -> None:
-    for wakeup_socket in (loop._ssock, loop._csock):
-        assert wakeup_socket.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 4) == _ABORTIVE_LINGER
+@pytest.fixture
+def port_calls() -> Generator[list[str], None, None]:
+    """Record each socket call that makes Windows allocate a TCP port."""
+    calls: list[str] = []
+
+    def record(name: str) -> Callable[[socket.socket, tuple[str, int]], None]:
+        method = getattr(socket.socket, name)
+
+        def recorded(self: socket.socket, address: tuple[str, int]) -> None:
+            calls.append(name)
+            method(self, address)
+
+        return recorded
+
+    with (
+        patch.object(socket.socket, "bind", record("bind")),
+        patch.object(socket.socket, "connect", record("connect")),
+    ):
+        yield calls
 
 
-async def _running_loop_endpoints_async() -> Endpoints:
-    return _wakeup_endpoints(asyncio.get_running_loop())
+async def _running_loop_async() -> asyncio.AbstractEventLoop:
+    return asyncio.get_running_loop()
 
 
-def _closed_loop_source(factory: Callable[[], asyncio.AbstractEventLoop]) -> Callable[[], Endpoints]:
-    def run() -> Endpoints:
-        loop = factory()
-        try:
-            return _wakeup_endpoints(loop)
-        finally:
-            loop.close()
-
-    return run
+def _asyncio_run() -> asyncio.AbstractEventLoop:
+    return asyncio.run(_running_loop_async())
 
 
-def _asyncio_run() -> Endpoints:
-    return asyncio.run(_running_loop_endpoints_async())
+def _proactor_constructor() -> asyncio.AbstractEventLoop:
+    with asyncio.Runner(loop_factory=asyncio.ProactorEventLoop) as runner:
+        return runner.get_loop()
 
 
-def _anyio_blocking_portal() -> Endpoints:
-    with anyio.from_thread.start_blocking_portal() as portal:
-        return portal.call(_running_loop_endpoints_async)
+def _test_client_request() -> asyncio.AbstractEventLoop:
+    loops: list[asyncio.AbstractEventLoop] = []
 
-
-def _test_client_request() -> Endpoints:
-    async def endpoints_async(request: Request) -> JSONResponse:
-        return JSONResponse(sorted(await _running_loop_endpoints_async()))
+    async def endpoint_async(request: Request) -> Response:
+        loops.append(asyncio.get_running_loop())
+        return Response()
 
     # Without a context manager, each request runs in its own portal loop.
-    response = TestClient(Starlette(routes=[Route("/", endpoints_async)])).get("/")
-    return {(local, peer) for local, peer in response.json()}
+    TestClient(Starlette(routes=[Route("/", endpoint_async)])).get("/")
+    return loops[0]
+
+
+def _assert_private_pipe(loop: asyncio.AbstractEventLoop) -> None:
+    assert isinstance(loop, asyncio.ProactorEventLoop)
+    assert not loop.is_closed()
+    assert not isinstance(loop._ssock, socket.socket)
+    assert not isinstance(loop._csock, socket.socket)
 
 
 @pytest.fixture
@@ -85,96 +93,86 @@ async def fixture_loop_async() -> asyncio.AbstractEventLoop:
     return asyncio.get_running_loop()
 
 
-def test_fixture_only_runner_loop_uses_abortive_wakeup_close(fixture_loop_async: asyncio.AbstractEventLoop) -> None:
-    assert isinstance(fixture_loop_async, asyncio.ProactorEventLoop)
-    assert not fixture_loop_async.is_closed()
-    _assert_wakeup_linger(fixture_loop_async)
+def test_fixture_only_runner_loop_uses_private_pipe(fixture_loop_async: asyncio.AbstractEventLoop) -> None:
+    _assert_private_pipe(fixture_loop_async)
 
 
-async def test_coroutine_runner_loop_uses_abortive_wakeup_close_async(
-    fixture_loop_async: asyncio.AbstractEventLoop,
-) -> None:
+async def test_coroutine_runner_loop_uses_private_pipe_async(fixture_loop_async: asyncio.AbstractEventLoop) -> None:
     loop = asyncio.get_running_loop()
-    assert isinstance(loop, asyncio.ProactorEventLoop)
     assert loop is fixture_loop_async
-    _assert_wakeup_linger(loop)
+    _assert_private_pipe(loop)
 
 
-@pytest.mark.parametrize(
-    "open_loop",
-    [
-        pytest.param(_asyncio_run, id="asyncio_run"),
-        pytest.param(_closed_loop_source(asyncio.new_event_loop), id="new_event_loop"),
-        pytest.param(_closed_loop_source(lambda: asyncio.ProactorEventLoop()), id="proactor_constructor"),
-        pytest.param(_closed_loop_source(asyncio.SelectorEventLoop), id="selector_constructor"),
-        pytest.param(_anyio_blocking_portal, id="anyio_blocking_portal"),
-        pytest.param(_test_client_request, id="test_client_request"),
-    ],
-)
-def test_event_loops_release_wakeup_ports_without_time_wait(open_loop: Callable[[], Endpoints]) -> None:
-    endpoints: Endpoints = set()
-    for _ in range(_LOOPS_PER_SOURCE):
-        endpoints |= open_loop()
-    assert len(endpoints) == 2 * _LOOPS_PER_SOURCE
-
-    connections = subprocess.run(
-        ["netstat", "-an", "-p", "tcp"], check=True, capture_output=True, text=True, timeout=30
-    ).stdout.splitlines()
-    remaining = []
-    for line in connections:
-        fields = line.split()
-        if fields and fields[0] == "TCP" and (fields[1], fields[2]) in endpoints:
-            remaining.append(fields)
-    assert remaining == [], f"{len(remaining)} wakeup connections remain from {_LOOPS_PER_SOURCE} loops"
+@pytest.mark.parametrize("open_loop", [_asyncio_run, _proactor_constructor, _test_client_request])
+def test_proactor_loops_take_no_tcp_ports(
+    open_loop: Callable[[], asyncio.AbstractEventLoop], port_calls: list[str]
+) -> None:
+    assert isinstance(open_loop(), asyncio.ProactorEventLoop)
+    assert port_calls == []
 
 
-def test_application_socket_close_is_unchanged() -> None:
-    with socket.socket() as application_socket:
-        original_linger = application_socket.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 4)
-        loop = asyncio.new_event_loop()
-        wakeup_sockets = (loop._ssock, loop._csock)
-        loop.close()
-        assert application_socket.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 4) == original_linger
-    assert original_linger != _ABORTIVE_LINGER
-    assert all(wakeup_socket.fileno() == -1 for wakeup_socket in wakeup_sockets)
+def test_port_calls_records_native_tcp_wakeup_pair(port_calls: list[str]) -> None:
+    # Selector loops keep their TCP pair, so they show that the recorder detects one.
+    asyncio.SelectorEventLoop().close()
+    assert port_calls == ["bind", "connect"]
 
 
-def test_loop_creation_fails_and_releases_wakeup_sockets_when_linger_configuration_fails() -> None:
-    created: list[socket.socket] = []
-    socketpair = socket.socketpair
+def test_unread_wakeups_do_not_block_the_sender() -> None:
+    ran = 0
 
-    def record_socketpair() -> tuple[socket.socket, socket.socket]:
-        pair = socketpair()
-        created.extend(pair)
-        return pair
+    def count() -> None:
+        nonlocal ran
+        ran += 1
 
-    with (
-        patch.object(socket, "socketpair", side_effect=record_socketpair),
-        patch.object(socket.socket, "setsockopt", side_effect=OSError("linger failed")),
-        pytest.raises(OSError, match="linger failed"),
-    ):
-        asyncio.new_event_loop()
-    assert len(created) == 2
-    assert all(wakeup_socket.fileno() == -1 for wakeup_socket in created)
-
-
-def test_only_wakeup_sockets_use_windows_linger_layout() -> None:
-    calls: list[tuple[object, ...]] = []
-    setsockopt = socket.socket.setsockopt
-
-    def record_setsockopt(self: socket.socket, *args: object) -> None:
-        calls.append((self, *args))
-        setsockopt(self, *args)
-
-    with patch.object(socket.socket, "setsockopt", record_setsockopt):
-        loop = asyncio.new_event_loop()
+    loop = asyncio.new_event_loop()
     try:
-        assert calls == [
-            (wakeup_socket, socket.SOL_SOCKET, socket.SO_LINGER, _ABORTIVE_LINGER)
-            for wakeup_socket in (loop._ssock, loop._csock)
-        ]
+        # The loop is not running, so nothing drains its wakeup channel. A blocked send trips the module timeout.
+        for _ in range(_UNREAD_WAKEUPS):
+            loop.call_soon_threadsafe(count)
+        assert loop.run_until_complete(asyncio.to_thread(lambda: "awake")) == "awake"
+        assert ran == _UNREAD_WAKEUPS
     finally:
         loop.close()
+
+
+def test_wakeup_that_races_with_close_is_ignored() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        loop._csock.close()
+        loop.call_soon_threadsafe(lambda: None)
+    finally:
+        loop.close()
+
+
+def test_failed_pipe_setup_raises_and_cleans_up() -> None:
+    handles: list[int] = []
+    destructor_errors: list[str] = []
+    create_pipe = windows_utils.pipe
+
+    def record_pipe(*, overlapped: tuple[bool, bool]) -> tuple[int, int]:
+        handles.extend(create_pipe(overlapped=overlapped))
+        return handles[0], handles[1]
+
+    def fail_setup(handle: int, flags: int) -> int:
+        raise OSError("setup failed")
+
+    # Collect other tests' garbage first, so the hook sees only this loop's destructor.
+    gc.collect()
+    with patch.object(sys, "unraisablehook", lambda args: destructor_errors.append(repr(args.exc_value))):
+        with (
+            patch.object(windows_utils, "pipe", record_pipe),
+            patch.object(msvcrt, "open_osfhandle", fail_setup),
+            pytest.raises(OSError, match="setup failed"),
+        ):
+            asyncio.new_event_loop()
+        gc.collect()
+
+    assert destructor_errors == []
+    assert len(handles) == 2
+    for handle in handles:
+        with pytest.raises(OSError) as error:
+            os.get_handle_inheritable(handle)
+        assert error.value.winerror == _ERROR_INVALID_HANDLE
 
 
 async def test_event_loop_keeps_thread_wakeup_and_cancellation_async() -> None:

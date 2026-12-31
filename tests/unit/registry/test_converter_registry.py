@@ -228,6 +228,25 @@ class TestConverterRegistryRegisterInstance:
                 "TextJailbreakConverter", params={"jailbreak_template": {"template": "x"}}
             )
 
+    def test_create_instance_from_external_input_reports_missing_parameters(self, registry: ConverterRegistry):
+        with pytest.raises(ValueError, match=r"'CaesarConverter' is missing required parameter\(s\): caesar_offset$"):
+            registry.create_instance_from_external_input("CaesarConverter", params={})
+
+        # A REQUIRED_VALUE target isn't listed: apply_defaults may still fill it.
+        with pytest.raises(ValueError, match=r"missing required parameter\(s\): language$"):
+            registry.create_instance_from_external_input("TranslationConverter", params={})
+
+    def test_create_instance_from_external_input_keeps_other_binding_errors(self, registry: ConverterRegistry):
+        class _StaticInitConverter(CaesarConverter):
+            # No slot for the instance, so supplying mode wouldn't help.
+            @staticmethod
+            def __init__(*, caesar_offset: int, mode: str) -> None:
+                pass
+
+        registry.register_class(_StaticInitConverter)
+        with pytest.raises(TypeError, match="too many positional arguments"):
+            registry.create_instance_from_external_input("_StaticInitConverter", params={})
+
     def test_create_named_instance_selects_external_input_explicitly(self, registry: ConverterRegistry):
         with pytest.raises(ValueError, match="cannot be set through the API"):
             registry.create_named_instance(
@@ -581,6 +600,8 @@ class TestClassMetadata:
                 "token_insert_mode",
                 "token_to_repeat",
                 "tokenizer",
+                "top_right_key",
+                "bottom_left_key",
             }
         )
 
