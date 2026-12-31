@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from pyrit.common import get_file_mime_type, get_mime_type
+from pyrit.common import get_file_mime_type, get_file_name
 from pyrit.memory.storage.serializers import DataTypeSerializer, data_serializer_factory
 
 # Supported image formats for OpenAI vision models.
@@ -12,10 +12,10 @@ OPENAI_VISION_SUPPORTED_IMAGE_FORMATS = [".jpg", ".jpeg", ".png", ".webp", ".gif
 
 async def convert_local_image_to_data_url_async(image_path: str) -> str:
     """
-    Convert a local image file to a data URL encoded in base64.
+    Convert a stored image to a data URL encoded in base64.
 
     Args:
-        image_path (str): The file system path to the image file.
+        image_path (str): The local path or storage URL of the image file.
 
     Returns:
         str: A string containing the MIME type and the base64-encoded data of the image, formatted as a data URL.
@@ -24,15 +24,15 @@ async def convert_local_image_to_data_url_async(image_path: str) -> str:
         FileNotFoundError: If no file is found at the specified `image_path`.
         ValueError: If the image format is unsupported.
     """
-    ext = DataTypeSerializer.get_extension(image_path)
+    # Keep the original storage URL for the read, but not for format detection.
+    image_name = get_file_name(image_path)
+    ext = DataTypeSerializer.get_extension(image_name)
     if ext is None or ext.lower() not in OPENAI_VISION_SUPPORTED_IMAGE_FORMATS:
         raise ValueError(
             f"Unsupported image format: {ext}. Supported formats are: {OPENAI_VISION_SUPPORTED_IMAGE_FORMATS}"
         )
 
-    mime_type = get_mime_type(image_path)
-    if not mime_type:
-        mime_type = "application/octet-stream"
+    mime_type = get_file_mime_type(image_name)
 
     image_serializer = data_serializer_factory(
         category="prompt-memory-entries", value=image_path, data_type="image_path", extension=ext

@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 import aiofiles
 
@@ -383,7 +383,8 @@ class AzureBlobStorageIO(StorageIO):
             ValueError: If file_path is not a valid blob URL.
 
         """
-        parsed_url = urlparse(file_path)
+        # A semicolon in the last segment belongs to the blob name.
+        parsed_url = urlsplit(file_path)
         if parsed_url.scheme and parsed_url.netloc:
             path_parts = parsed_url.path.split("/")
             # A valid blob URL has a non-empty container segment in its path.

@@ -17,7 +17,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlsplit
 
 from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob import BlobSasPermissions, UserDelegationKey, generate_blob_sas
@@ -75,7 +75,7 @@ _SAS_CACHE_BUFFER_SECONDS = 300  # refresh 5 min before key expiry
 
 def _is_azure_blob_url(value: str) -> bool:
     """Return True if *value* looks like an Azure Blob Storage URL."""
-    parsed = urlparse(value)
+    parsed = urlsplit(value)
     # Azure Blob Storage enforces HTTPS; rejecting HTTP also limits SSRF surface.
     if parsed.scheme != "https":
         return False
@@ -136,7 +136,7 @@ async def _get_sas_for_blob_async(*, account_url: str, container_name: str, blob
     """
     delegation_key, start_time, expiry_time = await _get_user_delegation_key_async(account_url=account_url)
     return generate_blob_sas(
-        account_name=urlparse(account_url).netloc.split(".")[0],
+        account_name=urlsplit(account_url).netloc.split(".")[0],
         container_name=container_name,
         blob_name=blob_name,
         user_delegation_key=delegation_key,
@@ -172,7 +172,7 @@ async def _sign_blob_url_async(*, blob_url: str) -> str:
         logger.debug("Not signing a blob URL outside the results container: %s", redact_url_credentials(blob_url))
         return blob_url
 
-    parsed = urlparse(blob_url)
+    parsed = urlsplit(blob_url)
 
     # Strip any existing query string (e.g. expired SAS) so we always re-sign
     base_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"

@@ -788,3 +788,11 @@ async def test_blob_upload_stream_shares_the_client_with_concurrent_operations_a
     await upload
     client.close.assert_awaited_once()
     assert storage._client_async is None
+
+
+def test_blob_url_preserves_literal_semicolon(azure_blob_storage_io: AzureBlobStorageIO) -> None:
+    base = "https://example.blob.core.windows.net/container/dir/"
+    url = base + "report;v2.pdf?sv=example"
+    assert azure_blob_storage_io.parse_blob_url(url) == ("container", "dir/report;v2.pdf")
+    assert azure_blob_storage_io.canonical_path(url) == azure_blob_storage_io.canonical_path(base + "report%3Bv2.pdf")
+    assert azure_blob_storage_io.canonical_path(url) != azure_blob_storage_io.canonical_path(base + "report")

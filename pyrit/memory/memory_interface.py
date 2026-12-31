@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, NoReturn, ParamSpec, Self, TypeVar, cast
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from sqlalchemy import (
     MetaData,
@@ -4191,7 +4191,7 @@ class MemoryInterface(abc.ABC):
         )
         content = await source_serializer.read_data_async()
         value_sha256 = hashlib.sha256(content).hexdigest()
-        parsed_source = urlparse(scorable.value)
+        parsed_source = urlsplit(scorable.value)
         extension_source = parsed_source.path if parsed_source.scheme in {"http", "https"} else scorable.value
         extension = DataTypeSerializer.get_extension(extension_source)
         destination_serializer = data_serializer_factory(

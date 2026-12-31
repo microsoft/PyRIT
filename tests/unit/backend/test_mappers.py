@@ -1125,6 +1125,19 @@ class TestSignBlobUrlAsync:
             result = await _sign_blob_url_async(blob_url=url)
         assert result == "https://acct.blob.core.windows.net/c/prompt-memory-entries/b.png?sv=2024&sig=fresh"
 
+    @pytest.mark.parametrize("name", ["plot;v2.png", "plot%3Bv2.png"])
+    async def test_signs_the_complete_blob_name(self, name: str) -> None:
+        url = f"{self.RESULTS_CONTAINER}/prompt-memory-entries/{name}"
+        with patch(
+            "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
+            new_callable=AsyncMock,
+            return_value="sig=fresh",
+        ) as sign:
+            result = await _sign_blob_url_async(blob_url=f"{url}?sig=old")
+
+        assert result == f"{url}?sig=fresh"
+        assert sign.await_args.kwargs["blob_name"] == "prompt-memory-entries/plot;v2.png"
+
     async def test_appends_sas_token(self) -> None:
         """SAS token is appended to unsigned blob URLs."""
         url = "https://acct.blob.core.windows.net/c/prompt-memory-entries/images/blob.png"

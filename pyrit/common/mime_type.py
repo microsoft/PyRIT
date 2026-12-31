@@ -3,7 +3,7 @@
 
 from mimetypes import guess_extension, guess_type
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlsplit
 
 _EXTENSION_TO_MIME_TYPE: dict[str, str] = {
     ".txt": "text/plain",
@@ -90,7 +90,7 @@ def get_file_mime_type(file_path: str | Path) -> str:
     Returns:
         str: The file's MIME type.
     """
-    path = urlparse(file_path).path if isinstance(file_path, str) and "://" in file_path else file_path
+    path = urlsplit(file_path).path if isinstance(file_path, str) and "://" in file_path else file_path
     return get_mime_type(path) or "application/octet-stream"
 
 
@@ -109,7 +109,7 @@ def get_file_name(file_path: str | Path) -> str:
         str: The file's name, with its extension.
     """
     if isinstance(file_path, str) and "://" in file_path:
-        return Path(unquote(urlparse(file_path).path)).name
+        return Path(unquote(urlsplit(file_path).path)).name
     return Path(file_path).name
 
 
