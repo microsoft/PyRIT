@@ -3846,19 +3846,19 @@ class MemoryInterface(abc.ABC):
                         entry_in_session = session.merge(entry)
                     if isinstance(entry_in_session, AttackResultEntry):
                         self._reject_derived_attack_result_fields(update_fields=update_fields)
-                    for field, value in update_fields.items():
-                        if isinstance(entry_in_session, AttackResultEntry) and field == "atomic_attack_identifier":
+                    for field_name, value in update_fields.items():
+                        if isinstance(entry_in_session, AttackResultEntry) and field_name == "atomic_attack_identifier":
                             self._update_attack_result_identifier(
                                 session=session, entry=entry_in_session, identifier=value
                             )
                             continue
-                        if field not in vars(entry_in_session):
+                        if field_name not in vars(entry_in_session):
                             session.rollback()
                             raise ValueError(
-                                f"Field '{field}' does not exist in the table '{entry_in_session.__tablename__}'. "
+                                f"Field '{field_name}' does not exist in the table '{entry_in_session.__tablename__}'. "
                                 "Rolling back changes..."
                             )
-                        setattr(entry_in_session, field, value)
+                        setattr(entry_in_session, field_name, value)
                 session.commit()
                 return True
             except SQLAlchemyError as e:
@@ -8133,8 +8133,8 @@ class MemoryInterface(abc.ABC):
             anchor = [timestamp, str(uuid.UUID(after.identifier)), after.tiebreaker][: len(order)]
             # Rows after the anchor in descending order: an earlier key, or an equal key and an earlier next one.
             seek = order[-1] < anchor[-1]
-            for column, value in zip(reversed(order[:-1]), reversed(anchor[:-1]), strict=True):
-                seek = or_(column < value, and_(column == value, seek))
+            for sort_column, value in zip(reversed(order[:-1]), reversed(anchor[:-1]), strict=True):
+                seek = or_(sort_column < value, and_(sort_column == value, seek))
             page = page.where(seek)
         rows = session.execute(page.order_by(*(column.desc() for column in order)).limit(limit + 1)).mappings().all()
         total = rows[0]["total"] if rows else 0
@@ -8779,6 +8779,9 @@ class MemoryInterface(abc.ABC):
                         session.query(EmbeddingDataEntry).filter(EmbeddingDataEntry.id.in_(piece_ids)).delete(
                             synchronize_session=False
                         )
+                        session.query(PromptConverterIdentifierEntry).filter(
+                            PromptConverterIdentifierEntry.prompt_memory_entry_id.in_(piece_ids)
+                        ).delete(synchronize_session=False)
                         session.query(PromptMemoryEntry).filter(PromptMemoryEntry.id.in_(piece_ids)).delete(
                             synchronize_session=False
                         )
