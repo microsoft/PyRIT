@@ -581,3 +581,8 @@ def test_parse_semantic_clues_filters_unrequested_and_non_string():
 
 def test_parse_semantic_clues_invalid_json_returns_empty():
     assert PuzzledConverter._parse_semantic_clues("not a json", words=["steal"]) == {}
+
+
+def test_rejects_non_integer_num_to_mask():
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        PuzzledConverter(num_to_mask=2.5)

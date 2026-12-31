@@ -129,12 +129,12 @@ class TatweelConverter(Converter):
                 letters. Must be at least 1. Defaults to 1.
 
         Raises:
-            ValueError: If ``tatweel_count`` is less than 1.
+            ValueError: If ``tatweel_count`` is not an integer of at least 1.
         """
         super().__init__()
 
-        if tatweel_count < 1:
-            raise ValueError(f"tatweel_count must be at least 1, got {tatweel_count}.")
+        if not isinstance(tatweel_count, int) or tatweel_count < 1:
+            raise ValueError(f"tatweel_count must be an integer of at least 1, got {tatweel_count!r}.")
 
         self._tatweel_count = tatweel_count
 

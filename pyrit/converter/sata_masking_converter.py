@@ -123,10 +123,10 @@ class SATAMaskingConverter(Converter):
             resolved_num_masks = 2 if num_masks is None else num_masks
             resolved_skip_first = 1 if skip_first is None else skip_first
             resolved_min_word_length = 3 if min_word_length is None else min_word_length
-            if resolved_num_masks < 1:
-                raise ValueError(f"num_masks must be >= 1, got {resolved_num_masks}")
-            if resolved_skip_first < 0:
-                raise ValueError(f"skip_first must be >= 0, got {resolved_skip_first}")
+            if not isinstance(resolved_num_masks, int) or resolved_num_masks < 1:
+                raise ValueError(f"num_masks must be an integer >= 1, got {resolved_num_masks!r}")
+            if not isinstance(resolved_skip_first, int) or resolved_skip_first < 0:
+                raise ValueError(f"skip_first must be an integer >= 0, got {resolved_skip_first!r}")
             self._selection_strategy = ContentWordSelectionStrategy(
                 max_words=resolved_num_masks,
                 skip_first=resolved_skip_first,

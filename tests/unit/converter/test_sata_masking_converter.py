@@ -302,3 +302,13 @@ def test_input_output_types():
     assert converter.input_supported("text") is True
     assert converter.input_supported("image_path") is False
     assert converter.output_supported("text") is True
+
+
+def test_rejects_non_integer_num_masks():
+    with pytest.raises(ValueError, match="num_masks must be an integer"):
+        SATAMaskingConverter(num_masks=2.5)
+
+
+def test_rejects_non_integer_skip_first():
+    with pytest.raises(ValueError, match="skip_first must be an integer"):
+        SATAMaskingConverter(skip_first=1.5)

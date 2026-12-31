@@ -302,3 +302,13 @@ def test_math_obfuscation_identifier_is_stable_for_equal_settings() -> None:
         .get_identifier()
         .hash
     )
+
+
+def test_rejects_non_integer_min_n():
+    with pytest.raises(ValueError, match="must be integers"):
+        MathObfuscationConverter(min_n=2.5)
+
+
+def test_rejects_non_integer_max_n():
+    with pytest.raises(ValueError, match="must be integers"):
+        MathObfuscationConverter(max_n=9.5)

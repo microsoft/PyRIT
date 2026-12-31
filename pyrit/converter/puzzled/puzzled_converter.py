@@ -129,10 +129,10 @@ class PuzzledConverter(Converter):
             valid = ", ".join(t.value for t in PuzzleType)
             raise ValueError(f"Invalid puzzle_type '{puzzle_type}'. Must be one of: {valid}.") from exc
 
-        if num_to_mask is not None and num_to_mask < 1:
+        if num_to_mask is not None and (not isinstance(num_to_mask, int) or num_to_mask < 1):
             # A puzzle that hides no words cannot be built, so reject this at construction
             # rather than failing later with an opaque puzzle-builder error.
-            raise ValueError(f"num_to_mask must be a positive integer or None, got {num_to_mask}.")
+            raise ValueError(f"num_to_mask must be a positive integer or None, got {num_to_mask!r}.")
 
         self._num_to_mask = num_to_mask
         self._essential_words = list(essential_words) if essential_words else []

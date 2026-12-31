@@ -77,11 +77,13 @@ class MathObfuscationConverter(Converter):
                 uses its operation-local hierarchical stream.
 
         Raises:
-            ValueError: If `min_n` is less than 2 or `max_n` is less than
+            ValueError: If either bound is not an integer, `min_n` is less than 2 or `max_n` is less than
                 `min_n`.
         """
         super().__init__()
 
+        if not isinstance(min_n, int) or not isinstance(max_n, int):
+            raise ValueError(f"min_n and max_n must be integers, got {min_n!r} and {max_n!r}")
         if min_n < 2:
             raise ValueError("min_n must be >= 2")
         if max_n < min_n:

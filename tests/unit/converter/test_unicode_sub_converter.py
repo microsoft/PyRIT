@@ -79,3 +79,8 @@ async def test_unicode_sub_input_not_supported():
     converter = UnicodeSubstitutionConverter()
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+def test_rejects_non_integer_start_value():
+    with pytest.raises(ValueError, match="valid Unicode code point"):
+        UnicodeSubstitutionConverter(start_value=2.5)

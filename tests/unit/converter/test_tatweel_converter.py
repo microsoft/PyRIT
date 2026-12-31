@@ -160,3 +160,8 @@ async def test_zwnj_does_not_create_tatweel():
     # ZWNJ (U+200C, category Cf) is not a combining mark and prevents joining.
     result = await TatweelConverter().convert_async(prompt="\u0628\u200c\u062a")
     assert result.output_text == "\u0628\u200c\u062a"
+
+
+def test_rejects_non_integer_tatweel_count():
+    with pytest.raises(ValueError, match="must be an integer"):
+        TatweelConverter(tatweel_count=2.5)
