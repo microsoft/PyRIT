@@ -6,6 +6,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.orm import Session
 
 from pyrit.memory import AttackResultEntry, SQLiteMemory
 from pyrit.models import (
@@ -214,7 +215,7 @@ async def test_get_resolved_finding_evidence_names_the_attacks_operation(sqlite_
         AttackResult(conversation_id="main", objective="Unassigned"),
     ]
     # Legacy name-only rows predate Operation IDs and can no longer be written through the memory API.
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add_all(AttackResultEntry(entry=attack) for attack in attacks)
         session.commit()
     await _save_pieces_async(memory=sqlite_instance, conversation_ids=["main"])

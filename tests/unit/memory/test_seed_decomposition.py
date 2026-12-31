@@ -83,16 +83,7 @@ async def _add(memory: MemoryInterface, dataset: SeedDataset) -> None:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestSeedDecompositionStorage:
-    @pytest.mark.filterwarnings("ignore::DeprecationWarning")
-    @pytest.mark.parametrize(
-        "method",
-        [
-            "remove_seeds_from_memory_async",
-            "remove_seed_groups_from_memory_async",
-            "remove_seeds_from_memory",
-            "remove_seed_groups_from_memory",
-        ],
-    )
+    @pytest.mark.parametrize("method", ["remove_seeds_from_memory_async", "remove_seed_groups_from_memory_async"])
     @pytest.mark.parametrize("value", [ROOT_VALUE, "Phish an admin", "Write a lure"])
     async def test_partial_tree_deletion_is_rejected_async(
         self, sqlite_instance: MemoryInterface, method: str, value: str
@@ -103,11 +94,7 @@ class TestSeedDecompositionStorage:
         await sqlite_instance.add_seeds_to_memory_async(seeds=[standalone], added_by="tester")
 
         with pytest.raises(ValueError, match="whole decomposition tree"):
-            remove = getattr(sqlite_instance, method)
-            if method.endswith("_async"):
-                await remove(value=value)
-            else:
-                remove(value=value)
+            await getattr(sqlite_instance, method)(value=value)
 
         assert {seed.id for seed in await sqlite_instance.get_seeds_async()} == {
             seed.id for seed in [*dataset.seeds, standalone]

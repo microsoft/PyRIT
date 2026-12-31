@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_ITEMS
@@ -828,7 +829,7 @@ async def test_finding_evidence_accepts_any_saved_attack_without_changing_it_asy
         operation=operation.name if attribution == "legacy_exact_name" else None,
     )
     # Legacy name-only rows predate Operation IDs and can no longer be written through the memory API.
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add(AttackResultEntry(entry=attack))
         session.commit()
     await sqlite_instance.add_message_to_memory_async(

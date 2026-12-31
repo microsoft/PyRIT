@@ -278,7 +278,7 @@ class Message(BaseModel, Generic[_MessagePieceT]):
         Mark every piece in this message as ephemeral.
 
         This is needed when we're scoring prompts or other things that have not been sent by PyRIT.
-        Ephemeral pieces are skipped by ``add_message_pieces_to_memory``.
+        Ephemeral pieces are skipped by ``add_message_pieces_to_memory_async``.
         """
         for piece in self.message_pieces:
             piece.not_in_memory = True

@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.dialects import sqlite
+from sqlalchemy.orm import Session
 
 from pyrit.backend.main import app
 from pyrit.backend.services import AttackService, ScenarioRunService
@@ -160,7 +161,7 @@ async def test_malformed_references_cannot_hide_saved_roots_async(
 def test_native_root_query_expands_saved_references_once_not_once_per_candidate(sqlite_instance: SQLiteMemory) -> None:
     statement = sqlite_instance._build_scenario_root_deltas_statement(scenario_result_id=str(uuid.uuid4()), limit=2)
     compiled = statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True})
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         plan = session.execute(text(f"EXPLAIN QUERY PLAN {compiled}")).all()
     details = " ".join(str(row[-1]).upper() for row in plan)
     assert "LIST SUBQUERY" in details

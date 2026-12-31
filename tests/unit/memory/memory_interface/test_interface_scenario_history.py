@@ -149,10 +149,10 @@ async def test_history_pages_descending_equal_timestamps_by_id(sqlite_instance: 
         for value in (1, 2, 3)
     ]
     (await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=scenarios))
-    entries = sqlite_instance._query_entries(ScenarioResultEntry)
+    entries = await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScenarioResultEntry)
     for entry in entries:
         entry.timestamp = timestamp
-        sqlite_instance._update_entry(entry)
+        await sqlite_instance._run_database_operation_async(sqlite_instance._update_entry, entry)
 
     first_page, _, has_more = await sqlite_instance.get_scenario_run_history_page_async(limit=2)
     second_page, _, second_has_more = await sqlite_instance.get_scenario_run_history_page_async(
@@ -391,7 +391,7 @@ async def test_history_id_lookup_matches_stored_runs_before_pagination(sqlite_in
     ]
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=attacks)
     related_id = uuid.UUID(int=300)
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add(
             ConversationEntry(
                 conversation=Conversation(
@@ -673,7 +673,9 @@ async def test_history_creation_order_is_stable_when_scenario_entry_is_rebuilt(
 
     rebuilt_first = (await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(first.id)]))[0]
     rebuilt_first.number_tries += 1
-    sqlite_instance._update_entry(ScenarioResultEntry(entry=rebuilt_first))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._update_entry, ScenarioResultEntry(entry=rebuilt_first)
+    )
 
     first_page, _, has_more = await sqlite_instance.get_scenario_run_history_page_async(limit=1)
     second_page, _, second_has_more = await sqlite_instance.get_scenario_run_history_page_async(
@@ -712,7 +714,7 @@ async def test_history_filters_names_statuses_and_labels_without_hydration(
         state=ScenarioRunState.COMPLETED,
         labels={"operator": "bob", "operation": "nightly", "team.name": "safety"},
     )
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         for result in (included, excluded):
             sqlite_instance._persist_scenario_identifier(
                 session=session, scenario_identifier=result.scenario_identifier
@@ -1154,7 +1156,7 @@ async def test_legacy_label_hook_is_constructible_and_composes_multi_value_seman
         state=ScenarioRunState.COMPLETED,
         labels={"operator": operator, "operation": "daily"},
     )
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add_all(
             [
                 ScenarioResultEntry(entry=result)
@@ -1340,7 +1342,7 @@ async def test_unique_scenario_labels_are_grouped_for_filter_options(sqlite_inst
         )
         for index, operator in ((20, "alice"), (21, "bob"), (22, "alice"))
     ]
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add_all([ScenarioResultEntry(entry=result) for result in scenarios])
         session.commit()
 

@@ -132,7 +132,7 @@ async def test_observations_and_score_links_round_trip_in_order(sqlite_instance:
     assert stored_score.observation_ids == [observations[1].id, observations[0].id]
     assert [observation.id for observation in stored_observations] == stored_score.observation_ids
     assert stored_score.scored_expectation == expectation
-    entry = sqlite_instance._query_entries(ObservationEntry)[0]
+    entry = (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ObservationEntry))[0]
     assert "score_links" in inspect(entry).unloaded
     assert entry.get_observation().id in {observation.id for observation in observations}
 
@@ -189,8 +189,8 @@ async def test_unreferenced_observation_is_not_persisted(sqlite_instance: Memory
     with pytest.raises(ValueError, match="not referenced"):
         (await sqlite_instance.add_scores_to_memory_async(scores=[score], observations=[observation]))
 
-    assert sqlite_instance._query_entries(ObservationEntry) == []
-    assert sqlite_instance._query_entries(ScoreEntry) == []
+    assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ObservationEntry)) == []
+    assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == []
 
 
 async def test_missing_observation_link_leaves_no_score(sqlite_instance: MemoryInterface):
@@ -207,7 +207,7 @@ async def test_missing_observation_link_leaves_no_score(sqlite_instance: MemoryI
     with pytest.raises(ValueError, match="not found in memory"):
         (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
 
-    assert sqlite_instance._query_entries(ScoreEntry) == []
+    assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == []
 
 
 async def test_duplicate_message_anchor_preserves_exact_observation_evidence(
@@ -389,7 +389,7 @@ async def test_failed_score_write_preserves_duplicate_anchor(
     with failure, pytest.raises((SQLAlchemyError, ValueError), match="commit failed|invalid"):
         await file_memory.add_scores_to_memory_async(scores=[score], observations=[observation])
     assert score.model_dump() == before
-    assert file_memory._query_entries(ScoreEntry) == []
+    assert (await file_memory._run_database_operation_async(file_memory._query_entries, ScoreEntry)) == []
     assert (await file_memory.get_observations_async(observation_ids=[observation.id])) == []
     if fail_commit:
         assert any(record.message == "Error inserting scores" and record.exc_info for record in caplog.records)
@@ -416,8 +416,10 @@ async def test_orm_score_delete_cleans_last_observation_and_releases_prompt(
 
     await run_memory_session_async(memory=file_memory, operation=delete_score)
     assert (await file_memory.get_observations_async(observation_ids=[observation.id])) == []
-    assert file_memory._query_entries(ObservationMessagePieceEntry) == []
-    assert file_memory._query_entries(ScoreObservationEntry) == []
+    assert (
+        await file_memory._run_database_operation_async(file_memory._query_entries, ObservationMessagePieceEntry)
+    ) == []
+    assert (await file_memory._run_database_operation_async(file_memory._query_entries, ScoreObservationEntry)) == []
     (
         await file_memory.delete_conversation_pieces_after_sequence_async(
             conversation_id=piece.conversation_id, sequence=-1
@@ -446,7 +448,10 @@ async def test_orm_score_delete_rollback_restores_observation_protection(
     await run_memory_session_async(memory=file_memory, operation=rollback_delete)
     assert (await file_memory.get_scores_async(score_ids=[score.id]))[0].observation_ids == [observation.id]
     assert (await file_memory.get_observations_async(observation_ids=[observation.id])) == [observation]
-    assert len(file_memory._query_entries(ObservationMessagePieceEntry)) == 1
+    assert (
+        len(await file_memory._run_database_operation_async(file_memory._query_entries, ObservationMessagePieceEntry))
+        == 1
+    )
     with pytest.raises(SQLAlchemyError, match="immutable observation evidence"):
         (
             await file_memory.delete_conversation_pieces_after_sequence_async(
@@ -490,7 +495,9 @@ async def test_orm_shared_observation_survives_until_final_score(
 
         await run_memory_session_async(memory=file_memory, operation=delete_replay)
     assert (await file_memory.get_observations_async(observation_ids=[observation.id])) == []
-    assert file_memory._query_entries(ObservationMessagePieceEntry) == []
+    assert (
+        await file_memory._run_database_operation_async(file_memory._query_entries, ObservationMessagePieceEntry)
+    ) == []
 
 
 @pytest.mark.parametrize("remove_directly", [False, True])
@@ -514,7 +521,7 @@ async def test_orm_link_removal_cleans_observation_before_score_deletion(
         session.commit()
 
     await run_memory_session_async(memory=file_memory, operation=remove_links)
-    assert file_memory._query_entries(ScoreObservationEntry) == []
+    assert (await file_memory._run_database_operation_async(file_memory._query_entries, ScoreObservationEntry)) == []
     (
         await file_memory.delete_conversation_pieces_after_sequence_async(
             conversation_id=piece.conversation_id, sequence=-1
@@ -576,7 +583,12 @@ async def test_orm_score_delete_finds_links_missing_from_cached_collection(
             other_observation.id,
         ]
     else:
-        assert all(link.score_id != score.id for link in file_memory._query_entries(ScoreObservationEntry))
+        assert all(
+            link.score_id != score.id
+            for link in (
+                await file_memory._run_database_operation_async(file_memory._query_entries, ScoreObservationEntry)
+            )
+        )
     if retained:
         with pytest.raises(SQLAlchemyError, match="immutable observation evidence"):
             (
@@ -687,9 +699,11 @@ async def test_concurrent_orm_score_deletions_clean_final_observation(file_memor
         await settle_tasks_async(*tasks)
         if not completion.cancelled():
             completion.exception()
-    assert file_memory._query_entries(ScoreEntry) == []
+    assert (await file_memory._run_database_operation_async(file_memory._query_entries, ScoreEntry)) == []
     assert (await file_memory.get_observations_async(observation_ids=[observation.id])) == []
-    assert file_memory._query_entries(ObservationMessagePieceEntry) == []
+    assert (
+        await file_memory._run_database_operation_async(file_memory._query_entries, ObservationMessagePieceEntry)
+    ) == []
 
 
 @pytest.mark.parametrize("insert_first", [False, True])
@@ -750,8 +764,10 @@ async def test_concurrent_insert_and_final_delete_do_not_orphan_score(
             event.remove(engine, "checkout", _disable_busy_wait)
     expected = [observation] if insert_first else []
     assert (await file_memory.get_observations_async(observation_ids=[observation.id])) == expected
-    assert len(file_memory._query_entries(ScoreEntry)) == int(insert_first)
-    links = file_memory._query_entries(ScoreObservationEntry)
+    assert len(await file_memory._run_database_operation_async(file_memory._query_entries, ScoreEntry)) == int(
+        insert_first
+    )
+    links = await file_memory._run_database_operation_async(file_memory._query_entries, ScoreObservationEntry)
     assert [(link.score_id, link.observation_id) for link in links] == (
         [(replay.id, observation.id)] if insert_first else []
     )

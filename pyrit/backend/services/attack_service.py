@@ -230,7 +230,7 @@ class AttackService:
             operation: Filter by dedicated operation values.
             operation_ids: Filter by saved Operation IDs. Legacy attacks that only carry an
                 operation name never match.
-            labels: Filter by labels. See ``MemoryInterface.get_attack_results`` for
+            labels: Filter by labels. See ``MemoryInterface.get_attack_results_async`` for
                 semantics (AND across label names; string equality or sequence OR within
                 each name).
             min_turns: Filter by minimum executed turns.

@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 import pyrit
 import pyrit.backend.services.pagination as backend_pagination
@@ -172,7 +173,7 @@ async def test_list_attacks_filters_by_id_and_shows_current_operation_name_async
     service = AttackService()
     linked = await service.create_attack_async(request=CreateAttackRequest(operation_id=operation.id))
     legacy = AttackResult(conversation_id="legacy", objective="objective", operation="Before rename")
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add(AttackResultEntry(entry=legacy))
         session.execute(update(OperationEntry).where(OperationEntry.id == operation.id).values(name="After rename"))
         session.commit()

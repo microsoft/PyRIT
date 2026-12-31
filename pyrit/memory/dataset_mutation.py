@@ -16,7 +16,6 @@ from uuid import UUID  # noqa: TC003 - TypedDict consumers can resolve the UUID 
 
 from pydantic import TypeAdapter
 from sqlalchemy import inspect, select
-from sqlalchemy.util import await_only
 
 from pyrit.memory.dataset_lifecycle import (
     DatasetNameConflictError,
@@ -27,6 +26,7 @@ from pyrit.memory.dataset_lifecycle import (
     select_dataset_seeds,
 )
 from pyrit.memory.memory_models import DatasetLifecycleEntry, DatasetMediaEntry, SeedEntry
+from pyrit.memory.memory_session import run_off_event_loop
 from pyrit.models import MEDIA_PATH_DATA_TYPES, AttackSeedGroup, PromptDataType, SeedGroup, SeedObjective, SeedUnion
 
 if TYPE_CHECKING:
@@ -252,10 +252,7 @@ def stored_dataset_version(*, session: Session, dataset_name: str, storage: Stor
     """
     lock_dataset_lifecycle(session)
     entries = session.scalars(select_dataset_seeds(dataset_name)).all()
-    if session.get_bind().dialect.is_async:
-        version = await_only(asyncio.to_thread(dataset_version, entries=entries, storage=storage))
-    else:
-        version = dataset_version(entries=entries, storage=storage)
+    version = run_off_event_loop(lambda: dataset_version(entries=entries, storage=storage))
     # A replacement in this session may insert seeds with the same IDs.
     session.expunge_all()
     return version

@@ -265,7 +265,7 @@ async def attack_result_to_summary_async(
 
     Args:
         ar: The domain AttackResult.
-        stats: Pre-aggregated conversation stats (from ``get_conversation_stats``).
+        stats: Pre-aggregated conversation stats (from ``get_conversation_stats_async``).
         operation_name: The current name of the saved Operation, when the attack has one.
             Legacy attacks without an Operation ID show their historical name instead.
         scoring_inputs: Effective inputs resolved against the current registry by the service.
@@ -397,7 +397,7 @@ def _score_lookup_key(*, piece: MessagePiece) -> str:
     Compute the score-lookup key for a piece.
 
     Scores are linked to the piece's ``original_prompt_id`` (set by
-    ``MemoryInterface.add_scores_to_memory``), which equals ``piece.id``
+    ``MemoryInterface.add_scores_to_memory_async``), which equals ``piece.id``
     for original pieces and points at the original for duplicates.
 
     Returns:

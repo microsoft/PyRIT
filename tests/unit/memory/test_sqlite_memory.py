@@ -2,14 +2,12 @@
 # Licensed under the MIT license.
 
 import asyncio
-import gc
 import io
 import logging
 import os
 import sqlite3
 import sys
 import tempfile
-import threading
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import closing
@@ -22,6 +20,7 @@ from sqlalchemy import ARRAY, DateTime, Integer, String, create_engine, event, i
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.dialects.sqlite import CHAR, JSON
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlalchemy.sql.sqltypes import NullType
 
@@ -379,7 +378,7 @@ async def test_insert_entry(sqlite_instance):
 
     entry = PromptMemoryEntry(entry=message_piece_entry)
     # Use the insert_entry method to insert the entry into the database
-    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entry, entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[entry])
 
     # Now, get a new session to query the database and verify the entry was inserted
     async with await sqlite_instance.get_session_async() as session:
@@ -462,7 +461,7 @@ async def test_insert_embedding_entry_async(sqlite_instance):
     )
 
     # Insert the ConversationData entry using the insert_entry method
-    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entry, conversation_entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[conversation_entry])
 
     # Re-query the ConversationData entry within a new session to ensure it's attached
     async with await sqlite_instance.get_session_async() as session:
@@ -474,7 +473,7 @@ async def test_insert_embedding_entry_async(sqlite_instance):
 
     # Now that we have the uuid, we can create and insert the EmbeddingData entry
     embedding_entry = EmbeddingDataEntry(id=uuid, embedding=[1, 2, 3], embedding_type_name="test_type")
-    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entry, embedding_entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[embedding_entry])
 
     # Verify the EmbeddingData entry was inserted correctly
     async with await sqlite_instance.get_session_async() as session:
@@ -658,28 +657,34 @@ def test_default_embedding_raises(sqlite_instance):
         sqlite_instance.enable_embedding()
 
 
-def test_query_entries(sqlite_instance, sample_conversation_entries):
+async def test_query_entries(sqlite_instance, sample_conversation_entries):
     for i in range(3):
         sample_conversation_entries[i].conversation_id = str(i)
         sample_conversation_entries[i].original_value = f"Message {i}"
         sample_conversation_entries[i].converted_value = f"Message {i}"
 
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
 
     # Query entries without conditions
-    queried_entries = sqlite_instance._query_entries(PromptMemoryEntry)
+    queried_entries = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, PromptMemoryEntry
+    )
     assert len(queried_entries) == 3
 
     # Query entries with a condition
-    specific_entry = sqlite_instance._query_entries(
-        PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "1"
+    specific_entry = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "1"
     )
     assert len(specific_entry) == 1
     assert specific_entry[0].original_value == "Message 1"
 
 
 async def test_get_all_memory(sqlite_instance, sample_conversation_entries):
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
 
     # Fetch all entries
     all_entries = await sqlite_instance.get_message_pieces_async()
@@ -729,7 +734,9 @@ async def test_get_memories_with_json_properties(sqlite_instance):
     assert converter_identifiers[0].class_name == "Base64Converter"
 
     # The target identifier is conversation-scoped and stored in the Conversations table.
-    metadata = sqlite_instance._get_conversation(conversation_id=specific_conversation_id)
+    metadata = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._get_conversation, conversation_id=specific_conversation_id
+    )
     assert metadata is not None
     assert metadata.target_identifier.class_name == "TextTarget"
 
@@ -769,7 +776,9 @@ async def test_register_conversation_none_target_does_not_clobber(sqlite_instanc
     )
     (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[response_piece]))
 
-    metadata = sqlite_instance._get_conversation(conversation_id=conversation_id)
+    metadata = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._get_conversation, conversation_id=conversation_id
+    )
     assert metadata is not None
     assert metadata.target_identifier is not None
     assert metadata.target_identifier.class_name == "TextTarget"
@@ -781,7 +790,7 @@ async def test_update_entries_async(sqlite_instance):
         entry=MessagePiece(conversation_id="123", role="user", original_value="Hello", converted_value="Hello")
     )
 
-    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entry, entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[entry])
 
     # Fetch the entry to update and update its content
     entries_to_update = await sqlite_instance._run_database_operation_async(
@@ -803,7 +812,7 @@ async def test_update_entries_empty_update_fields_async(sqlite_instance):
         entry=MessagePiece(conversation_id="123", role="user", original_value="Hello", converted_value="Hello")
     )
 
-    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entry, entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[entry])
 
     # Fetch the entry to update and update its content
     entries_to_update = await sqlite_instance._run_database_operation_async(
@@ -821,7 +830,7 @@ async def test_update_entries_nonexistent_fields_async(sqlite_instance):
         entry=MessagePiece(conversation_id="123", role="user", original_value="Hello", converted_value="Hello")
     )
 
-    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entry, entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[entry])
 
     # Fetch the entry to update and update its content
     entries_to_update = await sqlite_instance._run_database_operation_async(
@@ -985,29 +994,6 @@ async def test_metadata_replacement_preserves_dictionary_behavior_async(
     )
 
 
-async def test_metadata_replacement_sync_entry_rejects_invalid_root_async(sqlite_instance: SQLiteMemory) -> None:
-    await sqlite_instance.add_message_pieces_to_memory_async(
-        message_pieces=[
-            MessagePiece(
-                role="assistant",
-                original_value="response",
-                conversation_id="replace",
-                prompt_metadata={"owner": "original"},
-            )
-        ]
-    )
-    metadata: Any = []
-    with pytest.warns(DeprecationWarning, match="update_prompt_metadata_by_conversation_id"):
-        with pytest.raises(ValueError, match="prompt_metadata must be a dictionary"):
-            sqlite_instance.update_prompt_metadata_by_conversation_id(
-                conversation_id="replace", prompt_metadata=metadata
-            )
-    pieces = await sqlite_instance.get_message_pieces_async(conversation_id="replace")
-    assert len(pieces) == 1
-    assert pieces[0].original_value == "response"
-    assert pieces[0].prompt_metadata == {"owner": "original"}
-
-
 async def test_metadata_replacement_rejection_survives_reopen_async(migrated_db_path: Path) -> None:
     script = """
 import asyncio
@@ -1104,7 +1090,9 @@ async def test_get_conversation_stats_returns_aware_utc_created_at(sqlite_instan
         conversation_id=conv_id,
         sequence=0,
     )
-    sqlite_instance._insert_entry(PromptMemoryEntry(entry=piece))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
+    )
 
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
 
@@ -1124,7 +1112,9 @@ async def test_get_conversation_stats_counts_distinct_sequences(sqlite_instance,
     for p in pieces:
         expected.setdefault(p.conversation_id, set()).add(p.sequence)
 
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
 
     conv_ids = list(expected.keys())
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=conv_ids)
@@ -1153,7 +1143,7 @@ async def test_get_conversation_stats_does_not_read_labels_from_prompt_entries(s
         sequence=0,
     )
     entry = PromptMemoryEntry(entry=piece)
-    sqlite_instance._insert_entry(entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[entry])
 
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
     assert conv_id in result
@@ -1197,7 +1187,9 @@ async def test_get_conversation_stats_picks_the_canonical_last_piece(sqlite_inst
         timestamp=base + timedelta(seconds=10),
     )
     for piece in (earlier, later):
-        sqlite_instance._insert_entry(PromptMemoryEntry(entry=piece))
+        await sqlite_instance._run_database_operation_async(
+            sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
+        )
 
     stats = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
     page = await sqlite_instance.get_conversation_message_page_async(conversation_id=conv_id, limit=100)
@@ -1229,7 +1221,7 @@ async def test_get_conversation_stats_preview_caps_raw_value_at_fetch_limit(sqli
         sequence=0,
     )
     entry = PromptMemoryEntry(entry=piece)
-    sqlite_instance._insert_entry(entry)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[entry])
 
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
     assert conv_id in result
@@ -1260,7 +1252,9 @@ async def test_get_latest_message_reads_every_piece_of_the_latest_turn_from_the_
             sequence=sequence,
             timestamp=base + timedelta(seconds=offset),
         )
-        sqlite_instance._insert_entry(PromptMemoryEntry(entry=piece))
+        await sqlite_instance._run_database_operation_async(
+            sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
+        )
 
     latest = await sqlite_instance.get_latest_message_async(conversation_id=conv_id, role="assistant")
 
@@ -1290,7 +1284,7 @@ async def test_get_conversation_stats_batches_multiple_conversations(sqlite_inst
             )
             entries.append(PromptMemoryEntry(entry=piece))
 
-    sqlite_instance._insert_entries(entries=entries)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=entries)
 
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=conv_ids)
 
@@ -1323,7 +1317,9 @@ async def test_get_conversation_stats_returns_media_data_type(sqlite_instance, d
         conversation_id=conv_id,
         sequence=0,
     )
-    sqlite_instance._insert_entry(PromptMemoryEntry(entry=piece))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
+    )
 
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
     stats = result[conv_id]
@@ -1361,7 +1357,10 @@ async def test_get_conversation_stats_uses_last_piece_data_type(sqlite_instance)
         conversation_id=conv_id,
         sequence=1,
     )
-    sqlite_instance._insert_entries(entries=[PromptMemoryEntry(entry=text_piece), PromptMemoryEntry(entry=media_piece)])
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries,
+        entries=[PromptMemoryEntry(entry=text_piece), PromptMemoryEntry(entry=media_piece)],
+    )
 
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
     stats = result[conv_id]
@@ -1494,87 +1493,12 @@ def test_sqlite_older_than_3_35_5_fails_before_opening_the_database(isolated_mem
     assert not database.exists()
 
 
-def test_legacy_in_memory_database_serializes_sessions_across_threads(isolated_memory_factory):
-    """
-    An in-memory database shares one DBAPI connection, so overlapping sessions corrupt writes.
-    Without serialization this loses rows and raises sqlite3.InterfaceError.
-    """
-    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
-    with (
-        pytest.warns(DeprecationWarning, match="MemoryInterface.get_session"),
-        closing(memory.get_session()) as session,
-    ):
-        session.execute(text("CREATE TABLE lock_probe (id INTEGER PRIMARY KEY, value TEXT)"))
-        session.commit()
-
-    errors: list[str] = []
-
-    def _writer(worker: int) -> None:
-        try:
-            for index in range(30):
-                with closing(memory._get_sync_session()) as session:
-                    session.execute(
-                        text("INSERT INTO lock_probe (value) VALUES (:value)"),
-                        {"value": f"{worker}-{index}"},
-                    )
-                    session.commit()
-        except Exception as exc:  # pragma: no cover - only runs when serialization breaks
-            errors.append(f"{type(exc).__name__}: {exc}")
-
-    threads = [threading.Thread(target=_writer, args=(worker,)) for worker in range(4)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=30)
-
-    assert not any(thread.is_alive() for thread in threads), "session lock deadlocked"
-    assert errors == []
-    with closing(memory._get_sync_session()) as session:
-        assert session.execute(text("SELECT COUNT(*) FROM lock_probe")).scalar() == 120
-
-
-def test_legacy_in_memory_database_allows_nested_sessions_on_one_thread(isolated_memory_factory):
-    """The sync driver's lock is re-entrant for nested sessions on one thread."""
-    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
-    with closing(memory._get_sync_session()) as outer:
-        with closing(memory._get_sync_session()) as inner:
-            assert inner.execute(text("SELECT 1")).scalar() == 1
-        assert outer.execute(text("SELECT 1")).scalar() == 1
-
-
-def test_legacy_in_memory_session_close_is_idempotent(isolated_memory_factory):
-    """A double close must not free the sync driver's lock for another thread."""
-    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
-    session = memory._get_sync_session()
-    session.close()
-    session.close()
-
-    assert not memory._connection_lock._is_owned()
-    with closing(memory._get_sync_session()) as session:
-        assert session.execute(text("SELECT 1")).scalar() == 1
-
-
-def test_legacy_in_memory_session_discarded_without_close_frees_the_lock(isolated_memory_factory):
-    """A discarded sync driver session must not stall other threads."""
-    memory = isolated_memory_factory(db_path=":memory:", skip_schema_migration=True)
-
-    def _leak_a_session() -> None:
-        memory._get_sync_session()
-
-    _leak_a_session()
-    gc.collect()
-
-    assert not memory._connection_lock._is_owned()
-    with closing(memory._get_sync_session()) as session:
-        assert session.execute(text("SELECT 1")).scalar() == 1
-
-
 def test_file_backed_database_is_not_serialized(
     isolated_memory_factory: Callable[..., SQLiteMemory], tmp_path: Path
 ) -> None:
     """File-backed databases get a connection per checkout, so they must not pay for the lock."""
     memory = isolated_memory_factory(db_path=tmp_path / "locking.db", skip_schema_migration=True)
-    assert memory._connection_lock is None
+    assert memory._transaction_lock is None
 
 
 async def test_file_backed_sessions_use_2_minute_busy_timeout_async(
@@ -1582,7 +1506,7 @@ async def test_file_backed_sessions_use_2_minute_busy_timeout_async(
 ) -> None:
     memory = isolated_memory_factory(db_path=tmp_path / "busy-timeout.db", skip_schema_migration=True)
 
-    with closing(memory._get_sync_session()) as session:
+    with closing(Session(memory.engine)) as session:
         assert session.execute(text("PRAGMA busy_timeout")).scalar_one() == 120_000
     async with await memory.get_session_async() as session:
         assert (await session.execute(text("PRAGMA busy_timeout"))).scalar_one() == 120_000
@@ -1947,7 +1871,7 @@ async def test_attempt_seed_key_lists_seed_hashes_in_seed_order(sqlite_instance:
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
 
     seed_key = sqlite_instance._get_scenario_attempt_unit_expressions()[3]
-    with closing(sqlite_instance._get_session()) as session:
+    with closing(Session(sqlite_instance.engine)) as session:
         key = session.execute(select(seed_key).select_from(AttackResultEntry)).scalar_one()
 
     assert key == ",".join(expected)

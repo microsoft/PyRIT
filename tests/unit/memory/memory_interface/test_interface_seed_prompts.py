@@ -1408,15 +1408,13 @@ async def test_add_seed_groups_dedup_queries_remain_bounded_async(sqlite_instanc
         group.prompts[1].value = f"User message {index}."
     with (
         patch.object(type(sqlite_instance), "_MAX_BIND_VARS", 5),
-        patch.object(
-            sqlite_instance, "_dispatch_memory_operation", wraps=sqlite_instance._dispatch_memory_operation
-        ) as dispatch,
+        patch.object(sqlite_instance, "_execute_get_seeds", wraps=sqlite_instance._execute_get_seeds) as get_seeds,
     ):
         await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=groups, added_by="tester")
         await sqlite_instance.add_seed_groups_to_memory_async(
             prompt_groups=[_copy_seed_group(group) for group in groups], added_by="tester"
         )
-    lookups = [call for call in dispatch.call_args_list if call.args[0] == "get_seeds"]
+    lookups = get_seeds.call_args_list.copy()
     assert len(lookups) == 8
     assert all(len(call.kwargs["value_sha256"]) <= 4 for call in lookups)
     assert len(await sqlite_instance.get_seeds_async()) == 36

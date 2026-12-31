@@ -18,6 +18,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 import pyrit.backend.services.scenario_configuration_resolver as _resolver_mod
 import pyrit.backend.services.scenario_progress_read_model as _progress_mod
@@ -229,7 +230,7 @@ async def test_invalid_persisted_header_blocks_execution_async(
         identifier.identifier_json = {"class_name": 123}
     else:
         entry.scenario_run_state = "invalid-state"
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add_all([identifier, entry])
         session.commit()
     runner = MagicMock(spec=ScenarioRunner)
@@ -279,7 +280,7 @@ async def test_list_runs_filters_by_id_and_shows_current_operation_name_async(sq
     legacy = make_scenario_result(
         scenario_name="Legacy", objective_target_identifier=target, attack_results={}, labels={"operation": "Old"}
     )
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         # Write the rows directly so the legacy label stays as stored, with the identifier rows they link.
         for identifier in (
             linked.objective_target_identifier,
@@ -1157,7 +1158,6 @@ def _make_db_scenario_result(
     sr.completion_time = datetime(2025, 1, 1, 0, 5, tzinfo=UTC)
     sr.labels = {}
     sr.operation_id = None
-    sr.objective_achieved_rate.return_value = 0
     sr.get_display_groups.return_value = {}
     sr.display_group_map = {}
     sr.error_message = None
@@ -5071,7 +5071,6 @@ class TestScenarioRunServiceGetResults:
             run_state=ScenarioRunState.COMPLETED,
             attack_results={"base64_attack": [mock_attack_result]},
         )
-        db_result.objective_achieved_rate.return_value = 100
         mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
 
         service = ScenarioRunService()
@@ -5124,7 +5123,6 @@ class TestScenarioRunServiceProgressReporting:
             },
         )
         db_result.get_techniques_used.return_value = ["attack_a", "attack_b"]
-        db_result.objective_achieved_rate.return_value = 33
         mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
 
         service = ScenarioRunService()
@@ -5169,7 +5167,6 @@ class TestScenarioRunServiceProgressReporting:
             attack_results={"attack_a": [mock_success]},
         )
         db_result.get_techniques_used.return_value = ["attack_a"]
-        db_result.objective_achieved_rate.return_value = 100
         mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
 
         service = ScenarioRunService()
@@ -5206,7 +5203,6 @@ class TestScenarioRunServiceFailedAttackReporting:
             run_state=ScenarioRunState.COMPLETED,
             attack_results={"baseline_airt_hate": [success, errored]},
         )
-        db_result.objective_achieved_rate.return_value = 50
         mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
 
         service = ScenarioRunService()

@@ -220,12 +220,15 @@ async def test_sqlite_instance_isolates_rows_schema_and_results(
                     connection.execute(text("SELECT version_num FROM pyrit_memory_alembic_version")).scalar_one()
                     != "fixture_revision"
                 )
-            memory._insert_entry(
-                PromptMemoryEntry(
-                    entry=MessagePiece(
-                        role="user", original_value="fixture data", conversation_id="fixture-conversation"
+            await memory._run_database_operation_async(
+                memory._insert_entries,
+                entries=[
+                    PromptMemoryEntry(
+                        entry=MessagePiece(
+                            role="user", original_value="fixture data", conversation_id="fixture-conversation"
+                        )
                     )
-                )
+                ],
             )
             assert len(await memory.get_message_pieces_async()) == 1
             with memory.engine.begin() as connection:
@@ -268,10 +271,15 @@ async def test_sqlite_instance_restores_only_its_memory_registration(
 
 async def test_sqlite_instance_does_not_modify_an_existing_database(sqlite_template: sqlite3.Connection) -> None:
     async with _sqlite_instance(sqlite_template=sqlite_template) as previous:
-        previous._insert_entry(
-            PromptMemoryEntry(
-                entry=MessagePiece(role="user", original_value="previous data", conversation_id="previous-conversation")
-            )
+        await previous._run_database_operation_async(
+            previous._insert_entries,
+            entries=[
+                PromptMemoryEntry(
+                    entry=MessagePiece(
+                        role="user", original_value="previous data", conversation_id="previous-conversation"
+                    )
+                )
+            ],
         )
         async with _sqlite_instance(sqlite_template=sqlite_template) as current:
             assert current.engine is not previous.engine
@@ -350,10 +358,13 @@ def test_sqlite_instance_does_not_retain_process_exit_cleanup(sqlite_template: s
 
 async def test_sqlite_instance_reset_still_runs_real_migrations(sqlite_instance: SQLiteMemory) -> None:
     before = _schema_snapshot(sqlite_instance.engine)
-    sqlite_instance._insert_entry(
-        PromptMemoryEntry(
-            entry=MessagePiece(role="user", original_value="reset me", conversation_id="reset-conversation")
-        )
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries,
+        entries=[
+            PromptMemoryEntry(
+                entry=MessagePiece(role="user", original_value="reset me", conversation_id="reset-conversation")
+            )
+        ],
     )
     with sqlite_instance.engine.begin() as connection:
         connection.execute(text('DROP TABLE "ScoreEntries"'))

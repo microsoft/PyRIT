@@ -44,18 +44,17 @@ def _begin_sqlite_write(session: Session) -> None:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def run_off_event_loop(*, session: Session, compute: Callable[[], Result]) -> Result:
+def run_off_event_loop(compute: Callable[[], Result]) -> Result:
     """
-    Run CPU-bound work in a thread when an event loop drives the session, so the loop stays responsive.
+    Run CPU-bound work of a database operation in a thread, so the event loop stays responsive.
 
     Args:
-        session (Session): The session of the current database operation.
         compute (Callable[[], Result]): The work. It must not use the session.
 
     Returns:
         Result: What the work returns.
     """
-    return await_only(asyncio.to_thread(compute)) if session.get_bind().dialect.is_async else compute()
+    return await_only(asyncio.to_thread(compute))
 
 
 def _lock_observations(*, session: Session, observation_ids: Sequence[uuid.UUID | str]) -> set[str]:

@@ -360,7 +360,9 @@ async def test_a_dataset_with_nan_in_its_metadata_has_a_version(sqlite_instance:
 
     snapshot = await sqlite_instance.get_dataset_editing_snapshot_async("owned")
 
-    assert snapshot.version == await asyncio.to_thread(sqlite_instance._get_dataset_version, dataset_name="owned")
+    assert snapshot.version == await sqlite_instance._run_database_operation_async(
+        sqlite_instance._get_dataset_version, dataset_name="owned"
+    )
 
 
 def test_content_token_and_retention_handle_ignore_signed_display_url_parameters() -> None:

@@ -15,6 +15,7 @@ from alembic.config import Config
 from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from pyrit.memory import AttackResultEntry, MemoryInterface, SQLiteMemory
 from pyrit.memory.memory_interface import OperationInUseError
@@ -115,7 +116,7 @@ async def test_scenario_history_id_filter_excludes_legacy_name_match_async(sqlit
     assigned.operation_id = operation.id
     legacy = _scenario()
     await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[assigned, legacy])
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.execute(
             sa.update(ScenarioResultEntry)
             .where(ScenarioResultEntry.id == legacy.id)
@@ -141,7 +142,7 @@ async def test_attack_id_filter_excludes_legacy_name_match_async(sqlite_instance
     assigned = AttackResult(conversation_id="assigned", objective="objective", operation_id=operation.id)
     legacy = AttackResult(conversation_id="legacy", objective="objective", operation=operation.name)
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=[assigned])
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add(AttackResultEntry(entry=legacy))
         session.commit()
 

@@ -2968,7 +2968,7 @@ class ScenarioResultEntry(Base):
 
     Methods:
         get_scenario_result(): Returns a ScenarioResult object with scenario metadata.
-            Note: attack_results will be empty. Use memory_interface.get_scenario_results()
+            Note: attack_results will be empty. Use memory_interface.get_scenario_results_async()
             to automatically populate AttackResults from the database.
         __str__(): Returns a human-readable string representation.
     """
@@ -3085,7 +3085,7 @@ class ScenarioResultEntry(Base):
         Convert the database entry back to a ScenarioResult object.
 
         Note: This returns a ScenarioResult with empty attack_results.
-        Use memory_interface.get_scenario_results() to automatically populate
+        Use memory_interface.get_scenario_results_async() to automatically populate
         the full AttackResults by querying the database.
 
         Returns:

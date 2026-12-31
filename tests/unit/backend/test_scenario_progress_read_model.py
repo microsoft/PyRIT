@@ -570,7 +570,6 @@ async def test_async_snapshots_share_cache_and_cursor() -> None:
         AttackResultKeysetCursor(timestamp=deltas[0].timestamp, attack_result_id=deltas[0].attack_result_id),
         AttackResultKeysetCursor(timestamp=deltas[1].timestamp, attack_result_id=deltas[1].attack_result_id),
     ]
-    memory.get_scenario_attack_result_deltas.assert_not_called()
     assert first.deltas == (deltas[0],)
     assert second.deltas == tuple(deltas[:2])
     assert third.deltas == tuple(deltas)

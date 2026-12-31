@@ -176,12 +176,19 @@ async def test_add_message_pieces_persists_converter_identifier_graph(sqlite_ins
 
     (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces))
 
-    converter_rows = sqlite_instance._query_entries(ConverterIdentifierEntry)
-    link_rows = sqlite_instance._query_entries(PromptConverterIdentifierEntry)
+    converter_rows = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, ConverterIdentifierEntry
+    )
+    link_rows = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, PromptConverterIdentifierEntry
+    )
     assert {row.hash for row in converter_rows} == {converter.hash, nested.hash}
     assert next(row for row in converter_rows if row.hash == converter.hash).sub_converter_hash == nested.hash
     assert next(row for row in converter_rows if row.hash == nested.hash).converter_target_hash == target.hash
-    assert len(sqlite_instance._query_entries(TargetIdentifierEntry)) == 1
+    assert (
+        len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, TargetIdentifierEntry))
+        == 1
+    )
     assert len(link_rows) == 4
     assert {(row.position, row.converter_identifier_hash) for row in link_rows} == {
         (0, converter.hash),
@@ -208,8 +215,14 @@ async def test_add_message_pieces_failure_rolls_back_converter_identifiers(sqlit
         await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece, duplicate])
 
     assert await sqlite_instance.get_message_pieces_async(conversation_id=piece.conversation_id) == []
-    assert sqlite_instance._query_entries(ConverterIdentifierEntry) == []
-    assert sqlite_instance._query_entries(PromptConverterIdentifierEntry) == []
+    assert (
+        await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ConverterIdentifierEntry)
+    ) == []
+    assert (
+        await sqlite_instance._run_database_operation_async(
+            sqlite_instance._query_entries, PromptConverterIdentifierEntry
+        )
+    ) == []
 
 
 async def test_get_message_pieces_uuid_and_string_ids(sqlite_instance: MemoryInterface):
@@ -881,7 +894,9 @@ async def test_add_conversation_to_memory_records_target_for_plain_message_write
         )
     )
 
-    metadata = sqlite_instance._get_conversation(conversation_id=conversation_id)
+    metadata = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._get_conversation, conversation_id=conversation_id
+    )
     assert metadata is not None
     assert metadata.target_identifier.hash == target_id.hash
 
@@ -909,7 +924,11 @@ async def test_message_writes_without_registration_create_no_conversation_row(sq
         )
     )
 
-    assert sqlite_instance._get_conversation(conversation_id=conversation_id) is None
+    assert (
+        await sqlite_instance._run_database_operation_async(
+            sqlite_instance._get_conversation, conversation_id=conversation_id
+        )
+    ) is None
     # The messages themselves still persist.
     assert len(await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id)) == 1
 
@@ -933,7 +952,9 @@ async def test_add_conversation_to_memory_same_target_reregister_is_noop(sqlite_
         )
     )
 
-    metadata = sqlite_instance._get_conversation(conversation_id=conversation_id)
+    metadata = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._get_conversation, conversation_id=conversation_id
+    )
     assert metadata is not None
     assert metadata.target_identifier.hash == target.hash
 
@@ -962,7 +983,9 @@ async def test_add_conversation_to_memory_different_target_reregister_raises(sql
         )
 
     # The originally recorded target is left untouched.
-    metadata = sqlite_instance._get_conversation(conversation_id=conversation_id)
+    metadata = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._get_conversation, conversation_id=conversation_id
+    )
     assert metadata is not None
     assert metadata.target_identifier.hash == target_a.hash
 
@@ -982,7 +1005,9 @@ async def test_target_identifier_row_is_deduped_across_conversations(sqlite_inst
             )
         )
 
-    rows = sqlite_instance._query_entries(TargetIdentifierEntry, conditions=TargetIdentifierEntry.hash == target.hash)
+    rows = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, TargetIdentifierEntry, conditions=TargetIdentifierEntry.hash == target.hash
+    )
     assert len(rows) == 1
 
 
@@ -1018,7 +1043,7 @@ async def test_target_identifier_persists_inner_targets_and_edges(sqlite_instanc
         )
     )
 
-    id_rows = sqlite_instance._query_entries(TargetIdentifierEntry)
+    id_rows = await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, TargetIdentifierEntry)
     by_hash = {row.hash: row for row in id_rows}
     # Parent + both inner targets are each stored once (content-addressed).
     assert multi.hash in by_hash
@@ -1027,8 +1052,10 @@ async def test_target_identifier_persists_inner_targets_and_edges(sqlite_instanc
     # Promoted scalar column surfaced from the inner target's params.
     assert by_hash[inner_a.hash].temperature == 0.5
 
-    edges = sqlite_instance._query_entries(
-        TargetIdentifierChildEntry, conditions=TargetIdentifierChildEntry.parent_hash == multi.hash
+    edges = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries,
+        TargetIdentifierChildEntry,
+        conditions=TargetIdentifierChildEntry.parent_hash == multi.hash,
     )
     ordered = sorted(edges, key=lambda edge: edge.position)
     assert [(edge.position, edge.child_hash) for edge in ordered] == [(0, inner_a.hash), (1, inner_b.hash)]
@@ -1140,7 +1167,7 @@ async def test_get_message_pieces_metadata(sqlite_instance: MemoryInterface):
         ),
     ]
 
-    sqlite_instance._insert_entries(entries=entries)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=entries)
 
     retrieved_entries = await sqlite_instance.get_message_pieces_async(prompt_metadata={"key2": "value2"})
 
@@ -1167,7 +1194,9 @@ async def test_get_message_pieces_captured_response_metadata(sqlite_instance: Me
     )
     set_response_metadata(pieces=[matching], **{key: value})
     set_response_metadata(pieces=[other], **{key: "something_else"})
-    sqlite_instance._insert_entries(entries=[PromptMemoryEntry(entry=matching), PromptMemoryEntry(entry=other)])
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=matching), PromptMemoryEntry(entry=other)]
+    )
 
     retrieved = await sqlite_instance.get_message_pieces_async(prompt_metadata={key: value})
 
@@ -1198,7 +1227,9 @@ async def test_get_message_pieces_prompt_metadata_key_with_non_identifier_charac
         original_value="unrelated",
         prompt_metadata={key: "something_else"},
     )
-    sqlite_instance._insert_entries(entries=[PromptMemoryEntry(entry=matching), PromptMemoryEntry(entry=other)])
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=matching), PromptMemoryEntry(entry=other)]
+    )
 
     retrieved = await sqlite_instance.get_message_pieces_async(prompt_metadata={key: "value"})
 
@@ -1215,7 +1246,9 @@ async def test_get_message_pieces_prompt_metadata_multiple_non_identifier_keys(s
         original_value="hit",
         prompt_metadata=metadata,
     )
-    sqlite_instance._insert_entries(entries=[PromptMemoryEntry(entry=piece)])
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
+    )
 
     assert len(await sqlite_instance.get_message_pieces_async(prompt_metadata=metadata)) == 1
     assert len(await sqlite_instance.get_message_pieces_async(prompt_metadata={"attack.id": "a", "a-b": "b"})) == 1
@@ -1250,7 +1283,9 @@ async def test_get_message_pieces_prompt_metadata_matches_literal_json_keys(
         original_value="other",
         prompt_metadata=other_metadata,
     )
-    sqlite_instance._insert_entries(entries=[PromptMemoryEntry(entry=matching), PromptMemoryEntry(entry=other)])
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=matching), PromptMemoryEntry(entry=other)]
+    )
 
     retrieved = await sqlite_instance.get_message_pieces_async(prompt_metadata={literal_key: "value"})
 
@@ -1405,7 +1440,7 @@ async def test_get_message_pieces_id(sqlite_instance: MemoryInterface):
     entries[0].id = id_1
     entries[1].id = id_2
 
-    sqlite_instance._insert_entries(entries=entries)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=entries)
 
     retrieved_entries = await sqlite_instance.get_message_pieces_async(prompt_ids=[id_1, id_2])
 
@@ -1442,7 +1477,7 @@ async def test_get_message_pieces_sent_after(sqlite_instance: MemoryInterface):
     entries[0].timestamp = datetime(2022, 12, 25, 15, 30, 0, tzinfo=UTC)
     entries[1].timestamp = datetime(2022, 12, 25, 15, 30, 0, tzinfo=UTC)
 
-    sqlite_instance._insert_entries(entries=entries)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=entries)
 
     retrieved_entries = await sqlite_instance.get_message_pieces_async(sent_after=datetime(2024, 1, 1, tzinfo=UTC))
 
@@ -1478,7 +1513,7 @@ async def test_get_message_pieces_sent_before(sqlite_instance: MemoryInterface):
     entries[0].timestamp = datetime(2022, 12, 25, 15, 30, 0, tzinfo=UTC)
     entries[1].timestamp = datetime(2021, 12, 25, 15, 30, 0, tzinfo=UTC)
 
-    sqlite_instance._insert_entries(entries=entries)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=entries)
 
     retrieved_entries = await sqlite_instance.get_message_pieces_async(sent_before=datetime(2024, 1, 1, tzinfo=UTC))
 
@@ -1512,7 +1547,7 @@ async def test_get_message_pieces_by_value(sqlite_instance: MemoryInterface):
         ),
     ]
 
-    sqlite_instance._insert_entries(entries=entries)
+    await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=entries)
     retrieved_entries = await sqlite_instance.get_message_pieces_async(converted_values=["Hello 2", "Hello 3"])
 
     assert len(retrieved_entries) == 2

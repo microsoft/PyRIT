@@ -278,13 +278,10 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         self._verbose = verbose
 
         # Shared-cache SQLite does not wait on table locks. Serialize whole transactions
-        # across sync callers and all event loops, not just within each connection pool.
-        self._connection_lock = threading.RLock() if self.db_path == ":memory:" else None
+        # across all event loops, not just within each connection pool.
         self._transaction_lock = threading.Lock() if self.db_path == ":memory:" else None
         # Queues each event loop's async sessions. Keyed by the loop's engine, so disposing the engine drops the queue.
         self._session_turns: weakref.WeakKeyDictionary[AsyncEngine, asyncio.Lock] = weakref.WeakKeyDictionary()
-        self._sync_session_depth = 0
-        self._sync_session_thread: int | None = None
 
         self.engine = self._create_engine(has_echo=verbose)
         self.SessionFactory = sessionmaker(bind=self.engine, class_=MemorySession)
@@ -371,33 +368,25 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
 
         Returns:
             AsyncSession: A session that finishes cleanup before releasing exclusive access.
-
-        Raises:
-            NotImplementedError: If a custom sync session hook has not been migrated.
-            RuntimeError: If this thread already holds a synchronous session.
         """
-        if self._uses_legacy_session_override():
-            raise NotImplementedError("Override get_session_async when customizing the legacy get_session hook.")
-        if self._sync_session_thread == threading.get_ident():
-            raise RuntimeError("Close the synchronous memory session before opening an async session on this thread.")
-        connection_lock = self._transaction_lock
-        if connection_lock is None:
+        transaction_lock = self._transaction_lock
+        if transaction_lock is None:
             return _SQLiteAsyncSession(engine=self._get_async_engine(), storage=self.results_storage_io)
         # A session keeps its loop's turn until it closes, so tasks on one loop wait without polling. Only the
-        # task whose turn it is polls, for a session held by another loop or a synchronous caller. Several polling
-        # tasks can keep each other spinning on Windows before Python 3.13, where asyncio's clock is coarser than
-        # the poll interval, and starve the session they wait for.
+        # task whose turn it is polls, for a session held by another loop. Several polling tasks can keep each
+        # other spinning on Windows before Python 3.13, where asyncio's clock is coarser than the poll interval,
+        # and starve the session they wait for.
         turn = self._session_turns.setdefault(self._get_async_engine(), asyncio.Lock())
         await turn.acquire()
         try:
-            while not connection_lock.acquire(blocking=False):
+            while not transaction_lock.acquire(blocking=False):
                 await asyncio.sleep(0.01)
         except BaseException:
             turn.release()
             raise
 
         def release() -> None:
-            connection_lock.release()
+            transaction_lock.release()
             turn.release()
 
         try:
@@ -407,12 +396,6 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         except BaseException:
             release()
             raise
-
-    def _uses_legacy_session_override(self) -> bool:
-        return super()._uses_legacy_session_override() or (
-            type(self).get_session is not MemoryInterface.get_session
-            and type(self).get_session_async is SQLiteMemory.get_session_async
-        )
 
     def _dispose_sync_engine(self) -> None:
         if self._keepalive is not None:
@@ -487,8 +470,7 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
             for column in SeedEntry.__table__.columns
         ]
         rows = run_off_event_loop(
-            session=session,
-            compute=lambda: [[convert(getattr(entry, key)) for key, convert in converters] for entry in entries],
+            lambda: [[convert(getattr(entry, key)) for key, convert in converters] for entry in entries]
         )
         insert_into, placeholders = str(insert(SeedEntry).compile(dialect=dialect)).split(" VALUES ")
 
@@ -669,75 +651,6 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         """
         # The '__subclasses__()' method returns a list of all subclasses of Base, which includes table models
         return Base.__subclasses__()
-
-    def _get_sync_session(self) -> Session:
-        """
-        Provide a SQLAlchemy session for transactional operations.
-
-        For an in-memory database every session borrows the same DBAPI connection, so the
-        session is handed out under a lock that is only released when it is closed. That keeps
-        a whole transaction, not just a single statement, isolated from the other threads.
-
-        Returns:
-            Session: A SQLAlchemy session bound to the engine.
-
-        Raises:
-            RuntimeError: If acquiring a session would block an event loop.
-        """
-        session = self.SessionFactory(info={"dataset_storage_io": self.results_storage_io})
-        connection_lock = self._connection_lock
-        if connection_lock is None:
-            return session
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            on_event_loop = False
-        else:
-            on_event_loop = True
-
-        if not connection_lock.acquire(blocking=not on_event_loop):
-            raise RuntimeError("A synchronous memory session cannot wait on an event loop. Use the async API.")
-        if self._sync_session_depth == 0:
-            assert self._transaction_lock is not None
-            if not self._transaction_lock.acquire(blocking=not on_event_loop):
-                connection_lock.release()
-                raise RuntimeError("A synchronous memory session cannot overlap an async session. Use the async API.")
-        self._sync_session_depth += 1
-        self._sync_session_thread = threading.get_ident()
-        close_session = session.close
-        released = False
-        owner_thread = threading.get_ident()
-
-        def release_once() -> None:
-            # Also runs if the session is discarded without being closed, so one caller that
-            # forgets cannot leave the lock held and stall every other thread forever.
-            nonlocal released
-            if released:
-                return
-            if threading.get_ident() != owner_thread:
-                logger.warning("An in-memory session was discarded by a thread that did not open it.")
-                return
-            released = True
-            self._sync_session_depth -= 1
-            if self._sync_session_depth == 0:
-                self._sync_session_thread = None
-                assert self._transaction_lock is not None
-                self._transaction_lock.release()
-            try:
-                connection_lock.release()
-            except RuntimeError:
-                logger.warning("An in-memory session was discarded by a thread that did not open it.")
-
-        def close_and_release() -> None:
-            try:
-                close_session()
-            finally:
-                release_once()
-
-        session.close = close_and_release  # type: ignore[ty:invalid-assignment]
-        weakref.finalize(session, release_once)
-        return session
 
     def _print_schema(self) -> None:
         """
