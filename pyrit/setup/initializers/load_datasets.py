@@ -1,0 +1,160 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Load PyRIT's built-in datasets into memory, for example when a deployment starts."""
+
+import logging
+from typing import cast
+
+from tqdm import tqdm
+
+from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.datasets import SeedDatasetFilter, SeedDatasetProvider, load_datasets_async
+from pyrit.memory import CentralMemory
+from pyrit.models import Parameter
+from pyrit.registry import ScenarioRegistry
+from pyrit.setup.pyrit_initializer import PyRITInitializer
+
+logger = logging.getLogger(__name__)
+
+
+class LoadDatasets(PyRITInitializer):
+    """
+    Load PyRIT's built-in datasets into memory.
+
+    With no parameters, this loads the datasets the registered scenarios use by default. ``dataset_names``
+    selects the named datasets instead, and ``tags`` the datasets whose metadata matches the tags; set at
+    most one of them. Only selected datasets that memory doesn't store yet are loaded, unless ``reload``
+    fetches them again and replaces their stored copies. A dataset that fails to load, for example because
+    its credentials are missing, raises its error and stops the load. The datasets stored before it stay
+    stored, so the next missing-only load fetches only what is still missing.
+
+    Datasets load one at a time, and none is kept after it's stored, so peak memory is one dataset:
+    some built-in datasets, including multimedia ones, are very large.
+
+    Loading can take minutes, so this runs in the background by default: PyRIT is ready before the datasets are.
+    Turn ``background`` off to wait for them, for example before a script runs a scenario that needs them.
+    Built-in datasets are each stored in one transaction, so an interrupted load loses at most the dataset in
+    progress, and the next missing-only load fetches it again.
+    """
+
+    background = True
+
+    _SELECTORS: tuple[str, ...] = ("dataset_names", "tags")
+
+    @classmethod
+    def supported_parameters(cls) -> list[Parameter]:
+        """
+        Declare the initializer parameters.
+
+        Returns:
+            list[Parameter]: Supported inputs and defaults.
+        """
+        return [
+            Parameter(
+                name="dataset_names",
+                description="Load only these datasets instead of the ones the registered scenarios use.",
+                default=[],
+                param_type=list[str],
+            ),
+            Parameter(
+                name="tags",
+                description="Load the datasets whose metadata matches these tags instead.",
+                default=[],
+                param_type=list[str],
+            ),
+            Parameter(
+                name="reload",
+                description="Fetch the selected datasets again and replace their stored copies.",
+                default=False,
+                param_type=bool,
+            ),
+        ]
+
+    async def check_configuration_async(self) -> None:
+        """
+        Check the datasets that ``dataset_names`` lists.
+
+        Tags only select registered datasets, and finding the default selection reads every scenario, which is too slow
+        to wait for, so this checks neither.
+
+        Raises:
+            ValueError: If ``tags`` is set too, or a listed dataset has no registered provider.
+        """
+        if self.params["dataset_names"]:
+            await self._select_dataset_names_async()
+
+    async def initialize_async(self) -> None:
+        """
+        Load the selected datasets, stopping at the first one that fails to load.
+
+        Raises:
+            ValueError: If both ``dataset_names`` and ``tags`` are set, or a selected dataset has no
+                registered provider. Nothing is fetched then.
+            DatasetFetchError: If a selected dataset's provider fails to fetch it; the error names the dataset.
+                The datasets loaded before it stay stored.
+            DatasetVersionConflictError: If a dataset changed while it was reloading.
+        """
+        names = await self._select_dataset_names_async()
+        if not names:
+            logger.warning("No datasets matched the requested selection")
+            return
+        reload = self.params["reload"]
+        stored = set() if reload else set(await CentralMemory.get_memory_instance().get_seed_dataset_names_async())
+        to_load = [name for name in names if name not in stored]
+        if not to_load:
+            return
+        # The server launcher recognizes a slow startup preload by this progress text.
+        with tqdm(
+            total=len(to_load), desc="Loading datasets - this can take a few minutes", unit="dataset"
+        ) as progress:
+            # One call per dataset, so memory holds one fetched dataset at a time.
+            for name in to_load:
+                await load_datasets_async(names=[name], reload=reload)
+                progress.update(1)
+
+    async def _select_dataset_names_async(self) -> list[str]:
+        """
+        Resolve the selection to registered dataset names.
+
+        Returns:
+            list[str]: The deduplicated dataset names to load.
+
+        Raises:
+            ValueError: If more than one selector is set, or a selected dataset has no registered provider.
+        """
+        selectors = [name for name in self._SELECTORS if self.params[name]]
+        if len(selectors) > 1:
+            raise ValueError(f"Set only one of {list(self._SELECTORS)} for load_datasets, not {selectors}.")
+
+        registered = await SeedDatasetProvider.get_all_dataset_names_async()
+        tags = cast("list[str]", self.params["tags"])
+        if self.params["dataset_names"]:
+            names = cast("list[str]", self.params["dataset_names"])
+        elif tags:
+            names = await SeedDatasetProvider.get_all_dataset_names_async(filters=SeedDatasetFilter(tags=set(tags)))
+        else:
+            names = await run_legacy_sync_async(self._scenario_default_dataset_names)
+
+        unknown = [name for name in names if name not in registered]
+        if unknown:
+            raise ValueError(f"Datasets {unknown} have no registered provider. Registered datasets: {registered}")
+        return list(dict.fromkeys(names))
+
+    @staticmethod
+    def _scenario_default_dataset_names() -> list[str]:
+        """
+        Collect the deduplicated default dataset names across all registered scenarios.
+
+        Returns:
+            list[str]: The deduplicated dataset names required by all registered scenarios.
+        """
+        registry = ScenarioRegistry.get_registry_singleton()
+
+        all_default_datasets: list[str] = []
+        for metadata in registry.get_all_registered_class_metadata():
+            datasets = list(metadata.default_datasets)
+            all_default_datasets.extend(datasets)
+            logger.info(f"Scenario '{metadata.registry_name}' uses datasets: {datasets}")
+
+        return list(dict.fromkeys(all_default_datasets))

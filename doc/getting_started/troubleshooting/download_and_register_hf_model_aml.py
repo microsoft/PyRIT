@@ -42,7 +42,7 @@
 #      pip install azure-ai-ml
 #      pip install azure-identity
 #   ```
-# - Execute the `az login` command to sign in to your Azure subscription. For detailed instructions, refer to the "Authenticate with Azure Subscription" section [here](../populating_secrets.md)
+# - Execute the `az login` command to sign in to your Azure subscription. For details, see [Authentication Options](../pyrit_conf.md#authentication-options).
 
 # %% [markdown]
 # ## 1. Connect to Azure Machine Learning Workspace
@@ -63,9 +63,9 @@
 import os
 
 # Import necessary libraries for Azure ML operations and authentication
-from azure.ai.ml import MLClient, UserIdentityConfiguration
+from azure.ai.ml import MLClient
 from azure.ai.ml.dsl import pipeline
-from azure.ai.ml.entities import AmlCompute
+from azure.ai.ml.entities import AmlCompute, UserIdentityConfiguration
 from azure.core.exceptions import ResourceNotFoundError
 from azure.identity import DefaultAzureCredential, InteractiveBrowserCredential
 from dotenv import load_dotenv

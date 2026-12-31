@@ -21,7 +21,7 @@ class ScorerMismatchKind(StrEnum):
     EVIDENCE = "evidence"
     #: The candidate's evaluation binding differs from what the population requires.
     EVALUATION = "evaluation"
-    #: The scorer lacks a required capability, such as float feedback for ranking.
+    #: The scorer lacks a required capability or condition support, such as float feedback for ranking.
     CAPABILITY = "capability"
     #: The scorer cannot evaluate a condition or criterion an input carries.
     CONDITION = "condition"
@@ -72,6 +72,9 @@ class ScorerSelectionEntry(BaseModel):
         required_capabilities (list[ScorerCapabilityName]): Every output guarantee the selection required,
             sorted.
         required_evaluation (str | None): The evaluation the selection required, if any.
+        required_conditions (list[list[str]]): Every condition set the selection required, each as
+            its sorted ``condition_type`` discriminators, the sets sorted. The scorer supports at
+            least one type from each set.
         candidates (list[ScorerCandidateVerdict]): The rejected candidates and the selected one,
             in pool order.
     """
@@ -84,6 +87,7 @@ class ScorerSelectionEntry(BaseModel):
     group_kind: ScenarioRunPlanGroupKind = ScenarioRunPlanGroupKind.ATTACK
     required_capabilities: list[ScorerCapabilityName] = Field(default_factory=list)
     required_evaluation: str | None = None
+    required_conditions: list[list[str]] = Field(default_factory=list)
     candidates: list[ScorerCandidateVerdict]
 
     @model_validator(mode="after")
@@ -117,7 +121,7 @@ class ScorerSelectionReport(BaseModel):
     """
     Which objective scorer each planned atomic group will use, and why earlier candidates were passed over.
 
-    ``Scenario.get_scorer_selection_report`` builds it from the planned atomic groups after
+    ``ScenarioRunner.get_scorer_selection_report`` builds it from the planned atomic groups after
     ``initialize_async``, before any prompt is sent and without calling a judge model. Only
     groups whose scorer was selected from a ``CompatibleScorers`` pool have an entry.
 

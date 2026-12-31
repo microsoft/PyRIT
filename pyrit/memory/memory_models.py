@@ -26,6 +26,7 @@ from sqlalchemy import (
     Unicode,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mssql import DATETIME2
 from sqlalchemy.dialects.sqlite import CHAR
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -58,6 +59,7 @@ from pyrit.models import (
     ConversationRetry,
     ConversationType,
     ConverterIdentifier,
+    CoPyRITAgentConversation,
     DecompositionPath,
     EvaluationIdentifier,
     Finding,
@@ -91,6 +93,7 @@ from pyrit.models import (
     scorable_from_dict,
 )
 from pyrit.models.operation import operation_name_key
+from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
 from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
 from pyrit.models.seeds.seed_record import _build_seed
 
@@ -126,6 +129,33 @@ def _bounded_conversation_id(  # pyrit-keyword-only-exempt SQLAlchemy @validates
             f"{CONVERSATION_ID_MAX_LENGTH}: {conversation_id[:CONVERSATION_ID_MAX_LENGTH]}..."
         )
     return conversation_id
+
+
+def _bounded_dataset_name(  # pyrit-keyword-only-exempt SQLAlchemy @validates callback
+    _entry: object, _key: str, dataset_name: str | None
+) -> str | None:
+    """
+    Reject a dataset name that SQL Server can't store.
+
+    Returns:
+        str | None: The unchanged name.
+
+    Raises:
+        ValueError: If the name is longer than ``MAX_DATASET_NAME_LENGTH``.
+    """
+    # NVARCHAR counts UTF-16 units, so characters such as emoji count twice.
+    length = len(dataset_name.encode("utf-16-le")) // 2 if dataset_name else 0
+    if dataset_name and length > MAX_DATASET_NAME_LENGTH:
+        raise ValueError(
+            f"dataset_name is {length} characters; the most memory stores is "
+            f"{MAX_DATASET_NAME_LENGTH}: {dataset_name[:MAX_DATASET_NAME_LENGTH]}..."
+        )
+    return dataset_name
+
+
+# SQL Server otherwise reuses one plan for every dataset name. A small dataset's plan looks up each seed through
+# the name index, which is slow for a large dataset, so a read of a whole dataset or a page is planned each time.
+PLAN_FOR_EACH_DATASET = "OPTION (RECOMPILE)"
 
 
 def _load_identifier(
@@ -402,6 +432,13 @@ class UTCDateTime(TypeDecorator[datetime]):
         return value
 
 
+class _ObservationDateTime(UTCDateTime):
+    """Preserve observation microseconds on SQL Server with the existing UTC conversion."""
+
+    impl = DateTime().with_variant(DATETIME2(precision=6), "mssql")
+    cache_ok = True
+
+
 class Base(DeclarativeBase):
     """
     Base class for all database models.
@@ -420,7 +457,8 @@ class DatasetLifecycleEntry(Base):
 
     __tablename__ = "DatasetLifecycleEntries"
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
+    _validate_dataset_name = validates("dataset_name")(_bounded_dataset_name)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     deleted_seeds: Mapped[int] = mapped_column(INTEGER, nullable=False, default=0)
@@ -453,7 +491,7 @@ class PromptGenerationEntry(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
     generator: Mapped[str] = mapped_column(String(64), nullable=False)
-    dataset_name: Mapped[str] = mapped_column(Unicode(256), nullable=False)
+    dataset_name: Mapped[str] = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     execution_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
@@ -703,6 +741,48 @@ class FindingEvidenceEntry(Base):
             attack_result_id=self.attack_result_id,
             attached_at=self.attached_at,
         )
+
+
+class AgentConversationEntry(Base):
+    """
+    A saved Co-PyRIT agent conversation's header. Its messages are ``PromptMemoryEntry`` rows with its ID as their
+    conversation ID.
+    """
+
+    __tablename__ = "AgentConversationEntries"
+    __table_args__ = (
+        # Serve the conversation list's operator filter and recency order, as attacks page by operator.
+        Index("ix_AgentConversationEntries_operator_updated_at_id", "operator", "updated_at", "id"),
+        Index("ix_AgentConversationEntries_updated_at_id", "updated_at", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    operator: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    owner_principal: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    title: Mapped[str] = mapped_column(Unicode(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    def __init__(self, conversation: CoPyRITAgentConversation) -> None:
+        """Store a validated conversation header."""
+        validated = CoPyRITAgentConversation.model_validate(conversation.model_dump())
+        self.id = validated.id
+        self.operator = validated.operator
+        self.owner_principal = validated.owner_principal
+        self.title = validated.title
+        self.created_at = validated.created_at.astimezone(UTC)
+        self.updated_at = validated.updated_at.astimezone(UTC)
+        self.pyrit_version = pyrit.__version__
+
+    def get_copyrit_agent_conversation(self) -> CoPyRITAgentConversation:
+        """
+        Rebuild the conversation header.
+
+        Returns:
+            CoPyRITAgentConversation: The stored header.
+        """
+        return CoPyRITAgentConversation.model_validate(self, from_attributes=True)
 
 
 class PromptMemoryEntry(Base):
@@ -1089,7 +1169,8 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     ``MemoryInterface._persist_target_identifier``). ``ConversationEntry`` references a
     row here via ``target_identifier_hash``. The promoted scalar columns (``endpoint`` /
     ``model_name`` / ``underlying_model_name`` / ``temperature`` / ``top_p`` /
-    ``max_requests_per_minute`` / ``http_request_fingerprint`` / ``supported_auth_modes``)
+    ``reasoning_effort`` / ``max_requests_per_minute`` / ``http_request_fingerprint`` /
+    ``error_status_version`` / ``supported_auth_modes``)
     are surfaced for querying; ``identifier_json`` remains the source of truth on reload.
     Inner targets of a
     multi-target are linked via ``TargetIdentifierChildren`` (and also live inline in
@@ -1113,8 +1194,10 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     underlying_model_name: Mapped[str | None] = mapped_column(String, nullable=True)
     temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     top_p: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     max_requests_per_minute: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     http_request_fingerprint: Mapped[str | None] = mapped_column(String, nullable=True)
+    error_status_version: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     supported_auth_modes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
     #: Ordered child-edge rows (``parent_hash -> child_hash``) for this target.
@@ -1708,7 +1791,8 @@ class ObservationEntry(Base):
         String(64), ForeignKey(f"{ObservationSourceIdentifierEntry.__tablename__}.hash"), nullable=False
     )
     acquisition = mapped_column(String(16), nullable=False)
-    observed_at = mapped_column(UTCDateTime, nullable=False)
+    observed_at = mapped_column(_ObservationDateTime, nullable=False)
+    is_explicitly_retained: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     scorable: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     scorable_content_id: Mapped[uuid.UUID | None] = mapped_column(
         CustomUUID,
@@ -2104,6 +2188,9 @@ class SeedEntry(Base):
             Groups are used to organize prompts for multi-turn conversations or multi-modal prompts.
         sequence (int): The turn of the seed prompt in a group. When entire multi-turn conversations
             are stored, this is used to order the prompts.
+        position (int | None): The order the seeds were stored in, set when a session writes them. It orders the
+            pieces of one message, which share a sequence. None if SQL Server stored the seed before PyRIT
+            recorded this.
         role (str): The role of the prompt (e.g., user, system, assistant).
         seed_type (SeedType): The type of seed - "prompt", "objective", or "simulated_conversation".
         conditions (list[dict[str, Any]] | None): Serialized objective criteria, absent for other seeds.
@@ -2115,13 +2202,30 @@ class SeedEntry(Base):
     """
 
     __tablename__ = "SeedPromptEntries"
-    __table_args__ = {"extend_existing": True}
+    __table_args__ = (
+        # The included columns answer dataset lists, summaries, and pages, so SQL Server doesn't read whole seeds.
+        Index(
+            "ix_SeedPromptEntries_dataset_name",
+            "dataset_name",
+            mssql_include=[
+                "prompt_group_id",
+                "seed_type",
+                "role",
+                "data_type",
+                "origin",
+                "harm_categories",
+                "date_added",
+            ],
+        ),
+        {"extend_existing": True},
+    )
     id = mapped_column(CustomUUID, nullable=False, primary_key=True)
     value = mapped_column(Unicode, nullable=False)
     value_sha256 = mapped_column(Unicode, nullable=True)
     data_type: Mapped[PromptDataType] = mapped_column(String, nullable=False)
     name = mapped_column(String, nullable=True)
-    dataset_name = mapped_column(Unicode, nullable=True)
+    dataset_name = mapped_column(Unicode(MAX_DATASET_NAME_LENGTH), nullable=True)
+    _validate_dataset_name = validates("dataset_name")(_bounded_dataset_name)
     harm_categories: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     description = mapped_column(String, nullable=True)
     authors: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
@@ -2133,6 +2237,7 @@ class SeedEntry(Base):
     parameters: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     prompt_group_id: Mapped[uuid.UUID | None] = mapped_column(CustomUUID, nullable=True)
     sequence: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
+    position: Mapped[int | None] = mapped_column(INTEGER, nullable=True, index=True)
     role: Mapped[ChatMessageRole | None] = mapped_column(String, nullable=True)
     seed_type: Mapped[SeedType] = mapped_column(String, nullable=False, default="prompt")
     origin: Mapped[str] = mapped_column(
@@ -2200,7 +2305,7 @@ class SeedEntry(Base):
             self.role = entry.role
         elif isinstance(entry, SeedSimulatedConversation):
             # The simulated conversation occupies its own sequence slot in the
-            # group, and the seed example ordering reads the column, so the
+            # group, and the seed group ordering reads the column, so the
             # declared sequence persists instead of silently becoming NULL.
             self.parameters = None
             self.sequence = entry.sequence
@@ -2209,6 +2314,23 @@ class SeedEntry(Base):
             self.parameters = None
             self.sequence = None
             self.role = None
+
+    def get_group_order(self) -> tuple[bool, int, int, str]:
+        """
+        Get the key that sorts the seeds of one group.
+
+        Every reader of a seed group's members uses this order, so a seed group's fingerprint is the same
+        whichever reader built it.
+
+        Returns:
+            tuple[bool, int, int, str]: Objectives first, then by sequence, position, and ID.
+        """
+        return (
+            self.seed_type != "objective",
+            -1 if self.sequence is None else self.sequence,
+            -1 if self.position is None else self.position,
+            str(self.id),
+        )
 
     @staticmethod
     def _pack_seed_metadata(entry: Seed[Any]) -> dict[str, str | int] | None:
