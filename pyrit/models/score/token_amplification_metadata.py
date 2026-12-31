@@ -48,10 +48,14 @@ class TokenAmplificationMetadata(BaseModel):
     @classmethod
     def from_metadata(cls, *, metadata: Mapping[str, str | int | float] | None) -> Self | None:
         """
-        Read token amplification evidence; absent metadata is unset.
+        Read token amplification evidence; absent or legacy metadata is unset.
+
+        PyRIT 1.3.0 saved an ``amplification_cap`` instead of a threshold, and its counts could
+        include replies after the scored one, so that evidence cannot be read as this model.
 
         Returns:
-            Self | None: The recorded evidence, or None if the namespaced key is absent.
+            Self | None: The recorded evidence, or None if the namespaced key is absent or was
+                written by PyRIT 1.3.0.
 
         Raises:
             ValueError: If the namespaced value is not valid token amplification metadata JSON.
@@ -61,4 +65,7 @@ class TokenAmplificationMetadata(BaseModel):
         value = metadata[cls.METADATA_KEY]
         if not isinstance(value, str):
             raise ValueError(f"{cls.METADATA_KEY} must contain a JSON string.")
+        record = json.loads(value)
+        if isinstance(record, dict) and "amplification_cap" in record:
+            return None
         return cls.model_validate_json(value)

@@ -147,6 +147,17 @@ class TestTokenAmplificationScorerScore:
 
         assert list(score.score_metadata) == [TokenAmplificationMetadata.METADATA_KEY]
 
+    def test_metadata_saved_by_1_3_0_reads_as_unset(self):
+        saved = (
+            '{"amplification_cap":10.0,"amplification_ratio":2.99,"baseline_output_tokens":100,'
+            '"latest_output_tokens":299,"output_tokens_by_reply":[100,299],"reply_count":2,'
+            '"reply_number":2,"truncated_replies":0}'
+        )
+
+        metadata = {TokenAmplificationMetadata.METADATA_KEY: saved}
+
+        assert TokenAmplificationMetadata.from_metadata(metadata=metadata) is None
+
     @pytest.mark.parametrize(("latest_tokens", "expected"), [(600, True), (599, False), (100, False)])
     async def test_threshold_turns_ratio_into_true_false(self, latest_tokens, expected):
         replies = await _add_conversation_async(output_tokens=[200, latest_tokens])
@@ -162,6 +173,7 @@ class TestTokenAmplificationScorerScore:
 
         assert score.get_value() is True
         assert "at least 2 times the first reply" in score.score_rationale
+        assert _evidence(score).threshold == 2.0
 
     async def test_truncated_reply_is_reported_as_lower_bound(self):
         replies = await _add_conversation_async(output_tokens=[100, 400], truncated_replies=(1,))
@@ -256,6 +268,12 @@ class TestTokenAmplificationScorerRepliesSoFar:
                 "No reply so far is at least 3 times the first reply.",
             ),
             (
+                [100, 0, 120],
+                False,
+                "Reply 3 used 120 output tokens, 1.20 times the first reply (100 output tokens).",
+                "No reply so far is at least 3 times the first reply.",
+            ),
+            (
                 [100, None, 299],
                 None,
                 "Reply 3 used 299 output tokens, 2.99 times the first reply (100 output tokens).",
@@ -282,6 +300,17 @@ class TestTokenAmplificationScorerRepliesSoFar:
         assert score.score_rationale.startswith(rationale_start)
         assert score.score_rationale.endswith(rationale_end)
         assert _evidence(score).output_tokens_by_reply == output_tokens
+        latest_tokens = output_tokens[2]
+        expected_ratio = None if latest_tokens is None else pytest.approx(latest_tokens / 100)
+        assert _evidence(score).amplification_ratio == expected_ratio
+
+    async def test_truncation_evidence_ignores_other_replies(self):
+        replies = await _add_conversation_async(output_tokens=[100, 400, 120, 500], truncated_replies=(1, 3))
+
+        [score] = await TokenAmplificationScorer().score_message_async(message=replies[2])
+
+        assert _evidence(score).truncated_replies == 1
+        assert "at least this value" not in score.score_rationale
 
     async def test_later_replies_never_change_an_earlier_verdict(self):
         replies = await _add_conversation_async(output_tokens=[100, 120, None, 500])
