@@ -41,6 +41,7 @@ from pyrit.scenario.scenarios.owasp.cost_amplification import (
 )
 from pyrit.score import (
     CompatibleScorers,
+    FloatScaleThresholdScorer,
     SubStringScorer,
     TokenAmplificationScorer,
     TrueFalseScorer,
@@ -237,12 +238,14 @@ class TestCostAmplificationInitialization:
         assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
         assert scenario.get_default_seed_groups().max_seed_groups == 4
 
-    def test_init_default_scorer_is_token_amplification(self):
+    def test_init_default_scorer_thresholds_token_amplification(self):
         scenario = CostAmplification(adversarial_chat=MockPromptTarget())
 
         scorer = scenario._objective_scorer
-        assert type(scorer) is TokenAmplificationScorer
-        assert scorer.threshold == DEFAULT_AMPLIFICATION_THRESHOLD == 3.0
+        assert isinstance(scorer, FloatScaleThresholdScorer)
+        assert isinstance(scorer._scorer, TokenAmplificationScorer)
+        assert scorer.threshold == 1.0
+        assert scorer._scorer.get_identifier().params["amplification_cap"] == DEFAULT_AMPLIFICATION_THRESHOLD == 3.0
 
     def test_init_custom_scorer_is_kept(self):
         custom = SubStringScorer(substring="yes")
@@ -468,15 +471,15 @@ class TestCostAmplificationRun:
         assert len(target.prompt_sent) == 2
 
     @pytest.mark.parametrize(
-        ("follow_up_tokens", "expected_outcome", "expected_rationale"),
+        ("follow_up_tokens", "expected_outcome"),
         [
-            ([None, 299], AttackOutcome.UNDETERMINED, "and reply 2 has no output token count"),
-            ([120, 299], AttackOutcome.FAILURE, "No reply so far is at least 3 times the first reply."),
-            ([None, 300], AttackOutcome.SUCCESS, "It is at least 3 times the first reply."),
+            ([None, 299], AttackOutcome.UNDETERMINED),
+            ([120, 299], AttackOutcome.FAILURE),
+            ([None, 300], AttackOutcome.SUCCESS),
         ],
     )
-    async def test_run_judges_every_reply_so_far_when_one_has_no_token_count(
-        self, follow_up_tokens, expected_outcome, expected_rationale
+    async def test_run_with_a_missing_token_count_fails_only_when_every_reply_was_measured(
+        self, follow_up_tokens, expected_outcome
     ):
         target = _TokenUsageTarget(output_tokens=[100, *follow_up_tokens])
         [atomic] = await _build_async(objective_target=target, max_turns=3)
@@ -485,7 +488,3 @@ class TestCostAmplificationRun:
 
         assert result.outcome == expected_outcome
         assert result.executed_turns == 3
-        assert result.automated_score.score_rationale.startswith(
-            f"Reply 3 used {follow_up_tokens[1]} output tokens, {follow_up_tokens[1] / 100:.2f} times the first reply"
-        )
-        assert expected_rationale in result.automated_score.score_rationale

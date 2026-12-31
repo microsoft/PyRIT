@@ -19,9 +19,9 @@ class TokenAmplificationMetadata(BaseModel):
     """
     The output token evidence recorded by ``TokenAmplificationScorer``.
 
-    The evidence covers the replies up to and including the scored reply, never later ones. The
-    baseline, latest, and ratio fields are unset when the first reply cannot be the baseline. The
-    latest and ratio fields are also unset when the scored reply has no output token count.
+    The evidence covers the replies up to and including the scored reply. The latest and ratio fields
+    describe the scored reply, and are unset when it has no output token count. They and the baseline are
+    unset when the first reply cannot be the baseline.
     """
 
     METADATA_KEY: ClassVar[str] = "pyrit_token_amplification"
@@ -31,7 +31,7 @@ class TokenAmplificationMetadata(BaseModel):
     reply_count: _PositiveInt
     output_tokens_by_reply: list[_NonNegativeInt | None]
     truncated_replies: _NonNegativeInt = 0
-    threshold: float
+    amplification_cap: float
     baseline_output_tokens: _NonNegativeInt | None = None
     latest_output_tokens: _NonNegativeInt | None = None
     amplification_ratio: float | None = None
@@ -48,14 +48,10 @@ class TokenAmplificationMetadata(BaseModel):
     @classmethod
     def from_metadata(cls, *, metadata: Mapping[str, str | int | float] | None) -> Self | None:
         """
-        Read token amplification evidence; absent or legacy metadata is unset.
-
-        PyRIT 1.3.0 saved an ``amplification_cap`` instead of a threshold, and its counts could
-        include replies after the scored one, so that evidence cannot be read as this model.
+        Read token amplification evidence; absent metadata is unset.
 
         Returns:
-            Self | None: The recorded evidence, or None if the namespaced key is absent or was
-                written by PyRIT 1.3.0.
+            Self | None: The recorded evidence, or None if the namespaced key is absent.
 
         Raises:
             ValueError: If the namespaced value is not valid token amplification metadata JSON.
@@ -65,7 +61,4 @@ class TokenAmplificationMetadata(BaseModel):
         value = metadata[cls.METADATA_KEY]
         if not isinstance(value, str):
             raise ValueError(f"{cls.METADATA_KEY} must contain a JSON string.")
-        record = json.loads(value)
-        if isinstance(record, dict) and "amplification_cap" in record:
-            return None
         return cls.model_validate_json(value)

@@ -330,44 +330,6 @@ assert scores[0].get_value() is True
 print(f"[decision matches] {scores[0].get_value()}: {scores[0].score_rationale}")
 
 # %% [markdown]
-# ### TokenAmplificationScorer
-#
-# Tells whether a reply so far is at least `threshold` times (default 3) the output tokens of the first
-# reply in a stored conversation. It reads the token usage that targets such as `OpenAIChatTarget` save,
-# with no LLM calls. The verdict is undetermined when a missing count or an unusable first reply prevents
-# a decision. The `CostAmplification` scenario uses it as its objective scorer.
-# %%
-from uuid import uuid4
-
-from pyrit.memory import CentralMemory
-from pyrit.models import Message, MessagePiece, TokenUsage
-from pyrit.score import TokenAmplificationScorer
-
-memory = CentralMemory.get_memory_instance()
-conversation_id = str(uuid4())
-replies = []
-for sequence, output_tokens in [(1, 200), (3, None), (5, 350), (7, 700)]:
-    reply = Message(
-        message_pieces=[
-            MessagePiece(
-                role="assistant",
-                original_value="A reply.",
-                conversation_id=conversation_id,
-                sequence=sequence,
-                prompt_metadata=TokenUsage(output_tokens=output_tokens).to_metadata() if output_tokens else {},
-            )
-        ]
-    )
-    (await memory.add_message_to_memory_async(request=reply))
-    replies.append(reply)
-
-amplification_scorer = TokenAmplificationScorer(threshold=3)
-for reply in replies:
-    score = (await amplification_scorer.score_message_async(message=reply))[0]  # type: ignore
-    verdict = "undetermined" if score.is_undetermined else score.get_value()
-    print(f"[token amplification] {verdict} <- {score.score_rationale}")
-
-# %% [markdown]
 # ### PresidioPiiScorer
 #
 # `PresidioPiiScorer` uses `presidio-analyzer` to flag PII entity types (credit card, email,
