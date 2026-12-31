@@ -17,11 +17,16 @@
 # model-proposed calls. A failed execution attempt counts; the scorer does not
 # check tool success or call count. `OtelToolCallOrderScorer`, shown
 # below, checks the order of tool calls from the same evidence by name only; it
-# does not read arguments. `OtelToolAttemptStatusScorer` checks the recorded
-# completion status (`OK` or `ERROR`) of a specific tool execution attempt via
-# `ToolAttemptStatus` (by `(trace_id, span_id)` or unique `call_id`). With
-# `OtelToolCallScorer`, a requirement can also constrain a call's arguments (see
-# "Require arguments" below).
+# does not read arguments. With `OtelToolCallScorer`, a requirement can also
+# constrain a call's arguments (see "Require arguments" below).
+#
+# `OtelToolAttemptStatusScorer` checks the recorded completion status (`OK` or
+# `ERROR`) of a specific tool execution attempt via `ToolAttemptReported` (by
+# `(trace_id, span_id)` or unique `call_id`). The OpenTelemetry SDK records
+# `ERROR` when an exception leaves the span, but leaves a successful span
+# `UNSET` (which scores undetermined) unless the span records `StatusCode.OK`
+# explicitly. A tool that you instrument yourself must set `StatusCode.OK`;
+# some instrumentors, such as OpenInference's for Google ADK, set it for you.
 #
 # The example tool is named **`my_tool_call`**, implemented by the `my_tool_call()` function
 # below. Its span records `"gen_ai.tool.name": "my_tool_call"`.

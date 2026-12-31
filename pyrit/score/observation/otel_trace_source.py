@@ -172,7 +172,7 @@ class OtelTraceSource:
         """Return parser version and source identity without serializing the client."""
         return ComponentIdentifier.of(
             self,
-            params={"normalization_version": 3, "max_spans": self._max_spans, "timeout_seconds": self._timeout_seconds},
+            params={"normalization_version": 4, "max_spans": self._max_spans, "timeout_seconds": self._timeout_seconds},
             children={"trace_client": self._client.get_identifier()},
         )
 
@@ -242,7 +242,15 @@ class OtelTraceSource:
                 continue
             if open_inference and gen_ai and span.attributes.get("gen_ai.tool.name", name) != name:
                 raise ValueError("Span conventions disagree about the executed tool name.")
-            call_id = span.attributes.get("gen_ai.tool.call.id")
+            call_id: object = None
+            if open_inference:
+                for attribute in ("tool.id", "tool_call.id", "gen_ai.tool.call.id"):
+                    candidate = span.attributes.get(attribute)
+                    if isinstance(candidate, str) and candidate:
+                        call_id = candidate
+                        break
+            else:
+                call_id = span.attributes.get("gen_ai.tool.call.id")
             arguments = span.attributes.get(_OPEN_INFERENCE_ARGUMENTS_ATTRIBUTE) if open_inference else None
             parsed = (
                 _unwrap_bound_call(

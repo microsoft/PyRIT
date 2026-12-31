@@ -115,6 +115,9 @@ class InMemoryTraceClient:
                 if previous != snapshot:
                     self._complete.pop(snapshot.trace_id, None)
                     self._late.add(snapshot.trace_id)
+                    self._trace_failures.setdefault(snapshot.trace_id, set()).add(
+                        f"conflicting_span_identity:{snapshot.trace_id}:{snapshot.span_id}"
+                    )
                     raise ValueError("A trace/span identity has conflicting evidence.")
                 return
             if snapshot.trace_id in self._complete:

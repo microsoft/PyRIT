@@ -632,7 +632,7 @@ async def test_genai_arguments_with_the_bound_call_keys_are_matched_as_recorded_
 def test_source_identity_records_normalization_version() -> None:
     identifier = OtelTraceSource(trace_client=InMemoryTraceClient(source_id="same")).get_identifier()
 
-    assert identifier.params == {"normalization_version": 3, "max_spans": 10000, "timeout_seconds": 30}
+    assert identifier.params == {"normalization_version": 4, "max_spans": 10000, "timeout_seconds": 30}
 
 
 @pytest.mark.parametrize(

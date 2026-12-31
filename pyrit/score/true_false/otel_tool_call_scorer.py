@@ -17,7 +17,7 @@ from pyrit.models import (
     Observation,
     Score,
     ScoreStatus,
-    ToolAttemptStatus,
+    ToolAttemptReported,
     ToolEventsObservationPayload,
     ToolsCalled,
     ToolsCalledInOrder,
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Versions the shared message-to-trace scope resolution; both trace scorers stamp it on their identifiers.
+# Versions the shared message-to-trace scope resolution; every trace scorer here stamps it on its identifier.
 _MESSAGE_SCOPE_VERSION = 2
 
 _NO_TRACE_ARGUMENTS_REASON = (
@@ -509,14 +509,14 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
         ]
 
 
-def _describe_attempt_selector(*, condition: ToolAttemptStatus) -> str:
+def _describe_attempt_selector(*, condition: ToolAttemptReported) -> str:
     if condition.trace_id is not None and condition.span_id is not None:
         return f"trace_id={condition.trace_id}, span_id={condition.span_id}"
     return f"call_id={condition.call_id!r}"
 
 
 def _evaluate_attempt_status(
-    *, condition: ToolAttemptStatus, payload: ToolEventsObservationPayload, acquisition: Acquisition
+    *, condition: ToolAttemptReported, payload: ToolEventsObservationPayload, acquisition: Acquisition
 ) -> tuple[bool | None, str, bool]:
     """
     Evaluate the recorded completion status of a selected tool attempt against trace evidence.
@@ -524,9 +524,6 @@ def _evaluate_attempt_status(
     Returns:
         tuple[bool | None, str, bool]: The verdict, rationale, and whether the verdict depends on
             no additional matching attempts existing in uncorrelated requests.
-
-    Raises:
-        ValueError: If two events share the same ``(trace_id, span_id)`` identity.
     """
     selector = _describe_attempt_selector(condition=condition)
     expected_label = condition.expected_status.value
@@ -540,13 +537,14 @@ def _evaluate_attempt_status(
     if condition.trace_id is not None and condition.span_id is not None:
         if condition.trace_id not in payload.scope.trace_ids:
             return None, f"Tool attempt ({selector}) belongs to a trace outside the observation scope.", False
+        conflict_reason = f"conflicting_span_identity:{condition.trace_id}:{condition.span_id}"
+        if conflict_reason in payload.coverage.reasons:
+            return None, f"Trace evidence recorded a span conflict for tool attempt ({selector}).", False
         matches = [
             event
             for event in payload.events
             if event.trace_id == condition.trace_id and event.span_id == condition.span_id
         ]
-        if len(matches) > 1:
-            raise ValueError("Tool events must have unique trace/span identities.")
     else:
         matches = [event for event in payload.events if event.call_id == condition.call_id]
         if len(matches) > 1:
@@ -559,7 +557,20 @@ def _evaluate_attempt_status(
     complete = acquisition is Acquisition.COMPLETE and payload.coverage.complete
     if not matches:
         if complete:
-            return False, f"Complete trace evidence contains no matching tool attempt for {selector}.", True
+            if condition.call_id is not None and any(event.call_id is None for event in payload.events):
+                return (
+                    None,
+                    (
+                        f"Trace evidence contains attempts that recorded no call_id, so no matching tool "
+                        f"attempt for {selector} cannot be proved."
+                    ),
+                    False,
+                )
+            return (
+                False,
+                f"Complete trace evidence contains no matching tool attempt for {selector}.",
+                condition.call_id is not None,
+            )
         return (
             None,
             (
@@ -593,21 +604,6 @@ def _evaluate_attempt_status(
     return satisfied, rationale, rests_on_absence
 
 
-def match_tool_attempt_status(
-    *, condition: ToolAttemptStatus, payload: ToolEventsObservationPayload, acquisition: Acquisition
-) -> bool | None:
-    """
-    Match the recorded completion status of one selected tool attempt without I/O.
-
-    Returns:
-        bool | None: True when the uniquely identified finished attempt recorded the expected status,
-            False when it recorded the opposite explicit status or complete coverage rules out any
-            matching attempt, and None for unfinished attempts, ``UNSET`` status, ambiguous
-            ``call_id`` selectors, out-of-scope traces, or incomplete coverage.
-    """
-    return _evaluate_attempt_status(condition=condition, payload=payload, acquisition=acquisition)[0]
-
-
 class OtelToolAttemptStatusScorer(_OtelToolEvidenceScorer):
     """
     Score the recorded completion status of a specific tool attempt from stored trace evidence.
@@ -617,7 +613,7 @@ class OtelToolAttemptStatusScorer(_OtelToolEvidenceScorer):
     ``ERROR``) so later retries do not mask an earlier failure during replay or live scoring.
     """
 
-    CONDITION_TYPE = ToolAttemptStatus
+    CONDITION_TYPE = ToolAttemptReported
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
@@ -632,7 +628,7 @@ class OtelToolAttemptStatusScorer(_OtelToolEvidenceScorer):
         expectation: ScoringExpectation | None,
         acquisition: Acquisition,
     ) -> bool:
-        condition = self._get_required_condition(expectation=expectation, condition_type=ToolAttemptStatus)
+        condition = self._get_required_condition(expectation=expectation, condition_type=ToolAttemptReported)
         return _evaluate_attempt_status(condition=condition, payload=evidence, acquisition=acquisition)[2]
 
     def _score_observation(
@@ -644,7 +640,7 @@ class OtelToolAttemptStatusScorer(_OtelToolEvidenceScorer):
     ) -> list[Score]:
         if not isinstance(evidence, ToolEventsObservationPayload):
             raise NonReplayableObservationError("Tool-attempt status scoring requires a stored tool-event observation.")
-        condition = self._get_required_condition(expectation=expectation, condition_type=ToolAttemptStatus)
+        condition = self._get_required_condition(expectation=expectation, condition_type=ToolAttemptReported)
         value, rationale, _ = _evaluate_attempt_status(
             condition=condition, payload=evidence, acquisition=observation.acquisition
         )

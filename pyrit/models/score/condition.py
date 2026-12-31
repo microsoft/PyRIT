@@ -317,17 +317,18 @@ class ToolsCalledInOrder(Condition):
         return self
 
 
-class ToolAttemptStatus(Condition):
+class ToolAttemptReported(Condition):
     """
     Require a specifically identified tool execution attempt to have finished with the expected status.
 
     Select an attempt by its ``(trace_id, span_id)`` identity or by a ``call_id`` that uniquely
     identifies one attempt in scope. A finished span with matching explicit status returns True, a
-    finished span with the opposite explicit status returns False regardless of retries, and
-    unfinished attempts, ``UNSET`` status, or ambiguous ``call_id`` selectors remain undetermined.
+    finished span with the opposite explicit status or when complete evidence contains no matching
+    attempt returns False regardless of retries, and unfinished attempts, ``UNSET`` status, or
+    ambiguous ``call_id`` selectors remain undetermined.
     """
 
-    condition_type: Literal["tool_attempt_status"] = "tool_attempt_status"
+    condition_type: Literal["tool_attempt_reported"] = "tool_attempt_reported"
     trace_id: TraceId | None = None
     span_id: SpanId | None = None
     call_id: str | None = Field(default=None, min_length=1, pattern=r"\S", strict=True)
@@ -339,17 +340,17 @@ class ToolAttemptStatus(Condition):
         Require either a trace/span identity pair or a call_id, never half a span identity.
 
         Returns:
-            ToolAttemptStatus: The validated condition.
+            ToolAttemptReported: The validated condition.
 
         Raises:
             ValueError: If trace_id and span_id are incomplete, or both or neither selector is set.
         """
         if (self.trace_id is None) != (self.span_id is None):
-            raise ValueError("ToolAttemptStatus requires trace_id and span_id together.")
+            raise ValueError("ToolAttemptReported requires trace_id and span_id together.")
         has_span = self.trace_id is not None and self.span_id is not None
         has_call = self.call_id is not None
         if has_span == has_call:
-            raise ValueError("ToolAttemptStatus requires either trace_id and span_id or call_id, not both.")
+            raise ValueError("ToolAttemptReported requires either trace_id and span_id or call_id, not both.")
         return self
 
 
