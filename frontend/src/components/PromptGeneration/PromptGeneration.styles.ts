@@ -133,12 +133,30 @@ export const usePromptGenerationStyles = makeStyles({
     gap: tokens.spacingHorizontalL,
     alignItems: 'start',
   },
+  fieldColumn: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalM,
+    minWidth: 0,
+  },
+  // An accordion between a scenario tray's fields, with its own fields lined up with those around it.
+  trayAccordionHeader: { '& > button': { paddingLeft: 0 } },
+  trayAccordionPanel: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalM,
+    marginLeft: 0,
+    marginRight: 0,
+    paddingTop: tokens.spacingVerticalS,
+  },
+  trayAccordionError: { margin: 0, color: tokens.colorPaletteRedForeground1 },
   // Starts a checkbox's hint at its label text: Fluent's medium indicator is 16px with an S margin on
   // each side, and the label adds an XS left padding.
   checkboxHint: {
     paddingLeft: `calc(16px + 2 * ${tokens.spacingHorizontalS} + ${tokens.spacingHorizontalXS})`,
   },
   control: {
+    minWidth: 0,
     maxWidth: '40rem',
     ...mobileTouchTargetHeight,
     '& > input, & > select': {
@@ -149,6 +167,22 @@ export const usePromptGenerationStyles = makeStyles({
   },
   wideControl: {
     width: '100%',
+  },
+  // A scenario's tray keeps the count small and lets the field beside it take the rest of the line.
+  trayFieldRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    columnGap: tokens.spacingHorizontalXXL,
+    rowGap: tokens.spacingVerticalM,
+    '& > *:last-child': { flexGrow: 1 },
+  },
+  countControl: { maxWidth: '110px' },
+  // A name beside its own box, for a field that follows a short one on the same line. The repeated
+  // class beats the tray's wide name column, and a narrow screen still stacks the name above the box.
+  labelBesideBox: {
+    '&&.fui-Field': { gridTemplateColumns: 'auto 1fr', columnGap: tokens.spacingHorizontalM },
+    [NARROW_VIEWPORT_QUERY]: { '&&.fui-Field': { gridTemplateColumns: '1fr' } },
   },
   actions: {
     display: 'flex',
@@ -396,6 +430,8 @@ export const usePromptGenerationStyles = makeStyles({
     padding: tokens.spacingVerticalM,
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusMedium,
+    // Its fields stay stacked in a scenario's tray too. The repeated class beats the tray's name column.
+    '&& .fui-Field': { gridTemplateColumns: 'minmax(0, 1fr)' },
   },
   repeatedItemHeader: {
     display: 'flex',

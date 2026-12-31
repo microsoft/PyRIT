@@ -35,6 +35,11 @@ class TargetIdentifier(ComponentIdentifier):
     ``max_requests_per_minute``) are excluded, ``underlying_model_name`` falls
     back to ``model_name``, and ``targets`` is a wrapper passthrough that is
     unwrapped so a multi-target hashes the same as its inner target.
+
+    A setting counts toward evaluation only once it is declared here. That is
+    deliberate: targets record many settings, some with content that does not affect
+    evaluation (such as ``extra_body_parameters``), and forgetting to add one is
+    better than equal targets that stop matching because one was not left out.
     """
 
     component_type: ClassVar[ComponentType | None] = ComponentType.TARGET
@@ -49,6 +54,8 @@ class TargetIdentifier(ComponentIdentifier):
     temperature: Annotated[float | None, Evaluate.Include()] = None
     #: Top-p parameter for generation.
     top_p: Annotated[float | None, Evaluate.Include()] = None
+    #: How much the model reasons before it answers (e.g., ``"high"``).
+    reasoning_effort: Annotated[str | None, Evaluate.Include()] = None
     #: Maximum requests per minute.
     max_requests_per_minute: Annotated[int | None, Evaluate.Exclude()] = None
     #: Hash of the request a raw HTTP target sends (method, path, query, body and headers, without
@@ -56,6 +63,9 @@ class TargetIdentifier(ComponentIdentifier):
     #: different request policies, such as different judge instructions, do not behave the same,
     #: so the hash is part of evaluation. It is computed by the target, never a constructor argument.
     http_request_fingerprint: Annotated[str | None, Evaluate.Include(), Param.Exclude()] = None
+    #: How an HTTP target handles error statuses. Results saved without it can be error pages that were
+    #: scored as answers, so it is part of evaluation. It is set by the target, never a constructor argument.
+    error_status_version: Annotated[int | None, Evaluate.Include(), Param.Exclude()] = None
     #: Inner targets of a multi-target (e.g., ``RoundRobinTarget``), typed
     #: recursively. An included constructor parameter (the ctor arg is also
     #: ``targets``, a list) resolved by name from the target registry.

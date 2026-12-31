@@ -1,14 +1,18 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 import sys
 import types
 import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
+import pyrit
 from pyrit.common import (
     apply_defaults,
     print_deprecation_message,
@@ -310,3 +314,23 @@ def test_module_deprecation_getattr_warnings_isolated_per_factory():
         assert len(w) == 2
     finally:
         sys.modules.pop(target.__name__, None)
+
+
+# Matches removed_in="1.4.0" and constants such as _REMOVED_IN = "1.4.0" or _SYNC_API_REMOVAL_VERSION = "1.4.0".
+_ANNOUNCED_REMOVAL = re.compile(
+    r"""\w*(?:removed_in|removal_version)\w*\s*=\s*["'](\d+\.\d+\.\d+)["']""", re.IGNORECASE
+)
+
+
+def test_nothing_is_kept_past_its_announced_removal_version():
+    """Fails on a release branch while something announced for removal in that release is still there."""
+    package = Path(pyrit.__file__).parent
+    overdue = [
+        f"{path.relative_to(package.parent).as_posix()}:{number}: {line.strip()}"
+        for path in sorted(package.rglob("*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        for removal in _ANNOUNCED_REMOVAL.findall(line)
+        if Version(removal) <= Version(pyrit.__version__)
+    ]
+
+    assert not overdue, f"Remove these before releasing {pyrit.__version__}:\n" + "\n".join(overdue)

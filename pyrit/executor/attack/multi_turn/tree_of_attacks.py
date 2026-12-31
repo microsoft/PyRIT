@@ -1895,13 +1895,14 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the TAP identifier with its behavioral search configuration.
+        Build the TAP identifier with its media rule version and behavioral search configuration.
 
         Returns:
             ComponentIdentifier: The TAP identifier.
         """
         return self._create_identifier(
             params={
+                "objective_media_rule_version": _ModalityFeedbackRouter.OBJECTIVE_MEDIA_RULE_VERSION,
                 "tree_width": self._configuration.tree_width,
                 "tree_depth": self._configuration.tree_depth,
                 "branching_factor": self._configuration.branching_factor,

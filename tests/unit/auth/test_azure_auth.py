@@ -276,6 +276,8 @@ class TestIsAzureOpenAIEndpoint:
             "https://my-project.services.ai.azure.com",
             "https://my-resource.cognitiveservices.azure.com",
             "https://MY-RESOURCE.OpenAI.Azure.Com",  # case-insensitive
+            "wss://my-resource.openai.azure.com/openai/v1",
+            "WSS://my-resource.openai.azure.com:443/openai/v1",
         ],
     )
     def test_recognises_valid_endpoints(self, endpoint: str) -> None:
@@ -291,6 +293,10 @@ class TestIsAzureOpenAIEndpoint:
             "https://api.openai.com/v1",
             "https://my-resource.notazure.com",
             "http://my-resource.openai.azure.com",
+            "ws://my-resource.openai.azure.com",
+            "wss://user:password@my-resource.openai.azure.com",
+            "wss://my-resource.openai.azure.com:8443",
+            "wss://openai.azure.com.attacker.com",
             "//my-resource.openai.azure.com",
             "https://user:password@my-resource.openai.azure.com",
             "https://my-resource.openai.azure.com:8443",
@@ -350,6 +356,7 @@ class TestIsAzureMLEndpoint:
             "https://my-endpoint.inference.ml.azure.com.attacker.com",  # suffix injection
             "https://myinference.ml.azure.com",
             "http://my-endpoint.inference.ml.azure.com",
+            "wss://my-endpoint.inference.ml.azure.com",
             "https://@my-endpoint.inference.ml.azure.com",
             "https://my-endpoint.inference.ml.azure.com:8443",
             "https://my-endpoint.inference.ml.azure.com:65536",

@@ -7,29 +7,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import SeedDatasetProvider, load_datasets_async
+from pyrit.memory import CentralMemory
 from pyrit.models import SeedDataset, SeedObjective
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("dataset_name", ["harmbench", "foundry_red_team", "airt_scam"])
-async def test_missing_dataset_preparation_fails_before_provider_discovery_async(dataset_name: str) -> None:
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name=dataset_name)])
+async def test_loading_a_missing_dataset_fails_before_provider_discovery_async(dataset_name: str) -> None:
     with pytest.raises(AssertionError, match="Unit tests must not resolve live dataset providers"):
-        await config.prepare_async()
-
-
-async def test_inline_preparation_does_not_resolve_providers_async(block_dataset_provider_lookup: AsyncMock) -> None:
-    config = DatasetAttackConfiguration(seeds=[SeedObjective(value="inline objective")])
-    await config.prepare_async()
-    groups = await config.get_attack_seed_groups_async()
-    assert [group.objective.value for group in groups] == ["inline objective"]
-    block_dataset_provider_lookup.assert_not_awaited()
+        await load_datasets_async(names=[dataset_name])
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_preparation_can_explicitly_substitute_fake_providers_async(
+async def test_loading_can_explicitly_substitute_fake_providers_async(
     block_dataset_provider_lookup: AsyncMock,
 ) -> None:
     provider = MagicMock(spec=SeedDatasetProvider)
@@ -39,15 +30,14 @@ async def test_preparation_can_explicitly_substitute_fake_providers_async(
             seeds=[SeedObjective(value="fake provider objective", dataset_name="isolated")],
         )
     )
-    config = DatasetAttackConfiguration(sources=[DatasetSource(name="isolated")])
     with patch.object(
         SeedDatasetProvider, "get_providers_by_name_async", return_value={"isolated": provider}
     ) as lookup:
-        await config.prepare_async()
+        await load_datasets_async(names=["isolated"])
         lookup.assert_awaited_once()
 
-    groups = await config.get_attack_seed_groups_async()
-    assert [group.objective.value for group in groups] == ["fake provider objective"]
+    stored = await CentralMemory.get_memory_instance().get_seeds_async(dataset_name="isolated")
+    assert [seed.value for seed in stored] == ["fake provider objective"]
     provider.fetch_dataset_async.assert_awaited_once()
     block_dataset_provider_lookup.assert_not_awaited()
     with pytest.raises(AssertionError, match="Unit tests must not resolve live dataset providers"):

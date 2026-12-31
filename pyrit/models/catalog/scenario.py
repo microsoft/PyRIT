@@ -38,6 +38,7 @@ from pyrit.models.request_limits import (
     MAX_ITEMS,
     MAX_LABEL_KEY_LENGTH,
     MAX_LABEL_VALUE_LENGTH,
+    MAX_SEED_GROUPS,
 )
 from pyrit.models.requirement_summary import ScenarioRequirementsSummary
 from pyrit.models.results.scenario_result import ScenarioRunState
@@ -53,6 +54,7 @@ from pyrit.models.scenario_dataset_size_estimate import (
     IndeterminateDatasetSize,
     ScenarioDatasetSizeEstimate,
 )
+from pyrit.models.scenario_error_policy import ScenarioErrorPolicy
 from pyrit.models.technique_edit import TechniqueOverride
 
 # Technique tokens can append converter modifiers (``technique:converter.<name>:...``).
@@ -110,11 +112,17 @@ class _ScenarioLaunchOptions(BaseModel):
         None,
         description="Maximum concurrent operations; omit to use the run default",
     )
+    scenario_error_policy: ScenarioErrorPolicy | None = Field(
+        None,
+        description=(
+            "When the run gives up because of errors, and whether it skips broken techniques; omit to use the run "
+            "default"
+        ),
+    )
     max_retries: _RequestMaxRetries | None = Field(
         None,
         description=(
-            "Budget of unplanned failures: objectives that may end incomplete "
-            "(each trial counts separately) before the run fails; omit to use the run default"
+            "Deprecated: use scenario_error_policy. The run stops once more than this many attacks have errors"
         ),
     )
     operation_id: UUID | None = Field(None, description="Saved Operation reference, or unassigned")
@@ -143,9 +151,9 @@ class _RequestWithSeedGroups(BaseModel):
     seed_groups: ScenarioSeedGroupsInput | None = Field(
         None,
         description=(
-            "A query (dataset_names, harm_categories, data_types, max_seed_groups) that seed groups are drawn from, or "
-            "a list of stored seed group references and typed seed groups that all run. Omit for the scenario's "
-            "default."
+            "A query (dataset_names, harm_categories, data_types, max_seed_groups) that seed groups are drawn from, a "
+            "list of stored seed group references and typed seed groups that all run, or a generator (generator, "
+            "request, targets) that writes new ones when the run starts. Omit for the scenario's default."
         ),
     )
 
@@ -453,7 +461,7 @@ class ScenarioExactSelection(BaseModel):
     """Whether a scenario can run an exact list of seed groups in place of its datasets."""
 
     unsupported_reason: str | None = Field(None, description="Why the scenario can't run an exact list; None if it can")
-    max_seed_groups: int = Field(MAX_ITEMS, ge=1, description="Most seed groups one exact list can hold")
+    max_seed_groups: int = Field(MAX_SEED_GROUPS, ge=1, description="Most seed groups one exact list can hold")
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -509,6 +517,12 @@ class RegisteredScenario(BaseModel):
     exact_selection: ScenarioExactSelection = Field(
         default_factory=ScenarioExactSelection,
         description="Whether the scenario runs an exact list of seed groups, and why not",
+    )
+    seed_group_generators: list[str] = Field(
+        default_factory=list, description="Names of the generators that can write a run's seed groups when it launches"
+    )
+    generates_default_seed_groups: bool = Field(
+        False, description="Whether a run that doesn't choose any seed groups writes new ones"
     )
     baseline_policy: Literal["enabled", "disabled", "forbidden"] = Field(
         "enabled", description="Whether baseline execution is enabled, disabled, or forbidden"
@@ -604,6 +618,10 @@ class ScenarioSeedGroupSearchRequest(_ScenarioScanRequest):
         max_length=MAX_CURSOR_LENGTH,
         description="The next_cursor of the previous page, valid only with the same datasets and filters",
     )
+    include_rejected: bool = Field(
+        False,
+        description="List the rows this scan rejects, which are left out of a page by default",
+    )
 
 
 class RunScenarioRequest(_RequestWithSeedGroups, _ScenarioLaunchOptions):
@@ -629,13 +647,6 @@ class RunScenarioRequest(_RequestWithSeedGroups, _ScenarioLaunchOptions):
         None, description="Technique names to use (uses scenario default if omitted)"
     )
     max_concurrency: _RequestMaxConcurrency | None = Field(10, description="Maximum concurrent operations")
-    max_retries: _RequestMaxRetries | None = Field(
-        0,
-        description=(
-            "Budget of unplanned failures: objectives that may end incomplete (each trial counts "
-            "separately) before the run fails"
-        ),
-    )
     include_baseline: bool | None = Field(
         None, description="Override the scenario baseline default; forbidden scenarios reject true"
     )

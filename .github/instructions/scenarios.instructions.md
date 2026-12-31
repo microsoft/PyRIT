@@ -86,7 +86,7 @@ result = await ScenarioRunner(scenario).run_async()
 `await runner.prepare_async()` builds and saves the run without sending anything, and
 `ScenarioRunner(scenario, scenario_result_id=...)` resumes one.
 
-`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
+`get_common_parameters()` declares the common run inputs once: `objective_target` and `scoring_target` (each a `RegistryReference` — resolved by name or supplied as an instance), the `opaque` live objects `scenario_techniques` / `technique_converters` / `seed_groups` / `memory_labels` / `operation_id` / `scenario_error_policy` (passed by identity, never coerced or deep-copied), and the scalars `max_concurrency` / `max_retries` (deprecated) / `include_baseline` / `incompatible_technique_policy` / `trials_per_objective` / `stop_on_success`.
 
 `trials_per_objective` (default `TRIALS_PER_OBJECTIVE`, 1) runs every built atomic attack, baseline
 included, that many times. The runner copies each one per trial (`_trial_{n}` name suffix, the same
@@ -95,6 +95,11 @@ an objective once, succeeding if any trial does. Never loop over trials in a bui
 `TRIALS_PER_OBJECTIVE` for a different default. A scenario that keys saved state by atomic attack
 name lists the parameter in `UNSUPPORTED_PARAMETERS` (see `AdaptiveScenario`); when only an option
 does, reject trials with that option instead (see `AdversarialBenchmark` with `use_cached`).
+
+`scenario_error_policy` (a `ScenarioErrorPolicy`) is the only setting for errors, and the runner applies
+it. Never add another error or retry setting to a scenario. The runner skips a broken technique by
+`AtomicAttack.technique_name` and `AtomicAttack.adversarial_chat`, so give every atomic attack its
+technique's name, and its adversarial target if it has one.
 
 `incompatible_technique_policy` accepts `skip` (default) or `raise`; `None` uses
 `INCOMPATIBLE_TECHNIQUE_POLICY`. Forward `context.incompatible_technique_policy` to matrix
@@ -189,11 +194,17 @@ when `_prepare_seed_groups_async` builds the seed groups from a dataset that a p
 A `SeedGroupQuery` without `dataset_names` means "choose a dataset", and a run without one is refused at
 launch (see `Sweep`, `AssertPolicy`, `Decomposition`).
 
-The caller passes a `SeedGroupQuery` or a list of `AttackSeedGroup` through the common `seed_groups` parameter.
+The caller passes a `SeedGroupQuery`, a list of `AttackSeedGroup`, or one `SeedGroupGenerator` that writes new seed
+groups when the run launches (such as a `TargetObjectiveProvider`) through the common `seed_groups` parameter. A
+scenario can also return a generator as its default (see `PromptfooScenario`), and a user's maximum then limits how
+many it writes.
 Anything the query leaves unset comes from `get_default_seed_groups()`. All of a list runs, and a run is
 refused if it can't use one of its groups; a scenario that can't run a list, or
 rejects every seed group a user types, sets `EXACT_SELECTION_UNSUPPORTED_REASON`, and the base refuses
-a list with that reason.
+a list or a generator with that reason. A scenario that needs something only a generator writes takes one anyway by
+overriding `get_generator_unsupported_reason()` (see `AssertPolicy`).
+A generator whose seed groups only some scenarios can judge refuses the others in `find_unsupported_reason()` (see
+`AssertProvider`).
 
 ### The draw
 
@@ -258,10 +269,6 @@ groups.
   populations, `SUBSET` for approved alternatives, `FIXED` for ingredients. Set `min_selected` when a
   scenario has no default datasets and can't run without one, so clients mark the selection required
   instead of checking the scenario name.
-
-`PromptfooScenario` still builds its requests from a `DatasetAttackConfiguration`, so it subclasses
-`DatasetConfigurationScenario`, which has hooks of its own. It is temporary, so don't write a new scenario
-with it.
 
 ### Resume
 

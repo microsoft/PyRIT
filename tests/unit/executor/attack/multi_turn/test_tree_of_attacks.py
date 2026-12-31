@@ -3900,6 +3900,7 @@ class TestTAPAdversarialIdentity:
         )
 
         expected_params = {
+            "objective_media_rule_version": 2,
             "tree_width": 2,
             "tree_depth": 3,
             "branching_factor": 2,

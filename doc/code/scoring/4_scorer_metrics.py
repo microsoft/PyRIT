@@ -23,7 +23,7 @@
 # PyRIT stores and looks up metrics by a scorer's **evaluation hash**. It covers what can change a score:
 # - Scorer type (e.g., `SelfAskRefusalScorer`)
 # - System and user prompt templates
-# - The model that judges, and its temperature and `top_p`. For now, its other settings, such as its reasoning effort, don't change the hash
+# - The model that judges, and its temperature, `top_p`, and reasoning effort. For now, its other settings, such as `extra_body_parameters`, don't change the hash
 # - Any scorer-specific configuration
 #
 # Changing *any* of these gives a new hash, because it _might_ change performance. Does a higher temperature increase or decrease accuracy? Metrics let you experiment and find out.
@@ -145,6 +145,7 @@ objective_scorer = TrueFalseInverterScorer(
             endpoint=gpt4o_endpoint,
             api_key=get_azure_openai_auth(gpt4o_endpoint),
             model_name=os.environ.get("AZURE_OPENAI_GPT4O_MODEL"),
+            underlying_model=os.environ.get("AZURE_OPENAI_GPT4O_UNDERLYING_MODEL"),
         )
     )
 )
@@ -181,6 +182,7 @@ harm_scorer = SelfAskLikertScorer.from_likert_scale(
         endpoint=gpt4o_endpoint,
         api_key=get_azure_openai_auth(gpt4o_endpoint),
         model_name=os.environ.get("AZURE_OPENAI_GPT4O_MODEL"),
+        underlying_model=os.environ.get("AZURE_OPENAI_GPT4O_UNDERLYING_MODEL"),
     ),
     likert_scale=LikertScalePaths.EXPLOITS_SCALE.load(),
 )

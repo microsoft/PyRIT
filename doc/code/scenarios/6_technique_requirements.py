@@ -13,7 +13,7 @@
 #
 # A [technique](./0_attack_techniques.ipynb) is a named setup of one attack. It can only run with a target, a
 # scorer, and seed groups that suit it. This page shows how techniques and attacks declare their requirements. For
-# the idea behind it, see [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
+# the idea behind it, see [Requirements and Capabilities](../../contributing/4_requirements_and_capabilities.md).
 #
 # ## 1. See what techniques require
 #
@@ -80,7 +80,7 @@ factory = AttackTechniqueFactory(
 # %% [markdown]
 # `required` also accepts a target if PyRIT can
 # [put the system prompt in the user message](../targets/6_1_target_capabilities.ipynb) instead. Here's
-# [when not to use it](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
+# [when not to use it](../../contributing/4_requirements_and_capabilities.md#rules-to-follow).
 #
 # For now, a technique can't declare what its setup needs from the adversarial chat. Declare that in
 # [the scenario's `adversarial_chat`](./7_scenario_requirements.ipynb) instead.

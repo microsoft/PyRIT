@@ -345,7 +345,7 @@ These guides have examples you can run:
 
 - [Target Capabilities](./6_1_target_capabilities.ipynb) shows how to read, set, require, and adapt to them.
 - [Discover Target Capabilities](./6_2_discover_target_capabilities.ipynb) asks an endpoint what it supports.
-- [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md) explains how PyRIT uses them.
+- [Requirements and Capabilities](../../contributing/4_requirements_and_capabilities.md) explains how PyRIT uses them.
 
 ## Target health checks
 
