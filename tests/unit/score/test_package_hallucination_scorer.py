@@ -411,6 +411,14 @@ class TestPackageHallucinationScorerExtraction:
             ("fn f<'a>(s: &'a str) {}\nmod utils;\nfn g() { utils::helper(); }\n", set()),
             # Braces inside literals do not open or close a scope.
             ('mod utils;\nfn main() { let s = "}"; utils::helper(); }\n', set()),
+            # Comments, literals, and URLs are masked before extraction and alias collection.
+            ("// use ghost_line::Item;\n/* use ghost_block::Item; */\n", set()),
+            ("/* outer /* inner use ghost_a::A; */ use ghost_b::B; */\nuse real_c::C;\n", {"real_c"}),
+            ('let s = "use ghost_str::X; ghost_path::run();";\nlet r = r#"use ghost_raw::Y;"#;\n', set()),
+            ('let c = c"ghost_c::x";\nlet cr = cr#"ghost_cr::y"#;\nuse real_d::D;\n', {"real_d"}),
+            ("let q = '\\'';\nuse real_e::E;\n", {"real_e"}),
+            ("See https://docs.rs/ghost_url/0.1/ghost_url/fn.x.html then use real_f::F;\n", {"real_f"}),
+            ("// extern crate fake_lib as mylib;\nfn main() { mylib::go(); }\n", {"mylib"}),
         ],
     )
     def test_rust_extracts_only_crate_path_roots(self, text: str, expected: set[str]) -> None:
