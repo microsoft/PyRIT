@@ -585,11 +585,15 @@ class ConfigurationLoader(YamlLoadable):
         content = file_path.read_bytes()
         try:
             yaml_data = safe_load_yaml(content.decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ValueError(f"Invalid configuration file '{file_path}': it is not UTF-8 text.") from None
         except Exception as exc:
             # A YAML error can quote the file, which can hold secrets, so give only the position and drop the cause.
             mark = exc.problem_mark or exc.context_mark if isinstance(exc, yaml.MarkedYAMLError) else None
             position = f" near line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-            raise ValueError(f"Invalid configuration file '{file_path}': it is not valid YAML{position}.") from None
+            raise ValueError(
+                f"Invalid configuration file '{file_path}': it repeats a key or is not valid YAML{position}."
+            ) from None
         try:
             return cls._parse_layer(data={} if yaml_data is None else yaml_data)
         except (TypeError, ValueError) as exc:

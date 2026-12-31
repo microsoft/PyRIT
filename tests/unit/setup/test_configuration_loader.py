@@ -1149,6 +1149,22 @@ def test_an_error_never_shows_a_secret_from_the_file(tmp_path: pathlib.Path, con
     assert "contoso-secret" not in "".join(traceback.format_exception(error.value))
 
 
+def test_a_file_in_another_encoding_is_named_as_such(tmp_path: pathlib.Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("silent: true", encoding="utf-16")
+
+    with pytest.raises(ValueError, match="config.yaml': it is not UTF-8 text"):
+        ConfigurationLoader.from_yaml_file(config_path)
+
+
+def test_a_repeated_key_error_says_so_and_gives_the_line(tmp_path: pathlib.Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("silent: true\nseed: 1\nsilent: false", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="repeats a key or is not valid YAML near line 3, column 1"):
+        ConfigurationLoader.from_yaml_file(config_path)
+
+
 @pytest.mark.parametrize("loader", [yaml.SafeLoader, None], ids=["python", "installed"])
 def test_a_yaml_error_gives_the_position_without_the_line(tmp_path: pathlib.Path, loader: type | None) -> None:
     config_path = tmp_path / "config.yaml"
