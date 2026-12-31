@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 from pyrit.output._derivation import LinkedStep, linked_steps
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+    from collections.abc import Iterable
 
     from pyrit.models import AttackResult
     from pyrit.output.scenario_result.json import ConversationEntry
@@ -60,77 +60,55 @@ async def collect_linked_steps_async(
         ValueError: If a result links a step result that isn't stored, links form a cycle, or a result's step
             links are malformed.
     """
-
-    async def read_async(ids: list[str]) -> list[AttackResult]:
-        return await source.get_attack_results_async(attack_result_ids=ids)
-
-    reader = LinkedStepReader(
-        read_async=read_async,
+    collector = _StepCollector(
+        source=source,
         shown={attack.attack_result_id for _, attack, _ in entries},
         known={attack.attack_result_id: attack for attack in known},
     )
-    built: dict[str, ConversationEntry] = {}
-    steps_by_id: dict[str, list[CollectedStep]] = {}
     for atomic_attack_name, attack, _ in entries:
-        async for parent, step, child in reader.walk_async(attack=attack):
-            entry = None
-            if child is not None:
-                if child.attack_result_id not in built:
-                    built[child.attack_result_id] = await source.build_entry_async(
-                        atomic_attack_name=atomic_attack_name, attack=child
-                    )
-                entry = built[child.attack_result_id]
-            steps_by_id.setdefault(parent.attack_result_id, []).append(CollectedStep(step=step, entry=entry))
-    return steps_by_id
+        await collector.visit_async(
+            atomic_attack_name=atomic_attack_name, attack=attack, path=(attack.attack_result_id,)
+        )
+    return collector.steps_by_id
 
 
-class LinkedStepReader:
-    """Walk saved result links in order without loading or formatting transcripts."""
+class _StepCollector:
+    """Walks step links depth first, reading each result and conversation once."""
 
-    def __init__(
-        self,
-        *,
-        read_async: Callable[[list[str]], Awaitable[Sequence[AttackResult]]],
-        links: Callable[[AttackResult], list[LinkedStep]] = linked_steps,
-        shown: set[str] | None = None,
-        known: dict[str, AttackResult] | None = None,
-    ) -> None:
-        """Bind the scoped result reader, already displayed results, and any preloaded rows."""
-        self._read_async = read_async
-        self._links = links
-        self._shown = shown or set()
-        self._results = known or {}
-        self._visited: set[str] = set()
+    def __init__(self, *, source: LinkedResultSource, shown: set[str], known: dict[str, AttackResult]) -> None:
+        self._source = source
+        self._shown = shown
+        self._results = known
+        self._entries: dict[str, ConversationEntry] = {}
+        self.steps_by_id: dict[str, list[CollectedStep]] = {}
 
-    async def walk_async(
-        self, *, attack: AttackResult, path: tuple[str, ...] = ()
-    ) -> AsyncIterator[tuple[AttackResult, LinkedStep, AttackResult | None]]:
-        """
-        Expand each result only once, in depth-first order.
-
-        Yields:
-            Each parent, ordered link and child; the child is None for empty or separately shown steps.
-
-        Raises:
-            ValueError: If a link is malformed, missing or cyclic.
-        """
-        if attack.attack_result_id in self._visited:
+    async def visit_async(self, *, atomic_attack_name: str, attack: AttackResult, path: tuple[str, ...]) -> None:
+        if attack.attack_result_id in self.steps_by_id:
             return
-        self._visited.add(attack.attack_result_id)
-        path = (*path, attack.attack_result_id)
-        steps = self._links(attack)
+        steps = linked_steps(attack)
+        if not steps:
+            return
         await self._read_results_async(parent=attack, steps=steps)
+        collected: list[CollectedStep] = []
+        children: list[AttackResult] = []
         for step in steps:
             child_id = step.attack_result_id
             if child_id is None or child_id in self._shown:
-                yield attack, step, None
+                collected.append(CollectedStep(step=step, entry=None))
                 continue
             if child_id in path:
                 raise ValueError(f"Attack result links form a cycle: {' -> '.join((*path, child_id))}.")
-            child = self._results[child_id]
-            yield attack, step, child
-            async for descendant in self.walk_async(attack=child, path=path):
-                yield descendant
+            if child_id not in self._entries:
+                self._entries[child_id] = await self._source.build_entry_async(
+                    atomic_attack_name=atomic_attack_name, attack=self._results[child_id]
+                )
+            collected.append(CollectedStep(step=step, entry=self._entries[child_id]))
+            children.append(self._results[child_id])
+        self.steps_by_id[attack.attack_result_id] = collected
+        for child in children:
+            await self.visit_async(
+                atomic_attack_name=atomic_attack_name, attack=child, path=(*path, child.attack_result_id)
+            )
 
     async def _read_results_async(self, *, parent: AttackResult, steps: list[LinkedStep]) -> None:
         wanted = sorted(
@@ -144,7 +122,7 @@ class LinkedStepReader:
         )
         if not wanted:
             return
-        for result in await self._read_async(wanted):
+        for result in await self._source.get_attack_results_async(attack_result_ids=wanted):
             self._results[result.attack_result_id] = result
         missing = [step_id for step_id in wanted if step_id not in self._results]
         if missing:

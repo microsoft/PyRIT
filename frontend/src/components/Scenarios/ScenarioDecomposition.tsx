@@ -5,7 +5,7 @@ import { useAttackAttemptDetailsStyles } from '@/components/AttackResults/Attack
 import DetailFacts, { DetailFact } from '@/components/DetailFacts'
 import OutcomeBadge from '@/components/OutcomeBadge'
 import { useScenarioDecomposition } from '@/hooks/useScenarioDecomposition'
-import type { ScenarioDecompositionAnswer, ScenarioDecompositionStep, ScenarioStepConversation } from '@/types'
+import type { ScenarioDecompositionAnswer, ScenarioDecompositionStep } from '@/types'
 import { attackConversationRoutePath } from '@/utils/routeParams'
 import { scoreSummaryFromProgressScore, scoreVerdict } from '@/utils/scoreSummary'
 
@@ -63,14 +63,7 @@ export default function ScenarioDecomposition({ scenarioResultId, attackResultId
                     to={attackConversationRoutePath(step.attack_result_id, step.conversation_id, scenarioResultId)}>
                     Open conversation
                   </Link>
-                ) : step.child_conversations.length === 0 && <Text className={styles.meta}>Conversation unavailable</Text>}
-                {step.child_conversations.map((child: ScenarioStepConversation, index: number) => (
-                  <Link key={child.attack_result_id} className={styles.conversationLink} state={conversationState}
-                    aria-label={`Open child conversation ${index + 1} for step ${step.index}`}
-                    to={attackConversationRoutePath(child.attack_result_id, child.conversation_id, scenarioResultId)}>
-                    Open child conversation {index + 1}
-                  </Link>
-                ))}
+                ) : <Text className={styles.meta}>Conversation unavailable</Text>}
               </div>
             </li>
           ))}

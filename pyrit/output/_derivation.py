@@ -474,14 +474,10 @@ def orchestration_answers(attack: AttackResult) -> list[AnswerInfo]:
     Raises:
         ValueError: If the result's decomposition metadata is malformed.
     """
-    meta = _decomposition_metadata(attack)
-    answers: list[AnswerInfo] = []
-    if meta.answer is not None:
-        label = "Smart combine" if meta.combine_converter else "Word-for-word join"
-        answers.append({"label": label, "text": meta.answer, "verdict": meta.combined_answer_check})
-    if meta.joined_answer is not None:
-        answers.append({"label": "Word-for-word join", "text": meta.joined_answer, "verdict": meta.joined_answer_check})
-    return answers
+    return [
+        {"label": answer.label, "text": answer.text, "verdict": answer.verdict}
+        for answer in _decomposition_metadata(attack).judged_answers
+    ]
 
 
 def _decomposition_metadata(attack: AttackResult) -> DecompositionResultMetadata:

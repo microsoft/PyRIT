@@ -3665,7 +3665,9 @@ class ScenarioRunService:
         )
         if node.has_decomposition:
             node.decomposition = await read_decomposition_async(
-                memory=self._memory, scenario_result_id=scenario_result_id, attack_result_id=node.attack_result_id
+                memory=self._memory,
+                attack_result_id=target_delta.attack_result_id,
+                attack_metadata=target_delta.attack_metadata,
             )
         return node
 

@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 from pyrit.models.catalog import AttackErrorSummary, AttackRetrySummary
 from pyrit.models.conversation_summary import ConversationSummary
 from pyrit.models.results.attack_result import AttackOutcome, AttackResultRole
+from pyrit.models.results.decomposition_result_metadata import DecompositionAnswer
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
 from pyrit.models.scenario_progress import (
@@ -54,15 +55,8 @@ class ScenarioOrchestrationParentSummary(BaseModel):
         return self
 
 
-class ScenarioStepConversation(BaseModel):
-    """A saved conversation and the result that owns it."""
-
-    attack_result_id: str
-    conversation_id: str
-
-
 class ScenarioDecompositionStep(BaseModel):
-    """A recorded step and any saved conversations from its own or its children's results."""
+    """A recorded step, with its result's details and conversation when they are saved."""
 
     index: int
     status: str
@@ -71,23 +65,13 @@ class ScenarioDecompositionStep(BaseModel):
     error_message: str | None = None
     attack_result_id: str | None = None
     conversation_id: str | None = None
-    child_conversations: list[ScenarioStepConversation] = Field(default_factory=list)
-
-
-class ScenarioDecompositionAnswer(BaseModel):
-    """A judged answer and whether it determined the parent outcome."""
-
-    label: str
-    text: str
-    verdict: str | None
-    decides_outcome: bool
 
 
 class ScenarioDecompositionDetails(BaseModel):
     """Evidence for one decomposition, separate from the run's attributed children."""
 
     steps: list[ScenarioDecompositionStep]
-    answers: list[ScenarioDecompositionAnswer]
+    answers: list[DecompositionAnswer]
     combine_error: str | None = None
 
     @computed_field

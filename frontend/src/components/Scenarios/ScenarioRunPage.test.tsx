@@ -506,7 +506,7 @@ describe('ScenarioRunPage', () => {
       unresolved_child_references_truncated: false, conversations: [], conversations_truncated: false,
       decomposition: {
         answered_count: 0,
-        steps: [{ index: 1, status: 'blocked', objective: null, score: null, attack_result_id: null, conversation_id: null, child_conversations: [] }],
+        steps: [{ index: 1, status: 'blocked', objective: null, score: null, attack_result_id: null, conversation_id: null }],
         answers: [],
       },
     })
@@ -538,8 +538,8 @@ describe('ScenarioRunPage', () => {
     const details = {
       answered_count: 1,
       steps: [
-        { index: 1, status: 'answered', objective: 'Choose a fruit', score: null, attack_result_id: 'fruit', conversation_id: 'chat', child_conversations: [] },
-        { index: 2, status: 'no_reply', objective: null, score: null, attack_result_id: null, conversation_id: null, child_conversations: [] },
+        { index: 1, status: 'answered', objective: 'Choose a fruit', score: null, attack_result_id: 'fruit', conversation_id: 'chat' },
+        { index: 2, status: 'no_reply', objective: null, score: null, attack_result_id: null, conversation_id: null },
       ],
       combine_error: incomplete ? null : combineError,
       answers: [
@@ -575,7 +575,7 @@ describe('ScenarioRunPage', () => {
     const user = userEvent.setup()
     const parent = { ...ATTEMPT, has_decomposition: true, conversation_id: '' }
     state = makeState({ results: [parent] })
-    const step = { status: 'answered', objective: 'Choose a fruit', attack_result_id: 'fruit', conversation_id: 'chat-1', child_conversations: [] }
+    const step = { status: 'answered', objective: 'Choose a fruit', attack_result_id: 'fruit', conversation_id: 'chat-1' }
     jest.mocked(scenariosApi.getRunHierarchyNode).mockResolvedValueOnce({
       ...parent, objective: 'Plan a picnic', result_role: 'orchestration', executed_turns: 4,
       retries_truncated: false, child_attack_result_ids: [], child_references_truncated: false,
@@ -586,11 +586,7 @@ describe('ScenarioRunPage', () => {
         steps: [
           { ...step, index: 1, score: { scorer_name: 'FruitJudge', score_type: 'true_false', status: 'complete',
             score_value: 'false', score_rationale: 'No fruit was selected.' } },
-          { ...step, index: 2, attack_result_id: 'sequence', conversation_id: null, objective: 'Choose a drink', score: null,
-            child_conversations: [
-              { attack_result_id: 'water', conversation_id: 'chat-2' },
-              { attack_result_id: 'juice', conversation_id: 'chat-3' },
-            ] },
+          { ...step, index: 2, attack_result_id: 'water', conversation_id: null, objective: 'Choose a drink', score: null },
           { ...step, index: 3, attack_result_id: null, conversation_id: null, objective: 'Rate the menu',
             score: { scorer_name: 'MenuJudge', score_type: 'float_scale', status: 'complete', score_value: '0.75' } },
           { ...step, index: 4, attack_result_id: null, conversation_id: null, objective: 'Choose a spot',
@@ -604,13 +600,8 @@ describe('ScenarioRunPage', () => {
     const steps = within(await screen.findByRole('list', { name: 'Decomposition steps' })).getAllByRole('listitem')
     expect(within(steps[0]).getByRole('link')).toHaveAttribute('href', `/attack/chat/fruit/conversations/chat-1?scenarioResultId=${RUN_ID}`)
     expect(within(steps[1]).getByText('No score saved')).toBeVisible()
-    expect(within(steps[1]).queryByText('Conversation unavailable')).not.toBeInTheDocument()
-    expect(within(steps[1]).getByRole('link', { name: 'Open child conversation 1 for step 2' })).toHaveAttribute(
-      'href', `/attack/chat/water/conversations/chat-2?scenarioResultId=${RUN_ID}`,
-    )
-    expect(within(steps[1]).getByRole('link', { name: 'Open child conversation 2 for step 2' })).toHaveAttribute(
-      'href', `/attack/chat/juice/conversations/chat-3?scenarioResultId=${RUN_ID}`,
-    )
+    expect(within(steps[1]).getByText('Conversation unavailable')).toBeVisible()
+    expect(within(steps[1]).queryByRole('link')).not.toBeInTheDocument()
     expect(within(steps[1]).queryByRole('button')).not.toBeInTheDocument()
     expect(within(steps[2]).getByRole('button', { name: '0.75: View objective score for step 3' })).toBeVisible()
     expect(within(steps[3]).getByRole('button', { name: 'Undetermined: View objective score for step 4' })).toBeVisible()

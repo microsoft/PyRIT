@@ -3,9 +3,8 @@
 
 """Read a saved decomposition's evidence without adding its steps to the scenario hierarchy."""
 
-from uuid import UUID
-
-from pydantic import ValidationError
+from collections.abc import Mapping
+from typing import Any
 
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import MemoryInterface
@@ -13,175 +12,71 @@ from pyrit.models import (
     AttackResult,
     AttackResultSelection,
     DecompositionResultMetadata,
-    DecompositionStepResultMetadata,
+    DecompositionStepRecord,
     ScenarioProgressScore,
 )
-from pyrit.models.scenario_hierarchy import (
-    ScenarioDecompositionAnswer,
-    ScenarioDecompositionDetails,
-    ScenarioDecompositionStep,
-    ScenarioStepConversation,
-)
-from pyrit.output._derivation import LinkedStep, linked_steps, orchestration_answers
-from pyrit.output.scenario_result.steps import LinkedStepReader
+from pyrit.models.scenario_hierarchy import ScenarioDecompositionDetails, ScenarioDecompositionStep
 
 
 async def read_decomposition_async(
-    *, memory: MemoryInterface, scenario_result_id: str, attack_result_id: str
-) -> ScenarioDecompositionDetails | None:
+    *, memory: MemoryInterface, attack_result_id: str, attack_metadata: Mapping[str, Any]
+) -> ScenarioDecompositionDetails:
     """
-    Resolve only the links recorded by the selected, scenario-owned parent.
+    Read the steps and judged answers a decomposition recorded.
+
+    A step whose result or conversation isn't saved keeps its recorded status, without those details.
+
+    Args:
+        memory (MemoryInterface): The memory holding the step results.
+        attack_result_id (str): The decomposition's own result ID, named in errors.
+        attack_metadata (Mapping[str, Any]): The metadata saved on that result.
 
     Returns:
-        ScenarioDecompositionDetails | None: Saved evidence, or None if the parent or decomposition is absent.
+        ScenarioDecompositionDetails: The saved steps and answers.
 
     Raises:
-        MemoryDataException: If the saved decomposition or a non-null step link is damaged.
+        MemoryDataException: If the decomposition's metadata can't be read.
     """
-    parents = await memory.get_attack_results_async(
-        scenario_result_id=scenario_result_id, attack_result_ids=[attack_result_id]
-    )
-    if not parents:
-        return None
-    parent = parents[0]
-    if DecompositionResultMetadata.METADATA_KEY not in parent.metadata:
-        return None
-    if parent.metadata[DecompositionResultMetadata.METADATA_KEY] is None:
-        raise MemoryDataException(message=f"Decomposition {attack_result_id}: saved metadata is null.")
     try:
-        metadata = DecompositionResultMetadata.from_metadata(parent.metadata)
+        metadata = DecompositionResultMetadata.from_metadata(attack_metadata)
     except ValueError as exc:
-        location = f"Decomposition {attack_result_id}"
-        if isinstance(exc, ValidationError):
-            path = exc.errors()[0]["loc"]
-            if len(path) >= 2 and path[0] == "steps" and isinstance(path[1], int):
-                location += f", step {path[1] + 1}"
-        raise MemoryDataException(message=f"{location}: invalid saved metadata.") from exc
+        raise MemoryDataException(message=f"Decomposition {attack_result_id}: invalid saved metadata.") from exc
 
-    steps: list[ScenarioDecompositionStep] = []
-    for index, record in enumerate(metadata.steps, start=1):
-        step = ScenarioDecompositionStep(index=index, status=record.status)
-        if record.result_id is not None:
-            try:
-                step.attack_result_id = str(UUID(record.result_id.lower()))
-            except ValueError as exc:
-                raise MemoryDataException(
-                    message=f"Decomposition {attack_result_id}, step {index}: invalid saved result ID."
-                ) from exc
-        steps.append(step)
-    await _resolve_steps_async(memory=memory, parent=parent, metadata=metadata, steps=steps)
+    # Steps run outside the scenario, and a reused decomposition keeps the steps of the run it came from.
+    results = await memory.get_attack_results_async(
+        attack_result_ids=[step.result_id for step in metadata.steps if step.result_id is not None],
+        result_selection=AttackResultSelection.ALL_RESULTS,
+    )
+    stats = await memory.get_conversation_stats_async(
+        conversation_ids=[result.conversation_id for result in results if result.conversation_id]
+    )
+    results_by_id = {result.attack_result_id: result for result in results}
+    with_messages = {conversation_id for conversation_id, stat in stats.items() if stat.message_count}
     return ScenarioDecompositionDetails(
-        steps=steps,
-        combine_error=metadata.combine_error,
-        answers=[
-            ScenarioDecompositionAnswer(**answer, decides_outcome=index == 0 and metadata.answer is not None)
-            for index, answer in enumerate(orchestration_answers(parent))
+        steps=[
+            _build_step(
+                index=index,
+                record=record,
+                result=results_by_id.get(record.result_id) if record.result_id is not None else None,
+                with_messages=with_messages,
+            )
+            for index, record in enumerate(metadata.steps, start=1)
         ],
+        answers=metadata.judged_answers,
+        combine_error=metadata.combine_error,
     )
 
 
-def _saved_links(attack: AttackResult) -> list[LinkedStep]:
-    # Memory returns canonical UUIDs even when the persisted link used a different spelling.
-    key = DecompositionResultMetadata.METADATA_KEY
-    if key in attack.metadata and attack.metadata[key] is None:
-        raise ValueError("Linked decomposition metadata is null.")
-    return [
-        link._replace(attack_result_id=str(UUID(link.attack_result_id.lower())))
-        if link.attack_result_id is not None
-        else link
-        for link in linked_steps(attack)
-    ]
-
-
-async def _resolve_steps_async(
-    *,
-    memory: MemoryInterface,
-    parent: AttackResult,
-    metadata: DecompositionResultMetadata,
-    steps: list[ScenarioDecompositionStep],
-) -> None:
-    requested = [step.attack_result_id for step in steps if step.attack_result_id is not None]
-    if not requested:
-        return
-
-    # A reused result belongs to the new run's operation, but its steps stay in the operation that ran them.
-    operation_id = parent.operation_id
-    source_id = parent.metadata.get("cached_from_attack_result_id")
-    if source_id is not None:
-        sources = await memory.get_attack_results_async(
-            attack_result_ids=[source_id], result_selection=AttackResultSelection.ALL_RESULTS
-        )
-        if not sources:
-            raise MemoryDataException(
-                message=f"Decomposition {parent.attack_result_id}: the result it was reused from is missing."
-            )
-        operation_id = sources[0].operation_id
-
-    async def read_standalone_async(ids: list[str]) -> list[AttackResult]:
-        # Step executions and their descendants have no scenario attribution.
-        children = await memory.get_attack_results_async(
-            attack_result_ids=ids,
-            include_scenario_attacks=False,
-            result_selection=AttackResultSelection.ALL_RESULTS,
-        )
-        return [child for child in children if child.operation_id == operation_id]
-
-    first_by_owner: dict[str, DecompositionStepResultMetadata] = {}
-
-    def validate_placement(*, owner: AttackResult, index: int, child: AttackResult) -> None:
-        path = metadata if owner is parent else DecompositionResultMetadata.from_metadata(owner.metadata)
-        placement = DecompositionStepResultMetadata.from_metadata(child.metadata)
-        path.validate_step_placement(
-            placement=placement,
-            index=index,
-            first=first_by_owner.setdefault(owner.attack_result_id, placement),
-        )
-
-    results = {result.attack_result_id: result for result in await read_standalone_async(requested)}
-    available: list[tuple[ScenarioDecompositionStep, AttackResult]] = []
-    for step in steps:
-        if step.attack_result_id is None:
-            continue
-        location = f"Decomposition {parent.attack_result_id}, step {step.index}"
-        result = results.get(step.attack_result_id)
-        if result is None:
-            raise MemoryDataException(message=f"{location}: saved result is missing or outside this operation or run.")
-        try:
-            validate_placement(owner=parent, index=step.index, child=result)
-        except ValueError as exc:
-            raise MemoryDataException(message=f"{location}: saved result has invalid step placement.") from exc
+def _build_step(
+    *, index: int, record: DecompositionStepRecord, result: AttackResult | None, with_messages: set[str]
+) -> ScenarioDecompositionStep:
+    step = ScenarioDecompositionStep(index=index, status=record.status, attack_result_id=record.result_id)
+    if result is not None:
         step.objective = result.objective
         step.score = _step_score(result)
         step.error_message = result.error_message
-        destinations = {result.attack_result_id: result}
-        reader = LinkedStepReader(read_async=read_standalone_async, links=_saved_links)
-        try:
-            async for owner, link, child in reader.walk_async(attack=result):
-                if child is None:
-                    continue
-                if link.status is not None:
-                    validate_placement(owner=owner, index=link.index, child=child)
-                destinations[child.attack_result_id] = child
-        except ValueError as exc:
-            raise MemoryDataException(message=f"{location}: invalid or missing linked child result.") from exc
-        available.extend((step, child) for child in destinations.values() if child.conversation_id)
-
-    if not available:
-        return
-    stats = await memory.get_conversation_stats_async(
-        conversation_ids=[result.conversation_id for _, result in available]
-    )
-    for step, result in available:
-        if result.conversation_id not in stats or not stats[result.conversation_id].message_count:
-            continue
-        if result.attack_result_id == step.attack_result_id:
-            step.conversation_id = result.conversation_id
-        else:
-            step.child_conversations.append(
-                ScenarioStepConversation(
-                    attack_result_id=result.attack_result_id, conversation_id=result.conversation_id
-                )
-            )
+        step.conversation_id = result.conversation_id if result.conversation_id in with_messages else None
+    return step
 
 
 def _step_score(result: AttackResult) -> ScenarioProgressScore | None:

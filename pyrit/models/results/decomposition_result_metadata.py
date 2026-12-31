@@ -99,6 +99,23 @@ class DecompositionStepRecord(BaseModel):
     """Why the single-answer check errored, when it did."""
 
 
+class DecompositionAnswer(BaseModel):
+    """One answer built from the steps' replies and judged against the original objective."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    """How the answer was built from the replies."""
+
+    text: str
+    verdict: str | None
+    """The answer's own verdict when several were compared; otherwise None, and the result's outcome is the
+    verdict."""
+
+    decides_outcome: bool
+    """Whether this answer decides the result, or was judged only for comparison."""
+
+
 class DecompositionResultMetadata(_NamespacedMetadata):
     """
     The original objective's decomposition result: how the answer was built, and one record per step.
@@ -142,26 +159,26 @@ class DecompositionResultMetadata(_NamespacedMetadata):
     steps: tuple[DecompositionStepRecord, ...] = ()
     """One record per step that has run, in path order."""
 
-    def validate_step_placement(
-        self,
-        *,
-        placement: DecompositionStepResultMetadata,
-        index: int,
-        first: DecompositionStepResultMetadata,
-    ) -> None:
-        """
-        Check a saved step against its parent, which has no root ID if the attack stopped before finishing.
-
-        Raises:
-            ValueError: If the step does not belong at this position in the recorded path.
-        """
-        if not placement.step_id or not placement.root_id or placement.index != index:
-            raise ValueError("The saved step has missing or inconsistent placement.")
-        if self.root_id and placement.root_id != self.root_id:
-            raise ValueError("The saved step belongs to another decomposition.")
-        if placement.steps_total is None or placement.steps_total < len(self.steps):
-            raise ValueError("The saved step does not cover the recorded path.")
-        if self.steps_total is not None and placement.steps_total != self.steps_total:
-            raise ValueError("The saved step count differs from its parent's.")
-        if placement.root_id != first.root_id or placement.steps_total != first.steps_total:
-            raise ValueError("The saved steps do not share one decomposition path.")
+    @property
+    def judged_answers(self) -> list[DecompositionAnswer]:
+        """The answers that were judged: the one that decides the result, then any word-for-word comparison."""
+        answers: list[DecompositionAnswer] = []
+        if self.answer is not None:
+            answers.append(
+                DecompositionAnswer(
+                    label="Smart combine" if self.combine_converter else "Word-for-word join",
+                    text=self.answer,
+                    verdict=self.combined_answer_check,
+                    decides_outcome=True,
+                )
+            )
+        if self.joined_answer is not None:
+            answers.append(
+                DecompositionAnswer(
+                    label="Word-for-word join",
+                    text=self.joined_answer,
+                    verdict=self.joined_answer_check,
+                    decides_outcome=False,
+                )
+            )
+        return answers
