@@ -339,11 +339,18 @@ class PDFConverter(Converter):
         broken_lines = []
         for line in lines:
             if " " not in line:
-                start = 0
-                for end in range(1, len(line)):
-                    if pdfmetrics.stringWidth(line[start : end + 1], font_name, self._font_size) > max_width:
+                start, width = 0, 0.0
+                for end, char in enumerate(line):
+                    char_width = pdfmetrics.stringWidth(char, font_name, self._font_size)
+                    width += char_width
+                    # The running width rounds differently at an exact fit, so confirm with the width of the whole part.
+                    if (
+                        width > max_width
+                        and end > start
+                        and pdfmetrics.stringWidth(line[start : end + 1], font_name, self._font_size) > max_width
+                    ):
                         broken_lines.append(line[start:end])
-                        start = end
+                        start, width = end, char_width
                 line = line[start:]
             broken_lines.append(line)
         return broken_lines

@@ -662,6 +662,17 @@ async def test_convert_async_breaks_words_wider_than_the_column_async(*, column_
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_convert_async_does_not_remeasure_a_long_word_async() -> None:
+    long_word = "QWxhZGRpbjpvcGVuIHNlc2FtZQ" * 20
+
+    with patch("reportlab.pdfbase.pdfmetrics.stringWidth", wraps=stringWidth) as spy_width:
+        await PDFConverter().convert_async(prompt=long_word)
+
+    measured_characters = sum(len(call.args[0]) for call in spy_width.call_args_list)
+    assert measured_characters <= 4 * len(long_word)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("converter_color", "item_color", "expected"),
     [
