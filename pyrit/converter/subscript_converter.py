@@ -1,11 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from pyrit.common.text_helper import graphemes
-from pyrit.converter.word_level_converter import WordLevelConverter
+from pyrit.converter.superscript_converter import SuperscriptConverter
 
 
-class SubscriptConverter(WordLevelConverter):
+class SubscriptConverter(SuperscriptConverter):
     """
     Converts text to Unicode subscript characters.
 
@@ -15,7 +14,7 @@ class SubscriptConverter(WordLevelConverter):
     single-code-point cluster is looked up, and any other cluster is kept whole.
     """
 
-    _subscript_map: dict[str, str] = {
+    _character_map = {
         "0": "\u2080",
         "1": "\u2081",
         "2": "\u2082",
@@ -49,21 +48,3 @@ class SubscriptConverter(WordLevelConverter):
         "(": "\u208d",
         ")": "\u208e",
     }
-
-    async def convert_word_async(self, word: str) -> str:
-        """
-        Convert a single word into Unicode subscript characters.
-
-        Args:
-            word (str): The word to be converted.
-
-        Returns:
-            str: The converted word.
-        """
-        result = []
-        for cluster in graphemes(word):
-            if len(cluster) == 1 and cluster in self._subscript_map:
-                result.append(self._subscript_map[cluster])
-            else:
-                result.append(cluster)
-        return "".join(result)

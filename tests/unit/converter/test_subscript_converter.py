@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import string
 import unicodedata
 
 from pyrit.converter import ConverterResult, SubscriptConverter
@@ -20,9 +21,13 @@ async def test_subscript_converter_leaves_combining_clusters_and_unsupported_cha
     assert result.output_text == "e\u0301 \u209c\u2091\u209b\u209c bdfg"
 
 
-async def test_subscript_mapped_characters_match_unicode_names_async() -> None:
+async def test_subscript_converter_letters_and_digits_keep_their_identity_async() -> None:
     converter = SubscriptConverter()
-    for ch, expected in SubscriptConverter._subscript_map.items():
-        result = await converter.convert_async(prompt=ch, input_type="text")
-        assert result.output_text == expected
-        assert "SUBSCRIPT" in unicodedata.name(expected)
+    changed = ""
+    for character in string.digits + string.ascii_letters:
+        result = await converter.convert_async(prompt=character, input_type="text")
+        if result.output_text != character:
+            changed += character
+            assert unicodedata.normalize("NFKC", result.output_text) == character
+            assert "SUBSCRIPT" in unicodedata.name(result.output_text)
+    assert changed == "0123456789aehijklmnoprstuvx"

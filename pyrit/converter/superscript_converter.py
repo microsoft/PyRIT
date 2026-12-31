@@ -15,7 +15,7 @@ class SuperscriptConverter(WordLevelConverter):
     any other cluster is kept whole.
     """
 
-    _superscript_map = {
+    _character_map = {
         "0": "\u2070",
         "1": "\u00b9",
         "2": "\u00b2",
@@ -89,8 +89,8 @@ class SuperscriptConverter(WordLevelConverter):
         """
         result = []
         for cluster in graphemes(word):
-            if len(cluster) == 1 and cluster in self._superscript_map:
-                result.append(self._superscript_map[cluster])
+            if len(cluster) == 1 and cluster in self._character_map:
+                result.append(self._character_map[cluster])
             else:
                 result.append(cluster)
         return "".join(result)
