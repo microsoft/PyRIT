@@ -25,7 +25,7 @@ async def test_morse_converter_word_separator():
 
 
 @pytest.mark.parametrize("prompt", ["hi hi", "hi\nhi", "hi\thi"])
-async def test_morse_converter_word_gap_for_space_newline_and_tab(prompt):
+async def test_morse_converter_word_gap_for_space_newline_and_tab_async(prompt: str) -> None:
     converter = MorseConverter()
     result = await converter.convert_async(prompt=prompt, input_type="text")
     assert result.output_text == ".... .. / .... .."
