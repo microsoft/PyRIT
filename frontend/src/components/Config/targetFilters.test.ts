@@ -58,8 +58,8 @@ describe('getTargetFilterOptions', () => {
     ])
     expect(options.outputs.map((option) => option.label)).toEqual(['Text', 'Audio'])
     expect(options.capabilities).toEqual([
-      { value: 'supports_json_schema', label: 'JSON Schema' },
       { value: 'supports_system_prompt', label: 'System Prompt' },
+      { value: 'supports_json_schema', label: 'JSON Schema' },
     ])
   })
 
@@ -89,7 +89,7 @@ describe('getTargetFilterOptions', () => {
   it('should only count capabilities that are explicitly supported', () => {
     const options = getTargetFilterOptions([imageChat, bare])
 
-    expect(options.capabilities.map((option) => option.value)).toEqual(['supports_json_schema', 'supports_system_prompt'])
+    expect(options.capabilities.map((option) => option.value)).toEqual(['supports_system_prompt', 'supports_json_schema'])
   })
 
   it('should offer Shared and Yours only when targets use both', () => {

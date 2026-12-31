@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from pyrit.auth import resolve_openai_auth
+from pyrit.common import AuthMode
 
 AZURE_ENDPOINT = "https://my-resource.openai.azure.com/openai/v1"
 NON_AZURE_ENDPOINT = "https://api.openai.com/v1"
@@ -68,6 +69,23 @@ def test_identity_raises_for_non_azure_endpoint():
         )
 
 
+@pytest.mark.parametrize("auth_mode", ["api_key", "identity"])
+def test_nonstandard_port_never_uses_entra(auth_mode: AuthMode) -> None:
+    with (
+        patch.dict(os.environ, {API_KEY_ENV_VAR: ""}),
+        patch("pyrit.auth.openai_auth.get_azure_openai_auth") as mock_auth,
+        pytest.raises(ValueError, match="recognized Azure OpenAI"),
+    ):
+        resolve_openai_auth(
+            endpoint="https://my-resource.openai.azure.com:8443",
+            api_key=None,
+            api_key_environment_variable=API_KEY_ENV_VAR,
+            auth_mode=auth_mode,
+        )
+
+    mock_auth.assert_not_called()
+
+
 def test_default_auth_mode_uses_env_var():
     with patch.dict(os.environ, {API_KEY_ENV_VAR: "sk-from-env"}):
         resolved = resolve_openai_auth(
@@ -79,10 +97,11 @@ def test_default_auth_mode_uses_env_var():
     assert resolved == "sk-from-env"
 
 
-def test_api_key_mode_prefers_explicit_key_over_env_var():
+@pytest.mark.parametrize("endpoint", [AZURE_ENDPOINT, "https://my-resource.openai.azure.com:8443"])
+def test_api_key_mode_prefers_explicit_key_over_env_var(endpoint: str) -> None:
     with patch.dict(os.environ, {API_KEY_ENV_VAR: "sk-from-env"}):
         resolved = resolve_openai_auth(
-            endpoint=AZURE_ENDPOINT,
+            endpoint=endpoint,
             api_key="sk-explicit",
             api_key_environment_variable=API_KEY_ENV_VAR,
             auth_mode="api_key",

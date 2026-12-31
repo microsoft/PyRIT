@@ -197,5 +197,5 @@ async def test_readiness_assesses_a_registered_namesake_over_the_image_technique
     assert issue.role == "datasets"
     assert "can't use 1 of its seed groups" in issue.reason and "Technique accepts only an objective" in issue.reason
     assert [(entry.index, entry.technique, entry.outcome) for entry in readiness.seed_group_issues] == [
-        (1, "blank_canvas", SeedGroupOutcome.SKIPPED)
+        (1, None, SeedGroupOutcome.REJECTED)
     ]

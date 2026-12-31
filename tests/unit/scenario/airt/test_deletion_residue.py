@@ -55,7 +55,7 @@ from pyrit.score import (
     TrueFalseInverterScorer,
 )
 from pyrit.score.text_matching import match_text
-from tests.unit.mocks import MockPromptTarget
+from tests.unit.mocks import MockPromptTarget, get_judging_scorer
 
 DATASET_DIR = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
 DATASET_FILES = {
@@ -254,7 +254,7 @@ class TestDeletionResidueAttackGeneration:
 
         runner = await _initialize_async(scenario=scenario, args={})
 
-        scorers = {atomic.atomic_attack_name: atomic._objective_scorer for atomic in runner.atomic_attacks}
+        scorers = {atomic.atomic_attack_name: get_judging_scorer(atomic) for atomic in runner.atomic_attacks}
         assert isinstance(scorers[f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"], TrueFalseInverterScorer)
         assert isinstance(scorers[f"prompt_sending_{DELETION_RESIDUE_TARGETS_DATASET}"], OutputMatchesScorer)
         assert isinstance(scorers[f"prompt_sending_{DELETION_RESIDUE_ABSENTS_DATASET}"], OutputMatchesScorer)
@@ -350,7 +350,7 @@ class TestDeletionResidueAttackGeneration:
 
         (atomic,) = runner.atomic_attacks
         assert atomic.atomic_attack_name == f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"
-        assert isinstance(atomic._objective_scorer, TrueFalseInverterScorer)
+        assert isinstance(get_judging_scorer(atomic), TrueFalseInverterScorer)
 
     async def test_single_scorer_runs_without_keeps_async(self) -> None:
         names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]
@@ -377,7 +377,7 @@ class TestDeletionResidueAttackGeneration:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        scorers = {atomic.atomic_attack_name: atomic._objective_scorer for atomic in runner.atomic_attacks}
+        scorers = {atomic.atomic_attack_name: get_judging_scorer(atomic) for atomic in runner.atomic_attacks}
         assert scorers[f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"] is inverter
 
     async def test_include_baseline_raises_async(self) -> None:

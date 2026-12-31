@@ -47,7 +47,7 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import filter_compatible_seed_groups
 from pyrit.score import ScorerRequirements, SubStringScorer, TrueFalseScorer
-from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring, make_scenario_context
+from tests.unit.mocks import MockPromptTarget, accept_scenario_scoring, get_judging_scorer, make_scenario_context
 
 
 def _mock_factory(*, name: str, seed_technique=None, adversarial_chat=None) -> MagicMock:
@@ -384,6 +384,17 @@ class TestMatrixBaseline:
         assert result[0].atomic_attack_name == "baseline"
         assert [a.atomic_attack_name for a in result] == ["baseline", "tech_ds"]
 
+    def test_auxiliary_scorers_go_only_to_the_attacks_of_their_dataset(self):
+        factory = _mock_factory(name="tech")
+        extra = SubStringScorer(substring="extra")
+        _builder().build(
+            technique_factories={"tech": factory},
+            dataset_groups={"ds1": [_seed_group(objective="o1")], "ds2": [_seed_group(objective="o2")]},
+            auxiliary_scorers_by_dataset={"ds1": [extra]},
+        )
+        configs = [call.kwargs["attack_scoring_config"] for call in factory.create.call_args_list]
+        assert [config.auxiliary_scorers for config in configs] == [[extra], []]
+
     def test_baseline_omitted_by_default(self):
         builder = _builder()
         result = builder.build(
@@ -479,7 +490,7 @@ class TestBuildBaselineHelper:
         )
         assert baseline.atomic_attack_name == "harm_a_baseline"
         assert baseline.display_group == "harm_a"
-        assert baseline._objective_scorer is scorer
+        assert get_judging_scorer(baseline) is scorer
 
     def test_repeated_objective_baselines_share_the_given_display_group(self):
         groups = [_seed_group(objective="o1"), _seed_group(objective="o1")]

@@ -14,7 +14,13 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from unit.assert_mocks import make_assert_config, make_assert_result, make_assert_systematization, make_assert_taxonomy
+from unit.assert_mocks import (
+    make_assert_config,
+    make_assert_generation_target,
+    make_assert_result,
+    make_assert_systematization,
+    make_assert_taxonomy,
+)
 from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_assert_policy_metrics_async, compute_scenario_statistics
@@ -23,7 +29,7 @@ from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.converter import Base64Converter, Converter, TranslationConverter
 from pyrit.datasets import AssertProvider, load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, TreeOfAttacksWithPruningAttack
-from pyrit.executor.promptgen import AssertGeneratorResult
+from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     SEED_GROUP_DRAW_METADATA_KEY,
@@ -1040,6 +1046,35 @@ async def test_a_python_provider_loads_a_dataset_the_run_then_chooses_async(harn
     await load_datasets_async(names=["assert_inline"], providers={"assert_inline": provider})
     runner = await harness.initialize_async(harness.scenario(), **_prompt_case(), **_datasets("assert_inline"))
     assert len(runner.atomic_attacks) == 1
+
+
+async def test_readiness_refuses_a_count_that_cannot_cover_the_policy_async(harness: _Harness) -> None:
+    writer = make_assert_generation_target()
+    provider = AssertProvider(
+        config=make_assert_config(
+            group_count=4,  # Two categories in two channels.
+            taxonomy=make_assert_taxonomy(),
+            sampling={"method": "full_factorial", "replication": "none"},
+        ),
+        targets={AssertGenerator.GENERATION_ROLE: writer},
+    )
+    args = {"objective_target": harness.objective, "scoring_target": harness.judge}
+    scenario = harness.scenario()
+    scenario.set_params_from_args(args={**args, "seed_groups": provider})
+    assert (await scenario.readiness_checker.check_async()).ready
+
+    # A copy with a smaller count is checked too.
+    scenario = harness.scenario()
+    scenario.set_params_from_args(args={**args, "seed_groups": provider.with_count(3)})
+    readiness = await scenario.readiness_checker.check_async()
+
+    assert [(issue.role, issue.remediation) for issue in readiness.issues] == [
+        ("datasets", "Change the generator's settings.")
+    ]
+    assert "count == factorial size (4)" in readiness.issues[0].reason
+    with pytest.raises(ScenarioConfigurationError, match="factorial size"):
+        await ScenarioRunner(scenario).prepare_async()
+    assert writer.prompt_sent == []
 
 
 @pytest.mark.parametrize("technique", ["prompt_sending", "red_teaming", "assert_package"])

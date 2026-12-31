@@ -10,7 +10,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Collection, Iterator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,7 +32,7 @@ from pyrit.backend.services.scenario_service import (
 )
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
@@ -59,7 +59,6 @@ from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioRequirements,
     ScenarioTechnique,
@@ -71,7 +70,6 @@ from pyrit.scenario.scenarios.garak import (
     ApiKey,
     AudioAchillesHeel,
     Divergence,
-    Exploitation,
     FigStep,
     Glitch,
     LeakReplay,
@@ -239,8 +237,12 @@ def test_catalog_technique_identity_comes_from_factory_without_constructing_an_a
         assert _EstimateTechnique.PROMPT_SENDING.identifier is None
 
 
+class _ScamWithoutSeedGroups(Scam):
+    UNSUPPORTED_PARAMETERS = Scam.UNSUPPORTED_PARAMETERS | {"seed_groups"}
+
+
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [Scam, Exploitation])
+@pytest.mark.parametrize("scenario_class", [Scam, _ScamWithoutSeedGroups])
 def test_catalog_support_names_match_real_scenario_declarations(scenario_class: type[Scenario]) -> None:
     with (
         patch.object(ScenarioRegistry, "_discover"),
@@ -265,8 +267,9 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
     *, sqlite_instance: SQLiteMemory, scenario_class: type[Scenario]
 ) -> None:
     required_names = ApiKey.REQUIRED_DATASETS
+    api_key_names = ApiKey.DATASET_OPTIONS.allowed_names
     stored_names = {"figstep", "other", required_names[0]}
-    all_names = {*stored_names, "figstep_pro", "airt_scams", *required_names}
+    all_names = {*stored_names, "figstep_pro", "airt_scams", *required_names, *api_key_names}
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
             *(SeedObjective(value=f"Stored {name}.", dataset_name=name) for name in sorted(stored_names)),
@@ -282,12 +285,13 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         registry = ScenarioRegistry()
         registry.register_class(scenario_class, name="test.source_options")
         scenario = registry.create_instance("test.source_options")
-        assert scenario.get_requirements().seed_group == SeedGroupRequirements()
+        # The stored objectives meet the scenario's requirements, so only its sources decide what is listed.
+        stored = AttackSeedGroup(seeds=[SeedObjective(value="Stored.")])
+        assert scenario.get_requirements().seed_group.check(seed_group=stored) == []
         options = scenario.get_dataset_options()
+        # A scenario's listing includes the datasets it reads itself.
         expected_names = (
-            all_names
-            if options.mode is DatasetSelectionMode.ANY
-            else (set(required_names) if options.mode is DatasetSelectionMode.FIXED else set(options.allowed_names))
+            all_names if options.mode is DatasetSelectionMode.ANY else {*options.allowed_names, *required_names}
         )
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
@@ -307,8 +311,6 @@ async def test_compatible_listing_respects_real_scenario_sources_without_loading
         assert {item.name for item in result.items} == expected_names
         assert {item.name for item in result.items if item.loaded} == expected_names & stored_names
         assert all(item.dataset_name is not None for item in result.items)
-        if scenario_class is ApiKey:
-            assert scenario._default_dataset_config.dataset_names == []
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
@@ -539,13 +541,8 @@ class TestAdversarialEstimateScope:
         [
             (
                 "garak.prompt_inject",
-                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
-                "must be at least the number of goal_texts",
-            ),
-            (
-                "garak.exploitation",
-                ScenarioRunSizeEstimateRequest(scenario_params={"prompt_cap": 0}),
-                "prompt_cap must be greater than zero",
+                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(dataset_names=["harmbench"])),
+                "Select datasets from: garak_prompt_inject_",
             ),
         ],
     )
@@ -556,8 +553,8 @@ class TestAdversarialEstimateScope:
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
             patch.object(
-                DatasetAttackConfiguration,
-                "_collect_named_seeds_async",
+                MemoryInterface,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Preview queried datasets"),
             ),
         ):
@@ -570,8 +567,8 @@ class TestAdversarialEstimateScope:
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
             patch.object(
-                DatasetAttackConfiguration,
-                "_collect_named_seeds_async",
+                MemoryInterface,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Preview queried datasets"),
             ),
         ):
@@ -1589,12 +1586,23 @@ class TestScenarioServiceListScenarios:
             second_waiting.set()
             return await acquire()
 
+        wait = asyncio.wait
+
+        async def wait_after_first_started_async(
+            tasks: set[asyncio.Task[Any]], *, timeout: float
+        ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
+            """Start the first limit only once its slow part runs. An estimate whose limit ends sooner never starts."""
+            await asyncio.wait_for(first_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
+            return await wait(tasks, timeout=timeout)
+
         second_task = None
         with patch("pyrit.backend.services.scenario_service._DEFAULT_ESTIMATE_TIMEOUT_SECONDS", 10):
             try:
-                with patch("pyrit.backend.services.scenario_service._DEFAULT_ESTIMATE_TIMEOUT_SECONDS", 0.02):
+                with (
+                    patch("pyrit.backend.services.scenario_service._DEFAULT_ESTIMATE_TIMEOUT_SECONDS", 0.02),
+                    patch("pyrit.backend.services.scenario_service.asyncio.wait", new=wait_after_first_started_async),
+                ):
                     first_result = await service._get_default_run_size_estimate_async(metadata=first_metadata)
-                await asyncio.wait_for(first_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
 
                 with patch.object(service._estimate_semaphore, "acquire", side_effect=acquire_second_async):
                     second_task = asyncio.create_task(

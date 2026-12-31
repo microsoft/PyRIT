@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from unit.mocks import (
     judged_attack_identifier,
+    make_repeated_trial_scenario_result,
     make_scenario_result,
     make_sequential_attack_results,
     make_suite_execution,
@@ -178,6 +179,17 @@ def test_scenario_overview_uses_display_group_map_even_when_plan_labels_differ()
         )
     ]
     assert overview.producer_counts == ScenarioProducerCounts(unknown=ScenarioProducerCategoryCounts(attempts=1))
+
+
+def test_scenario_overview_keeps_per_trial_counts_beside_objective_verdict_counts():
+    # 4 objectives x 3 trials, each objective succeeding in one trial.
+    overview = scenario_overview(make_repeated_trial_scenario_result(objectives=4, trials=3))
+
+    assert overview.objective_executions == 12
+    assert overview.success_rate == 33
+    assert overview.repeats_trials
+    assert overview.objective_verdict_counts is not None
+    assert (overview.objective_verdict_counts.outcomes.successes, overview.objective_verdict_counts.planned) == (4, 4)
 
 
 def test_scenario_overview_keeps_the_answer_comparison_when_plan_labels_differ():
