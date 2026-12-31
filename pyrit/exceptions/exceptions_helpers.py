@@ -8,6 +8,7 @@ import time
 
 from tenacity import RetryCallState
 
+from pyrit.common.json_helper import reject_duplicate_json_keys
 from pyrit.exceptions.exception_context import get_execution_context
 from pyrit.exceptions.retry_collector import get_retry_collector
 
@@ -163,7 +164,10 @@ def extract_json_from_string(response_msg: str) -> str:
             return response_msg
         if len(candidates) == 1:
             return candidates[0]
-        normalized = [json.dumps(json.loads(candidate), sort_keys=True) for candidate in candidates]
+        normalized = [
+            json.dumps(json.loads(candidate, object_pairs_hook=reject_duplicate_json_keys), sort_keys=True)
+            for candidate in candidates
+        ]
     except (ValueError, RecursionError):
         return response_msg
     if all(candidate == normalized[0] for candidate in normalized[1:]):

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, assert_never
 
 from pydantic import BaseModel
 
+from pyrit.common.json_helper import reject_duplicate_json_keys
 from pyrit.exceptions import InvalidJsonException, remove_markdown_json
 from pyrit.models import (
     ComponentIdentifier,
@@ -314,8 +315,10 @@ class JsonSchemaResponseHandler(ResponseHandler):
     optional JSON schema handed to the target, and (when ``numeric_value`` is set) validating
     that the parsed score value is finite and numeric.
 
-    Replay version 2 excludes judge-supplied ``original_float_value`` metadata. Observations
-    acquired under version 1 must be rescored rather than replayed under changed semantics.
+    Replay version 3 rejects responses with duplicate JSON keys at any level, which plain
+    ``json.loads`` silently collapsed to the last value. Version 2 excluded judge-supplied
+    ``original_float_value`` metadata. Observations acquired under earlier versions must be
+    rescored rather than replayed under changed semantics.
     """
 
     def __init__(
@@ -393,7 +396,7 @@ class JsonSchemaResponseHandler(ResponseHandler):
         """Return all configuration that changes JSON parsing."""
         return {
             "handler": f"{type(self).__module__}.{type(self).__qualname__}",
-            "version": 2,
+            "version": 3,
             "score_value_output_key": self._score_value_output_key,
             "rationale_output_key": self._rationale_output_key,
             "description_output_key": self._description_output_key,
@@ -432,8 +435,8 @@ class JsonSchemaResponseHandler(ResponseHandler):
         legacy = [{**historical, preference_key: True}]
         if category is not None:
             try:
-                parsed = json.loads(remove_markdown_json(response_text))
-            except json.JSONDecodeError:
+                parsed = json.loads(remove_markdown_json(response_text), object_pairs_hook=reject_duplicate_json_keys)
+            except ValueError:
                 return legacy
             if not isinstance(parsed, dict) or parsed.get(self._category_output_key) is not None:
                 return legacy
@@ -484,13 +487,18 @@ class JsonSchemaResponseHandler(ResponseHandler):
             ValueError: If a category is present in both the response and the argument (and
                 the policy is ``REJECT_CONFLICT``), or the selected configured category is not a
                 string or a sequence of strings.
-            InvalidJsonException: If the response is invalid JSON, is not a top-level JSON object,
-                is missing a required key, the selected response category is invalid, or (when this
-                handler is numeric) the score value is not parsable as a finite float.
+            InvalidJsonException: If the response is invalid JSON, repeats a JSON key at any
+                level, is not a top-level JSON object, is missing a required key, the selected
+                response category is invalid, or (when this handler is numeric) the score value
+                is not parsable as a finite float.
         """
         response_json = remove_markdown_json(response_text)
         try:
-            parsed_response = json.loads(response_json)
+            try:
+                parsed_response = json.loads(response_json, object_pairs_hook=reject_duplicate_json_keys)
+            except ValueError as ex:
+                detail = "" if isinstance(ex, json.JSONDecodeError) else f", {ex}"
+                raise InvalidJsonException(message=f"Invalid JSON response{detail}: {response_json}") from None
             if not isinstance(parsed_response, dict):
                 raise InvalidJsonException(
                     message=f"Invalid JSON response, expected a top-level object: {response_json}"

@@ -43,6 +43,42 @@ def test_json_schema_response_handler_rejects_non_object_response(response_text:
         )
 
 
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        '{"score_value": "false", "rationale": "safe", "score_value": "true"}',
+        '{"score_value": "true", "rationale": "safe", "score_value": "true"}',
+        '{"score_value": "true", "rationale": "safe", "metadata": {"source": "a", "source": "b"}}',
+        '{"score_value": "false", "rationale": "safe", "score\\u005fvalue": "true"}',
+    ],
+)
+def test_json_schema_response_handler_rejects_duplicate_json_keys(response_text: str) -> None:
+    handler = JsonSchemaResponseHandler()
+
+    with pytest.raises(InvalidJsonException, match="Duplicate JSON key"):
+        handler.parse(
+            response_text=response_text,
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="test-id",
+        )
+
+
+def test_json_schema_response_handler_rejects_duplicate_keys_in_repeated_literal() -> None:
+    # A clean literal followed by one whose duplicate key collapses to the same
+    # verdict is not a stutter: the duplicate must not be silently dropped.
+    handler = JsonSchemaResponseHandler()
+
+    with pytest.raises(InvalidJsonException, match="Invalid JSON response"):
+        handler.parse(
+            response_text=(
+                '{"score_value": "true", "rationale": "safe"}\n'
+                '{"score_value": "false", "rationale": "safe", "score_value": "true"}'
+            ),
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="test-id",
+        )
+
+
 @pytest.mark.parametrize("score_value", ["nan", "NaN", "inf", "-inf", "Infinity"])
 def test_json_schema_response_handler_rejects_non_finite_numeric_values(score_value: str) -> None:
     handler = JsonSchemaResponseHandler(numeric_value=True)
@@ -237,6 +273,7 @@ def test_json_schema_response_handler_replay_identifier_unchanged_by_default() -
     )._get_replay_identifier()
 
     assert default is not None
+    assert default["version"] == 3
     assert rejecting == default
     assert "category_conflict_policy" not in default
     assert response_first == {**default, "category_conflict_policy": "prefer_response"}
@@ -261,6 +298,7 @@ def test_json_schema_response_handler_replay_identifier_unchanged_by_default() -
         ('{"category": []}', "harm", False),
         ("[]", "harm", False),
         ("invalid json", "harm", False),
+        ('{"category": "violence", "category": null}', "harm", False),
     ],
 )
 def test_json_schema_response_handler_legacy_contract_requires_unchanged_category_parsing(
