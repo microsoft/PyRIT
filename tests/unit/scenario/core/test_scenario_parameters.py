@@ -9,9 +9,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.common import REQUIRED_VALUE
+from pyrit.common.apply_defaults import GlobalDefaultValues
 from pyrit.converter import Base64Converter
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, Parameter, SeedObjective
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, Parameter, ScenarioErrorPolicy, SeedObjective
 from pyrit.prompt_target import PromptTarget
 from pyrit.scenario import (
     AtomicAttack,
@@ -21,7 +22,7 @@ from pyrit.scenario import (
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.scenario_parameters import get_common_parameters
+from pyrit.scenario.core.scenario_parameters import _resolve_scenario_error_policy, get_common_parameters
 from pyrit.scenario.run import scenario_identity
 from pyrit.score import Scorer
 
@@ -719,33 +720,22 @@ class TestObjectiveTargetResolution:
         with pytest.raises(TypeError, match="objective_target must be a PromptTarget, got object"):
             await ScenarioRunner(scenario).prepare_async()
 
-    async def test_default_non_target_value_raises_type_error(self) -> None:
-        """A registered default that isn't a PromptTarget raises TypeError."""
-        from pyrit.common import reset_default_values, set_default_value
-
+    async def test_a_run_without_a_target_looks_up_no_configured_default(self) -> None:
         scenario = _make_scenario(declared_params=[], include_common_params=True)
-        set_default_value(class_type=type(scenario), parameter_name="objective_target", value=object())
-        try:
-            scenario.set_params_from_args(args={})
-            with pytest.raises(TypeError, match="objective_target must be a PromptTarget, got object"):
-                await ScenarioRunner(scenario).prepare_async()
-        finally:
-            reset_default_values()
+        scenario.set_params_from_args(args={})
+        runner = ScenarioRunner(scenario)
+        found = (True, _mock_objective_target())
+        with patch.object(GlobalDefaultValues, "get_default_value", return_value=found) as lookup:
+            with pytest.raises(ValueError, match="objective_target is required"):
+                await runner.prepare_async()
+        lookup.assert_not_called()
 
-    async def test_valid_default_target_is_used_when_no_value_supplied(self) -> None:
-        """A registered default that is a valid PromptTarget is used when no value is supplied."""
-        from pyrit.common import reset_default_values, set_default_value
 
-        default_target = _mock_objective_target()
-        scenario = _make_scenario(declared_params=[], include_common_params=True)
-        set_default_value(class_type=type(scenario), parameter_name="objective_target", value=default_target)
-        try:
-            scenario.set_params_from_args(args={})
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
-            assert runner.scenario.settings.objective_target is default_target
-        finally:
-            reset_default_values()
+def test_a_run_without_a_policy_looks_up_no_configured_default() -> None:
+    found = (True, ScenarioErrorPolicy(max_error_percent=0))
+    with patch.object(GlobalDefaultValues, "get_default_value", return_value=found) as lookup:
+        assert _resolve_scenario_error_policy({}) == ScenarioErrorPolicy()
+    lookup.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")

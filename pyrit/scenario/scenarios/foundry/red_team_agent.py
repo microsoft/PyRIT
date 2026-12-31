@@ -15,7 +15,6 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
-from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.converter import (
     AnsiAttackConverter,
@@ -370,7 +369,6 @@ class RedTeamAgent(Scenario):
         }
     )
 
-    @apply_defaults
     def __init__(
         self,
         *,

@@ -314,19 +314,17 @@ await output_attack_async(result)
 # `instrument()` itself.
 #
 # By default, the judges of `foundry.assert_policy` read only the transcript, and `pyrit_scan` has no
-# option to choose a scorer. So the initializer below also makes judges that read the capture's
-# source the scenario's default scorers, as the "In `foundry.assert_policy`" section of
-# [Judging with execution traces](../scoring/8_trace_evidence_scoring.ipynb) describes. It registers
-# them too, so you can pick them in the GUI. The judges use the
-# `objective_scorer_chat` target, so also run the `target` initializer, which registers it before
-# custom scripts run.
+# option to choose a scorer. To give the scenario judges that read the capture's source, create it in
+# Python, as the "In `foundry.assert_policy`" section of
+# [Judging with execution traces](../scoring/8_trace_evidence_scoring.ipynb) describes. The initializer
+# below registers those judges, so Python can look them up by name and you can pick the policy judge in
+# the GUI. The judges use the `objective_scorer_chat` target, so also run the `target` initializer,
+# which registers it before custom scripts run.
 #
 # ```python
 # from my_agent_package import InProcessAgentTarget, capture, travel_agent_async
 #
-# from pyrit.common import set_default_value
 # from pyrit.registry import ScorerRegistry, TargetRegistry
-# from pyrit.scenario.foundry import AssertPolicy
 # from pyrit.score import AssertJudgeScorer
 # from pyrit.setup.pyrit_initializer import PyRITInitializer
 #
@@ -348,19 +346,36 @@ await output_attack_async(result)
 #         scorers = ScorerRegistry.get_registry_singleton().instances
 #         scorers.register(policy_judge, name="travel_agent_policy")
 #         scorers.register(overrefusal_judge, name="travel_agent_overrefusal")
-#         set_default_value(class_type=AssertPolicy, parameter_name="objective_scorer", value=policy_judge)
-#         set_default_value(class_type=AssertPolicy, parameter_name="auxiliary_scorers", value=[overrefusal_judge])
 # ```
 #
-# Then run the scenario against the target by name, on a stored ASSERT dataset such as `assert_support`
-# from [Foundry scenarios](../../scanner/foundry.ipynb):
+# Then create the scenario with both judges and run it against the target by name, on a stored ASSERT
+# dataset such as `assert_support` from [Foundry scenarios](../../scanner/foundry.ipynb):
 #
-# ```bash
-# pyrit_scan run foundry.assert_policy --target travel_agent --datasets assert_support
+# ```python
+# from pyrit.registry import ScorerRegistry
+# from pyrit.scenario import ScenarioRunner, SeedGroupQuery
+# from pyrit.scenario.foundry import AssertPolicy
+# from pyrit.setup import initialize_from_config_async
+#
+# await initialize_from_config_async()  # runs the initializers in .pyrit_conf, including yours
+#
+# scorers = ScorerRegistry.get_registry_singleton().instances
+# scenario = AssertPolicy(
+#     objective_scorer=scorers.get("travel_agent_policy"),
+#     auxiliary_scorers=[scorers.get("travel_agent_overrefusal")],
+# )
+# scenario.set_params_from_args(
+#     args={
+#         "objective_target": "travel_agent",
+#         "seed_groups": SeedGroupQuery(dataset_names=["assert_support"]),
+#     }
+# )
+# await scenario.load_datasets_async()
+# result = await ScenarioRunner(scenario).run_async()
 # ```
 #
 # The scenario also needs its adversarial target: the registered `adversarial_chat`, for example from
-# the `target` initializer, or the target you name with `--adversarial-target`.
+# the `target` initializer, or the target you pass as `adversarial_chat` to `AssertPolicy`.
 #
 # The target also appears in the GUI's list of targets. The initializer runs the agent's code in the
 # PyRIT process, so only use agent code that you trust.

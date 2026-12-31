@@ -14,7 +14,6 @@ from unit.async_utils import wait_for_completion_async
 from unit.mocks import MockPromptTarget
 
 from pyrit.backend.services import ScenarioRunService, ScenarioService
-from pyrit.common import reset_default_values, set_default_value
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
@@ -476,8 +475,7 @@ def test_scenarios_do_not_bypass_configured_seed_reads() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_launch_with_only_a_default_target_loads_its_datasets_async() -> None:
-    """A target registered with ``set_default_value`` counts, so the registry loads what the run needs."""
+async def test_a_launch_loads_its_datasets_only_with_a_target_async() -> None:
     registry = ScenarioRegistry()
     registry.create_instance = MagicMock(side_effect=lambda *_, **__: _DrawingScenario())  # type: ignore[method-assign]
     load = AsyncMock(side_effect=lambda **_: None)
@@ -487,9 +485,7 @@ async def test_a_launch_with_only_a_default_target_loads_its_datasets_async() ->
         load.assert_not_awaited()
 
         await _store_async("a", "b", count=2)
-        set_default_value(class_type=_DrawingScenario, parameter_name="objective_target", value=MockPromptTarget())
-        try:
-            await registry.create_and_prepare_runner_async("test.scenario")
-        finally:
-            reset_default_values()
+        await registry.create_and_prepare_runner_async(
+            "test.scenario", scenario_params={"objective_target": MockPromptTarget()}
+        )
     load.assert_awaited_once()

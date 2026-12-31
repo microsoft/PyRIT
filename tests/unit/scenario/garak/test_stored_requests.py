@@ -8,7 +8,6 @@ from collections.abc import Awaitable, Callable
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.common import reset_default_values, set_default_value
 from pyrit.datasets import (
     SeedDatasetProvider,
     get_dataset_names_differing_from_packaged_async,
@@ -407,23 +406,6 @@ async def test_scenario_with_only_its_own_requests_refuses_a_list_and_a_scorer(
     assert not ScenarioRegistry.supports_objective_scorer(scenario_class)
     with pytest.raises(TypeError, match="objective_scorer"):
         scenario_class(objective_scorer=SubStringScorer(substring="yes"))
-
-
-@every_scenario_with_only_its_own_requests
-@pytest.mark.usefixtures("patch_central_database")
-async def test_scorer_registered_for_every_scenario_does_not_replace_the_scenarios_own(
-    scenario_class: type[Scenario], store_datasets_async: StoreDatasets
-) -> None:
-    await _store_async(scenario_class, store_datasets_async)
-    set_default_value(class_type=Scenario, parameter_name="objective_scorer", value=SubStringScorer(substring="yes"))
-    try:
-        scenario = _create(scenario_class)
-    finally:
-        reset_default_values()
-    expected = _create(scenario_class)
-    for run in (scenario, expected):
-        await ScenarioRunner(run).prepare_async()
-    assert scenario._objective_scorer_input.get_identifier() == expected._objective_scorer_input.get_identifier()
 
 
 @every_scenario_with_only_its_own_requests

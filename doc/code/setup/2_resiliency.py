@@ -183,17 +183,16 @@ print(f"Total results: {len(result.attack_results)}")
 #
 # Settings you leave out keep their defaults. From `pyrit_scan` or `pyrit_shell`, pass `--scenario-error-policy max_error_percent=0`.
 #
-# To change the policy for every scenario, set it in an [initializer](./pyrit_initializer.ipynb):
+# A run takes its policy from its own parameters, so pass it to each run that needs other than the default:
 #
 # ```python
-# from pyrit.common.apply_defaults import set_default_value
 # from pyrit.models import ScenarioErrorPolicy
-# from pyrit.scenario import Scenario
 #
-# set_default_value(
-#     class_type=Scenario,
-#     parameter_name="scenario_error_policy",
-#     value=ScenarioErrorPolicy(max_error_percent=0),
+# scenario.set_params_from_args(
+#     args={
+#         "objective_target": objective_target,
+#         "scenario_error_policy": ScenarioErrorPolicy(max_error_percent=0),
+#     }
 # )
 # ```
 #

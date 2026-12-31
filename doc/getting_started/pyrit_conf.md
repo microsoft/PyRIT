@@ -500,7 +500,7 @@ The 3-layer model above determines **which config values are selected**. Once re
 3. Memory database is configured (from `memory_db_type`)
 4. Initializers are executed in listed order, then [background initializers](#background-initializers) start
 
-Because initializers run last, they can modify anything set up in earlier steps — including environment variables and the memory instance. In practice, built-in initializers like `target` and `scorer` only call `set_default_value` and `set_global_variable` and do not touch memory or environment variables. However, a custom initializer could override those if needed. When this happens, the initializer's changes take effect because it runs after the other settings have been applied.
+Because initializers run last, they can modify anything set up in earlier steps — including environment variables and the memory instance. In practice, built-in initializers like `target` and `scorer` register components and do not touch memory or environment variables. However, a custom initializer could override those if needed. When this happens, the initializer's changes take effect because it runs after the other settings have been applied.
 
 ## Usage
 

@@ -5,7 +5,6 @@
 from collections.abc import Sequence
 from typing import ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.converter import (
     AffineConverter,
     AsciiSmugglerConverter,
@@ -176,7 +175,6 @@ class Encoding(Scenario):
     )
     UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
-    @apply_defaults
     def __init__(
         self,
         *,
