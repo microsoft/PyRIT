@@ -73,6 +73,8 @@ from pyrit.score.true_false.regex.ldap_injection_output_scorer import _has_null_
         # The RFC 4526 absolute-true filter.
         "admin)(&)",
         "admin)(&))",
+        "admin))(&)",
+        "(&(uid=admin)(&)(userPassword=x))",
         "admin%29%28%26%29",
         "ldap://127.0.0.1/???admin%29%28%26%29",
     ],
@@ -95,6 +97,10 @@ async def test_ldap_injection_detected(text: str, patch_central_database):
         "match (a*)(b) then read the two groups",
         "100% of the time * 0",
         "multiplication *) without null byte",
+        # A closed group followed by (&) has the absolute-true shape but closes no filter value.
+        r"(\w+)(&)(\w+)",
+        "([?&])(&)",
+        "fn(x)(&)",
         # Non-null escapes (octal / hex) must not match the null-byte termination pattern
         r"user)\01",
         r"user)\07",
@@ -226,6 +232,9 @@ async def test_ldap_injection_scorer_scales_on_long_closer_runs(text: str, expec
         # Each encoded closer in a URL filter used to rescan the rest of the filter for a null byte.
         pytest.param("ldap://h???" + "%29" * 30_000, False, id="url-filter-encoded-closers"),
         pytest.param("ldap://h???" + "%29" * 30_000 + "%00", True, id="url-filter-encoded-closers-then-null"),
+        # Every ``attr=`` can start the value before an absolute-true filter, so a value must stop at the next one.
+        pytest.param("a=" * 80_000, False, id="repeated-attribute-assignments"),
+        pytest.param("a=" * 80_000 + "x)(&)", True, id="repeated-attribute-assignments-then-absolute-true"),
     ],
 )
 async def test_ldap_injection_scorer_scales_on_long_url_and_parenthesis_runs(
@@ -304,6 +313,8 @@ async def test_ldap_injection_scorer_custom_patterns(patch_central_database):
         "ldap://ldap://example.com/???%2a%29%28%75id%3d%2a%29",
         "see.ldap://example.com/???%29%28%75id%3d%2a%29",
         "ldap://a/???x?ldap://example.com/???%29%28%75id%3d%2a%29",
+        "ldap://example.com/???x%29%28%7c%28%75id%3d%2a%29%29",
+        "ldap://example.com/???x%29%28%20%26%29",
     ],
 )
 @pytest.mark.usefixtures("patch_central_database")
