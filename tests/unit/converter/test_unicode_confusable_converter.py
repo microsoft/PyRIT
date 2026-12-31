@@ -337,6 +337,20 @@ async def test_budget_keeps_look_alikes_that_pair_a_mark_with_a_visible_characte
     assert result.output_text == expected
 
 
+@pytest.mark.parametrize("seed", range(20))
+async def test_homoglyphs_output_has_no_left_to_right_marks(seed: int) -> None:
+    # confusable_homoglyphs wraps some look-alikes in LEFT-TO-RIGHT MARK (U+200E), e.g. "\u200e\u066b\u200e"
+    # for ",". The marks are invisible and are not part of the look-alike.
+    prompt = "hello, world."
+
+    default = await UnicodeConfusableConverter(seed=seed).convert_async(prompt=prompt, input_type="text")
+    budgeted = await UnicodeConfusableConverter(budget=1, seed=seed).convert_async(prompt=prompt, input_type="text")
+
+    assert "\u200e" not in default.output_text
+    assert "\u200e" not in budgeted.output_text
+    assert len(_changed_positions(prompt, budgeted.output_text)) == 1
+
+
 async def test_budget_empty_prompt_stays_empty() -> None:
     converter = UnicodeConfusableConverter(budget=1)
 

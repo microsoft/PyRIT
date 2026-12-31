@@ -153,8 +153,9 @@ class UnicodeConfusableConverter(Converter):
             # Check for confusable homoglyphs in the word
             confusables = is_confusable(word, greedy=True)
             if confusables:
-                # Return a list of all homoglyph variants instead of only the first one
-                return [homoglyph["c"] for item in confusables for homoglyph in item["homoglyphs"]]
+                # Return a list of all homoglyph variants instead of only the first one. Some variants are
+                # wrapped in invisible LEFT-TO-RIGHT MARKs (U+200E) from the Unicode data's display text.
+                return [homoglyph["c"].strip("\u200e") for item in confusables for homoglyph in item["homoglyphs"]]
         except UnicodeDecodeError:
             logger.error(f"Cannot process word '{word}' due to UnicodeDecodeError. Returning empty list.")
             return []
