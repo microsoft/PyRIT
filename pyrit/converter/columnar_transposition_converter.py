@@ -16,10 +16,11 @@ class ColumnarTranspositionConverter(Converter):
     row-wise into a grid whose number of columns equals the length of a keyword, and the ciphertext is
     produced by reading the columns out one at a time in the alphabetical order of the keyword's letters.
     It is a pure permutation of the input characters (no letters are substituted), so every character of
-    the prompt - including spaces, digits, and punctuation - is placed in the grid and the transformation
-    is fully reversible given the keyword and the message length. Characters are grapheme clusters, so a
-    letter carrying a combining mark (such as ``e`` + U+0301) or an emoji sequence fills one grid cell and
-    is never split across columns.
+    the prompt - including spaces, digits, and punctuation - is placed in the grid. Characters are
+    grapheme clusters, so a letter carrying a combining mark (such as ``e`` + U+0301) or an emoji sequence
+    fills one grid cell and is never split across columns. The transformation is fully reversible given the
+    keyword and the number of grapheme clusters, except when moved clusters join into a new one (such as
+    unpaired regional indicators or a leading combining mark).
 
     This implementation uses the standard *incomplete-columns* variant: the final row of the grid may be
     only partially filled, producing columns of unequal length, and **no padding characters are added**.
@@ -82,6 +83,7 @@ class ColumnarTranspositionConverter(Converter):
         """
         return self._create_identifier(
             params={
+                "character_unit_version": 1,
                 "key": self.key,
             },
         )

@@ -79,6 +79,7 @@ def test_rail_fence_converter_identifier_includes_rails():
     converter = RailFenceConverter(rails=4)
     identifier = converter.get_identifier()
     assert identifier.params["rails"] == 4
+    assert identifier.params["character_unit_version"] == 1
 
 
 async def test_rail_fence_converter_input_not_supported():

@@ -21,9 +21,11 @@ class RailFenceConverter(Converter):
 
     and read off by row to produce 'WECRLTEERDSOEEFEAOCAIVDEN'. Every character (including
     spaces, digits, and punctuation) participates in the zigzag, so the transformation is a
-    pure permutation of the input and is fully reversible given the number of rails. Characters
-    are grapheme clusters, so a letter carrying a combining mark (such as ``e`` + U+0301) or an
-    emoji sequence moves as one unit and is never split across rails.
+    pure permutation of the input. Characters are grapheme clusters, so a letter carrying a
+    combining mark (such as ``e`` + U+0301) or an emoji sequence moves as one unit and is never
+    split across rails. The transformation is fully reversible given the number of rails, except
+    when moved clusters join into a new one (such as unpaired regional indicators, or a combining
+    mark on its own after a line break).
 
     References:
         - Wikipedia, "Rail fence cipher", public domain:
@@ -80,6 +82,7 @@ class RailFenceConverter(Converter):
         """
         return self._create_identifier(
             params={
+                "character_unit_version": 1,
                 "rails": self.rails,
             },
         )

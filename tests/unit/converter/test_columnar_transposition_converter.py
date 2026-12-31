@@ -78,6 +78,7 @@ async def test_columnar_transposition_identifier_params():
     converter = ColumnarTranspositionConverter(key="ZEBRAS")
     identifier = converter.get_identifier()
     assert identifier.params["key"] == "ZEBRAS"
+    assert identifier.params["character_unit_version"] == 1
 
 
 @pytest.mark.parametrize(
