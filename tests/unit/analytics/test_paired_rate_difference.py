@@ -119,9 +119,10 @@ def test_one_multi_pair_cluster_leaves_no_p_value() -> None:
     assert result.mcnemar_p_value is None
 
 
-def test_two_clusters_use_one_degree_of_freedom() -> None:
+def test_bounds_are_clamped_to_minus_one_and_one() -> None:
     # Cluster a: scores -1, -1 (D = -2); cluster b: scores 0, 0 (D = 0). n = 4, d = -1/2,
-    # spread = (-2 + 1) ** 2 + (0 + 1) ** 2 = 2, v = 2 * 2 / 16 = 1/4, sqrt(v) = 1/2.
+    # spread = (-2 + 1) ** 2 + (0 + 1) ** 2 = 2, v = 2 * 2 / 16 = 1/4, sqrt(v) = 1/2. On 1 degree
+    # of freedom t is about 12.7, so the unclamped bounds would be about -6.9 and 5.9.
     result = compute_paired_success_rate_difference(
         reference_outcomes={"a1": S, "a2": S, "b1": S, "b2": F},
         candidate_outcomes={"a1": F, "a2": F, "b1": S, "b2": F},
@@ -129,7 +130,7 @@ def test_two_clusters_use_one_degree_of_freedom() -> None:
     )
     assert result.paired_difference == pytest.approx(-1 / 2)
     assert result.paired_difference_ci_lower == -1.0
-    assert result.paired_difference_ci_upper == pytest.approx(min(1.0, -1 / 2 + _T_975_DF1 / 2))
+    assert result.paired_difference_ci_upper == 1.0
 
 
 @pytest.mark.parametrize(
