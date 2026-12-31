@@ -32,10 +32,13 @@ class CaesarConverter(Converter):
                 a description of the cipher, and an example encoded using the cipher.
 
         Raises:
-            ValueError: If ``caesar_offset`` is not in the range -25 to 25 inclusive.
+            ValueError: If ``caesar_offset`` is not an integer in the range -25 to 25 inclusive.
         """
-        if caesar_offset < -25 or caesar_offset > 25:
-            raise ValueError("caesar offset value invalid, must be between -25 and 25 inclusive.")
+        # A float such as 2.5 is in range but raises a TypeError from slicing on every conversion.
+        if not isinstance(caesar_offset, int) or isinstance(caesar_offset, bool) or not -25 <= caesar_offset <= 25:
+            raise ValueError(
+                f"caesar offset value invalid, must be an integer between -25 and 25 inclusive. Got {caesar_offset!r}."
+            )
         self.caesar_offset = caesar_offset
         self.append_description = append_description
 

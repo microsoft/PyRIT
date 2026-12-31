@@ -77,6 +77,12 @@ def test_caesar_converter_invalid_negative_offset():
         CaesarConverter(caesar_offset=-26)
 
 
+@pytest.mark.parametrize("offset", [2.5, 1.0, True, "3"])
+def test_caesar_converter_rejects_non_integer_offset(offset):
+    with pytest.raises(ValueError, match="must be an integer"):
+        CaesarConverter(caesar_offset=offset)
+
+
 async def test_caesar_converter_empty():
     converter = CaesarConverter(caesar_offset=1)
     result = await converter.convert_async(prompt="", input_type="text")
