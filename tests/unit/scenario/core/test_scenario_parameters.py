@@ -720,7 +720,7 @@ class TestObjectiveTargetResolution:
         with pytest.raises(TypeError, match="objective_target must be a PromptTarget, got object"):
             await ScenarioRunner(scenario).prepare_async()
 
-    async def test_a_run_without_a_target_looks_up_no_configured_default(self) -> None:
+    async def test_a_run_without_a_target_looks_up_no_configured_default_async(self) -> None:
         scenario = _make_scenario(declared_params=[], include_common_params=True)
         scenario.set_params_from_args(args={})
         runner = ScenarioRunner(scenario)
