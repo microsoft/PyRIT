@@ -208,6 +208,7 @@ class TestStrategyExecutionContext:
         assert result == "success"
         assert "on_post_teardown observer failed" in caplog.text
         assert "RaisingEventHandler" in caplog.text
+        assert f"[MockStrategy (ID: {str(strategy._id)[:8]})]" in caplog.text
 
     @pytest.mark.parametrize("event", [StrategyEvent.ON_PRE_VALIDATE, StrategyEvent.ON_POST_VALIDATE])
     async def test_validation_observer_failure_fails_validation(self, event: StrategyEvent):

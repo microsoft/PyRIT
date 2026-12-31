@@ -74,7 +74,7 @@ class StrategyEvent(Enum):
     ON_ERROR = "on_error"
 
 
-# Events whose handler failures are logged but not raised, so they never interrupt
+# Events on which a handler's ``Exception`` is logged but not raised, so it does not interrupt
 # cleanup or replace the error that is already being handled.
 _BEST_EFFORT_EVENTS = frozenset({StrategyEvent.ON_PRE_TEARDOWN, StrategyEvent.ON_POST_TEARDOWN, StrategyEvent.ON_ERROR})
 
@@ -111,6 +111,9 @@ class StrategyEventHandler(ABC, Generic[StrategyContextT, StrategyResultT]):
     async def on_event_async(self, event_data: StrategyEventData[StrategyContextT, StrategyResultT]) -> None:
         """
         Handle a strategy event.
+
+        Raising an ``Exception`` fails the run, except on teardown and error events, where it is
+        only logged. Cancellation and other non-``Exception`` errors are raised on every event.
 
         Args:
             event_data: Data about the event that occurred.
@@ -263,9 +266,9 @@ class Strategy(ABC, Generic[StrategyContextT, StrategyResultT]):
         """
         Handle a strategy event by notifying all registered event handlers.
 
-        Every handler runs, and each handler failure is logged. Failures on teardown and error
-        events stop there, so cleanup finishes and the original error is kept. Failures on any
-        other event are raised once all handlers have finished.
+        Every handler runs, and each ``Exception`` a handler raises is logged. On teardown and
+        error events it stops there, so it does not interrupt cleanup or replace the original
+        error. On any other event it is raised once all handlers have finished.
 
         Args:
             event (StrategyEvent): The event that occurred.
@@ -276,6 +279,7 @@ class Strategy(ABC, Generic[StrategyContextT, StrategyResultT]):
         Raises:
             Exception: The handler's exception when exactly one handler fails on a raising event.
             ExceptionGroup: When more than one handler fails on a raising event.
+            BaseException: The first cancellation or other non-``Exception`` a handler raised, on any event.
         """
         event_data = StrategyEventData(
             event=event,
