@@ -39,6 +39,7 @@ from pyrit.models.catalog import (
     StoredRecipe,
     TechniqueRecipe,
 )
+from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import (
     SAVED_ENTRY_METADATA_KEY,
@@ -773,8 +774,9 @@ async def save_then_register_async(
             )
         )
         version = await _settle_async(asyncio.create_task(transaction))
+    written = recipe.model_copy(update={"schema_version": RECIPE_SCHEMA_VERSION})
     return SavedEntryWrite(
-        stored=StoredRecipe(ref=SavedEntryRef(kind=kind, name=name), recipe=recipe, version=version),
+        stored=StoredRecipe(ref=SavedEntryRef(kind=kind, name=name), recipe=written, version=version),
         running=current is None or replacing is not None,
     )
 

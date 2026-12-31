@@ -45,6 +45,7 @@ from pyrit.converter import (
     CaesarConverter,
     ColloquialWordswapConverter,
     ImageCompressionConverter,
+    PromptTemplateConverter,
     QRCodeConverter,
     RepeatTokenConverter,
     RolePlayToolCallConverter,
@@ -64,6 +65,7 @@ from pyrit.models.catalog import (
     RegistryRestoreReport,
     SavedEntryOwner,
 )
+from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
@@ -2661,7 +2663,7 @@ class TestPersistConverter:
 
         assert converter.origin is RegistryEntryOrigin.SAVED
         assert _saved_converter(tmp_path, "caesar_converter") == {
-            "schema_version": 1,
+            "schema_version": RECIPE_SCHEMA_VERSION,
             "class_module": "pyrit.converter.caesar_converter",
             "class_name": "CaesarConverter",
             "params": {"caesar_offset": 5},
@@ -2676,6 +2678,35 @@ class TestPersistConverter:
         restored = ConverterRegistry.get_registry_singleton().instances.get("caesar_converter")
         assert restored is not None
         assert restored.get_identifier().hash == saved_hash
+
+    @pytest.mark.parametrize("labeled", [True, False])
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            ({}, "TASK is 'say 'hi''"),
+            ({"task_template": "Do {{ prompt }} now", "strip_characters": "'"}, "Do say hi now"),
+        ],
+    )
+    async def test_restores_a_task_framing_converter_saved_by_an_older_pyrit(
+        self, tmp_path: Path, params: dict[str, Any], expected: str, labeled: bool
+    ) -> None:
+        folder = tmp_path / "converters"
+        folder.mkdir()
+        document = {
+            **({"schema_version": 1} if labeled else {}),
+            "class_module": "pyrit.converter.task_framing_converter",
+            "class_name": "TaskFramingConverter",
+            "params": params,
+        }
+        (folder / "framing.json").write_text(json.dumps(document))
+        ConverterRegistry.reset_registry_singleton()
+
+        report = await _restore(tmp_path)
+
+        assert report.failures == []
+        restored = ConverterRegistry.get_registry_singleton().instances.get("framing")
+        assert isinstance(restored, PromptTemplateConverter)
+        assert (await restored.convert_async(prompt="say 'hi'")).output_text == expected
 
     async def test_saves_without_an_owner_when_sign_in_is_off(
         self, upload_service: ConverterService, tmp_path: Path
