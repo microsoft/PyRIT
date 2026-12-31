@@ -433,7 +433,7 @@ class TestChunkedRequestAttackExecution:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestChunkedRequestBudgetIdentity:
-    """Tests for the chunk size and total length in the ChunkedRequest attack identity."""
+    """Tests for the request count settings and request wording in the ChunkedRequest attack identity."""
 
     def test_default_request_count_settings_are_omitted(self):
         target = _make_mock_target()
