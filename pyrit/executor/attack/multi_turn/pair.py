@@ -11,7 +11,6 @@ parameters (no tree branching, no off-topic pruning) hardcoded.
 
 import logging
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.executor.attack.component import PrependedConversationConfig
 from pyrit.executor.attack.core.attack_config import (
     AttackAdversarialConfig,
@@ -52,11 +51,10 @@ class PAIRAttack(TreeOfAttacksWithPruningAttack):
     #: PAIR never branches, so it never continues a copied adversarial conversation.
     ADVERSARIAL_TARGET_REQUIREMENTS = _ADVERSARIAL_REQUIREMENTS
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        objective_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        objective_target: PromptTarget,
         attack_adversarial_config: AttackAdversarialConfig,
         attack_converter_config: AttackConverterConfig | None = None,
         attack_scoring_config: AttackScoringConfig | None = None,

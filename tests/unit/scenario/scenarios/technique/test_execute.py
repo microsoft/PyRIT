@@ -1622,13 +1622,13 @@ class TestExecute:
         assert len(target.prompt_sent) == 2
         assert result.completed_results[0].executed_turns == 14
 
-    def test_factory_budget_uses_configured_global_default(self, scorer: MagicMock) -> None:
-        from pyrit.common import get_global_default_values
-
-        factory = AttackTechniqueFactory(name="red", attack_class=RedTeamingAttack)
-        with patch.object(get_global_default_values(), "get_default_value", return_value=(True, 3)):
-            extended = factory.with_extra_turns(turns=12)
-        assert extended._attack_kwargs["max_turns"] == 15
+    @pytest.mark.parametrize(("attack_kwargs", "expected"), [({"max_turns": 3}, 15), ({}, 22)])
+    def test_factory_budget_uses_attack_kwargs_then_constructor_default(
+        self, attack_kwargs: dict[str, Any], expected: int
+    ) -> None:
+        factory = AttackTechniqueFactory(name="red", attack_class=RedTeamingAttack, attack_kwargs=attack_kwargs)
+        extended = factory.with_extra_turns(turns=12)
+        assert extended._attack_kwargs["max_turns"] == expected
         with pytest.raises(ValueError, match="nonnegative"):
             factory.with_extra_turns(turns=-1)
 

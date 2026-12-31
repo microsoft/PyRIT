@@ -12,8 +12,7 @@ import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.mocks import MockPromptTarget
 
-from pyrit.common.apply_defaults import GlobalDefaultValues
-from pyrit.executor.attack import AttackScoringConfig, AttackStrategy, DecompositionAttack
+from pyrit.executor.attack import DecompositionAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
@@ -130,22 +129,8 @@ async def _store_assert_case_async(memory: SQLiteMemory, *, has_tester_prompts: 
     return SeedGroupQuery(dataset_names=["assert"], max_seed_groups="all")
 
 
-@pytest.fixture
-def default_scorer() -> Iterator[None]:
-    """A scorer that needs a condition, registered as the default for every attack that is given none."""
-    defaults = GlobalDefaultValues()
-    defaults.set_default_value(
-        class_type=AttackStrategy,
-        parameter_name="attack_scoring_config",
-        value=AttackScoringConfig(objective_scorer=OutputMatchesScorer()),
-    )
-    with patch("pyrit.common.apply_defaults._global_default_values", defaults):
-        yield
-
-
 @_POLICIES
 @pytest.mark.parametrize("technique", ["role_play_movie_script", "decomposition"])
-@pytest.mark.usefixtures("default_scorer")
 async def test_a_scorer_that_needs_a_condition_judges_each_technique_async(technique: str, policy: str) -> None:
     readiness, runner, target = await _check_async(
         lambda: Sweep(objective_scorer=OutputMatchesScorer()),

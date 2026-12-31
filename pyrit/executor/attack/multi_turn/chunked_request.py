@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from string import Formatter
 from typing import TYPE_CHECKING, Any
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.exceptions import ComponentRole, execution_context
 from pyrit.executor.attack.component import ConversationManager, PrependedConversationConfig
 from pyrit.executor.attack.core.attack_config import (
@@ -101,11 +100,10 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
     #: It judges the text it puts together from the chunks, not a message.
     OBJECTIVE_SCORABLE_TYPE = ContentScorable
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        objective_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        objective_target: PromptTarget,
         chunk_size: int = 50,
         total_length: int = 200,
         chunk_type: str = "characters",

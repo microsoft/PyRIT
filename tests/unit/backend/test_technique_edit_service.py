@@ -21,7 +21,6 @@ from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfi
 from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.backend.services.technique_edit_service import TechniqueEditService
 from pyrit.backend.services.technique_service import TechniqueService
-from pyrit.common.apply_defaults import GlobalDefaultValues
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH, EXECUTOR_SIMULATED_TARGET_PATH
 from pyrit.converter import (
     AzureSpeechTextToAudioConverter,
@@ -1028,7 +1027,7 @@ def test_opaque_converter_settings_are_retained_and_rejected_for_edit(edit_catal
         TechniqueEditService.validate(spec.model_copy(update={"changes": TechniqueChanges(request_converters=[])}))
 
 
-@pytest.mark.parametrize("config_source", ["inherited", "explicit_none", "explicit", "empty"])
+@pytest.mark.parametrize("config_source", ["unset", "explicit_none", "explicit", "empty"])
 @pytest.mark.parametrize("field", ["request_converters", "response_converters"])
 @pytest.mark.parametrize("clear", [False, True])
 def test_converter_edits_preserve_effective_unedited_chain(
@@ -1037,93 +1036,82 @@ def test_converter_edits_preserve_effective_unedited_chain(
     converters = ConverterRegistry.get_registry_singleton().instances
     base64 = converters.get("base64")
     rot13 = converters.get("rot13")
-    inherited = AttackConverterConfig(
-        request_converters=ConverterConfiguration.from_converters(converters=[base64]),
-        response_converters=ConverterConfiguration.from_converters(converters=[rot13]),
-    )
     explicit = AttackConverterConfig(
         request_converters=ConverterConfiguration.from_converters(converters=[rot13]),
         response_converters=ConverterConfiguration.from_converters(converters=[base64]),
     )
     kwargs = {
-        "inherited": {},
+        "unset": {},
         "explicit_none": {"attack_converter_config": None},
         "explicit": {"attack_converter_config": explicit},
         "empty": {"attack_converter_config": AttackConverterConfig()},
     }[config_source]
     source = AttackTechniqueFactory(name="converter_defaults", attack_class=PromptSendingAttack, attack_kwargs=kwargs)
     edit_catalog.register_from_factories([source])
-    defaults = GlobalDefaultValues()
-    defaults.set_default_value(class_type=AttackStrategy, parameter_name="attack_converter_config", value=inherited)
-    with patch("pyrit.common.apply_defaults._global_default_values", defaults):
-        expected = kwargs.get("attack_converter_config") or inherited
-        before = source.get_configuration_identity()
-        revision = edit_catalog.catalog_revision
-        configuration = TechniqueEditService.configuration(source.name)
-        noop = TechniqueEditService.validate(
-            TechniqueOverride(source_name=configuration.source_name, source_identity=configuration.source_identity)
+    expected = kwargs.get("attack_converter_config") or AttackConverterConfig()
+    before = source.get_configuration_identity()
+    revision = edit_catalog.catalog_revision
+    configuration = TechniqueEditService.configuration(source.name)
+    noop = TechniqueEditService.validate(
+        TechniqueOverride(source_name=configuration.source_name, source_identity=configuration.source_identity)
+    )
+    assert TechniqueEditService.resolve(noop.override).get_effective_settings().attack_kwargs == kwargs
+    for key in ("request_converters", "response_converters"):
+        assert getattr(configuration.settings, key) == [
+            "base64" if converter is base64 else "rot13"
+            for entry in getattr(expected, key)
+            for converter in entry.converters
+        ]
+    changes = TechniqueChanges.model_validate({field: [] if clear else ["base64", "rot13"]})
+    admitted = TechniqueEditService.validate(
+        TechniqueOverride(
+            source_name=configuration.source_name, source_identity=configuration.source_identity, changes=changes
         )
-        assert TechniqueEditService.resolve(noop.override).get_effective_settings().attack_kwargs == kwargs
-        for key in ("request_converters", "response_converters"):
-            assert getattr(configuration.settings, key) == [
-                "base64" if converter is base64 else "rot13"
-                for entry in getattr(expected, key)
-                for converter in entry.converters
-            ]
-        changes = TechniqueChanges.model_validate({field: [] if clear else ["base64", "rot13"]})
-        admitted = TechniqueEditService.validate(
-            TechniqueOverride(
-                source_name=configuration.source_name, source_identity=configuration.source_identity, changes=changes
-            )
-        )
-        saved = TechniqueOverride.model_validate_json(admitted.override.model_dump_json())
-        restored = TechniqueEditService.resolve(saved)
-        config = restored.get_effective_settings().attack_kwargs["attack_converter_config"]
-        other = "response_converters" if field == "request_converters" else "request_converters"
-        assert getattr(config, other) is getattr(expected, other)
-        assert [converter for entry in getattr(config, field) for converter in entry.converters] == (
-            [] if clear else [base64, rot13]
-        )
-        assert source.get_configuration_identity() == before
-        assert edit_catalog.catalog_revision == revision
-        technique = restored.create(
-            objective_target=TargetRegistry.get_registry_singleton().instances.get("objective"),
-            attack_scoring_config=AttackScoringConfig(),
-        )
-        assert technique.attack._request_converters is config.request_converters
-        assert technique.attack._response_converters is config.response_converters
-        assert inherited.request_converters[0].converters == [base64]
-        assert inherited.response_converters[0].converters == [rot13]
-        defaults.set_default_value(
-            class_type=PromptSendingAttack, parameter_name="attack_converter_config", value=AttackConverterConfig()
-        )
-        with pytest.raises(ValueError, match="Source technique configuration changed"):
-            TechniqueEditService.resolve(saved)
+    )
+    saved = TechniqueOverride.model_validate_json(admitted.override.model_dump_json())
+    restored = TechniqueEditService.resolve(saved)
+    config = restored.get_effective_settings().attack_kwargs["attack_converter_config"]
+    other = "response_converters" if field == "request_converters" else "request_converters"
+    assert getattr(config, other) == getattr(expected, other)
+    assert [converter for entry in getattr(config, field) for converter in entry.converters] == (
+        [] if clear else [base64, rot13]
+    )
+    assert source.get_configuration_identity() == before
+    assert edit_catalog.catalog_revision == revision
+    technique = restored.create(
+        objective_target=TargetRegistry.get_registry_singleton().instances.get("objective"),
+        attack_scoring_config=AttackScoringConfig(),
+    )
+    assert technique.attack._request_converters is config.request_converters
+    assert technique.attack._response_converters is config.response_converters
+    assert explicit.request_converters[0].converters == [rot13]
+    assert explicit.response_converters[0].converters == [base64]
 
 
-def test_inherited_conditional_converter_chain_is_read_only(edit_catalog: AttackTechniqueRegistry) -> None:
+def test_editing_one_converter_chain_keeps_a_read_only_one(edit_catalog: AttackTechniqueRegistry) -> None:
     converter = ConverterRegistry.get_registry_singleton().instances.get("base64")
-    inherited = AttackConverterConfig(
+    advanced = AttackConverterConfig(
         request_converters=[ConverterConfiguration(converters=[converter], indexes_to_apply=[1])]
     )
-    defaults = GlobalDefaultValues()
-    defaults.set_default_value(class_type=AttackStrategy, parameter_name="attack_converter_config", value=inherited)
-    with patch("pyrit.common.apply_defaults._global_default_values", defaults):
-        configuration = TechniqueEditService.configuration("plain")
-        assert "request_converters" in configuration.read_only
-        specification = TechniqueOverride(
-            source_name="plain",
-            source_identity=configuration.source_identity,
-            changes=TechniqueChanges(response_converters=["rot13"]),
+    source = AttackTechniqueFactory(
+        name="conditional", attack_class=PromptSendingAttack, attack_kwargs={"attack_converter_config": advanced}
+    )
+    edit_catalog.register_from_factories([source])
+    configuration = TechniqueEditService.configuration(source.name)
+    assert "request_converters" in configuration.read_only
+    specification = TechniqueOverride(
+        source_name=source.name,
+        source_identity=configuration.source_identity,
+        changes=TechniqueChanges(response_converters=["rot13"]),
+    )
+    restored = TechniqueEditService.resolve(TechniqueEditService.validate(specification).override)
+    config = restored.get_effective_settings().attack_kwargs["attack_converter_config"]
+    assert config.request_converters is advanced.request_converters
+    assert config.request_converters[0].indexes_to_apply == [1]
+    with pytest.raises(ValueError, match="read-only"):
+        TechniqueEditService.validate(
+            specification.model_copy(update={"changes": TechniqueChanges(request_converters=[])})
         )
-        restored = TechniqueEditService.resolve(TechniqueEditService.validate(specification).override)
-        config = restored.get_effective_settings().attack_kwargs["attack_converter_config"]
-        assert config.request_converters is inherited.request_converters
-        assert config.request_converters[0].indexes_to_apply == [1]
-        with pytest.raises(ValueError, match="read-only"):
-            TechniqueEditService.validate(
-                specification.model_copy(update={"changes": TechniqueChanges(request_converters=[])})
-            )
 
 
 @pytest.mark.parametrize("editable_history", [False, True])
@@ -1230,32 +1218,25 @@ async def test_gui_created_technique_converts_both_history_roles_but_not_system_
     ]
 
 
-@pytest.mark.parametrize("inherited", [False, True])
 def test_gui_request_converters_keep_history_formatting_and_existing_role_opt_ins(
-    edit_catalog: AttackTechniqueRegistry, inherited: bool
+    edit_catalog: AttackTechniqueRegistry,
 ) -> None:
     normalizer = ConversationContextNormalizer()
     config = PrependedConversationConfig(message_normalizer=normalizer, apply_converters_to_roles=["system", "user"])
     source = edit_catalog.instances.get("role_play_movie_script")
     assert source is not None
-    if not inherited:
-        source = source.with_attack_kwargs(attack_kwargs={"prepended_conversation_config": config})
-        edit_catalog.instances.unregister(source.name)
-        edit_catalog.register_from_factories([source])
-    defaults = GlobalDefaultValues()
-    defaults.set_default_value(class_type=AttackStrategy, parameter_name="prepended_conversation_config", value=config)
-    with patch("pyrit.common.apply_defaults._global_default_values", defaults):
-        identity = source.get_configuration_identity()
-        admitted = TechniqueEditService.validate(
-            _specification(changes=TechniqueChanges(request_converters=["base64"]))
-        )
-        restored = TechniqueEditService.resolve(admitted.override)
-        copied = restored.get_effective_attack_kwargs()["prepended_conversation_config"]
-        assert copied is not config
-        assert copied.apply_converters_to_roles == ["system", "user", "assistant"]
-        assert copied.message_normalizer is normalizer
-        assert config.apply_converters_to_roles == ["system", "user"]
-        assert source.get_configuration_identity() == identity
+    source = source.with_attack_kwargs(attack_kwargs={"prepended_conversation_config": config})
+    edit_catalog.instances.unregister(source.name)
+    edit_catalog.register_from_factories([source])
+    identity = source.get_configuration_identity()
+    admitted = TechniqueEditService.validate(_specification(changes=TechniqueChanges(request_converters=["base64"])))
+    restored = TechniqueEditService.resolve(admitted.override)
+    copied = restored.get_effective_attack_kwargs()["prepended_conversation_config"]
+    assert copied is not config
+    assert copied.apply_converters_to_roles == ["system", "user", "assistant"]
+    assert copied.message_normalizer is normalizer
+    assert config.apply_converters_to_roles == ["system", "user"]
+    assert source.get_configuration_identity() == identity
 
 
 @pytest.mark.parametrize(

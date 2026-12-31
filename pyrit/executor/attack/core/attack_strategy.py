@@ -855,7 +855,12 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
                 prepended conversations. Controls converter role scope and target-facing
                 history formatting.
             logger (logging.Logger): Logger instance for logging events.
+
+        Raises:
+            ValueError: If ``objective_target`` is None.
         """
+        if objective_target is None:
+            raise ValueError(f"objective_target is required for {type(self).__name__}. Pass the target to attack.")
         event_handler = _DefaultAttackStrategyEventHandler[AttackStrategyContextT, AttackStrategyResultT](logger=logger)
         super().__init__(
             context_type=context_type,

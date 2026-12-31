@@ -300,7 +300,7 @@ If its default keeps the old behavior, record it only when someone changes it, s
 
 - Start with `initialize_pyrit_async`, or reproduce a session from a configuration file. By default, the file is `~/.pyrit/.pyrit_conf`, and environment variables come from `~/.pyrit/.env` and `~/.pyrit/.env.local`.
 - Write a `PyRITInitializer` to configure one part of PyRIT, such as targets, scorers, techniques, or datasets. Teams package their own defaults as initializers.
-- Every component resolves each setting in one order: a value the caller passes, then an initializer's default (`@apply_defaults`), then an environment variable the component documents, such as a service endpoint or key, then the component's own default, or an error if the setting is required. Components read environment variables only at construction; the backend and CLI read their process settings at startup.
+- Every component resolves each setting in one order: a value the caller passes, then an initializer's default if the component takes them (`@apply_defaults`; attacks don't), then an environment variable the component documents, such as a service endpoint or key, then the component's own default, or an error if the setting is required. Components read environment variables only at construction; the backend and CLI read their process settings at startup.
 
 ## [Output](./output/0_output)
 

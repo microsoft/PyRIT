@@ -16,6 +16,8 @@ If you pass a value (even `0`, `False`, or `""`), that value will be used instea
 
 First, it's good to be selective over which classes can use this. It is very powerful but can also make debugging more difficult.
 
+Attacks don't use it, so a default set for an attack has no effect. Pass `objective_target` and any other setting to the attack. For a technique, put the setting in the `attack_kwargs` of its `AttackTechniqueFactory`.
+
 Classes that want to participate in the default value system use the `@apply_defaults` decorator on their `__init__` method:
 
 ```python

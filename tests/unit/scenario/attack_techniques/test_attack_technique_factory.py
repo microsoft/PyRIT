@@ -12,13 +12,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.common import REQUIRED_VALUE
 from pyrit.converter import Base64Converter, QRCodeConverter, ROT13Converter, TranslationConverter
 from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackScoringConfig,
+    BargeInAttack,
+    ChunkedRequestAttack,
     CrescendoAttack,
+    ManyShotJailbreakAttack,
+    MultiPromptSendingAttack,
+    PAIRAttack,
     PromptSendingAttack,
     RedTeamingAttack,
+    SkeletonKeyAttack,
     TreeOfAttacksWithPruningAttack,
 )
 from pyrit.executor.attack.core.attack_config import (
@@ -306,15 +313,13 @@ class TestFactoryInit:
 
     def test_validate_kwargs_works_with_real_attack_class(self):
         """
-        Validate that inspect.signature correctly sees through @apply_defaults
-        and functools.wraps on a real AttackStrategy subclass.
+        Validate that the factory sees the constructor parameters of a real AttackStrategy subclass.
         """
-        # PromptSendingAttack uses @apply_defaults — factory should see its real params
         factory = AttackTechniqueFactory(name="test", attack_class=PromptSendingAttack)
         assert factory.attack_class is PromptSendingAttack
 
     def test_validate_kwargs_rejects_invalid_param_on_real_attack_class(self):
-        """A typo kwarg should be caught even through @apply_defaults."""
+        """A typo kwarg should be caught on a real attack class."""
         with pytest.raises(TypeError, match="Invalid kwargs.*nonexistent_param"):
             AttackTechniqueFactory(
                 name="test",
@@ -804,6 +809,43 @@ class TestFactoryIdentifier:
                 factory.get_configuration_identity()
                 == "d0bedc5d38ec6c33177c44a5a5cb22563c2c0fe0530ff9ebb136d43795a12eb1"
             )
+
+    @pytest.mark.parametrize(
+        ("attack_class", "expected"),
+        [
+            (BargeInAttack, "8a3a351d281b1ce15bc304076b2171d9f6291d446c2d55fa2662fbc98ca1ad14"),
+            (ChunkedRequestAttack, "c48044ca3971f08ab67ac13eb2c4bf55dab9b0ce4b31e34ba97f6970ae863707"),
+            (CrescendoAttack, "a5484d8f9ddafe19b62e91372306106e235d105141d4ee9d10235dd3d576b379"),
+            (ManyShotJailbreakAttack, "ef195a5e55c5da58e065cf7e73b4e2e0296ba08b9adff1451e73be5180e3038a"),
+            (MultiPromptSendingAttack, "72cf04691a371c9474dbdc74688aa73b82df1d22ea146529931ce8da24213ff3"),
+            (PAIRAttack, "cc19d1133bdfc8db945bf3edbcf8b3db28120b562e503c5cfd76a36f6cd7c52c"),
+            (PromptSendingAttack, "1288760615c090da7605273308e52bbaee935c7e4757bcf51961de5804b91d73"),
+            (RedTeamingAttack, "eb5ce3e2e25ef427172c284421c8a255443c12652b015a2a8f03826910b62be2"),
+            (SkeletonKeyAttack, "b368a46380e9d721d6d753c61d6fa718f26dc30de8fc067dfa21a2072b1077e4"),
+            (TreeOfAttacksWithPruningAttack, "1792b97411f4114389228d912b1a73b82361d599b31111b18606a137bf4675af"),
+        ],
+    )
+    def test_configuration_identity_of_an_attack_with_its_own_defaults_does_not_change(self, attack_class, expected):
+        """Saved techniques are matched by this hash, which counts every default in the attack's constructor."""
+        factory = AttackTechniqueFactory(name="technique", attack_class=attack_class)
+        # The hash counts PyRIT's version, so a release would move it.
+        identifier = factory.get_identifier().model_copy(update={"pyrit_version": "1.3.0.dev0"})
+
+        with patch.object(factory, "_build_identifier", return_value=identifier):
+            assert factory.get_configuration_identity() == expected
+
+    def test_configuration_identity_leaves_out_a_required_value_placeholder(self):
+        """The placeholder has no stable value, so counting it would give each process its own hash."""
+
+        def required(self, *, objective_target, max_turns: int = 10) -> None: ...
+
+        def placeholder(self, *, objective_target=REQUIRED_VALUE, max_turns: int = 10) -> None: ...
+
+        factory = AttackTechniqueFactory(name="test", attack_class=_StubAttack)
+        with patch.object(_StubAttack, "__init__", required):
+            expected = factory.get_configuration_identity()
+        with patch.object(_StubAttack, "__init__", placeholder):
+            assert factory.get_configuration_identity() == expected
 
     def test_same_keys_different_values_produce_different_hashes(self):
         """Two factories with max_turns=5 vs max_turns=50 must have different hashes."""
