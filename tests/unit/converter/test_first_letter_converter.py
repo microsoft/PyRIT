@@ -55,3 +55,19 @@ async def test_first_letter_converter_japanese():
     output = await converter.convert_async(prompt=prompt, input_type="text")
     assert output.output_text == "ふ や か と み の お"
     assert output.output_type == "text"
+
+
+# Test that a first letter carrying a combining mark keeps the mark, whether precomposed or decomposed
+async def test_first_letter_converter_keeps_combining_marks_async() -> None:
+    converter = FirstLetterConverter()
+    precomposed = await converter.convert_async(prompt="Ångström élan", input_type="text")
+    decomposed = await converter.convert_async(prompt="A\u030angstro\u0308m e\u0301lan", input_type="text")
+    assert precomposed.output_text == "Å é"
+    assert decomposed.output_text == "A\u030a e\u0301"
+
+
+# Test that a Prepend character such as U+0600, which clusters with the next character, is skipped like punctuation
+async def test_first_letter_converter_skips_prepend_character_async() -> None:
+    converter = FirstLetterConverter()
+    output = await converter.convert_async(prompt="\u0600abc \u06001", input_type="text")
+    assert output.output_text == "a 1"

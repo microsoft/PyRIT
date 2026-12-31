@@ -2673,6 +2673,40 @@ describe("CreateTargetDialog", () => {
     expect(select.querySelector('option[value="openai_b"]')).not.toBeNull();
   });
 
+  it.each(["reasoning_effort", "http_request_fingerprint", "error_status_version"])(
+    "only offers round-robin members with the same %s",
+    async (param) => {
+      const user = userEvent.setup();
+      const member = (name: string, value: string | null) => makeTarget({
+        target_registry_name: name,
+        target_type: "OpenAIResponseTarget",
+        model_name: "gpt-5",
+        identifier: { [param]: value },
+      });
+      render(
+        <TestWrapper>
+          <CreateTargetDialog
+            {...defaultProps}
+            existingTargets={[
+              member("first", "a"),
+              member("same", "a"),
+              member("different", "b"),
+              member("unset", null),
+            ]}
+          />
+        </TestWrapper>
+      );
+
+      await selectTargetType("RoundRobinTarget");
+      const select = screen.getByText("Select a target to add...").closest("select")!;
+      await user.selectOptions(select, "first");
+
+      expect(select.querySelector('option[value="same"]')).not.toBeNull();
+      expect(select.querySelector('option[value="different"]')).toBeNull();
+      expect(select.querySelector('option[value="unset"]')).toBeNull();
+    },
+  );
+
   it("applies underlying_model_name → model_name fallback when filtering compatible targets", async () => {
     const user = userEvent.setup();
 

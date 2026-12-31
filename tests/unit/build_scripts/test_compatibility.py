@@ -11,9 +11,11 @@ import sys
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
+from textwrap import dedent
 from unittest.mock import patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from build_scripts import build_backend, prepare_package
 from build_scripts.stamp_compatibility import read_stamp, stamp_source, verify_distribution, verify_frontend
@@ -366,42 +368,163 @@ def test_package_preparation_embeds_one_identity(source, monkeypatch):
     assert read_stamp(source) == stamp
 
 
-@pytest.mark.filterwarnings("error:Python 3.14 will, by default, filter extracted tar archives:DeprecationWarning")
-def test_sdist_wheel_install_without_git(source, monkeypatch):
-    stamp = _stamp(source, monkeypatch)
-    _frontend(source, stamp)
-    monkeypatch.delenv("PYRIT_SOURCE_COMMIT")
+@pytest.fixture
+def prepared_distribution(*, source: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Prepare a minimal source tree using the repository's actual packaging configuration.
+
+    Args:
+        source (Path): Isolated source tree to populate.
+        monkeypatch (pytest.MonkeyPatch): Isolate the source provenance environment.
+
+    Returns:
+        Path: Prepared sources with matching Python and frontend provenance.
+    """
+    for name in ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.txt"):
+        shutil.copy2(ROOT / name, source / name)
+    shutil.copytree(ROOT / "LICENSES", source / "LICENSES")
     (source / "pyrit/__init__.py").write_text("")
-    shutil.copy2(ROOT / "pyrit/_compatibility.py", source / "pyrit/_compatibility.py")
+    for name in ("_version.py", "_compatibility.py", "py.typed"):
+        shutil.copy2(ROOT / "pyrit" / name, source / "pyrit" / name)
+    shutil.copytree(ROOT / "pyrit" / "proto", source / "pyrit" / "proto")
     shutil.copytree(ROOT / "build_scripts", source / "build_scripts", ignore=shutil.ignore_patterns("__pycache__"))
-    contract = Path("contracts/code_execution")
-    shutil.copytree(ROOT / contract, source / contract)
-    (source / "pyproject.toml").write_text(
-        '[project]\nname="pyrit"\nversion="1.2.0.dev0"\n'
-        '[build-system]\nrequires=["setuptools", "wheel"]\nbuild-backend="build_scripts.build_backend"\n'
-        'backend-path=["."]\n[tool.setuptools.packages.find]\ninclude=["pyrit", "pyrit.*"]\n'
-    )
-    shutil.copy2(ROOT / "MANIFEST.in", source / "MANIFEST.in")
+    shutil.copytree(ROOT / "contracts", source / "contracts")
+    _frontend(source, _stamp(source, monkeypatch))
+    monkeypatch.delenv("PYRIT_SOURCE_COMMIT")
+    return source
+
+
+def _build_distribution(*, source: Path, kind: str) -> Path:
+    """Build an artifact without Git or Node on PATH.
+
+    Args:
+        source (Path): Prepared source tree and build-output owner.
+        kind (str): Setuptools hook suffix: wheel, sdist, or editable.
+
+    Returns:
+        Path: Built wheel or source archive.
+    """
     build_env = {
         name: value
         for name, value in os.environ.items()
         if name not in {"PYRIT_SOURCE_COMMIT", "PYRIT_SOURCE_DIRTY", "PYRIT_COMPATIBILITY_ID"}
     }
     build_env["PATH"] = ""
+    if kind == "editable":
+        build_env.update(PYRIT_SOURCE_COMMIT=COMMIT, PYRIT_SOURCE_DIRTY="false")
     subprocess.run(
-        [sys.executable, "-c", "from build_scripts.build_backend import build_sdist; build_sdist('dist')"],
+        [sys.executable, "-c", f"from build_scripts.build_backend import build_{kind}; build_{kind}('dist')"],
         cwd=source,
         env=build_env,
         check=True,
         capture_output=True,
+        timeout=TEST_WATCHDOG_SECONDS,
     )
-    archive = next((source / "dist").glob("*.tar.gz"))
+    return next((source / "dist").glob("*.tar.gz" if kind == "sdist" else "*.whl"))
+
+
+def _install_and_check_schemas(*, wheel: Path, installed: Path) -> Path:
+    """Resolve the wheel's schema root without importing PyRIT from the test runner's environment.
+
+    Args:
+        wheel (Path): Built regular or editable wheel to extract.
+        installed (Path): Isolated installation directory for the wheel.
+
+    Returns:
+        Path: The consumer's include directory, verified against the original schemas.
+    """
+    with zipfile.ZipFile(wheel) as bundle:
+        excluded = ("build_scripts/", "contracts/", "pyrit_contracts/")
+        assert not any(name.startswith(excluded) for name in bundle.namelist())
+        bundle.extractall(installed)
+    consumer = dedent(
+        """
+        import site
+        import sys
+        from importlib.resources import files
+
+        site.addsitedir(sys.argv[1])
+        print(files("pyrit").joinpath("proto"))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", consumer, str(installed)],
+        cwd=installed,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=TEST_WATCHDOG_SECONDS,
+    )
+    assert result.returncode == 0, result.stderr
+    schema_root = Path(result.stdout.strip())
+    assert schema_root.is_dir()
+    originals = ROOT / "pyrit" / "proto"
+    for schema in originals.rglob("*.proto"):
+        assert (schema_root / schema.relative_to(originals)).read_bytes() == schema.read_bytes()
+    return schema_root
+
+
+@pytest.mark.parametrize("kind", ["wheel", "editable"])
+def test_wheel_schemas_compile_with_consumer_operations(*, prepared_distribution: Path, kind: str) -> None:
+    """Generate bindings for the shared service and a separately owned operation in one compiler invocation.
+
+    Args:
+        prepared_distribution (Path): Sources using the real packaging configuration.
+        kind (str): Build an ordinary wheel or an editable installation.
+    """
+    wheel = _build_distribution(source=prepared_distribution, kind=kind)
+    schema_root = _install_and_check_schemas(wheel=wheel, installed=prepared_distribution / "installed")
+    consumer = prepared_distribution / "consumer"
+    consumer.mkdir()
+    (consumer / "operations.proto").write_text(
+        'syntax = "proto3";\n'
+        "package consumer.v1;\n"
+        'import "pyrit_contracts/code_execution/v1/common.proto";\n'
+        "message DescribePlatform { pyrit.code_execution.v1.Platform target = 1; }\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "grpc_tools.protoc",
+            f"--proto_path={schema_root}",
+            "--proto_path=.",
+            "--python_out=.",
+            "--grpc_python_out=.",
+            "pyrit_contracts/code_execution/v1/common.proto",
+            "pyrit_contracts/code_execution/v1/plan.proto",
+            "pyrit_contracts/code_execution/v1/host.proto",
+            "operations.proto",
+        ],
+        cwd=consumer,
+        capture_output=True,
+        text=True,
+        timeout=TEST_WATCHDOG_SECONDS,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (consumer / "operations_pb2.py").is_file()
+    assert (consumer / "pyrit_contracts" / "code_execution" / "v1" / "host_pb2_grpc.py").is_file()
+
+
+@pytest.mark.filterwarnings("error:Python 3.14 will, by default, filter extracted tar archives:DeprecationWarning")
+def test_sdist_wheel_install_without_git(*, prepared_distribution: Path) -> None:
+    """Keep generation and installed contract resources working from a Git-free source archive.
+
+    Args:
+        prepared_distribution (Path): Prepared package source tree and build-output owner.
+    """
+    source = prepared_distribution
+    stamp = read_stamp(source)
+    archive = _build_distribution(source=source, kind="sdist")
     unpacked = source / "unpacked"
     shutil.unpack_archive(str(archive), str(unpacked), filter="data")
     extracted = next(unpacked.iterdir())
-    for path in (ROOT / contract).rglob("*"):
-        if path.suffix in {".proto", ".md", ".svg"}:
-            assert (extracted / path.relative_to(ROOT)).read_bytes() == path.read_bytes()
+    for directory in (ROOT / "contracts", ROOT / "pyrit" / "proto"):
+        for path in directory.rglob("*"):
+            if path.suffix in {".proto", ".md", ".svg"}:
+                assert (extracted / path.relative_to(ROOT)).read_bytes() == path.read_bytes()
     assert {path.name for path in (extracted / "build_scripts").iterdir()} == {
         "__init__.py",
         "build_backend.py",
@@ -409,25 +532,34 @@ def test_sdist_wheel_install_without_git(source, monkeypatch):
         "prepare_package.py",
         "stamp_compatibility.py",
     }
+    generated = source / "generated"
     subprocess.run(
-        [sys.executable, "-c", "from build_scripts.build_backend import build_wheel; build_wheel('dist')"],
-        cwd=extracted,
-        env=build_env,
+        [
+            sys.executable,
+            "-I",
+            str(extracted / "build_scripts" / "code_execution_contract.py"),
+            "--output-directory",
+            str(generated),
+        ],
+        cwd=source,
+        env={**os.environ, "PATH": ""},
         check=True,
         capture_output=True,
+        timeout=TEST_WATCHDOG_SECONDS,
     )
-    wheel = next((extracted / "dist").glob("*.whl"))
+    assert (generated / "pyrit_contracts" / "code_execution" / "v1" / "host_pb2.py").is_file()
+    assert (generated / "pyrit_contracts" / "example_execution" / "v1" / "process_pb2.py").is_file()
+    wheel = _build_distribution(source=extracted, kind="wheel")
     installed = source / "installed"
-    with zipfile.ZipFile(wheel) as bundle:
-        assert not any(name.startswith(("build_scripts/", "contracts/code_execution/")) for name in bundle.namelist())
-        bundle.extractall(installed)
+    _install_and_check_schemas(wheel=wheel, installed=installed)
     result = subprocess.run(
         [sys.executable, "-c", "from pyrit._compatibility import get_compatibility_id; print(get_compatibility_id())"],
         cwd=installed,
-        env=build_env,
+        env={**os.environ, "PATH": ""},
         check=True,
         capture_output=True,
         text=True,
+        timeout=TEST_WATCHDOG_SECONDS,
     )
     assert result.stdout.strip() == stamp["compatibility_id"]
     assert read_stamp(installed) == stamp

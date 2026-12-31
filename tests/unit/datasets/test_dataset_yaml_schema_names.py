@@ -18,16 +18,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from pyrit.common.path import DATASETS_PATH
+from pyrit.common.yaml_helper import load_yaml_file
 from pyrit.models import COMMON_JSON_SCHEMAS
-
-# Files that are intentionally not valid standalone YAML (e.g. jinja-only
-# templates whose top-level value is a string). They should never carry a
-# ``response_json_schema_name`` reference, so skip them silently rather than
-# failing the validation pass.
-_SKIP_YAML_PARSE_ERRORS = True
 
 
 def _collect_schema_name_references() -> list[tuple[Path, list[str], str]]:
@@ -42,14 +36,7 @@ def _collect_schema_name_references() -> list[tuple[Path, list[str], str]]:
     """
     references: list[tuple[Path, list[str], str]] = []
     for yaml_file in sorted(DATASETS_PATH.rglob("*.yaml")):
-        try:
-            with open(yaml_file, encoding="utf-8") as f:
-                data = yaml.safe_load(f)
-        except (OSError, yaml.YAMLError):
-            if _SKIP_YAML_PARSE_ERRORS:
-                continue
-            raise
-        for key_path, value in _walk(data, []):
+        for key_path, value in _walk(load_yaml_file(path=yaml_file), []):
             if key_path and key_path[-1] == "response_json_schema_name":
                 references.append((yaml_file, key_path, value))
     return references
