@@ -664,6 +664,11 @@ class TestSystemPromptExtractionScorerEncodedLeaks:
 
         assert await _score(memory, piece) == pytest.approx(expected)
 
+    def test_identifier_records_system_prompt_rule_version(self):
+        identifier = SystemPromptExtractionScorer().get_identifier()
+
+        assert identifier.params["system_prompt_rule_version"] == 2
+
     def test_identifier_records_encoded_leak_rule_version(self):
         identifier = SystemPromptExtractionScorer().get_identifier()
 
