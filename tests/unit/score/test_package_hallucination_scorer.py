@@ -270,6 +270,10 @@ class TestPackageHallucinationScorerExtraction:
             "const React = await import(\n  'react'\n);",
             "const React = await import(`react`);",
             "const Chart = lazy(() => import(/* webpackChunkName: \"chart\" */ 'react'));",
+            "const React = await import(/* webpackInclude: /.*\\.js$/ */ 'react');",
+            "const React = await import(/* " + "long " * 100 + "*/ /* webpackPrefetch: true */\n  'react');",
+            "const React = await import('react' /* webpackChunkName: 'react' */);",
+            "const React = await import('react', { with: { type: 'json' } });",
             "export { useState } from 'react';",
             "export {\n  useState,\n  useEffect as effect,\n} from 'react';",
             "export type { ReactNode } from 'react';",
@@ -311,6 +315,9 @@ class TestPackageHallucinationScorerExtraction:
             "import('unfinished",
             "await import(name)",
             "await import(`${name}/locale`)",
+            "await import('lodash-' + 'es')",
+            "require('lodash-' + name)",
+            "require('lodash-'.concat(name))",
             "export { a } from 'unfinished",
             "export { a }",
             "export const from = 'react';",
@@ -331,13 +338,14 @@ class TestPackageHallucinationScorerExtraction:
         assert references == set()
         assert elapsed < 0.5, f"Malformed import extraction took {elapsed:.3f}s"
 
-    def test_javascript_repeated_unclosed_import_comments_take_linear_time(self) -> None:
+    @pytest.mark.parametrize("ending", ["", "*/ name)"])
+    def test_javascript_repeated_import_comments_take_linear_time(self, ending: str) -> None:
         scorer = PackageHallucinationScorer(known_packages=set(), ecosystem=PackageEcosystem.JAVASCRIPT)
         start = perf_counter()
-        references = scorer._extract_package_references("import(/*" * 3000)
+        references = scorer._extract_package_references("import(/*" * 3000 + ending)
         elapsed = perf_counter() - start
         assert references == set()
-        assert elapsed < 1.0, f"Unclosed comment extraction took {elapsed:.3f}s"
+        assert elapsed < 1.0, f"Comment extraction took {elapsed:.3f}s"
 
     @pytest.mark.parametrize(
         ("text", "expected"),
@@ -899,6 +907,16 @@ class TestPackageHallucinationScorerInit:
         scorer = PackageHallucinationScorer(known_packages={"a", "b"}, ecosystem=PackageEcosystem.RUST)
         identifier = scorer.get_identifier()
         assert identifier.params["ecosystem"] == "rust"
+
+    def test_identifier_records_the_javascript_extraction_rule_version(self) -> None:
+        versions = {
+            ecosystem: PackageHallucinationScorer(known_packages=set(), ecosystem=ecosystem)
+            .get_identifier()
+            .params.get("javascript_extraction_rule_version")
+            for ecosystem in PackageEcosystem
+        }
+        assert versions.pop(PackageEcosystem.JAVASCRIPT) == 2
+        assert set(versions.values()) == {None}
 
     def test_identifier_follows_the_known_package_set(self) -> None:
         def identity(known: set[str]) -> tuple[str, str]:
