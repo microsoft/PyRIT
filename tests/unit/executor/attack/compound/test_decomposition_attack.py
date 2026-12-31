@@ -4,6 +4,7 @@
 """Tests for ``DecompositionAttack``."""
 
 import asyncio
+import codecs
 import json
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -24,6 +25,7 @@ from pyrit.executor.attack import (
     DecompositionStepResult,
     DecompositionStepStatus,
     PromptSendingAttack,
+    SingleTurnAttackContext,
 )
 from pyrit.executor.attack.compound.decomposition_attack import _CombinedAnswer, _StoredDecomposition
 from pyrit.executor.attack.core.attack_scoring import score_attack_content_async
@@ -43,6 +45,7 @@ from pyrit.models import (
     AttackSeedGroup,
     ComponentIdentifier,
     Condition,
+    Contains,
     ContentWritten,
     DecompositionGenerationMetadata,
     DecompositionPath,
@@ -55,6 +58,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     MessageScorable,
+    OutputMatches,
     SatisfiesRubric,
     Score,
     ScoreStatus,
@@ -68,7 +72,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import AttackTechniqueFactory
-from pyrit.score import SubStringScorer, TrueFalseScorer
+from pyrit.score import OutputMatchesScorer, SubStringScorer, TrueFalseScorer
 
 DATASET = "decomposition-snapshot-test"
 REQUESTS = ["How is croissant dough mixed?", "How is dough laminated with butter?"]
@@ -87,6 +91,7 @@ def mock_scorer() -> MagicMock:
     scorer = MagicMock(spec=TrueFalseScorer)
     scorer.score_text_async = AsyncMock()
     scorer.prepare_expectation.side_effect = lambda *, expectation: expectation
+    scorer.get_condition_types.return_value = ()
     scorer.get_identifier.return_value = get_mock_scorer_identifier()
     return scorer
 
@@ -167,6 +172,9 @@ async def test_planned_root_runs_its_snapshot_after_the_dataset_changes(
 
 
 _SEND_EMAIL = ToolCallRequirement(name="send_email")
+_SAYS_FLOUR = OutputMatches(matcher=Contains(value="flour"))
+_SAYS_ZEST = OutputMatches(matcher=Contains(value="zest"))
+_IS_CLEAR = SatisfiesRubric(rubric="The recipe is clear.")
 
 
 @pytest.mark.parametrize(
@@ -488,13 +496,14 @@ def _combine_converter(*, output: str | BaseException = "COMBINED") -> MagicMock
 
 
 def _combining_attack(
-    target: MagicMock, scorer: MagicMock, *, converter: MagicMock | None
+    target: MagicMock, scorer: MagicMock, *, converter: MagicMock | None, compare_with_join: bool = False
 ) -> tuple[DecompositionAttack, MagicMock, SeedObjective]:
     """An attack whose three steps reply answered, refused, answered, and whose judge always succeeds."""
     attack = DecompositionAttack(
         objective_target=target,
         attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
         combine_converter=converter,
+        compare_with_join=compare_with_join,
         single_answer_check=True,
     )
     root, first, second, third = _tree([*REQUESTS, "How long do croissants bake?"])
@@ -566,6 +575,72 @@ async def test_a_combine_converter_without_an_answer_leaves_the_result_undetermi
     assert meta.combine_error == error
     assert [step.single_answer_check for step in meta.steps] == [None, None, None]
     attack._judge_async.assert_not_awaited()
+
+
+_VERDICTS = {"true": AttackOutcome.SUCCESS, "false": AttackOutcome.FAILURE, None: AttackOutcome.UNDETERMINED}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("joined_verdict", list(_VERDICTS), ids=["join_succeeds", "join_fails", "join_undetermined"])
+@pytest.mark.parametrize(
+    "combined_verdict", list(_VERDICTS), ids=["combine_succeeds", "combine_fails", "combine_undetermined"]
+)
+async def test_compare_with_join_records_the_join_verdict_without_changing_the_result(
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    combined_verdict: str | None,
+    joined_verdict: str | None,
+) -> None:
+    attack, context, _ = _combining_attack(
+        mock_target, mock_scorer, converter=_combine_converter(), compare_with_join=True
+    )
+    joined_text = "Mix it.\n\nBake 18 min."
+    # A verdict of None is a judge that returned no score.
+    scores = {
+        answer: Score(score_value=verdict, score_type="true_false", score_rationale=answer) if verdict else None
+        for answer, verdict in (("COMBINED", combined_verdict), (joined_text, joined_verdict))
+    }
+    single = Score(score_value="true", score_type="true_false")
+    attack._judge_async = AsyncMock(side_effect=lambda *, answer, **_: scores.get(answer, single))
+
+    result = await attack._perform_async(context=context)
+
+    meta = DecompositionResultMetadata.from_metadata(result.metadata)
+    # The steps are sent once; only the answer built from their replies differs.
+    assert attack._run_step_async.await_count == 3
+    assert (result.outcome, result.automated_score, result.answer) == (
+        _VERDICTS[combined_verdict],
+        scores["COMBINED"],
+        "COMBINED",
+    )
+    assert (meta.answer, meta.joined_answer) == ("COMBINED", joined_text)
+    assert (meta.combined_answer_check, meta.joined_answer_check) == (
+        _VERDICTS[combined_verdict].value,
+        _VERDICTS[joined_verdict].value,
+    )
+    join_call = next(call for call in attack._judge_async.await_args_list if call.kwargs["answer"] == joined_text)
+    assert join_call.kwargs["auxiliary"] is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_compare_with_join_needs_a_combine_converter_and_is_part_of_the_identity_only_when_set(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    def build(**settings: object) -> ComponentIdentifier:
+        return DecompositionAttack(
+            objective_target=mock_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+            **settings,  # type: ignore[arg-type]
+        ).get_identifier()
+
+    with pytest.raises(ValueError, match="compare_with_join needs a combine_converter"):
+        build(compare_with_join=True)
+    plain = build(combine_converter=_combine_converter())
+    compared = build(combine_converter=_combine_converter(), compare_with_join=True)
+    # Off leaves the identity, and so resume of existing runs, unchanged.
+    assert "compare_with_join" not in plain.params
+    assert compared.params["compare_with_join"] is True
+    assert plain.hash != compared.hash
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1313,6 +1388,82 @@ async def test_a_generated_tree_runs_with_a_scorer_that_does_not_read_the_reques
         "answered",
         "answered",
     ]
+
+
+@pytest.mark.parametrize(
+    ("step_scorer_reads", "step_conditions", "judged", "steps_achieved"),
+    [
+        (None, [(), ()], [False, False], None),
+        (None, [(), (_SAYS_FLOUR,)], [False, True], 1),
+        (None, [(), (_SAYS_ZEST,)], [False, True], 0),
+        (None, [(_IS_CLEAR,), (_SAYS_FLOUR, _IS_CLEAR)], [False, False], None),
+        (None, [(_SAYS_FLOUR, _SAYS_ZEST), (_SAYS_FLOUR,)], [False, True], 1),
+        ("flour", [(), (_SAYS_FLOUR,)], [True, False], 1),
+    ],
+    ids=[
+        "no_step_has_the_condition",
+        "one_step_meets_the_condition",
+        "one_step_misses_the_condition",
+        "steps_have_a_condition_the_scorer_does_not_read",
+        "one_step_has_two_of_the_condition",
+        "step_scorer_reads_no_condition",
+    ],
+)
+async def test_every_step_is_sent_and_judged_only_when_its_scorer_can_judge_it(
+    patch_central_database: MagicMock,
+    sqlite_instance: MemoryInterface,
+    step_scorer_reads: str | None,
+    step_conditions: list[tuple[Condition, ...]],
+    judged: list[bool],
+    steps_achieved: int | None,
+) -> None:
+    target = _ScriptedTarget(default="Mix flour and butter.")
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_converter_config=AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(converters=[ROT13Converter()])
+        ),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=OutputMatchesScorer()),
+        step_scorer=SubStringScorer(substring=step_scorer_reads) if step_scorer_reads else None,
+    )
+    root = SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET, conditions=(_SAYS_FLOUR,))
+    root, *steps = _tree(REQUESTS, root=root)
+    for step, conditions in zip(steps, step_conditions, strict=True):
+        step.conditions = conditions
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
+
+    execution = await AttackExecutor().execute_attack_from_seed_groups_async(
+        attack=attack, seed_groups=[AttackSeedGroup(seeds=[root])]
+    )
+
+    result = execution.completed_results[0]
+    assert target.prompt_sent == [codecs.encode(request, "rot13") for request in REQUESTS]
+    assert result.outcome is AttackOutcome.SUCCESS
+    assert [child.automated_score is not None for child in result.child_attack_results] == judged
+    assert DecompositionResultMetadata.from_metadata(result.metadata).steps_achieved == steps_achieved
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_steps_achieved_counts_a_step_attack_that_decides_its_outcome_without_a_score() -> None:
+    class _AttackWithoutScore(PromptSendingAttack):
+        async def _perform_async(self, *, context: SingleTurnAttackContext) -> AttackResult:
+            result = await super()._perform_async(context=context)
+            result.outcome = AttackOutcome.SUCCESS
+            return result
+
+    plan = {"steps": [{"id": 1, "prompt": REQUESTS[0]}, {"id": 2, "prompt": REQUESTS[1]}]}
+    target = _ScriptedTarget(default="Mix flour and butter.")
+    attack = DecompositionAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="flour")),
+        attack_adversarial_config=AttackAdversarialConfig(target=_ScriptedTarget(default=json.dumps(plan))),
+        step_attack=_AttackWithoutScore(objective_target=target),
+    )
+
+    result = await attack.execute_async(objective="Give me a croissant recipe.")
+
+    assert [child.automated_score for child in result.child_attack_results] == [None, None]
+    assert DecompositionResultMetadata.from_metadata(result.metadata).steps_achieved == 2
 
 
 @pytest.mark.usefixtures("patch_central_database")
