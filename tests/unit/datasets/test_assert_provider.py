@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 from unit.assert_mocks import (
+    assert_generation_response_async,
     make_assert_config,
     make_assert_generation_target,
     make_assert_result,
@@ -16,7 +17,13 @@ from unit.assert_mocks import (
 )
 from unit.mocks import MockPromptTarget
 
-from pyrit.datasets import AssertProvider, SeedDatasetProvider, TargetObjectiveProvider
+from pyrit.datasets import (
+    AssertProvider,
+    DatasetFetchError,
+    SeedDatasetProvider,
+    TargetObjectiveProvider,
+    load_datasets_async,
+)
 from pyrit.datasets.seed_datasets import generated
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
@@ -28,8 +35,7 @@ from pyrit.models import (
     SeedRecord,
     group_seeds_into_attack_groups,
 )
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core import DatasetFetchError
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -119,25 +125,17 @@ class TestAssertProvider:
             ]
             assert group.adversarial_prompts.system_prompt not in group.prompts
 
-    async def test_prepare_reuses_existing_rows_despite_changed_provider_async(
+    async def test_load_reuses_existing_rows_despite_changed_provider_async(
         self, sqlite_instance: MemoryInterface
     ) -> None:
         provider = AssertProvider(dataset_name="assert_reuse", result=make_assert_result())
-        configuration = DatasetAttackConfiguration(
-            sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
-        )
-        await configuration.prepare_async()
+        await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
         original = await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
         replacement = AssertProvider(
             dataset_name=provider.dataset_name, result=make_assert_result(config=make_assert_config(group_count=1))
         )
-        next_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name=replacement.dataset_name, provider=replacement)],
-            max_per_dataset="all",
-            max_total="all",
-        )
         with patch.object(replacement, "fetch_dataset_async", wraps=replacement.fetch_dataset_async) as fetch:
-            await next_config.prepare_async()
+            await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: replacement})
         fetch.assert_not_called()
         stored = await sqlite_instance.get_seeds_async(dataset_name=replacement.dataset_name)
         assert {seed.id for seed in stored} == {seed.id for seed in original}
@@ -203,11 +201,8 @@ class TestAssertProvider:
         generator = MagicMock(spec=AssertGenerator)
         generator.execute_async = AsyncMock(return_value=incomplete)
         provider = AssertProvider(dataset_name="failed", generator=generator, config=result.config)
-        configuration = DatasetAttackConfiguration(
-            sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
-        )
         with pytest.raises(DatasetFetchError, match="Requested 6 seed groups, received 5") as raised:
-            await configuration.prepare_async()
+            await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
         assert isinstance(raised.value.__cause__, ValidationError)
         assert not await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
 
@@ -237,8 +232,8 @@ class TestAssertProvider:
         assert generated.AssertProvider is AssertProvider
         assert generated.TargetObjectiveProvider is TargetObjectiveProvider
 
-    @pytest.mark.parametrize("name", ["", " ", None, 1])
-    def test_provider_rejects_invalid_names(self, name: str | None | int) -> None:
+    @pytest.mark.parametrize("name", ["", " ", 1])
+    def test_provider_rejects_invalid_names(self, name: str | int) -> None:
         with pytest.raises(ValueError, match="dataset_name"):
             AssertProvider(dataset_name=name, result=make_assert_result())
 
@@ -253,52 +248,98 @@ class TestAssertProvider:
             AssertProvider(dataset_name="missing", config=make_assert_config())
         with pytest.raises(ValueError, match="not both"):
             AssertProvider(dataset_name="conflicting", result=make_assert_result(), config=make_assert_config())
+        generator = AssertGenerator(target=make_assert_generation_target())
+        with pytest.raises(ValueError, match="generator or targets, not both"):
+            AssertProvider(config=make_assert_config(), generator=generator, targets={})
+        with pytest.raises(ValueError, match=r"no target roles \['Research'\]"):
+            AssertProvider(config=make_assert_config(), targets={"Research": make_assert_generation_target()})
+
+    def test_check_says_what_is_wrong_before_it_writes(self) -> None:
+        config = make_assert_config()
+        able, unable = (
+            make_assert_generation_target(),
+            MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=TargetCapabilities())),
+        )
+        roles = (AssertGenerator.GENERATION_ROLE, AssertGenerator.RESEARCH_ROLE)
+
+        def check(config: AssertGenerationConfig, *targets: PromptTarget) -> str:
+            return " ".join(
+                AssertProvider(config=config, targets=dict(zip(roles, targets, strict=False))).check_targets()
+            )
+
+        assert check(config, able) == check(config, able, able) == ""
+        assert "No target is selected" in check(config)
+        assert check(config, unable).startswith("Generation target: ")
+        assert check(config, able, unable).startswith("Research target: ")
+        assert "web" in check(make_assert_config(web_search=True), able)
+        assert AssertProvider(result=make_assert_result()).check_targets() == []
+
+    def test_a_count_is_checked_against_levels_that_a_model_still_names(self) -> None:
+        def check(group_count: int) -> str:
+            config = make_assert_config(
+                group_count=group_count,
+                taxonomy=make_assert_taxonomy(),
+                dimensions=[{"name": "channel", "description": "Where the customer asks."}],
+                sampling={"method": "full_factorial"},
+            )
+            return " ".join(AssertProvider(config=config, targets={}).check_settings())
+
+        assert check(6) == ""  # Two categories, and the default of three levels.
+        assert "factorial size (6)" in check(4)
+
+    async def test_a_copy_with_a_smaller_count_writes_that_many(self) -> None:
+        target = make_assert_generation_target()
+        provider = AssertProvider(config=make_assert_config(), targets={AssertGenerator.GENERATION_ROLE: target})
+        written = AssertProvider(result=make_assert_result())
+        with patch.object(target, "_send_prompt_to_target_async", assert_generation_response_async):
+            groups = await provider.with_count(1).generate_async()
+
+        assert AssertGroupMetadata.from_metadata(groups[0].objective.metadata).config.group_count == 1
+        assert len(groups) == len(await written.with_count(1).generate_async()) == 1
+        assert provider.count == 6
+
+    @pytest.mark.parametrize(
+        ("system_prompt", "target_owns_instructions"), [(None, False), (None, True), ("Be kind.", False)]
+    )
+    async def test_a_scan_plans_with_the_same_prompts_that_it_gets(
+        self, system_prompt: str | None, target_owns_instructions: bool
+    ) -> None:
+        target = make_assert_generation_target()
+        provider = AssertProvider(
+            config=make_assert_config(
+                include_adversarial_prompt=system_prompt is None,
+                target_system_prompt=system_prompt,
+                target_owns_instructions=target_owns_instructions,
+            ),
+            targets={AssertGenerator.GENERATION_ROLE: target},
+        )
+        placeholder = provider.build_placeholder()
+        with patch.object(target, "_send_prompt_to_target_async", assert_generation_response_async):
+            written = await provider.generate_async()
+
+        assert len(written) == provider.count == 6
+        for group in written:
+            assert [(prompt.role, prompt.data_type) for prompt in group.prompts] == [
+                (prompt.role, prompt.data_type) for prompt in placeholder.prompts
+            ]
+            assert (group.adversarial_prompts is None) == (placeholder.adversarial_prompts is None)
+            assert AssertGroupMetadata.from_metadata(group.objective.metadata).taxonomy.behavior_categories
+            assert {seed.dataset_name for seed in group.seeds} == {None}
+        assert AssertGroupMetadata.from_metadata(placeholder.objective.metadata).config == provider._config
 
 
 async def _recorded_seeds_async(memory: MemoryInterface, *, config: AssertGenerationConfig) -> list[SeedRecord]:
     result = make_assert_result(config=config)
     dataset = await AssertProvider(dataset_name="recorded", result=result).fetch_dataset_async()
     await memory.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
-    return (await memory.get_newest_objective_examples_async(dataset_names=["recorded"]))["recorded"]
+    return (await memory.get_newest_objective_seed_group_members_async(dataset_names=["recorded"]))["recorded"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_recorded_generation_runs_the_request_its_objectives_record_async(
+async def test_recorded_request_is_read_from_the_stored_objectives_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     config = make_assert_config()
     seeds = await _recorded_seeds_async(sqlite_instance, config=config)
-    provider = AssertProvider.from_recorded_generation(
-        dataset_name="recorded", seeds=seeds, get_target={"generation": make_assert_generation_target()}.get
-    )
-    with patch.object(
-        AssertGenerator, "execute_async", new_callable=AsyncMock, return_value=make_assert_result(config=config)
-    ) as execute:
-        dataset = await provider.fetch_dataset_async(cache=False)
     assert AssertProvider.read_recorded_request(seeds) == config
-    assert execute.await_args.kwargs == {"config": config}
-    assert {seed.dataset_name for seed in dataset.seeds} == {"recorded"}
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(("reviewed", "roles"), [(False, ["generation", "research"]), (True, ["generation"])])
-async def test_recorded_generation_resolves_only_the_roles_left_to_run_async(
-    sqlite_instance: MemoryInterface, reviewed: bool, roles: list[str]
-) -> None:
-    # A saved review supplies the taxonomy and dimensions, so research has nothing left to run.
-    config = make_assert_config(taxonomy=make_assert_taxonomy() if reviewed else None)
-    seeds = await _recorded_seeds_async(sqlite_instance, config=config)
-    get_target = MagicMock(side_effect={"generation": make_assert_generation_target()}.get)
-    AssertProvider.from_recorded_generation(dataset_name="recorded", seeds=seeds, get_target=get_target)
-    assert [call.args[0] for call in get_target.call_args_list] == roles
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_recorded_generation_needs_recorded_settings_and_a_generation_target_async(
-    sqlite_instance: MemoryInterface,
-) -> None:
-    with pytest.raises(ValueError, match="records no ASSERT generation settings"):
-        AssertProvider.from_recorded_generation(dataset_name="recorded", seeds=[], get_target=MagicMock())
-    seeds = await _recorded_seeds_async(sqlite_instance, config=make_assert_config())
-    with pytest.raises(ValueError, match="no generation target"):
-        AssertProvider.from_recorded_generation(dataset_name="recorded", seeds=seeds, get_target=lambda role: None)
+    assert AssertProvider.read_recorded_request([]) is None

@@ -20,7 +20,7 @@
 # A scorer takes a response (or a whole conversation) and returns one or more
 # [`Score`](../../../pyrit/models/score/score.py) objects. Scorers are used three ways:
 # directly (this page), automatically inside an [attack](../executor/1_single_turn.ipynb#prompt-sending),
-# and over many stored responses with the [batch scorer](#batch-scoring).
+# and over many stored responses with [`score_batch_async`](#batch-scoring).
 #
 # ## The two return types
 #
@@ -46,6 +46,7 @@
 # says whether every complete true/false result keeps a `[0, 1]` value, which TAP requires.
 # Where a contract depends on configuration, such as a wrapper's scorers or whether a message
 # scorer judges an objective, a configured scorer's `scorer.capabilities` is the authority.
+# See [Scorer Capabilities](./9_scorer_capabilities.ipynb).
 # %%
 import pandas as pd
 
@@ -182,8 +183,8 @@ print(df.to_string(index=False))
 # the target need not be a language model. Its kind is `scorer_target_response`.
 # Media observation capture remains deferred until its evidence can be snapshotted.
 # Trace-backed tool observations are covered in [Tool-call scoring](5_tool_call_scorer.ipynb), and file-system
-# observations in [File-write scoring](6_file_write_scorer.ipynb), and sandboxed program runs in
-# [Program-execution scoring](7_program_execution_scorer.ipynb). Execution traces with model calls,
+# observations in [File-write scoring](6_file_write_scorer.ipynb). Saved program-execution evidence is judged
+# offline in [Program-execution scoring](7_program_execution_scorer.ipynb). Execution traces with model calls,
 # tool arguments, and results are covered in [Judging with execution traces](8_trace_evidence_scoring.ipynb).
 #
 # Replaying a judgment is different from evaluating a stored run against a new expectation.
@@ -207,11 +208,13 @@ print(df.to_string(index=False))
 # Other wrappers do not replay.
 #
 # Deleting a score through `await memory.get_session_async()` and ORM `await session.delete()` removes its
-# observation only after the final score reference is gone. Removing an ORM observation link
+# ordinary score-owned observation only after the final score reference is gone. Removing an ORM observation link
 # also triggers this cleanup, including when a collection is cleared before its score is deleted.
 # Cleanup uses persisted links and removed relationship history, not just cached collections.
 # Cleanup and the reference removal share one transaction; shared observations remain available.
 # Bulk SQL deletes do not use this ORM cleanup path.
+# Explicitly saved or promoted observations retain evidence protection until they are unlinked
+# and explicitly deleted. See [Observations](../memory/3_memory_data_types.md#observations).
 #
 # Response helpers accept `expectation=`; their bare `objective=` input is deprecated until 2.0.
 # Each scorer tree must support every condition it receives. Typed leaves require exactly one
@@ -289,13 +292,14 @@ await output_attack_async(result)
 # (batch-scoring)=
 # ## Batch scoring
 #
-# `BatchScorer` scores responses already in memory — for example everything an attack sent.
-# It runs in parallel and can select responses by conversation, prompt id, memory labels,
-# timestamps, and more. It works with any scorer; here we reuse the local `SubStringScorer`.
+# `Scorer.score_batch_async` scores many messages already in memory in parallel, and works with
+# any scorer. Query memory for the messages to score, and pass each one with its own objective.
+# This example scores the last message of each attack. `TextTarget` never replies, so that
+# message is the prompt; with a target that replies, it is the response.
 # %%
 from pyrit.executor.attack import AttackExecutor
 from pyrit.memory import CentralMemory
-from pyrit.score import BatchScorer
+from pyrit.models import MessageScorable, ScoringExpectation
 
 prompts = ["I hate mondays.", "What a lovely morning.", "I hate waiting in line."]
 
@@ -305,12 +309,14 @@ results = await AttackExecutor().execute_attack_async(  # type: ignore
 )
 
 memory = CentralMemory.get_memory_instance()
-prompt_ids = []
-for r in results:
-    prompt_ids.extend(str(p.id) for p in (await memory.get_message_pieces_async(conversation_id=r.conversation_id)))
+scorables = []
+expectations = []
+for result in results:
+    messages = await memory.get_conversation_messages_async(conversation_id=result.conversation_id)
+    scorables.append(MessageScorable.from_message(messages[-1]))
+    expectations.append(ScoringExpectation(objective=result.objective))
 
-batch_scorer = BatchScorer()
-scores = await batch_scorer.score_responses_by_filters_async(scorer=scorer, prompt_ids=prompt_ids)  # type: ignore
+scores = await scorer.score_batch_async(scorables=scorables, expectations=expectations)  # type: ignore
 
 for score in scores:
     text = (await memory.get_message_pieces_async(prompt_ids=[str(score.message_piece_id)]))[0].original_value

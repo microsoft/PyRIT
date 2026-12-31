@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import copy
 from abc import abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Self, cast
 
 from pyrit.models import (
     ComponentIdentifier,
@@ -60,6 +61,26 @@ class _FallbackScorer(Scorer):
         """Return the primary's chat target, or the fallback's if the primary has none."""
         target = self._scorer.get_chat_target()
         return target if target is not None else self._fallback_scorer.get_chat_target()
+
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
+        """
+        Apply the policy to both the primary and fallback scorers.
+
+        Args:
+            raise_if_scorer_blocks (bool): The policy to apply to LLM-backed leaves.
+
+        Returns:
+            Scorer: ``self`` when neither child changed, otherwise a copy wrapping the
+            updated children.
+        """
+        scoped_primary = self._scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
+        scoped_fallback = self._fallback_scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
+        if scoped_primary is self._scorer and scoped_fallback is self._fallback_scorer:
+            return self
+        scoped = copy.copy(self)
+        scoped._scorer = scoped_primary
+        scoped._fallback_scorer = scoped_fallback
+        return scoped
 
     def _build_identifier(self) -> ComponentIdentifier:
         """

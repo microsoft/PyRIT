@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test.use({ isMobile: true, viewport: { width: 390, height: 844 } });
 
-test("keeps initializer navigation usable under a touch-sized warning", async ({ page }) => {
+test("keeps initializer navigation usable under a touch-sized warning @dev-server", async ({ page }) => {
   await page.goto("/e2e/fixtures/editor-workspace.html");
 
   const retry = page.getByRole("button", { name: "Retry refresh" });
