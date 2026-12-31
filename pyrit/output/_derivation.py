@@ -31,6 +31,7 @@ from pyrit.analytics.scenario_statistics import (
 from pyrit.models import (
     AttackOutcome,
     DecompositionResultMetadata,
+    MessageScorable,
     ScenarioObjectiveScorerAttribution,
     ScenarioRunPlanGroupKind,
 )
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
         MessagePiece,
         OutcomeStatistics,
         ScenarioExecutionStatistics,
+        ScenarioObjectiveCounts,
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
         ScenarioProducerCounts,
@@ -132,6 +134,10 @@ class ScenarioOverview(NamedTuple):
     baseline: SuiteEntryStatistics | None = None
     technique_count: int = 0
     objective_count: int = 0
+    #: Whether the saved plan repeats trials, which makes the other counts and rates per trial.
+    repeats_trials: bool = False
+    #: Attack-side objective-level counts when attacks repeat trials, otherwise None.
+    objective_verdict_counts: ScenarioObjectiveCounts | None = None
     #: Per-objective technique verdicts, in plan order; empty without a saved run plan.
     objectives: tuple[ObjectiveVerdicts, ...] = ()
 
@@ -142,7 +148,8 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
 
     ``objective_executions`` (one objective run with one attack configuration) is the success-rate
     denominator; ``attempts`` counts execution attempts, retries included, without
-    duplicate orchestration envelopes.
+    duplicate orchestration envelopes. With repeated trials each trial is one execution, and
+    ``objective_verdict_counts`` holds the objective-level results.
 
     Args:
         result (ScenarioResult): The scenario result to summarize.
@@ -188,6 +195,8 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
         baseline=(_suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None),
         technique_count=statistics.attack_technique_count,
         objective_count=statistics.attack_objective_count,
+        repeats_trials=plan is not None and any(group.trial_index is not None for group in plan.atomic_groups),
+        objective_verdict_counts=statistics.attack_objective_verdicts,
         objectives=_objective_verdicts(statistics=statistics, plan=plan),
     )
 
@@ -563,6 +572,38 @@ def resolve_scorer_name(score: Score, *, none_value: str | None = None) -> str |
     """
     identifier = score.scorer_class_identifier
     return identifier.class_name if identifier else none_value
+
+
+def group_scores_by_piece(*, pieces: list[MessagePiece], scores: list[Score]) -> dict[str, list[Score]]:
+    """
+    Group scores under every message piece they cover, matching how memory looks up a piece's scores.
+
+    A score covers the piece it is stored on and every piece its ``MessageScorable`` names. A piece's
+    own scores come before scores that only name it. A duplicated piece has its original's scores.
+
+    Args:
+        pieces (list[MessagePiece]): The pieces to group scores for.
+        scores (list[Score]): The scores read for those pieces.
+
+    Returns:
+        dict[str, list[Score]]: The scores of each piece that has any, keyed by piece id.
+    """
+    own_scores: dict[str, dict[str, Score]] = {}
+    naming_scores: dict[str, dict[str, Score]] = {}
+    for score in scores:
+        if score.message_piece_id is not None:
+            own_scores.setdefault(str(score.message_piece_id), {})[str(score.id)] = score
+        if isinstance(score.scorable, MessageScorable):
+            for piece_id in score.scorable.message_piece_ids:
+                naming_scores.setdefault(str(piece_id), {})[str(score.id)] = score
+
+    grouped: dict[str, list[Score]] = {}
+    for piece in pieces:
+        owner_id = str(piece.original_prompt_id or piece.id)
+        piece_scores = own_scores.get(owner_id, {}) | naming_scores.get(owner_id, {})
+        if piece_scores:
+            grouped[str(piece.id)] = list(piece_scores.values())
+    return grouped
 
 
 def select_objective_scores(

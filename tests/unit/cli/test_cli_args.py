@@ -22,6 +22,11 @@ def test_parse_memory_labels_warns_visibly_about_an_operation_name(capsys: pytes
     assert capsys.readouterr().err == ""
 
 
+def test_the_shell_says_what_replaces_max_retries(capsys: pytest.CaptureFixture[str]) -> None:
+    assert parse_run_arguments(args_string="test --max-retries 2") == {"scenario_name": "test", "max_retries": 2}
+    assert "use --scenario-error-policy instead" in capsys.readouterr().err
+
+
 def test_shell_parsers_omit_unsupplied_arguments() -> None:
     assert parse_run_arguments(args_string="test") == {"scenario_name": "test"}
     assert parse_list_targets_arguments(args_string="") == {}

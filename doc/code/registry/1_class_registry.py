@@ -14,17 +14,14 @@
 # Use `get_class_names()` to see what's available, or `get_all_registered_class_metadata()` for detailed information.
 
 # %%
+from pyrit.datasets import load_datasets_async
 from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import ScenarioRunner
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
-from pyrit.setup.initializers import LoadDatasets, TechniqueInitializer
+from pyrit.setup.initializers import TechniqueInitializer
 
-dataset_initializer = LoadDatasets()
-dataset_initializer.set_params_from_args(args={"dataset_names": ["garak_slur_terms_en", "garak_web_html_js"]})
-await initialize_pyrit_async(
-    memory_db_type=IN_MEMORY,
-    initializers=[TechniqueInitializer(), dataset_initializer],
-)  # type: ignore
+await initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=[TechniqueInitializer()])  # type: ignore
+await load_datasets_async(names=["garak_encoding_slur_terms_en", "garak_encoding_web_html_js"])  # type: ignore
 
 registry = ScenarioRegistry.get_registry_singleton()
 

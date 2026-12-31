@@ -1,16 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Validation of stored tool content, without executing tools or changing messages."""
+"""Validation and pairing of stored tool content, without executing tools or changing messages."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from pyrit.models.messages.chat_message import FunctionCall
 from pyrit.models.messages.message import Message
+from pyrit.models.messages.message_piece import MessagePiece
 
 
 class FunctionArguments(FunctionCall):
@@ -75,6 +76,61 @@ class FunctionOutputContent(BaseModel):
     type: Literal["function_call_output"] | None = None
     call_id: str = Field(min_length=1, pattern=r"\S")
     output: Any
+
+
+def pair_tool_calls(messages: Iterable[Sequence[MessagePiece]]) -> list[tuple[MessagePiece, MessagePiece | None]]:
+    """
+    Pair each function call with the output that answers it.
+
+    A provider can reuse call IDs, across responses or within one. An output answers the latest response before
+    it that used its ID, and calls sharing an ID in one response are answered in order. A call with invalid
+    function details keeps its place, so its output never answers another call.
+
+    Args:
+        messages: The pieces of each message, oldest first.
+
+    Returns:
+        list[tuple[MessagePiece, MessagePiece | None]]: Each function call that has an ID, in order, with its
+            output, or None when nothing answers it.
+    """
+    calls: list[MessagePiece] = []
+    outputs: dict[int, MessagePiece] = {}
+    waiting: dict[str, list[int]] = {}
+    for pieces in messages:
+        asked: set[str] = set()
+        for piece in pieces:
+            if piece.converted_value_data_type == "function_call":
+                call_id = _call_id(piece)
+                if call_id is None:
+                    continue
+                if call_id not in asked:
+                    asked.add(call_id)
+                    waiting[call_id] = []
+                waiting[call_id].append(len(calls))
+                calls.append(piece)
+            elif piece.converted_value_data_type == "function_call_output":
+                try:
+                    output = FunctionOutputContent.model_validate_json(piece.converted_value)
+                except ValueError:
+                    continue
+                if waiting.get(output.call_id):
+                    outputs[waiting[output.call_id].pop(0)] = piece
+    return [(call, outputs.get(index)) for index, call in enumerate(calls)]
+
+
+def _call_id(piece: MessagePiece) -> str | None:
+    """
+    Read a function call's ID, even when its function details are invalid.
+
+    Returns:
+        str | None: The ID, or None when it has none.
+    """
+    try:
+        payload = json.loads(piece.converted_value)
+    except ValueError:
+        return None
+    call_id = (payload.get("call_id") or payload.get("id")) if isinstance(payload, dict) else None
+    return call_id if isinstance(call_id, str) and call_id.strip() else None
 
 
 def validate_tool_conversation(messages: Sequence[Message]) -> None:

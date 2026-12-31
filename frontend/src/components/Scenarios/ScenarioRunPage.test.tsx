@@ -250,7 +250,7 @@ describe('ScenarioRunPage', () => {
       summary: PENDING_SUMMARY, plan: null, planComplete: false, results: [],
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    expect(screen.getByTestId('run-state-badge')).toHaveTextContent(status === 'QUEUED' ? 'Queued' : 'Preparing datasets')
+    expect(screen.getByTestId('run-state-badge')).toHaveTextContent(status === 'QUEUED' ? 'Queued' : 'Preparing seed groups')
     expect(screen.queryByText(/saved execution plan is incomplete/)).not.toBeInTheDocument()
     if (status === 'QUEUED') expect(screen.getByText('Queued · Position 2')).toBeInTheDocument()
   })
@@ -411,7 +411,7 @@ describe('ScenarioRunPage', () => {
       await user.click(screen.getByRole('button', { name: 'Close attack details' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
-      await user.click(screen.getByRole('button', { name: 'First objective' }))
+      await user.click(await screen.findByRole('button', { name: 'First objective' }))
       const dialog = within(await screen.findByRole('dialog'))
       for (const definition of definitions) {
         expect(dialog.getByText(definition.label, { exact: true })).toBeInTheDocument()

@@ -152,6 +152,9 @@ class DecompositionResultMetadata(_NamespacedMetadata):
     result."""
 
     steps_achieved: int | None = None
+    """How many steps were judged a success. None when no step got a verdict, such as when the step scorer needs a
+    condition that no step has."""
+
     steps_total: int | None = None
     single_answer_achieved: bool | None = None
     """When the single-answer check ran, whether any one reply alone achieved the objective."""

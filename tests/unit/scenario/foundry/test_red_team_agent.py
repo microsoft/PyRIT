@@ -1142,7 +1142,7 @@ class TestFoundryTechniqueContracts:
             f"multi_turn__{group.logical_id}" for group in groups
         ]
         for atomic, group, other in zip(runner.atomic_attacks, groups, reversed(groups), strict=True):
-            assert atomic.display_group == "multi_turn"
+            assert (atomic.display_group, atomic.technique_name) == ("multi_turn", "multi_turn")
             assert atomic.seed_groups == [group]
             atomic.attack_technique.validate_group_adversarial_prompts(group)
             with pytest.raises(IncompatibleTechniqueError):
@@ -1277,7 +1277,8 @@ class TestFoundryTechniqueContracts:
             return {(issue.technique, issue.reason) for issue in readiness.seed_group_issues}
 
         refused = "Base64Converter doesn't accept audio_path input."
-        assert await get_issues_async(converted) == {("multi_turn", refused), ("base64", refused)}
+        # With only the converted composite, nothing can send the clip, so its row is rejected.
+        assert await get_issues_async(converted) == {(None, f"No selected technique can use it. {refused}")}
         assert await get_issues_async(alone, converted) == {("base64", refused)}
 
     @pytest.mark.parametrize("policy", ["skip", "raise"])

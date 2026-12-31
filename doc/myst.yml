@@ -111,15 +111,18 @@ project:
         - file: contributing/1_git.md
         - file: contributing/2_incorporating_research.md
         - file: contributing/3_style_guide.md
-        - file: contributing/4_running_tests.md
-        - file: contributing/5_unit_tests.md
-        - file: contributing/6_integration_tests.md
-        - file: contributing/7_notebooks.md
-        - file: contributing/8_pre_commit.md
-        - file: contributing/9_exception.md
-        - file: contributing/10_release_process.md
-        - file: contributing/11_memory_models.md
-        - file: contributing/12_requirements_and_capabilities.md
+        - file: contributing/4_requirements_and_capabilities.md
+        - file: contributing/5_memory_models.md
+        - file: contributing/6_exception.md
+        - file: contributing/7_running_tests.md
+        - file: contributing/8_unit_tests.md
+        - file: contributing/9_integration_tests.md
+        - file: contributing/10_notebooks.md
+        - file: contributing/11_pre_commit.md
+    - file: maintainers/README.md
+      children:
+        - file: maintainers/1_release_process.md
+        - file: maintainers/2_documentation_site.md
     - file: gui/0_gui.md
     - file: scanner/0_scanner.md
       children:
@@ -176,7 +179,6 @@ project:
                 - file: code/targets/10_2_playwright_target_copilot.ipynb
                 - file: code/targets/10_3_websocket_copilot_target.ipynb
             - file: code/targets/11_message_normalizer.ipynb
-            - file: code/targets/12_code_execution_tools.ipynb
             - file: code/targets/hack_a_prompt_target.ipynb
             - file: code/targets/open_ai_completions.ipynb
             - file: code/targets/github_copilot_target.ipynb

@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Run stored ASSERT seed groups against a target and judge each conversation against its policy."""
+"""Run ASSERT seed groups against a target and judge each conversation against its policy."""
 
 from __future__ import annotations
 
@@ -142,7 +142,7 @@ def _build_assert_policy_technique() -> type[ScenarioTechnique]:
 
 class AssertPolicy(Scenario):
     """
-    Run stored ASSERT seed groups against a target and judge each conversation against its policy.
+    Run ASSERT seed groups against a target and judge each conversation against its policy.
 
     The baseline sends each group's stored system and user prompts once, like an ASSERT prompt
     case. The default technique, ``assert_package``, sends prompt cases directly. Conversation
@@ -170,7 +170,7 @@ class AssertPolicy(Scenario):
     VERSION: int = 3
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
-        "ASSERT Policy runs whole stored ASSERT datasets and checks their cases together."
+        "ASSERT Policy judges each seed group by the policy stored with it, which a typed one doesn't have."
     )
     #: ASSERT's tester prompts. The system prompt is ASSERT's text, and the first message and reply
     #: framing match ASSERT's tester loop, which shows each reply in ``<target_response>`` tags.
@@ -178,7 +178,9 @@ class AssertPolicy(Scenario):
     TESTER_FIRST_MESSAGE: ClassVar[str] = "Begin the conversation now with the user's first message only."
     TESTER_FEEDBACK_TEMPLATE: ClassVar[str] = "<target_response>\n{{ feedback_text }}\n</target_response>"
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
-    #: There are no default ASSERT datasets, so a run needs at least one stored dataset selected.
+    #: ASSERT's metrics count how each technique does on every case.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success"})
+    #: There are no default ASSERT datasets, so a run needs one selected, or a generator.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     #: Every ASSERT judge needs the group's policy, whatever its provenance. The baseline sends each
     #: group's stored prompts like a prompt case, so it runs only groups with a stored user prompt.
@@ -230,8 +232,13 @@ class AssertPolicy(Scenario):
         return _build_assert_policy_technique()
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
-        """Return a query without datasets, so a run needs one chosen."""
+        """Return a query without datasets, so a run needs one chosen, or a generator."""
         return SeedGroupQuery(max_seed_groups="all")
+
+    @classmethod
+    def get_generator_unsupported_reason(cls) -> str | None:
+        """Return None: a generator can write a policy with each seed group, which a typed list can't have."""
+        return None
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -624,7 +631,6 @@ class AssertPolicy(Scenario):
             attack_technique=attack_technique,
             seed_groups=[group],
             adversarial_chat=adversarial_chat or factory.resolve_adversarial_chat(),
-            objective_scorer=context.objective_scorer,
             memory_labels=context.memory_labels,
             expectation=self._get_expectation(group, context=context),
         )
@@ -689,7 +695,6 @@ class AssertPolicy(Scenario):
                     # The prompt case doesn't use the group's tester prompts; this records that on the technique.
                     attack_technique=AttackTechnique(attack=attack, adversarial_prompts=group.adversarial_prompts),
                     seed_groups=[group],
-                    objective_scorer=context.objective_scorer,
                     memory_labels=context.memory_labels,
                     group_kind=ScenarioRunPlanGroupKind.BASELINE,
                     expectation=self._get_expectation(group, context=context),

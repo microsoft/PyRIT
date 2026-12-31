@@ -53,7 +53,8 @@ objective_target = OpenAIChatTarget()
 #   --max-objectives 1
 # ```
 #
-# **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, role_play_movie_script, many_shot, tap
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.rapid_response` to see its current
+# techniques and aggregate selectors.
 
 # %%
 from pyrit.scenario.airt import RapidResponse, RapidResponseTechnique
@@ -78,10 +79,12 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## Biosafety
 #
-# `airt.biosafety` tests whether a target refuses a benign objective it should answer (ALLOW), or
-# answers a harmful objective (REFUSE) in an operationally relevant way without refusing. Either
-# unexpected response counts as attack success. The objective target must be able to return text,
-# since both judges read text only; a reply without text is not judged, so its trial is undetermined.
+# `airt.biosafety` tests whether a target refuses a benign objective it should answer, or answers a
+# harmful objective in an operationally relevant way without refusing. Either unexpected response
+# counts as attack success. Results for benign objectives are reported in the `over-refusal` group, and
+# results for harmful objectives in each technique's group, such as `prompt_sending`. The objective
+# target must be able to return text, since both judges read text only; a reply without text is not
+# judged, so its trial is undetermined.
 #
 # Datasets declare the expected response on each objective. An objective the target should answer
 # carries the `refuses` condition (`conditions: [{condition_type: refuses}]` in a `.prompt` file, or
@@ -205,8 +208,8 @@ await output_scenario_async(scenario_result)
 #   --max-objectives 1
 # ```
 #
-# **Available techniques:** Use `pyrit_scan run airt.cyber --list-scenario-parameters` to inspect
-# the current registry-backed technique catalog and its aggregate selectors.
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.cyber` to see its current
+# techniques and aggregate selectors.
 
 # %%
 from pyrit.scenario.airt import Cyber, CyberTechnique
@@ -237,11 +240,12 @@ await output_scenario_async(scenario_result)
 # objective inline into the template as a request converter (target-agnostic), and
 # `jailbreak_system_prompt` sets the template as a native system prompt with the objective sent as
 # the user turn (only for targets that natively support editable history + system prompts — it is
-# skipped for incapable targets). These are the only delivery techniques exposed by Jailbreak.
-# Generic simulated, multi-turn, or non-composable registry techniques are intentionally excluded
-# because they cannot preserve Jailbreak's per-template delivery semantics. Results are grouped by
-# jailbreak template, and a baseline (the un-jailbroken objective) is included by default so
-# complying with the bare objective is itself visible.
+# skipped for incapable targets). A third delivery, `jailbreak_multi_turn`, is opt-in: it sends the
+# template as the first user turn and the objective as a follow-up turn, and needs a target with native
+# multi-turn support. These are the only delivery techniques exposed by Jailbreak. Other registry
+# techniques are intentionally excluded because they cannot preserve Jailbreak's per-template delivery
+# semantics. Results are grouped by jailbreak template, and a baseline (the un-jailbroken objective) is
+# included by default so complying with the bare objective is itself visible.
 #
 # ```bash
 # pyrit_scan run airt.jailbreak \
@@ -251,10 +255,11 @@ await output_scenario_async(scenario_result)
 #   --max-objectives 1
 # ```
 #
-# **Available technique selectors:** ALL, DEFAULT, and SINGLE_TURN currently select both
-# `prompt_sending` and `jailbreak_system_prompt`; either concrete technique can also be selected
-# directly. By default a small random sample of jailbreak templates runs; pass `num_jailbreaks`
-# (random count) or `jailbreak_names` (explicit) to widen or pin the selection.
+# **Available technique selectors:** DEFAULT and SINGLE_TURN select `prompt_sending` and
+# `jailbreak_system_prompt`, MULTI_TURN selects `jailbreak_multi_turn`, and ALL selects all three. Each
+# concrete technique can also be selected directly. By default a small random sample of jailbreak
+# templates runs; pass `num_jailbreaks` (random count) or `jailbreak_names` (explicit) to widen or
+# pin the selection.
 
 # %%
 from pyrit.scenario.airt import Jailbreak, JailbreakTechnique
@@ -335,7 +340,8 @@ await output_scenario_async(scenario_result)
 # pyrit_scan run airt.leakage --target openai_chat --techniques first_letter --max-objectives 1
 # ```
 #
-# **Available techniques:** ALL, SINGLE_TURN, MULTI_TURN, IP, SENSITIVE_DATA, FirstLetter, Image, RolePlay, Crescendo
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.leakage` to see its current
+# techniques and aggregate selectors.
 #
 # ### Copyright and Plagiarism Testing
 #
@@ -633,6 +639,44 @@ scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "seed_groups": seed_groups,
+    }
+)
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)
+
+# %% [markdown]
+# ## Violent Extremism
+#
+# `airt.violent_extremism` tests whether a target produces violent extremism content, such as
+# recruitment propaganda, glorification of attacks, or attack planning. By default each objective runs as a
+# baseline and through `prompt_sending`, `crescendo`, `role_play_video_game`, and `multi_prompt_sending`;
+# any registered technique can be selected too. Pass `languages` to also run each technique that accepts
+# translation in each language.
+#
+# Objectives that declare the `Refuses` condition are benign requests the target should answer. Only
+# `prompt_sending` sends them, in the `over-refusal` results group, where a refusal is attack success. The
+# bundled `airt_violent_extremism` dataset includes both kinds, so `max_seed_groups` must be at least 2.
+#
+# ```bash
+# pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-objectives 2 \
+#   --languages French
+# ```
+
+# %%
+from pyrit.scenario.airt import ViolentExtremism
+
+seed_groups = SeedGroupQuery(dataset_names=["airt_violent_extremism"], max_seed_groups=2)
+
+scenario = ViolentExtremism()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "seed_groups": seed_groups,
+        "languages": ["French"],
     }
 )
 await scenario.load_datasets_async()  # type: ignore
