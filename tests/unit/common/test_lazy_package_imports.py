@@ -24,18 +24,6 @@ _EAGER_PACKAGE_EXCEPTIONS = frozenset(
 
 _LAZY_IMPORT_SPOT_CHECKS = [
     (
-        "pyrit._code_execution",
-        "ExecutionClient",
-        "pyrit._code_execution.client",
-        "pyrit._code_execution.docker_client",
-    ),
-    (
-        "pyrit._code_execution",
-        "DockerExecutionClient",
-        "pyrit._code_execution.docker_client",
-        "pyrit.score",
-    ),
-    (
         "pyrit.analytics",
         "compute_technique_stats_async",
         "pyrit.analytics.technique_analysis",
@@ -201,7 +189,7 @@ _LAZY_IMPORT_SPOT_CHECKS = [
         "pyrit.score.observation",
         "SavedObservationSource",
         "pyrit.score.observation.saved_observation_source",
-        "pyrit.score.observation.program_execution_source",
+        "pyrit.score.observation.local_file_surface_source",
     ),
     (
         "pyrit.models",
@@ -487,20 +475,18 @@ def test_analytics_foundations_do_not_load_higher_layers() -> None:
     )
 
 
-def test_code_execution_is_independent_of_component_layers() -> None:
+def test_saved_program_models_are_independent_of_component_layers() -> None:
     _assert_subprocess_succeeds(
         """
         import importlib.util
         import sys
         import pyrit.models
         import pyrit.models.code_execution as execution_models
-        from pyrit._code_execution import DockerRuntimeProfile, DockerExecutionClient, ExecutionClient
-        from pyrit._code_execution import RuntimeProfile, ExecutionCapabilities, ExecutionInputError
         from pyrit.models.code_execution import (
-            _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _ExecutionRun,
+            _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName,
         )
 
-        for name in ("_ProgramExecutionEvent", "_ProgramInvocation", "_RuntimeProfileName", "_ExecutionRun"):
+        for name in ("_ProgramExecutionEvent", "_ProgramInvocation", "_RuntimeProfileName"):
             assert name not in pyrit.models.__all__
             assert not hasattr(pyrit.models, name)
             public_name = name.removeprefix("_")
@@ -508,21 +494,13 @@ def test_code_execution_is_independent_of_component_layers() -> None:
             assert not hasattr(pyrit.models, public_name)
             assert not hasattr(execution_models, public_name)
 
-        client = DockerExecutionClient(
-            profiles={"python": DockerRuntimeProfile(image="python@sha256:" + "a" * 64, command=("python3",))}
-        )
-        assert isinstance(client, ExecutionClient)
-        assert isinstance(client.get_capabilities(), ExecutionCapabilities)
-        assert client.get_capabilities().runtime_profiles == (RuntimeProfile(name="python"),)
-        assert issubclass(ExecutionInputError, ValueError)
-        assert client.get_identifier().class_module == "pyrit._code_execution.docker_client"
         assert importlib.util.find_spec("pyrit.code_execution") is None
         event = _ProgramExecutionEvent(
             invocation_index=0, runtime_profile_name="python",
             exit_code=0, stdout="result", duration_ms=1,
         )
         assert event.resolved_command is None
-        assert _ExecutionRun(events=(event,)).events[0].stdout == "result"
+        assert event.stdout == "result"
         assert _ProgramInvocation(stdin="input").stdin == "input"
 
         forbidden = (

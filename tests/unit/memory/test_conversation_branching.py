@@ -22,6 +22,7 @@ from pyrit.memory import (
     MemoryInterface,
     SQLiteMemory,
 )
+from pyrit.memory.memory_interface import AttackStateConflictError
 from pyrit.memory.memory_models import (
     ConversationEntry,
     ConverterIdentifierEntry,
@@ -43,11 +44,10 @@ from unit.mocks import run_memory_session_async
 
 
 @pytest.fixture
-async def file_memory(*, tmp_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
+async def file_memory(migrated_db_path: Path) -> AsyncGenerator[SQLiteMemory, None]:
     memory = SQLiteMemory.__new__(SQLiteMemory)
-    memory.__init__(db_path=tmp_path / "branching.db", _defer_initialization=True)
+    memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     try:
-        await memory.initialize_async()
         yield memory
     finally:
         await memory.dispose_engine_async()
@@ -314,6 +314,30 @@ class TestAtomicConversationBranching:
                 )
             )
         assert sqlite_instance._get_conversation(conversation_id=branch.conversation_id) is None
+
+    @pytest.mark.parametrize("request_fingerprint", [None, "fingerprint"])
+    async def test_a_branch_cannot_take_an_id_already_registered_outside_an_attack(
+        self, *, sqlite_instance: SQLiteMemory, request_fingerprint: str | None
+    ) -> None:
+        attack, source = await _store_attack_async(sqlite_instance)
+        taken = Conversation(conversation_id=str(uuid.uuid4()))
+        await sqlite_instance.add_conversation_to_memory_async(conversation=taken)
+        injected = MessagePiece(
+            conversation_id=taken.conversation_id, role="user", original_value="Injected", sequence=0
+        )
+        with pytest.raises(AttackStateConflictError):
+            await sqlite_instance.add_conversation_branches_to_attack_async(
+                attack_result_id=attack.attack_result_id,
+                conversations=[taken],
+                message_pieces=[injected],
+                request_fingerprint=request_fingerprint,
+            )
+        [stored] = await sqlite_instance.get_attack_results_async(attack_result_ids=[attack.attack_result_id])
+        assert stored.related_conversations == set()
+        registered = sqlite_instance._get_conversation(conversation_id=taken.conversation_id)
+        assert registered is not None
+        assert registered.attack_result_id is None
+        assert await sqlite_instance.get_message_pieces_async(conversation_id=taken.conversation_id) == []
 
     async def test_missing_attack_cannot_leave_orphan_conversations(self, sqlite_instance: SQLiteMemory) -> None:
         branch = Conversation(conversation_id=str(uuid.uuid4()))

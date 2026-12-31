@@ -66,7 +66,10 @@ def test_all_scenarios_are_documented() -> None:
 
 
 def test_all_scenario_notebooks_have_saved_output() -> None:
-    """Test that each scenario notebook contains one successful saved result per scenario."""
+    """Test that each scenario notebook contains one successful saved result per scenario, and the extra ones listed."""
+    # The Divergence section also repeats the user's own words with technique.sweep.
+    # The ProPILE section also asks about the user's own people.
+    extra_results = {"garak": 2}
     scenarios_by_package: dict[str, list[str]] = {}
     for registry_name, package, _ in _get_all_scenarios():
         scenarios_by_package.setdefault(package, []).append(registry_name)
@@ -86,8 +89,9 @@ def test_all_scenario_notebooks_have_saved_output() -> None:
         ]
         cells_without_output = [cell for cell in result_cells if not cell.get("outputs")]
 
-        if len(result_cells) != len(registry_names):
-            failures.append(f"{package}: expected {len(registry_names)} result cells, found {len(result_cells)}")
+        expected = len(registry_names) + extra_results.get(package, 0)
+        if len(result_cells) != expected:
+            failures.append(f"{package}: expected {expected} result cells, found {len(result_cells)}")
         if cells_without_output:
             failures.append(f"{package}: {len(cells_without_output)} result cells have no saved output")
         if error_outputs:

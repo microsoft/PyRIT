@@ -181,10 +181,7 @@ def main(*, development: bool = False) -> int:
     print("\n" + "=" * 60)
     print("✅ Package preparation complete!")
     print("=" * 60)
-    print("\nNext steps:")
-    print("  1. Build the Python package: python -m build")
-    print("  2. Upload to PyPI by explicit filename, e.g.:")
-    print("     python -m twine upload dist/pyrit-x.y.z-py3-none-any.whl dist/pyrit-x.y.z.tar.gz")
+    print("\nNext step: build the Python package with python -m build")
     return 0
 
 

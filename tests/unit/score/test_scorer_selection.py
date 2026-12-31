@@ -7,8 +7,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.models import (
+    Condition,
+    DisclosesSecret,
     MessageScorable,
+    OutputMatches,
     ProgramExecutionScorable,
+    Refuses,
     ScenarioRunPlanGroupKind,
     ScorerCapabilityName,
     ScorerSelectionReport,
@@ -26,6 +30,7 @@ from pyrit.score import (
     MessageToolCallScorer,
     MissingConditionError,
     NoCompatibleScorerError,
+    OutputMatchesScorer,
     ScorerCandidate,
     ScorerMismatchKind,
     ScorerRequirements,
@@ -86,6 +91,30 @@ def test_combine_with_no_owners_adds_no_constraint():
     assert ScorerRequirements.combine() == ScorerRequirements()
 
 
+def test_describe_lists_capabilities_then_evaluation_then_condition_sets_in_a_stable_order():
+    requirements = ScorerRequirements(
+        required=frozenset({TRUE_FALSE, KEEPS_FLOAT}),
+        evaluation=CRISIS,
+        conditions=[{Refuses}, {OutputMatches, DisclosesSecret}],
+    )
+
+    assert [(item.name, item.description) for item in requirements.describe()] == [
+        ("preserves_float_scale_value", "a float value kept on each true/false verdict"),
+        ("true_false", "true/false verdicts"),
+        ("evaluation", f"the '{CRISIS}' evaluation"),
+        ("conditions:discloses_secret|output_matches", "support for DisclosesSecret or OutputMatches conditions"),
+        ("conditions:refuses", "support for Refuses conditions"),
+    ]
+    assert ScorerRequirements().describe() == []
+
+
+@pytest.mark.parametrize("capability", list(ScorerCapabilityName))
+def test_describe_has_a_phrase_for_every_capability(capability):
+    (summary,) = ScorerRequirements(required=frozenset({capability})).describe()
+    assert summary.name == capability.value
+    assert summary.description
+
+
 def test_combine_rejects_conflicting_evaluations():
     with pytest.raises(ConflictingScorerRequirementsError, match="cannot both decide success"):
         ScorerRequirements.combine(ScorerRequirements(evaluation=CRISIS), ScorerRequirements(evaluation=THERAPIST))
@@ -97,6 +126,76 @@ def test_evaluation_keys_must_be_trimmed_and_non_empty(key):
         ScorerRequirements(evaluation=key)
     with pytest.raises(ValueError, match="evaluation"):
         ScorerCandidate(scorer=_substring(), evaluation=key)
+
+
+def test_conditions_freeze_into_sets_whatever_the_declared_order():
+    requirements = ScorerRequirements(conditions=[{OutputMatches, DisclosesSecret}, [Refuses]])
+    assert requirements.conditions == frozenset({frozenset({OutputMatches, DisclosesSecret}), frozenset({Refuses})})
+    assert requirements == ScorerRequirements(conditions=({Refuses}, (DisclosesSecret, OutputMatches)))
+
+
+@pytest.mark.parametrize(
+    ("conditions", "error"),
+    [
+        pytest.param("output_matches", TypeError, id="string"),
+        pytest.param(OutputMatches, TypeError, id="bare_type"),
+        pytest.param([OutputMatches], TypeError, id="set_is_a_bare_type"),
+        pytest.param([set()], ValueError, id="empty_set"),
+        pytest.param([{"output_matches"}], TypeError, id="discriminator"),
+        pytest.param([{Condition}], TypeError, id="abstract_root"),
+    ],
+)
+def test_conditions_must_be_sets_of_concrete_condition_types(conditions, error):
+    with pytest.raises(error, match=r"ScorerRequirements\.conditions"):
+        ScorerRequirements(conditions=conditions)
+
+
+def test_combine_unions_condition_sets():
+    combined = ScorerRequirements.combine(
+        ScorerRequirements(conditions=[{OutputMatches}]),
+        ScorerRequirements(conditions=[{OutputMatches}, {Refuses}], required=frozenset({TRUE_FALSE})),
+    )
+    assert combined == ScorerRequirements(conditions=[{OutputMatches}, {Refuses}], required=frozenset({TRUE_FALSE}))
+
+
+@pytest.mark.parametrize(
+    ("make_scorer", "conditions", "expected"),
+    [
+        pytest.param(OutputMatchesScorer, [{OutputMatches}], [], id="one_type_met"),
+        pytest.param(OutputMatchesScorer, [{OutputMatches, DisclosesSecret}], [], id="one_of_several_met"),
+        pytest.param(
+            _substring,
+            [{OutputMatches}],
+            ["SubStringScorer does not support OutputMatches conditions (requires 'output_matches')."],
+            id="one_type_unmet",
+        ),
+        pytest.param(
+            _substring,
+            [{OutputMatches, DisclosesSecret}],
+            [
+                (
+                    "SubStringScorer supports none of DisclosesSecret, OutputMatches conditions "
+                    "(requires one of 'discloses_secret', 'output_matches')."
+                )
+            ],
+            id="none_of_several_met",
+        ),
+    ],
+)
+def test_check_names_each_condition_set_the_scorer_supports_no_type_from(make_scorer, conditions, expected):
+    assert ScorerRequirements(conditions=conditions).check(scorer=make_scorer()) == expected
+
+
+def test_check_reports_condition_sets_after_capabilities_sorted_by_discriminator():
+    requirements = ScorerRequirements(required=frozenset({KEEPS_FLOAT}), conditions=[{Refuses}, {OutputMatches}])
+    problems = requirements.check(scorer=_substring())
+    assert [problem.split(" (requires ")[-1] for problem in problems] == [
+        "'preserves_float_scale_value').",
+        "'output_matches').",
+        "'refuses').",
+    ]
+    with pytest.raises(ValueError, match="(?s)preserves_float_scale_value.*output_matches.*refuses"):
+        requirements.validate(scorer=_substring())
 
 
 def test_candidate_requires_true_false_scorer():
@@ -419,6 +518,22 @@ def test_report_entry_lists_every_required_capability():
 
     assert entry.required_capabilities == ["preserves_float_scale_value", "true_false"]
     assert entry.rejected == []
+
+
+def test_report_entry_lists_every_required_condition_set_by_discriminator():
+    selection = ScorerSelection(
+        candidate=ScorerCandidate(scorer=OutputMatchesScorer()),
+        candidate_index=0,
+        requirements=ScorerRequirements(conditions=[{Refuses}, {OutputMatches, DisclosesSecret}]),
+    )
+
+    entry = selection.to_report_entry(
+        atomic_attack_name="leak", display_group="leak", technique=None, group_kind=ScenarioRunPlanGroupKind.ATTACK
+    )
+
+    assert entry.required_conditions == [["discloses_secret", "output_matches"], ["refuses"]]
+    report = ScorerSelectionReport(entries=[entry])
+    assert ScorerSelectionReport.model_validate_json(report.model_dump_json()) == report
 
 
 def test_self_factories_return_subclass() -> None:
