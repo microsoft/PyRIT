@@ -24,7 +24,7 @@ Missing or empty `SUPPORTED_INPUT_TYPES` / `SUPPORTED_OUTPUT_TYPES` raises `Type
 
 If the converter calls a target, set `TARGET_REQUIREMENTS` to what it needs from it, and pass the target to
 `super().__init__(converter_target=...)`, which checks it. See
-[Requirements and Capabilities](../../doc/contributing/12_requirements_and_capabilities.md).
+[Requirements and Capabilities](../../doc/contributing/4_requirements_and_capabilities.md).
 
 ## ConverterResult
 

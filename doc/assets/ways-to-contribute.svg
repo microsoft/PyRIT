@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="750" viewBox="0 0 960 750" role="img" aria-labelledby="title description">
+  <title id="title">How to contribute to PyRIT</title>
+  <desc id="description">Start in one of three ways. If you have a fix or an idea, look for a GitHub issue about it; if there is none, open one and wait for a maintainer to reply. If you want to find a task, pick an issue labeled help wanted or good first issue. If you use PyRIT first and something is broken or missing, find or open an issue; if not, let us know how it goes. Next, check whether the issue is labeled help wanted or good first issue. If it is not, it is not ready to start, but you can comment to raise awareness. If it is, check whether someone has claimed it. If they have, pick a different issue, and comment on this one if there has been no progress for a while. If nobody has, claim it by commenting "I would like to take this", open a pull request, and address feedback until a maintainer merges it.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#0065ad"/>
+    </marker>
+    <style>
+      text { font-family: Arial, "Segoe UI", sans-serif; }
+      .heading { font-size: 24px; font-weight: 700; fill: #142f49; }
+      .title { font-size: 20px; font-weight: 700; fill: #142f49; }
+      .body { font-size: 18px; fill: #142f49; }
+      .tag { font-weight: 700; fill: #0065ad; }
+      .label { font-size: 18px; font-weight: 700; fill: #0065ad; }
+      .card { fill: #ffffff; stroke: #91b9d3; stroke-width: 2; }
+      .check { fill: #d5e8f4; stroke: #0065ad; stroke-width: 2.5; }
+      .good { fill: #e6f4ea; stroke: #1e8a4c; stroke-width: 2; }
+      .warn { fill: #fdf6e3; stroke: #b8862a; stroke-width: 2; }
+      .link { fill: none; stroke: #0065ad; stroke-width: 3; marker-end: url(#arrow); }
+      .plain { fill: none; stroke: #0065ad; stroke-width: 3; }
+    </style>
+  </defs>
+  <rect width="960" height="750" fill="#ffffff"/>
+
+  <text x="20" y="38" class="heading">Where do you want to start?</text>
+  <rect x="20" y="58" width="280" height="158" rx="6" class="card"/>
+  <text x="38" y="92" class="title">I have a fix or an idea</text>
+  <text x="38" y="124" class="body">Look for a GitHub issue</text>
+  <text x="38" y="149" class="body">about it. If there is none,</text>
+  <text x="38" y="174" class="body">open one and wait for a</text>
+  <text x="38" y="199" class="body">maintainer to reply.</text>
+  <rect x="340" y="58" width="280" height="158" rx="6" class="card"/>
+  <text x="358" y="92" class="title">I want to find a task</text>
+  <text x="358" y="124" class="body">Pick a GitHub issue labeled</text>
+  <text x="358" y="149" class="body"><tspan class="tag">help wanted</tspan> or</text>
+  <text x="358" y="174" class="body"><tspan class="tag">good first issue</tspan>.</text>
+  <rect x="660" y="58" width="280" height="158" rx="6" class="card"/>
+  <text x="678" y="92" class="title">I'll use PyRIT first</text>
+  <text x="678" y="124" class="body">Is something broken or</text>
+  <text x="678" y="149" class="body">missing? Find or open an</text>
+  <text x="678" y="174" class="body">issue. If not, let us know</text>
+  <text x="678" y="199" class="body">how it goes!</text>
+
+  <path d="M480 216V244M800 216V244H160" class="plain"/>
+  <path d="M160 216V277" class="link"/>
+  <rect x="20" y="280" width="540" height="92" rx="6" class="check"/>
+  <text x="38" y="320" class="title">Is the issue labeled help wanted</text>
+  <text x="38" y="348" class="title">or good first issue?</text>
+  <path d="M560 326H657" class="link"/>
+  <text x="606" y="314" class="label" text-anchor="middle">No</text>
+  <rect x="660" y="280" width="280" height="92" rx="6" class="warn"/>
+  <text x="678" y="320" class="title">It isn't ready to start</text>
+  <text x="678" y="348" class="body">Comment to raise awareness.</text>
+
+  <path d="M160 372V429" class="link"/>
+  <text x="176" y="406" class="label">Yes</text>
+  <rect x="20" y="432" width="540" height="92" rx="6" class="check"/>
+  <text x="38" y="485" class="title">Has someone already claimed it?</text>
+  <path d="M560 478H657" class="link"/>
+  <text x="606" y="466" class="label" text-anchor="middle">Yes</text>
+  <rect x="660" y="420" width="280" height="116" rx="6" class="warn"/>
+  <text x="678" y="454" class="title">Pick a different issue</text>
+  <text x="678" y="484" class="body">No progress for a while?</text>
+  <text x="678" y="509" class="body">Comment on this one.</text>
+
+  <path d="M160 524V581" class="link"/>
+  <text x="176" y="558" class="label">No</text>
+  <rect x="20" y="584" width="280" height="146" rx="6" class="card"/>
+  <text x="38" y="618" class="title">1. Claim it</text>
+  <text x="38" y="650" class="body">Comment "I would like to</text>
+  <text x="38" y="675" class="body">take this." Ask there if</text>
+  <text x="38" y="700" class="body">anything is unclear.</text>
+  <path d="M300 657H337" class="link"/>
+  <rect x="340" y="584" width="280" height="146" rx="6" class="card"/>
+  <text x="358" y="618" class="title">2. Open a pull request</text>
+  <text x="358" y="650" class="body">Address the feedback you</text>
+  <text x="358" y="675" class="body">get. There may be a few</text>
+  <text x="358" y="700" class="body">rounds.</text>
+  <path d="M620 657H657" class="link"/>
+  <rect x="660" y="584" width="280" height="146" rx="6" class="good"/>
+  <text x="678" y="618" class="title">3. Done!</text>
+  <text x="678" y="650" class="body">A maintainer merges your</text>
+  <text x="678" y="675" class="body">pull request. Thank you!</text>
+</svg>
