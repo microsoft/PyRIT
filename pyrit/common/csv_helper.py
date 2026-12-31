@@ -15,6 +15,9 @@ def strip_leading_comment_block(text: str) -> str:
     is preserved as data. Callers that hand the result to ``csv.DictReader`` must use
     this instead of dropping every "#" line, which silently deletes data.
 
+    Ignore a single byte-order mark at the start of text decoded as UTF-8,
+    matching the file-based reader's use of utf-8-sig. Preserve marks in data.
+
     Universal newline recognition keeps the block boundary identical to the canonical
     scan without splitting on separators such as "\\v". Newline characters are retained,
     including CR and CRLF inside quoted cells. CSV readers must also preserve newlines.
@@ -25,7 +28,7 @@ def strip_leading_comment_block(text: str) -> str:
     Returns:
         str: The text from the first non-comment, non-blank line onward.
     """
-    stream = io.StringIO(text, newline="")
+    stream = io.StringIO(text.removeprefix("\ufeff"), newline="")
     remaining: list[str] = []
     for line in stream:
         stripped = line.strip()
