@@ -1043,6 +1043,7 @@ async def test_review_rejects_non_list_dimensions_with_value_error_async(
                     payload={"taxonomy": review.payload["taxonomy"], "dimensions": bad_dimensions}
                 ),
             )
+        assert await service.get_review_async(generation_id) == review
 
 
 async def test_review_treats_none_dimensions_as_empty_async(
