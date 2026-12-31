@@ -73,50 +73,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.memory import MemoryInterface
-    from pyrit.prompt_target import PromptTarget
     from pyrit.score.observation.target_judge import JudgmentRequest
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
 logger = logging.getLogger(__name__)
-
-
-def extract_objective_from_previous_turn(*, message: Message, memory: MemoryInterface) -> str:
-    """
-    Read the text of the turn before an assistant message and use it as the objective.
-
-    .. deprecated::
-        This conflates scoring with building an expectation. What to look for belongs to
-        the caller that builds the ``ScoringExpectation``, not to the scorer. It exists only
-        to support the deprecated ``infer_objective_from_request`` parameter, and both are
-        removed in the next major release. Resolve the objective at the call site and pass
-        it on the expectation instead.
-
-    Args:
-        message (Message): The assistant message whose previous turn supplies the objective.
-        memory (MemoryInterface): Memory holding the conversation.
-
-    Returns:
-        str: The previous turn's text, or an empty string when there is none.
-    """
-    print_deprecation_message(
-        old_item="extract_objective_from_previous_turn",
-        new_item="extract_objective_from_previous_turn_async",
-        removed_in="1.4.0",
-    )
-    if not message.message_pieces:
-        return ""
-
-    scored_piece = message.get_piece()
-
-    if scored_piece.api_role != "assistant":
-        return ""
-
-    if scored_piece.sequence < 1:
-        return ""
-
-    conversation = memory.get_message_pieces(conversation_id=scored_piece.conversation_id)
-
-    return _objective_from_request_turn(conversation=conversation, response_sequence=scored_piece.sequence)
 
 
 async def extract_objective_from_previous_turn_async(*, message: Message, memory: MemoryInterface) -> str:
@@ -424,7 +384,6 @@ class MessageScorer(Scorer):
         self,
         *,
         validator: ScorerPromptValidator,
-        chat_target: PromptTarget | None = None,
         message_resolver: MessageScorableResolver | None = None,
         value_source: ScoringValueSource = "converted",
     ) -> None:
@@ -433,7 +392,6 @@ class MessageScorer(Scorer):
 
         Args:
             validator (ScorerPromptValidator): Validator for message pieces.
-            chat_target (PromptTarget | None): Deprecated validation-only parameter, removed in 1.4.0.
             message_resolver (MessageScorableResolver | None): Evidence resolver.
             value_source (ScoringValueSource): Which representation of a piece to score:
                 ``"converted"`` (default) or ``"original"``.
@@ -463,7 +421,7 @@ class MessageScorer(Scorer):
         self._validator = validator
         self._message_resolver = message_resolver or MessageScorableResolver()
         self._value_source: ScoringValueSource = value_source
-        super().__init__(chat_target=chat_target)
+        super().__init__()
 
     @property
     def value_source(self) -> ScoringValueSource:

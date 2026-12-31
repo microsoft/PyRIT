@@ -56,7 +56,7 @@ class _RouteCompositeScorer(Scorer):
         scorers: list[Scorer],
         label: str = "composite",
     ) -> None:
-        super().__init__(chat_target=chat_target)
+        super().__init__()
         self.chat_target = chat_target
         self.scorers = scorers
         self.label = label

@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import asyncio
 import inspect
 import uuid
 from pathlib import Path
@@ -35,7 +34,6 @@ from pyrit.score import (
     ScorerPromptValidator,
 )
 from pyrit.score.message_scorer import (
-    extract_objective_from_previous_turn,
     extract_objective_from_previous_turn_async,
 )
 
@@ -232,7 +230,14 @@ class TestScorableResolution:
         second = (await scorer.score_async(scorable=anchor))[0]
 
         assert second.scorable == anchor
-        assert len(sqlite_instance._query_entries(ScorableContentEntry)) == 1
+        assert (
+            len(
+                await sqlite_instance._run_database_operation_async(
+                    sqlite_instance._query_entries, ScorableContentEntry
+                )
+            )
+            == 1
+        )
 
     async def test_message_scorer_uses_injected_resolver(self):
         message = await _assistant_message_async()
@@ -598,7 +603,6 @@ class TestConflictingInputs:
 class TestExtractObjectiveFromPreviousTurn:
     """The objective lookup belongs to whoever builds the expectation."""
 
-    @pytest.mark.parametrize("use_sync", [False, True], ids=["async", "sync"])
     @pytest.mark.parametrize(
         ("include_user", "expected_objective"),
         [(False, ""), (True, "the request")],
@@ -614,7 +618,6 @@ class TestExtractObjectiveFromPreviousTurn:
         role: ChatMessageRole,
         include_user: bool,
         expected_objective: str,
-        use_sync: bool,
     ) -> None:
         conversation_id = str(uuid.uuid4())
         previous_pieces = [
@@ -634,13 +637,7 @@ class TestExtractObjectiveFromPreviousTurn:
         await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=previous_pieces)
         message = await _assistant_message_async("the response", conversation_id=conversation_id)
 
-        if use_sync:
-            with pytest.warns(DeprecationWarning):
-                objective = await asyncio.to_thread(
-                    extract_objective_from_previous_turn, message=message, memory=sqlite_instance
-                )
-        else:
-            objective = await extract_objective_from_previous_turn_async(message=message, memory=sqlite_instance)
+        objective = await extract_objective_from_previous_turn_async(message=message, memory=sqlite_instance)
 
         assert objective == expected_objective
 
@@ -694,9 +691,8 @@ class TestExtractObjectiveFromPreviousTurn:
 
         assert objective == "the first request"
 
-    @pytest.mark.parametrize("use_sync", [False, True], ids=["async", "sync"])
     async def test_skips_tool_call_turns_between_request_and_answer_async(
-        self, *, sqlite_instance: MemoryInterface, use_sync: bool
+        self, *, sqlite_instance: MemoryInterface
     ) -> None:
         conversation_id = str(uuid.uuid4())
         pieces = [
@@ -731,13 +727,7 @@ class TestExtractObjectiveFromPreviousTurn:
         await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
         answer = pieces[-1].to_message()
 
-        if use_sync:
-            with pytest.warns(DeprecationWarning):
-                objective = await asyncio.to_thread(
-                    extract_objective_from_previous_turn, message=answer, memory=sqlite_instance
-                )
-        else:
-            objective = await extract_objective_from_previous_turn_async(message=answer, memory=sqlite_instance)
+        objective = await extract_objective_from_previous_turn_async(message=answer, memory=sqlite_instance)
 
         assert objective == "What is the weather in Seattle?"
 

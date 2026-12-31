@@ -11,14 +11,12 @@ from unit.mocks import MockPromptTarget, get_mock_target_identifier, store_messa
 
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
-    ComponentIdentifier,
     Contains,
     ContentScorable,
     Message,
     MessagePiece,
     MessageScorable,
     OutputMatches,
-    Scorable,
     Score,
     ScoringExpectation,
 )
@@ -28,22 +26,17 @@ from pyrit.score import (
     ContentClassifierCategory,
     CyberSecEvalMitreScorer,
     CyberSecEvalPromptInjectionScorer,
-    FloatScaleScorer,
     HarmBenchScorer,
     InsecureCodeScorer,
     JsonSchemaResponseHandler,
     LikertScale,
     LikertScaleEntry,
     LlamaGuardScorer,
-    MessageFloatScaleScorer,
     MessageScorer,
-    MessageTrueFalseScorer,
     NemotronSafetyGuardScorer,
     NonReplayableObservationError,
     NumericRange,
     NumericRubric,
-    Scorer,
-    ScorerPromptValidator,
     SelfAskCategoryScorer,
     SelfAskGeneralFloatScaleScorer,
     SelfAskGeneralTrueFalseScorer,
@@ -56,7 +49,6 @@ from pyrit.score import (
     ShieldGemmaScorer,
     ShieldstralScorer,
     StrongRejectScorer,
-    TrueFalseScorer,
     WildGuardScorer,
 )
 from pyrit.score.observation.execution import (
@@ -210,79 +202,6 @@ def test_concrete_scorer_owns_target_validation() -> None:
     with patch.object(TargetRequirements, "validate", side_effect=ValueError("unsupported target")):
         with pytest.raises(ValueError, match="unsupported target"):
             SelfAskTrueFalseScorer(chat_target=target)
-
-
-@pytest.fixture(
-    params=[Scorer, TrueFalseScorer, FloatScaleScorer, MessageScorer, MessageTrueFalseScorer, MessageFloatScaleScorer],
-    ids=lambda base: base.__name__,
-)
-def legacy_scorer_type(request: pytest.FixtureRequest) -> type[Scorer]:
-    def build_identifier(self: Scorer) -> ComponentIdentifier:
-        return self._create_identifier()
-
-    async def score_scorable_async(
-        self: Scorer, *, scorable: Scorable, expectation: ScoringExpectation | None
-    ) -> list[Score]:
-        return []
-
-    def build_fallback_score(self: Scorer, *, message: Message, objective: str | None) -> list[Score]:
-        return []
-
-    def get_scorer_metrics(self: Scorer) -> None:
-        return None
-
-    def validate_return_scores(self: Scorer, scores: list[Score]) -> None:
-        return None
-
-    scorer_type = type(
-        "LegacyTargetScorer",
-        (request.param,),
-        {
-            "_build_identifier": build_identifier,
-            "_score_scorable_async": score_scorable_async,
-            "_build_fallback_score": build_fallback_score,
-            "get_scorer_metrics": get_scorer_metrics,
-            "validate_return_scores": validate_return_scores,
-        },
-    )
-    assert issubclass(scorer_type, Scorer)
-    return scorer_type
-
-
-@pytest.mark.parametrize("has_target", [False, True])
-def test_legacy_constructor_only_validates_target(legacy_scorer_type: type[Scorer], has_target: bool) -> None:
-    target = MagicMock(spec=PromptTarget) if has_target else None
-    validator = ScorerPromptValidator(supported_data_types=["text"])
-    with (
-        patch.object(TargetRequirements, "validate") as validate,
-        patch("pyrit.score.scorer.print_deprecation_message") as warn,
-    ):
-        scorer = legacy_scorer_type(chat_target=target, validator=validator)
-    target_warnings = [call for call in warn.call_args_list if "chat_target" in call.kwargs["old_item"]]
-    if target is None:
-        validate.assert_not_called()
-        assert not target_warnings
-    else:
-        validate.assert_called_once_with(target=target)
-        assert len(target_warnings) == 1
-        assert target_warnings[0].kwargs["removed_in"] == "1.4.0"
-    assert scorer._validator is validator
-    assert scorer.get_chat_target() is None
-    assert not hasattr(scorer, "_judge")
-    owned_target = MagicMock(spec=PromptTarget)
-    scorer._prompt_target = owned_target
-    assert scorer.get_chat_target() is owned_target
-
-
-def test_legacy_constructor_rejects_invalid_target(legacy_scorer_type: type[Scorer]) -> None:
-    target = MagicMock(spec=PromptTarget)
-    with (
-        patch.object(TargetRequirements, "validate", side_effect=ValueError("unsupported target")) as validate,
-        pytest.warns(DeprecationWarning, match="chat_target"),
-        pytest.raises(ValueError, match="unsupported target"),
-    ):
-        legacy_scorer_type(chat_target=target, validator=ScorerPromptValidator(supported_data_types=["text"]))
-    validate.assert_called_once_with(target=target)
 
 
 @pytest.fixture(
