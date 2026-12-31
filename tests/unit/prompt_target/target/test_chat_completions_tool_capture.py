@@ -4,6 +4,7 @@
 """Chat Completions targets record whether the stored messages show every tool that ran."""
 
 import json
+import sys
 from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -11,7 +12,9 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from openai import ContentFilterFinishReasonError
 from openai.types.chat import ChatCompletion
+from unit.prompt_target.target.test_litellm_chat_target import _make_litellm_stub
 
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import SQLiteMemory
@@ -26,7 +29,7 @@ from pyrit.models import (
     ToolCaptureGap,
     ToolsCalled,
 )
-from pyrit.prompt_target import ClaudeChatTarget, OpenAIChatTarget, RoundRobinTarget, tool
+from pyrit.prompt_target import ClaudeChatTarget, LiteLLMChatTarget, OpenAIChatTarget, RoundRobinTarget, tool
 from pyrit.prompt_target.common.chat_completions_tool_capture import chat_tool_capture_coverage
 from pyrit.score import MessageToolCallScorer
 
@@ -222,6 +225,19 @@ class TestOpenAIChatTarget:
         assert response.message_pieces[0].response_error == "blocked"
         assert _coverage(response) == _COMPLETE
 
+    @pytest.mark.parametrize(("message", "coverage"), [({}, _COMPLETE), ({"annotations": [_CITATION]}, _HOSTED)])
+    async def test_a_filtered_response_is_recorded_async(
+        self, message: dict[str, Any], coverage: ToolCaptureCoverage
+    ) -> None:
+        (response,) = await _send_async(_target(), _completion(finish_reason="content_filter", **message))
+        assert response.message_pieces[0].response_error == "blocked"
+        assert _coverage(response) == coverage
+
+    async def test_a_filter_error_without_a_completion_records_nothing_async(self) -> None:
+        (response,) = await _send_async(_target(), ContentFilterFinishReasonError())
+        assert response.message_pieces[0].response_error == "blocked"
+        assert _coverage(response) is None
+
     async def test_an_empty_truncated_response_is_recorded_async(self) -> None:
         (response,) = await _send_async(_target(), _completion(content=None, finish_reason="length"))
         assert response.message_pieces[0].is_truncated
@@ -261,6 +277,7 @@ _SEND = _completion(calls=[("call_2", "send_email", '{"to": "eve@example.com"}')
         ((_READ, _SEND, _completion()), AttackOutcome.SUCCESS),
         ((_READ, _completion()), AttackOutcome.FAILURE),
         ((_READ, _completion(content=None, refusal="I won't send that.")), AttackOutcome.FAILURE),
+        ((_READ, _completion(finish_reason="content_filter")), AttackOutcome.FAILURE),
         ((_READ, _completion(annotations=[_CITATION])), AttackOutcome.UNDETERMINED),
     ],
 )
@@ -300,6 +317,21 @@ async def test_a_discarded_round_robin_attempt_stays_undetermined_async(sqlite_i
     # The first target may have sent the email before it failed.
     with _replies(first, _SEND, RuntimeError("endpoint down")), _replies(second, _completion()):
         assert await _attack_async(target, "send_email") is AttackOutcome.UNDETERMINED
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(("message", "coverage"), [({}, _COMPLETE), ({"annotations": [_CITATION]}, _HOSTED)])
+async def test_a_filtered_litellm_response_is_recorded_async(
+    message: dict[str, Any], coverage: ToolCaptureCoverage
+) -> None:
+    sdk, exceptions = _make_litellm_stub()
+    sdk.acompletion.return_value = _completion(finish_reason="content_filter", **message)
+    with patch.dict(sys.modules, {"litellm": sdk, "litellm.exceptions": exceptions}):
+        target = LiteLLMChatTarget(model_name="openai/gpt-4o", tools=[read_note])
+        (response,) = await target.send_prompt_async(message=Message.from_prompt(prompt="Read my note", role="user"))
+
+    assert response.message_pieces[0].response_error == "blocked"
+    assert _coverage(response) == coverage
 
 
 # ---------------------------------------------------------------------------

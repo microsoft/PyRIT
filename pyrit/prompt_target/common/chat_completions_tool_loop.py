@@ -216,6 +216,9 @@ class _ChatCompletionsToolLoopMixin(ABC):
             piece.prompt_metadata.pop(ToolCaptureCoverage.METADATA_KEY, None)
         if not pieces or self._suppress_tools or not (self._direct_tools or self._tool_providers):
             return
+        if not getattr(response, "choices", None):
+            # The SDK raised on a content filter, so there is no completion to read.
+            return
         coverage = chat_tool_capture_coverage(response=response, request_parameters=self._extra_body_parameters)
         if (
             not self._execute_tools

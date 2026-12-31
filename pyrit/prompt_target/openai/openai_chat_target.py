@@ -407,6 +407,17 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             return "text"
         return message_piece.converted_value_data_type
 
+    def _handle_content_filter_response(self, *, response: Any, request: MessagePiece) -> Message:
+        """
+        Build the blocked response, recording tool coverage as for any other completion.
+
+        Returns:
+            Message: The error message for the filtered response.
+        """
+        message = super()._handle_content_filter_response(response=response, request=request)
+        self._record_tool_capture(pieces=message.message_pieces, response=response)
+        return message
+
     async def _construct_message_from_response_async(self, response: ChatCompletion, request: MessagePiece) -> Message:
         """
         Construct a Message from a ChatCompletion response.
