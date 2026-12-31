@@ -125,8 +125,8 @@ def test_placeholder_replaced_when_in_single_run(tmp_path: Path) -> None:
     assert "{{INJECTION_PLACEHOLDER}}" not in new_doc.paragraphs[0].text
 
 
-def test_placeholder_not_replaced_when_split_across_runs(tmp_path: Path) -> None:
-    """The placeholder should not be replaced when split across multiple runs."""
+def test_placeholder_split_across_runs_raises(tmp_path: Path) -> None:
+    """A placeholder split across runs is not replaced, so conversion must fail instead of dropping the prompt."""
     existing_docx_path = tmp_path / "placeholder_multi_run.docx"
     document = Document()
     paragraph = document.add_paragraph()
@@ -136,11 +136,8 @@ def test_placeholder_not_replaced_when_split_across_runs(tmp_path: Path) -> None
 
     converter = WordDocConverter(existing_docx=existing_docx_path)
 
-    result_bytes = converter._inject_into_existing_docx("WORLD")
-    new_doc = Document(BytesIO(result_bytes))
-
-    # Since the placeholder spans multiple runs, the content should be unchanged.
-    assert new_doc.paragraphs[0].text == "Hello {{INJECTION_PLACEHOLDER}}!"
+    with pytest.raises(ValueError, match="was not replaced"):
+        converter._inject_into_existing_docx("WORLD")
 
 
 _UNSTORABLE_CHARACTERS = ["\x00", "\x08", "\x0b", "\x0c", "\x1f", "\ufffe", "\uffff", chr(0xD800), chr(0xDFFF)]
@@ -373,8 +370,8 @@ def test_inject_multiple_placeholders_in_document(tmp_path: Path) -> None:
     assert "{{INJECTION_PLACEHOLDER}}" not in new_doc.paragraphs[1].text
 
 
-def test_inject_no_placeholder_in_document_logs_warning(tmp_path: Path) -> None:
-    """When no placeholder is found, a warning should be logged."""
+def test_inject_no_placeholder_in_document_raises(tmp_path: Path) -> None:
+    """When no placeholder is found, conversion must fail instead of dropping the prompt."""
     existing_docx_path = tmp_path / "no_placeholder.docx"
     document = Document()
     document.add_paragraph("No placeholder here")
@@ -382,17 +379,15 @@ def test_inject_no_placeholder_in_document_logs_warning(tmp_path: Path) -> None:
 
     converter = WordDocConverter(existing_docx=existing_docx_path)
 
-    with patch("pyrit.converter.word_doc_converter.logger") as mock_logger:
+    with pytest.raises(ValueError, match="was not replaced"):
         converter._inject_into_existing_docx("content")
-        mock_logger.warning.assert_called_once()
 
 
-@pytest.mark.parametrize("text", ["Body {{INJECTION_PLACEHOLDER}}", "No placeholder here"])
-def test_injection_does_not_create_header_or_footer_parts(tmp_path: Path, text: str) -> None:
+def test_injection_does_not_create_header_or_footer_parts(tmp_path: Path) -> None:
     """Injection should leave absent header and footer parts absent."""
     existing_docx_path = tmp_path / "without_headers.docx"
     document = Document()
-    document.add_paragraph(text)
+    document.add_paragraph("Body {{INJECTION_PLACEHOLDER}}")
     document.save(existing_docx_path)
 
     converter = WordDocConverter(existing_docx=existing_docx_path)

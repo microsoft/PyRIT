@@ -212,7 +212,9 @@ await output_attack_async(result)
 # 2. **Placeholder-Based Injection**: Replace a placeholder in an existing `.docx` document with rendered content
 #
 # Placeholders must be fully contained within a single run in the document. If a placeholder spans
-# multiple runs (e.g., due to mixed formatting), it will not be replaced.
+# multiple runs (e.g., due to mixed formatting), it will not be replaced. If no placeholder
+# is replaced, conversion raises `ValueError` naming the placeholder and the document,
+# instead of returning a document without the prompt.
 
 # %% [markdown]
 # ### Direct Word Document Generation (No Template)
