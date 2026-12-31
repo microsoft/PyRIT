@@ -322,10 +322,13 @@ class ToolAttemptReported(Condition):
     Require a specifically identified tool execution attempt to have finished with the expected status.
 
     Select an attempt by its ``(trace_id, span_id)`` identity or by a ``call_id`` that uniquely
-    identifies one attempt in scope. A finished span with matching explicit status returns True, a
-    finished span with the opposite explicit status or when complete evidence contains no matching
-    attempt returns False regardless of retries, and unfinished attempts, ``UNSET`` status, or
-    ambiguous ``call_id`` selectors remain undetermined.
+    identifies one attempt in scope. A finished span with the expected status returns True. A finished
+    span with the opposite explicit status returns False, regardless of retries. Complete evidence with
+    no matching attempt also returns False, except that a ``call_id`` selector stays undetermined when
+    any attempt in scope recorded no ``call_id``. Unfinished attempts, ``UNSET`` status, conflicting
+    records for the selected span, and ambiguous ``call_id`` selectors are undetermined. Incomplete
+    evidence is also undetermined, except that a captured ``(trace_id, span_id)`` attempt is still
+    scored by its recorded status.
     """
 
     condition_type: Literal["tool_attempt_reported"] = "tool_attempt_reported"

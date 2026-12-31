@@ -561,8 +561,8 @@ def _evaluate_attempt_status(
                 return (
                     None,
                     (
-                        f"Trace evidence contains attempts that recorded no call_id, so no matching tool "
-                        f"attempt for {selector} cannot be proved."
+                        f"Trace evidence contains attempts that recorded no call_id, so the absence of a tool "
+                        f"attempt with {selector} cannot be proved."
                     ),
                     False,
                 )
