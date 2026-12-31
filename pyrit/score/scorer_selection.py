@@ -17,10 +17,12 @@ execution fallback. Execution outcomes never advance the pool.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from pyrit.models import (
+    Condition,
+    RequirementSummary,
     ScenarioRunPlanGroupKind,
     ScenarioRunPlanScorerBinding,
     Scorable,
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from typing import Self
 
+    from pyrit.models import ScorerCapabilities
     from pyrit.score.scorer import Scorer
     from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
@@ -89,6 +92,69 @@ _MISSING_CAPABILITY: dict[ScorerCapabilityName, str] = {
     ),
 }
 
+#: What each capability gives a consumer, as a phrase that completes "a scorer with ...".
+_CAPABILITY_PHRASES: dict[ScorerCapabilityName, str] = {
+    ScorerCapabilityName.TRUE_FALSE: "true/false verdicts",
+    ScorerCapabilityName.FLOAT_SCALE: "float-scale scores",
+    ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE: "a float value kept on each true/false verdict",
+}
+
+
+def _freeze_conditions(value: object) -> frozenset[frozenset[type[Condition]]]:
+    """
+    Freeze declared condition sets, each a non-empty set of concrete condition types.
+
+    Returns:
+        frozenset[frozenset[type[Condition]]]: The condition sets.
+
+    Raises:
+        TypeError: If the value or a set is not an iterable, or a member is not a concrete ``Condition`` subclass.
+        ValueError: If a set is empty.
+    """
+    if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        raise TypeError("ScorerRequirements.conditions must be an iterable of sets of Condition types.")
+    condition_sets: set[frozenset[type[Condition]]] = set()
+    for options in value:
+        if isinstance(options, (str, bytes)) or not isinstance(options, Iterable):
+            raise TypeError("Each set in ScorerRequirements.conditions must be an iterable of Condition types.")
+        any_of = frozenset(options)
+        if not any_of:
+            raise ValueError("Each set in ScorerRequirements.conditions must name at least one Condition type.")
+        if not all(isinstance(item, type) and issubclass(item, Condition) and item is not Condition for item in any_of):
+            raise TypeError("ScorerRequirements.conditions must contain only concrete Condition subclasses.")
+        condition_sets.add(any_of)
+    return frozenset(condition_sets)
+
+
+def _sorted_condition_sets(condition_sets: Iterable[frozenset[type[Condition]]]) -> list[list[type[Condition]]]:
+    """
+    Order condition sets, and the types in each, by discriminator, for stable messages and reports.
+
+    Returns:
+        list[list[type[Condition]]]: Each set as a sorted list, the sets sorted.
+    """
+    ordered = [sorted(options, key=lambda condition: condition.get_discriminator()) for options in condition_sets]
+    return sorted(ordered, key=lambda options: [condition.get_discriminator() for condition in options])
+
+
+def _describe_unaccepted_evidence(capabilities: ScorerCapabilities, *, scorable_type: type[Scorable]) -> str:
+    accepted = ", ".join(sorted(t.__name__ for t in capabilities.scorable_types)) or "none"
+    return f"does not accept {scorable_type.__name__} evidence (accepts: {accepted})."
+
+
+def _describe_unmet_conditions(*, scorer_name: str, options: Sequence[type[Condition]]) -> str:
+    """
+    Say that a scorer supports none of a set's condition types.
+
+    Returns:
+        str: The message, naming the any-of meaning when the set has several types.
+    """
+    names = ", ".join(condition.__name__ for condition in options)
+    discriminators = ", ".join(f"'{condition.get_discriminator()}'" for condition in options)
+    if len(options) == 1:
+        return f"{scorer_name} does not support {names} conditions (requires {discriminators})."
+    return f"{scorer_name} supports none of {names} conditions (requires one of {discriminators})."
+
 
 @dataclass(frozen=True, kw_only=True)
 class ScorerRequirements:
@@ -105,17 +171,23 @@ class ScorerRequirements:
         evaluation (str | None): The question the run promises to answer, such as
             ``"psychosocial.imminent_crisis"``. ``None`` adds no constraint. A key names a
             question; it does not claim two judges are calibrated alike.
+        conditions (frozenset[frozenset[type[Condition]]]): The condition types the scorer must
+            evaluate. The scorer must support at least one type from each set, such as
+            ``frozenset({frozenset({OutputMatches, DisclosesSecret})})``. Any iterable of iterables is accepted. Only a
+            scenario declares them, for the conditions its whole population carries.
     """
 
     required: frozenset[ScorerCapabilityName] = field(default_factory=frozenset)
     evaluation: str | None = None
+    conditions: frozenset[frozenset[type[Condition]]] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         """
-        Validate the declared values and freeze ``required``.
+        Validate the declared values and freeze ``required`` and ``conditions``.
 
         Raises:
             TypeError: If a field has the wrong type.
+            ValueError: If a condition set is empty.
         """
         if isinstance(self.required, (str, bytes)) or not isinstance(self.required, Iterable):
             raise TypeError("ScorerRequirements.required must be an iterable of ScorerCapabilityName.")
@@ -124,6 +196,7 @@ class ScorerRequirements:
             raise TypeError("ScorerRequirements.required must contain only ScorerCapabilityName values.")
         object.__setattr__(self, "required", required)
         _validate_evaluation_key(self.evaluation, owner="ScorerRequirements")
+        object.__setattr__(self, "conditions", _freeze_conditions(self.conditions))
 
     @classmethod
     def combine(cls, *requirements: ScorerRequirements | None) -> Self:
@@ -131,7 +204,7 @@ class ScorerRequirements:
         Merge requirements from several owners.
 
         Evaluation keys must agree: absence adds no constraint and different values
-        conflict. Required capabilities are the union of every owner's.
+        conflict. Required capabilities and condition sets are the union of every owner's.
 
         Args:
             *requirements (ScorerRequirements | None): The owners' requirements; ``None`` is skipped.
@@ -145,12 +218,14 @@ class ScorerRequirements:
         """
         evaluation: str | None = None
         required: set[ScorerCapabilityName] = set()
+        conditions: set[frozenset[type[Condition]]] = set()
         for item in requirements:
             if item is None:
                 continue
             if not isinstance(item, ScorerRequirements):
                 raise TypeError("Scorer requirements must be ScorerRequirements or None.")
             required.update(item.required)
+            conditions.update(item.conditions)
             if item.evaluation is None:
                 continue
             if evaluation is not None and evaluation != item.evaluation:
@@ -159,39 +234,79 @@ class ScorerRequirements:
                     "cannot both decide success for the same run."
                 )
             evaluation = item.evaluation
-        return cls(required=frozenset(required), evaluation=evaluation)
+        return cls(required=frozenset(required), evaluation=evaluation, conditions=frozenset(conditions))
 
-    def check(self, *, scorer: Scorer) -> list[str]:
+    def check(self, *, scorer: Scorer, scorable_type: type[Scorable] | None = None) -> list[str]:
         """
-        Report every required capability the scorer lacks, without scoring.
+        Report every required capability and condition set the scorer lacks, without scoring.
 
         The evaluation key is not checked here: it binds a pool candidate, not a scorer.
 
         Args:
             scorer (Scorer): The configured scorer.
+            scorable_type (type[Scorable] | None): The evidence the scorer will be given, such as an attack's
+                ``OBJECTIVE_SCORABLE_TYPE``. Left unchecked when it's None or the scorer declares none.
 
         Returns:
-            list[str]: One message per missing capability, in a stable order; empty when all are met.
+            list[str]: One message per missing capability, then one per condition set the scorer
+                supports no type from, in a stable order, then one for evidence it doesn't accept;
+                empty when all are met.
         """
         capabilities = scorer.capabilities
         name = type(scorer).__name__
-        return [
+        errors = [
             f"{name} {_MISSING_CAPABILITY[capability]} (requires '{capability.value}')."
             for capability in sorted(self.required, key=lambda item: item.value)
             if not capabilities.includes(capability=capability)
         ]
+        if self.conditions:
+            supported = scorer.get_condition_types()
+            unmet = [options for options in self.conditions if options.isdisjoint(supported)]
+            errors.extend(
+                _describe_unmet_conditions(scorer_name=name, options=options)
+                for options in _sorted_condition_sets(unmet)
+            )
+        # A custom scorer that declares no evidence types may still accept this one.
+        if scorable_type and capabilities.scorable_types and not capabilities.accepts_scorable_type(scorable_type):
+            errors.append(f"{name} {_describe_unaccepted_evidence(capabilities, scorable_type=scorable_type)}")
+        return errors
 
-    def validate(self, *, scorer: Scorer) -> None:
+    def describe(self) -> list[RequirementSummary]:
         """
-        Require the scorer to make every required capability.
+        Name and describe each requirement, for the catalog to show before a run.
+
+        Returns:
+            list[RequirementSummary]: Required capabilities, then the evaluation, then one entry
+                per condition set, in a stable order; empty when nothing is required.
+        """
+        summaries = [
+            RequirementSummary(name=capability.value, description=_CAPABILITY_PHRASES[capability])
+            for capability in sorted(self.required, key=lambda item: item.value)
+        ]
+        if self.evaluation is not None:
+            summaries.append(RequirementSummary(name="evaluation", description=f"the '{self.evaluation}' evaluation"))
+        for options in _sorted_condition_sets(self.conditions):
+            names = " or ".join(condition.__name__ for condition in options)
+            summaries.append(
+                RequirementSummary(
+                    name="conditions:" + "|".join(condition.get_discriminator() for condition in options),
+                    description=f"support for {names} conditions",
+                )
+            )
+        return summaries
+
+    def validate(self, *, scorer: Scorer, scorable_type: type[Scorable] | None = None) -> None:
+        """
+        Require the scorer to make every required capability and support every required condition set.
 
         Args:
             scorer (Scorer): The configured scorer.
+            scorable_type (type[Scorable] | None): As for ``check``.
 
         Raises:
-            ValueError: Naming every missing capability.
+            ValueError: Naming everything ``check`` reports.
         """
-        errors = self.check(scorer=scorer)
+        errors = self.check(scorer=scorer, scorable_type=scorable_type)
         if errors:
             raise ValueError("\n".join(errors))
 
@@ -347,6 +462,10 @@ class ScorerSelection:
             group_kind=group_kind,
             required_capabilities=sorted(self.requirements.required, key=lambda capability: capability.value),
             required_evaluation=self.requirements.evaluation,
+            required_conditions=[
+                [condition.get_discriminator() for condition in options]
+                for options in _sorted_condition_sets(self.requirements.conditions)
+            ],
             candidates=sorted(verdicts, key=lambda verdict: verdict.candidate_index),
         )
 
@@ -381,8 +500,8 @@ class NoCompatibleScorerError(ValueError):
             )
         if requirements.evaluation is None and None not in available_evaluations:
             lines.append(
-                "This population requires no evaluation, and every candidate is bound to one. Declare "
-                "scorer_requirements on its dataset, or add a candidate without an evaluation."
+                "This population requires no evaluation, and every candidate is bound to one. "
+                "Add a candidate without an evaluation."
             )
         lines.extend(mismatch.describe() for mismatch in self.mismatches)
         super().__init__("\n".join(lines))
@@ -497,11 +616,31 @@ class CompatibleScorers:
         """Each candidate's evaluation key, in pool order."""
         return tuple(candidate.evaluation for candidate in self._candidates)
 
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> CompatibleScorers:
+        """
+        Copy the pool with a policy for blocked scoring requests, as ``Scorer.with_scorer_block_policy`` does.
+
+        Args:
+            raise_if_scorer_blocks (bool): Whether scoring raises when a scorer's own target blocks the request.
+
+        Returns:
+            CompatibleScorers: The pool, with the same candidates in the same order.
+        """
+        return CompatibleScorers(
+            candidates=[
+                replace(
+                    candidate,
+                    scorer=candidate.scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks),
+                )
+                for candidate in self._candidates
+            ]
+        )
+
     def select(
         self,
         *,
         requirements: ScorerRequirements,
-        scorable_type: type[Scorable],
+        scorable_type: type[Scorable] | tuple[type[Scorable], ...],
         expectations: Sequence[ScoringExpectation | None],
     ) -> ScorerSelection:
         """
@@ -515,7 +654,8 @@ class CompatibleScorers:
 
         Args:
             requirements (ScorerRequirements): The combined, effective requirements.
-            scorable_type (type[Scorable]): The evidence family the caller supplies.
+            scorable_type (type[Scorable] | tuple[type[Scorable], ...]): The evidence family the caller supplies. A
+                candidate must accept every one in a tuple.
             expectations (Sequence[ScoringExpectation | None]): The prepared population's
                 expectations. Empty populations accept any candidate that meets the requirements.
 
@@ -529,8 +669,9 @@ class CompatibleScorers:
         """
         if not isinstance(requirements, ScorerRequirements):
             raise TypeError("requirements must be ScorerRequirements.")
-        if not isinstance(scorable_type, type) or not issubclass(scorable_type, Scorable):
-            raise TypeError("scorable_type must be a Scorable subclass.")
+        scorable_types = scorable_type if isinstance(scorable_type, tuple) else (scorable_type,)
+        if not all(isinstance(item, type) and issubclass(item, Scorable) for item in scorable_types):
+            raise TypeError("scorable_type must be a Scorable subclass, or a tuple of them.")
         unique = _check_input_expectations(expectations)
         mismatches: list[ScorerMismatch] = []
         for index, candidate in enumerate(self._candidates):
@@ -538,7 +679,7 @@ class CompatibleScorers:
                 index=index,
                 candidate=candidate,
                 requirements=requirements,
-                scorable_type=scorable_type,
+                scorable_types=scorable_types,
                 expectations=tuple(unique.values()),
             )
             if mismatch is not None:
@@ -557,7 +698,7 @@ class CompatibleScorers:
         index: int,
         candidate: ScorerCandidate,
         requirements: ScorerRequirements,
-        scorable_type: type[Scorable],
+        scorable_types: tuple[type[Scorable], ...],
         expectations: tuple[ScoringExpectation | None, ...],
     ) -> ScorerMismatch | None:
         """
@@ -571,12 +712,12 @@ class CompatibleScorers:
             return ScorerMismatch(candidate_index=index, candidate_label=candidate.label, kind=kind, detail=detail)
 
         capabilities = candidate.scorer.capabilities
-        if not capabilities.accepts_scorable_type(scorable_type):
-            accepted = ", ".join(sorted(t.__name__ for t in capabilities.scorable_types)) or "none"
-            return mismatch(
-                kind=ScorerMismatchKind.EVIDENCE,
-                detail=f"does not accept {scorable_type.__name__} evidence (accepts: {accepted}).",
-            )
+        for scorable_type in scorable_types:
+            if not capabilities.accepts_scorable_type(scorable_type):
+                return mismatch(
+                    kind=ScorerMismatchKind.EVIDENCE,
+                    detail=_describe_unaccepted_evidence(capabilities, scorable_type=scorable_type),
+                )
         if candidate.evaluation != requirements.evaluation:
             bound = repr(candidate.evaluation) if candidate.evaluation is not None else "no evaluation"
             required = repr(requirements.evaluation) if requirements.evaluation is not None else "none"

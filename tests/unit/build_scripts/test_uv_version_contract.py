@@ -21,7 +21,8 @@ def test_lockfile_selects_one_uv_version() -> None:
     [
         ("build_and_test.yml", "pre-commit"),
         ("build_and_test.yml", "main-job"),
-        ("diff_cover.yml", "coverage"),
+        ("build_and_test.yml", "coverage"),
+        ("unit_tests_full.yml", "unit-tests"),
         ("frontend_tests.yml", "e2e-shards"),
     ],
 )

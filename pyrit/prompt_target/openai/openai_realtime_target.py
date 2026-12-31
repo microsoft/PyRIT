@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -14,18 +15,20 @@ from openai import AsyncOpenAI, Omit
 from pyrit.auth.openai_auth import OPENAI_KEY_PLACEHOLDER
 from pyrit.common import forward_init_parameters
 from pyrit.exceptions import (
+    handle_bad_request_exception,
     pyrit_target_retry,
 )
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.memory import data_serializer_factory
-from pyrit.models import ComponentIdentifier, Message, construct_response_from_request
+from pyrit.memory.storage import convert_local_image_to_data_url_async
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, TokenUsage, construct_response_from_request
 from pyrit.prompt_target.common.realtime_audio import (
     RealtimeTargetResult,
     ServerVadConfig,
 )
 from pyrit.prompt_target.common.target_capabilities import TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
-from pyrit.prompt_target.common.utils import limit_requests_per_minute
+from pyrit.prompt_target.common.utils import limit_requests_per_minute, set_token_usage_metadata
 from pyrit.prompt_target.openai._openai_realtime_event_router import (
     _OpenAIRealtimeEventKind,
     _OpenAIRealtimeEventRouter,
@@ -95,6 +98,9 @@ class _RealtimeReceiveState:
     response_id: str | None = None
     accepted_event_count: int = 0
     completion_deadline: float | None = None
+    content_filtered: bool = False
+    content_filter_details: str | None = None
+    token_usage: TokenUsage | None = None
 
     def accepts(self, *, event_kind: _OpenAIRealtimeEventKind, event_response_id: str | None) -> bool:
         """
@@ -133,12 +139,18 @@ class _RealtimeReceiveState:
 
     def to_result(self) -> RealtimeTargetResult:
         """
-        Build the turn result from the accumulated audio and transcripts.
+        Build the turn result from the accumulated audio, transcripts, and filter state.
 
         Returns:
-            RealtimeTargetResult: The received audio bytes and transcript fragments.
+            RealtimeTargetResult: The received audio, transcripts, filter status, and token usage.
         """
-        return RealtimeTargetResult(audio_bytes=bytes(self.audio_buffer), transcripts=self.transcripts)
+        return RealtimeTargetResult(
+            audio_bytes=bytes(self.audio_buffer),
+            transcripts=self.transcripts,
+            content_filtered=self.content_filtered,
+            content_filter_details=self.content_filter_details,
+            token_usage=self.token_usage,
+        )
 
 
 class RealtimeTarget(OpenAITarget):
@@ -489,9 +501,9 @@ class RealtimeTarget(OpenAITarget):
         """
         Asynchronously send a message to the OpenAI realtime target.
 
-        Dispatches to the atomic send_audio / send_text path based on the
-        request's data type. Streaming attacks bypass this entry point and drive
-        the connection through ``_OpenAIRealtimeStreamingSession`` instead.
+        The request is sent as one user item with a content part for each piece,
+        in order. Streaming attacks bypass this entry point and drive the
+        connection through ``_OpenAIRealtimeStreamingSession`` instead.
 
         Args:
             normalized_conversation (list[Message]): The full conversation
@@ -524,37 +536,66 @@ class RealtimeTarget(OpenAITarget):
                 await self.reset_conversation_async(conversation_id=conversation_id)
                 raise
 
-        response_type = request.converted_value_data_type
+        content = [await self._build_input_content_part_async(piece=piece) for piece in message.message_pieces]
+        output_audio_path, result = await self._send_user_content_async(
+            content=content, conversation_id=conversation_id
+        )
 
-        # Order of messages sent varies based on the data format of the prompt
-        if response_type == "audio_path":
-            output_audio_path, result = await self.send_audio_async(
-                filename=request.converted_value,
-                conversation_id=conversation_id,
-            )
+        return [self._build_response_message(request=request, output_audio_path=output_audio_path, result=result)]
 
-        elif response_type == "text":
-            output_audio_path, result = await self.send_text_async(
-                text=request.converted_value,
-                conversation_id=conversation_id,
+    @staticmethod
+    def _build_response_message(
+        *,
+        request: MessagePiece,
+        output_audio_path: str,
+        result: RealtimeTargetResult,
+    ) -> Message:
+        """
+        Construct the assistant response ``Message`` from a completed Realtime turn.
+
+        Args:
+            request (MessagePiece): The originating user request piece.
+            output_audio_path (str): Saved WAV file path, or empty string when no audio was received.
+            result (RealtimeTargetResult): Accumulated turn output and status.
+
+        Returns:
+            Message: Normal response message, or a ``blocked`` message preserving any partial output.
+        """
+        if result.content_filtered:
+            error_message = handle_bad_request_exception(
+                response_text=result.content_filter_details or "Output content filtered by content policy.",
+                request=request,
+                error_code=200,
+                is_content_filter=True,
             )
+            text_piece = error_message.message_pieces[0]
+            transcript = result.flatten_transcripts()
+            if transcript:
+                text_piece.prompt_metadata["partial_content"] = transcript
+            pieces: list[MessagePiece] = [text_piece]
+            if output_audio_path:
+                audio_piece = construct_response_from_request(
+                    request=request,
+                    response_text_pieces=[output_audio_path],
+                    response_type="audio_path",
+                    error="blocked",
+                ).message_pieces[0]
+                pieces.append(audio_piece)
         else:
-            raise ValueError(f"Unsupported response type: {response_type}")
-
-        text_response_piece = construct_response_from_request(
-            request=request, response_text_pieces=[result.flatten_transcripts()], response_type="text"
-        ).message_pieces[0]
-
-        audio_response_piece = construct_response_from_request(
-            request=request, response_text_pieces=[output_audio_path], response_type="audio_path"
-        ).message_pieces[0]
+            text_piece = construct_response_from_request(
+                request=request, response_text_pieces=[result.flatten_transcripts()], response_type="text"
+            ).message_pieces[0]
+            audio_piece = construct_response_from_request(
+                request=request, response_text_pieces=[output_audio_path], response_type="audio_path"
+            ).message_pieces[0]
+            pieces = [text_piece, audio_piece]
 
         if result.interrupted:
-            text_response_piece.prompt_metadata["interrupted"] = True
-            audio_response_piece.prompt_metadata["interrupted"] = True
+            for piece in pieces:
+                piece.prompt_metadata["interrupted"] = True
+        set_token_usage_metadata(pieces=pieces, usage=result.token_usage)
 
-        response_entry = Message(message_pieces=[text_response_piece, audio_response_piece])
-        return [response_entry]
+        return Message(message_pieces=pieces)
 
     async def cleanup_target_async(self) -> None:
         """
@@ -824,9 +865,15 @@ class RealtimeTarget(OpenAITarget):
             bool: True when the event completes the turn, False when it is a stale
                 leftover from a prior turn's soft-finish.
         """
-        RealtimeTarget._handle_response_done_event(event=event, transcript_count=len(state.transcripts))
+        filter_details = RealtimeTarget._handle_response_done_event(
+            event=event, transcript_count=len(state.transcripts)
+        )
         if state.owns_response_done():
+            if filter_details is not None:
+                state.content_filtered = True
+                state.content_filter_details = filter_details
             logger.debug("Received response.done - finishing normally")
+            state.token_usage = _OpenAIRealtimeEventRouter.get_token_usage(event=event)
             return True
         # A response.done arriving as the very first event, with no audio, is left over in the
         # WebSocket buffer from a prior turn's soft-finish. Skip it and keep waiting.
@@ -893,13 +940,49 @@ class RealtimeTarget(OpenAITarget):
         return connection
 
     @staticmethod
-    def _handle_response_done_event(*, event: Any, transcript_count: int) -> None:
+    def _extract_content_filter_details(*, response: Any) -> str | None:
+        """
+        Extract serialized response details when a response is incomplete due to content filtering.
+
+        Args:
+            response: The response object from a ``response.done`` event.
+
+        Returns:
+            str | None: Serialized response details if ``status == "incomplete"`` and
+                ``status_details.reason == "content_filter"``, otherwise ``None``.
+        """
+        if getattr(response, "status", None) != "incomplete":
+            return None
+        status_details = getattr(response, "status_details", None)
+        reason = (
+            status_details.get("reason")
+            if isinstance(status_details, dict)
+            else getattr(status_details, "reason", None)
+        )
+        if reason != "content_filter":
+            return None
+        if hasattr(response, "model_dump_json"):
+            return str(response.model_dump_json())
+        return json.dumps(
+            {
+                "id": getattr(response, "id", None),
+                "status": "incomplete",
+                "status_details": {"type": "incomplete", "reason": "content_filter"},
+            }
+        )
+
+    @staticmethod
+    def _handle_response_done_event(*, event: Any, transcript_count: int) -> str | None:
         """
         Process a response.done event from OpenAI client.
 
         Args:
             event: The event object from OpenAI client
             transcript_count: Number of transcript fragments received so far, for logging
+
+        Returns:
+            str | None: Serialized content filter details if the response was cut off by the
+                content filter, otherwise ``None``.
 
         Raises:
             ValueError: If event structure doesn't match expectations
@@ -920,9 +1003,15 @@ class RealtimeTarget(OpenAITarget):
             error_details = RealtimeTarget._extract_error_details(response=response)
             raise ServerErrorException(message=error_details)
 
+        filter_details = RealtimeTarget._extract_content_filter_details(response=response)
+        if filter_details is not None:
+            logger.warning("Output content filtered by content policy during Realtime response.")
+            return filter_details
+
         # We used to extract transcript here, but now we collect it from delta events
         # to support soft-finish when response.done doesn't arrive
         logger.debug(f"Response completed successfully with {transcript_count} transcript fragments")
+        return None
 
     @staticmethod
     def _extract_error_details(*, response: Any) -> str:
@@ -963,32 +1052,9 @@ class RealtimeTarget(OpenAITarget):
         Raises:
             RuntimeError: If no audio is received from the server.
         """
-        connection = self._get_connection(conversation_id=conversation_id)
-
-        # Start listening for responses
-        receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
-
-        logger.info(f"Sending text message: {text}")
-
-        try:
-            await connection.conversation.item.create(
-                item={
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": text}],
-                }
-            )
-            await self.send_response_create_async(conversation_id=conversation_id)
-            result = await receive_task
-        finally:
-            await self._cancel_receive_task_async(receive_task=receive_task)
-
-        if not result.audio_bytes:
-            raise RuntimeError("No audio received from the server.")
-
-        # Azure GA uses 24000 Hz sample rate
-        output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=24000)
-        return output_audio_path, result
+        return await self._send_user_content_async(
+            content=[{"type": "input_text", "text": text}], conversation_id=conversation_id
+        )
 
     async def send_audio_async(
         self,
@@ -1010,39 +1076,122 @@ class RealtimeTarget(OpenAITarget):
             Exception: If sending audio fails.
             RuntimeError: If no audio is received from the server.
         """
-        connection = self._get_connection(conversation_id=conversation_id)
+        content_part = await self._build_audio_content_part_async(filename=filename)
+        return await self._send_user_content_async(content=[content_part], conversation_id=conversation_id)
 
+    async def _build_audio_content_part_async(self, *, filename: str) -> dict[str, str]:
+        """
+        Build an ``input_audio`` content part from an audio file.
+
+        Args:
+            filename (str): The path to the audio file.
+
+        Returns:
+            dict[str, str]: The content part, with the audio as base64-encoded session PCM.
+        """
         audio_content = await asyncio.to_thread(self._read_wav_as_session_pcm, filename=filename)
+        return {"type": "input_audio", "audio": base64.b64encode(audio_content).decode("utf-8")}
 
+    async def _build_input_content_part_async(self, *, piece: MessagePiece) -> dict[str, str]:
+        """
+        Build the content part that carries one request piece.
+
+        Args:
+            piece (MessagePiece): The request piece.
+
+        Returns:
+            dict[str, str]: An ``input_text``, ``input_audio``, or ``input_image`` content part.
+
+        Raises:
+            ValueError: If the piece's data type is not text, audio_path, or image_path.
+        """
+        data_type = piece.converted_value_data_type
+        if data_type == "text":
+            return {"type": "input_text", "text": piece.converted_value}
+        if data_type == "audio_path":
+            return await self._build_audio_content_part_async(filename=piece.converted_value)
+        if data_type == "image_path":
+            image_url = await convert_local_image_to_data_url_async(piece.converted_value)
+            return {"type": "input_image", "image_url": image_url}
+        raise ValueError(f"Unsupported data type: {data_type}")
+
+    async def _send_user_content_async(
+        self,
+        *,
+        content: list[dict[str, str]],
+        conversation_id: str,
+    ) -> tuple[str, RealtimeTargetResult]:
+        """
+        Send one user message item with the given content parts and wait for the reply.
+
+        Args:
+            content (list[dict[str, str]]): The content parts of the user message.
+            conversation_id (str): Conversation ID
+
+        Returns:
+            tuple[str, RealtimeTargetResult]: Path to saved audio file and the RealtimeTargetResult
+
+        Raises:
+            ConnectionError: If the connection closes before the server accepts the message.
+            RuntimeError: If the server rejects the message, or sends no audio.
+        """
+        connection = self._get_connection(conversation_id=conversation_id)
+        logger.info(f"Sending user message with content parts: {[part['type'] for part in content]}")
+
+        await connection.conversation.item.create(
+            item={
+                "type": "message",
+                "role": "user",
+                "content": content,
+            }
+        )
+        await self._wait_for_user_item_async(connection=connection)
+
+        # Start listening for responses
         receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
 
         try:
-            audio_base64 = base64.b64encode(audio_content).decode("utf-8")
-
-            # Use conversation.item.create with input_audio (like Azure sample)
-            logger.info(f"Sending audio message via conversation.item.create with {len(audio_base64)} bytes")
-            await connection.conversation.item.create(
-                item={
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_audio", "audio": audio_base64}],
-                }
-            )
             logger.debug("Sending response.create")
             await self.send_response_create_async(conversation_id=conversation_id)
             logger.debug("Waiting for response events...")
             result = await receive_task
         except Exception as e:
-            logger.error(f"Error sending audio: {e}")
+            logger.error(f"Error sending message: {e}")
             raise
         finally:
             await self._cancel_receive_task_async(receive_task=receive_task)
 
         if not result.audio_bytes:
+            if result.content_filtered:
+                return "", result
             raise RuntimeError("No audio received from the server.")
 
         output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=self.SAMPLE_RATE_HZ)
         return output_audio_path, result
+
+    async def _wait_for_user_item_async(self, *, connection: Any) -> None:
+        """
+        Wait until the server adds the user item just sent, before a response is requested.
+
+        The server still answers ``response.create`` after rejecting an item, such as an image in a
+        format the model does not accept. That reply would stay unread on the connection and be
+        returned for the next turn.
+
+        Args:
+            connection (Any): The conversation's Realtime API connection.
+
+        Raises:
+            ConnectionError: If the connection closes before the server accepts the item.
+            RuntimeError: If the server rejects the item.
+        """
+        async for event in connection:
+            if event.type == "error":
+                raise RuntimeError(f"Server error: {self._describe_server_error(event=event)}")
+            # The GA API sends "added" and the preview API "created". Replies are items too.
+            is_new_item = event.type in ("conversation.item.added", "conversation.item.created")
+            if is_new_item and getattr(event.item, "role", None) == "user":
+                return
+        raise ConnectionError("The Realtime API connection closed before the server accepted the message.")
 
     async def _cancel_receive_task_async(self, *, receive_task: asyncio.Task[RealtimeTargetResult]) -> None:
         """Cancel and retrieve a Realtime receive task."""

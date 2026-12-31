@@ -120,7 +120,7 @@ function dialogTree(
         <CreateConverterDialog
           open
           onClose={jest.fn()}
-          onCreated={jest.fn()}
+          job={{ kind: 'create', onCreated: jest.fn() }}
           {...props}
         />
       </UserPreferencesProvider>
@@ -188,7 +188,7 @@ describe('CreateConverterDialog', () => {
     mockedConvertersApi.buildConverter.mockResolvedValue({
       identifier: { ...converter.identifier, hash: 'private-hash', caesar_offset: 3 },
     })
-    renderDialog({ editing: { converter }, onTemporary })
+    renderDialog({ job: { kind: 'run', converter, onTemporary } })
     const offset = await screen.findByRole('textbox', { name: /caesar_offset/i })
     expect(offset).toHaveValue('1')
     expect(screen.getByText('Only changed fields apply to this stage, not the registered converter.')).toBeInTheDocument()
@@ -207,6 +207,49 @@ describe('CreateConverterDialog', () => {
     expect(onTemporary.mock.calls[0][1].hash).toBe('private-hash')
   })
 
+  it('shows a choice without a default as not set, and leaves it out', async () => {
+    const user = userEvent.setup()
+    mockConverterParameters([
+      { name: 'output_format', type_name: 'str | None', required: false, default: null, choices: ['JPEG', 'PNG'] },
+    ], 'ImageResizingConverter')
+    renderDialog()
+    await selectConverterType('ImageResizingConverter', user)
+
+    expect(screen.getByRole('combobox', { name: 'output_format' })).toHaveDisplayValue('Not set')
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
+    await waitFor(() => expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1))
+    expect(mockedConvertersApi.createConverter.mock.calls[0][0].params).toEqual({})
+  })
+
+  it.each([
+    { registered: null, options: ['Not set', 'JPEG', 'PNG'] },
+    { registered: 'PNG', options: ['JPEG', 'PNG'] },
+  ])("offers no choice in a run's settings only when the registered converter has $registered", async ({ registered, options }) => {
+    const user = userEvent.setup()
+    const onTemporary = jest.fn()
+    const outputFormat: Parameter = {
+      name: 'output_format', type_name: 'str | None', required: false, default: null, choices: ['JPEG', 'PNG'],
+    }
+    mockConverterParameters([outputFormat], 'ImageResizingConverter')
+    const converter = {
+      converter_id: 'resize',
+      identifier: { class_name: 'ImageResizingConverter', hash: 'source-hash' },
+      parameters: [{ ...outputFormat, default: registered }],
+    }
+    mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: { ...converter.identifier, hash: 'copy-hash' } })
+    const spec = { source_name: 'resize', source_hash: 'source-hash', params: { output_format: 'JPEG' } }
+    renderDialog({ job: { kind: 'run', converter, spec, onTemporary } })
+
+    const format = await screen.findByRole('combobox', { name: 'output_format' })
+    expect(within(format).getAllByRole('option').map((option) => option.textContent)).toEqual(options)
+    expect(format).toHaveDisplayValue('JPEG')
+    await user.selectOptions(format, options[0])
+    await user.click(screen.getByRole('button', { name: 'Apply Settings' }))
+    await waitFor(() => expect(onTemporary).toHaveBeenCalledTimes(1))
+    // Not set takes the run's own choice away again.
+    expect(onTemporary.mock.calls[0][0].params).toEqual(registered ? { output_format: 'JPEG' } : {})
+  })
+
   it('keeps a copy on its source connection settings', async () => {
     const user = userEvent.setup()
     const onTemporary = jest.fn()
@@ -222,7 +265,7 @@ describe('CreateConverterDialog', () => {
       },
     }
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: { ...converter.identifier, hash: 'copy-hash' } })
-    renderDialog({ editing: { converter }, onTemporary })
+    renderDialog({ job: { kind: 'run', converter, onTemporary } })
 
     const voice = await screen.findByRole('textbox', { name: /synthesis_voice_name/i })
     expect(screen.queryByRole('textbox', { name: /azure_speech_region/i })).not.toBeInTheDocument()
@@ -260,7 +303,7 @@ describe('CreateConverterDialog', () => {
       params: { azure_speech_region: 'westus2', output_format: 'mp3' },
     }
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: { ...converter.identifier, hash: 'copy-hash' } })
-    renderDialog({ editing: { converter, spec }, onTemporary })
+    renderDialog({ job: { kind: 'run', converter, spec, onTemporary } })
 
     const voice = await screen.findByRole('textbox', { name: /synthesis_voice_name/i })
     await user.clear(voice)
@@ -300,7 +343,7 @@ describe('CreateConverterDialog', () => {
     mockedConvertersApi.buildConverter.mockReturnValue(
       new Promise((resolve) => { finishBuild = resolve }),
     )
-    renderDialog({ editing: { converter }, onTemporary })
+    renderDialog({ job: { kind: 'run', converter, onTemporary } })
     const offset = await screen.findByRole('textbox', { name: /caesar_offset/i })
     await user.clear(offset)
     await user.type(offset, '3')
@@ -324,7 +367,7 @@ describe('CreateConverterDialog', () => {
       },
     }
     mockedConvertersApi.buildConverter.mockReturnValue(new Promise(() => {}))
-    renderDialog({ editing: { converter }, onTemporary: jest.fn(), onClose })
+    renderDialog({ job: { kind: 'run', converter, onTemporary: jest.fn() }, onClose })
     const offset = await screen.findByRole('textbox', { name: /caesar_offset/i })
     await user.clear(offset)
     await user.type(offset, '3{Enter}')
@@ -342,7 +385,7 @@ describe('CreateConverterDialog', () => {
       new Promise((resolve) => { finishCreate = resolve }),
     )
     const onCreated = jest.fn()
-    renderDialog({ onCreated })
+    renderDialog({ job: { kind: 'create', onCreated } })
     await selectConverterType('CaesarConverter')
     const nameInput = screen.getByRole('textbox', { name: /registry name/i })
     await user.clear(nameInput)
@@ -376,6 +419,179 @@ describe('CreateConverterDialog', () => {
     expect(mockedConvertersApi.listConverterTypes).toHaveBeenCalledTimes(1)
   })
 
+  it('filters converter types by name case-insensitively', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioEchoConverter',
+          description: 'Adds an echo effect to an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'AUDIOECHO')
+
+    expect(screen.getByTestId('converter-type-option-AudioEchoConverter')).toBeInTheDocument()
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('filters converter types by description', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioSpeedConverter',
+          description: 'Changes the playback speed of an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'playback')
+
+    expect(screen.getByTestId('converter-type-option-AudioSpeedConverter')).toBeInTheDocument()
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('restores all converter types when search is cleared', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({
+      items: [
+        ...converterTypes.items,
+        {
+          ...converterTypes.items[0],
+          converter_type: 'AudioEchoConverter',
+          description: 'Adds an echo effect to an audio file.',
+        },
+      ],
+    })
+
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'echo')
+
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+
+    await user.clear(input)
+
+    expect(screen.getByTestId('converter-type-option-AudioEchoConverter')).toBeInTheDocument()
+    expect(screen.getByTestId('converter-type-option-CaesarConverter')).toBeInTheDocument()
+  })
+
+  it('shows a disabled message when no converters match the search', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'xyz123abc')
+
+    const noResults = screen.getByRole('option', {
+      name: 'No converters found',
+    })
+
+    expect(noResults).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('converter-type-option-CaesarConverter')).not.toBeInTheDocument()
+  })
+
+  it('selects a converter from filtered search results', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    const input = await screen.findByRole('combobox', {
+      name: /^converter type$/i,
+    })
+
+    await user.type(input, 'caesar')
+
+    await user.click(
+      screen.getByTestId('converter-type-option-CaesarConverter'),
+    )
+
+    expect(input).toHaveValue('CaesarConverter')
+    expect(screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })).toBeInTheDocument()
+  })
+
+  it('preserves configured parameters when reselecting the same converter', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    const offset = screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })
+
+    await user.clear(offset)
+    await user.type(offset, '7')
+
+    await selectConverterType('CaesarConverter', user)
+
+    expect(screen.getByRole('textbox', {
+      name: /caesar_offset/i,
+    })).toHaveValue('7')
+  })
+
+  it('prevents duplicate submissions when Enter is pressed while saving', async () => {
+    const user = userEvent.setup()
+
+    mockedConvertersApi.createConverter.mockReturnValue(
+      new Promise(() => {}),
+    )
+
+    renderDialog()
+
+    await selectConverterType('CaesarConverter', user)
+
+    await user.type(
+      screen.getByRole('textbox', { name: /caesar_offset/i }),
+      '5',
+    )
+
+    const nameInput = screen.getByRole('textbox', {
+      name: /registry name/i,
+    })
+
+    await screen.findByRole('button', { name: 'Save Converter' })
+
+    await user.type(nameInput, '{Enter}')
+
+    await waitFor(() => {
+      expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
+    })
+
+    await user.keyboard('{Enter}')
+
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledTimes(1)
+  })
+
   it('should clear a prior structured override without clearing untouched settings', async () => {
     const user = userEvent.setup()
     mockConverterParameters([wordSelectionParameter, {
@@ -394,10 +610,8 @@ describe('CreateConverterDialog', () => {
     }
     const onTemporary = jest.fn()
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: converter.identifier })
-    renderDialog({
-      editing: { converter, spec: { source_name: 'source', source_hash: 'source-hash', params } },
-      onTemporary,
-    })
+    const spec = { source_name: 'source', source_hash: 'source-hash', params }
+    renderDialog({ job: { kind: 'run', converter, spec, onTemporary } })
     const strategy = await screen.findByRole('combobox', { name: 'word_selection_strategy' })
     expect(strategy).toHaveValue('random')
     await user.selectOptions(strategy, '')
@@ -408,26 +622,6 @@ describe('CreateConverterDialog', () => {
     })
     expect(params.word_selection_strategy.type).toBe('random')
     expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
-  })
-
-  it('should never register settings when the temporary apply handler is missing', async () => {
-    const user = userEvent.setup()
-    renderDialog({
-      editing: {
-        converter: {
-          converter_id: 'source',
-          identifier: {
-            class_name: 'CaesarConverter', class_module: 'pyrit.converter',
-            pyrit_version: 'test', hash: 'source-hash', caesar_offset: 1,
-          },
-        },
-      },
-    })
-    await screen.findByRole('textbox', { name: /caesar_offset/i })
-    await user.click(screen.getByRole('button', { name: 'Apply Settings' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/need an apply handler/i)
-    expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
-    expect(mockedConvertersApi.buildConverter).not.toHaveBeenCalled()
   })
 
   it.each([false, true])(
@@ -444,12 +638,12 @@ describe('CreateConverterDialog', () => {
           pyrit_version: 'test', hash: 'source-hash', source: 'original.txt',
         },
       }
-      const editing = { converter }
+      const job = () => ({ kind: 'run' as const, converter, onTemporary })
       const onTemporary = jest.fn()
       mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: converter.identifier })
       const click = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined)
       const read = jest.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(() => undefined)
-      const { rerender } = renderDialog({ editing, onTemporary })
+      const { rerender } = renderDialog({ job: job() })
       await screen.findByRole('textbox', { name: 'source *' })
       await user.click(screen.getByRole('button', { name: 'Upload' }))
       const fileInput = click.mock.contexts[0]
@@ -460,8 +654,8 @@ describe('CreateConverterDialog', () => {
       const reader = read.mock.contexts[0]
       if (!(reader instanceof FileReader)) throw new Error('File read did not start')
       if (closed) {
-        rerender(dialogTree({ open: false, editing, onTemporary }))
-        rerender(dialogTree({ open: true, editing, onTemporary }))
+        rerender(dialogTree({ open: false, job: job() }))
+        rerender(dialogTree({ open: true, job: job() }))
         await screen.findByRole('textbox', { name: 'source *' })
       }
       const upload = 'data:text/plain;base64,dXBsb2FkZWQ='
@@ -488,11 +682,11 @@ describe('CreateConverterDialog', () => {
     const user = userEvent.setup()
     mockConverterParameters([{ name: 'source', type_name: 'Path', required: true }], 'PathConverter')
     const converter = { converter_id: 'source', identifier: { class_name: 'PathConverter', hash: 'source', source: 'original.txt' } }
-    const editing = { converter }
+    const job = () => ({ kind: 'run' as const, converter, onTemporary })
     const onTemporary = jest.fn()
     const click = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined)
     const read = jest.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(() => undefined)
-    const { rerender } = renderDialog({ editing, onTemporary })
+    const { rerender } = renderDialog({ job: job() })
     await screen.findByRole('textbox', { name: 'source *' })
     await user.click(screen.getByRole('button', { name: 'Upload' }))
     const input = click.mock.contexts[0]
@@ -503,8 +697,8 @@ describe('CreateConverterDialog', () => {
     const reader = read.mock.contexts[0]
     if (!(reader instanceof FileReader)) throw new Error('File read did not start')
     if (closed) {
-      rerender(dialogTree({ open: false, editing, onTemporary }))
-      rerender(dialogTree({ open: true, editing, onTemporary }))
+      rerender(dialogTree({ open: false, job: job() }))
+      rerender(dialogTree({ open: true, job: job() }))
       await screen.findByRole('textbox', { name: 'source *' })
     }
     act(() => { reader.dispatchEvent(new ProgressEvent('error')) })
@@ -600,6 +794,23 @@ describe('CreateConverterDialog', () => {
     await user.clear(nameInput)
     await user.type(nameInput, 'caesar_custom')
     expect(nameInput).toHaveValue('caesar_custom')
+  })
+
+  it('flags the empty registry name together with the converter type on Save', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(await screen.findByRole('button', { name: 'Save Converter' }))
+
+    const nameInput = screen.getByRole('textbox', { name: /registry name/i })
+    expect(screen.getByRole('combobox', { name: /^converter type$/i }))
+      .toHaveAccessibleDescription(expect.stringContaining('Select a converter type'))
+    expect(nameInput).toHaveAccessibleDescription(expect.stringContaining('Name is required.'))
+    expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
+
+    // Choosing a type fills in a valid name, which clears its error.
+    await selectConverterType('CaesarConverter', user)
+    expect(nameInput).toHaveValue('caesar_converter')
+    expect(screen.queryByText('Name is required.')).not.toBeInTheDocument()
   })
 
   it('requires constructor parameters before creating', async () => {
@@ -824,7 +1035,7 @@ describe('CreateConverterDialog', () => {
   ])('should not invent metadata for an existing value %s', async (value: string, label: string, removeLabel: string) => {
     const user = userEvent.setup()
     mockConverterParameters([{ name: 'source', type_name: 'Path', required: true, default: value }], 'PathConverter')
-    renderDialog({ editing: { converter: {
+    renderDialog({ job: { kind: 'run', onTemporary: jest.fn(), converter: {
       converter_id: 'existing', identifier: { class_name: 'PathConverter', hash: 'existing', source: value },
     } } })
     expect(await screen.findByText(label)).toBeVisible()
@@ -999,13 +1210,9 @@ describe('CreateConverterDialog', () => {
     const user = userEvent.setup()
     mockConverterParameters([{ name: 'source', type_name: 'Path', required: true }], 'PathConverter')
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: { class_name: 'PathConverter', hash: 'image' } })
-    renderDialog({
-      allowUploads: false,
-      editing: { converter: {
-        converter_id: 'image', identifier: { class_name: 'PathConverter', hash: 'image', source: 'data:image/png;base64,aW1hZ2U=' },
-      } },
-      onTemporary: jest.fn(),
-    })
+    renderDialog({ job: { kind: 'run', allowUploads: false, onTemporary: jest.fn(), converter: {
+      converter_id: 'image', identifier: { class_name: 'PathConverter', hash: 'image', source: 'data:image/png;base64,aW1hZ2U=' },
+    } } })
     const image = await screen.findByAltText('Preview for source')
     fireEvent.load(image)
     expect(screen.getByRole('button', { name: 'Replace' })).toBeDisabled()
@@ -1023,13 +1230,9 @@ describe('CreateConverterDialog', () => {
   it('should keep a non-image existing value read-only without inventing file metadata', async () => {
     mockConverterParameters([{ name: 'source', type_name: 'Path', required: true }], 'PathConverter')
     const read = jest.spyOn(FileReader.prototype, 'readAsDataURL')
-    renderDialog({
-      allowUploads: false,
-      editing: { converter: {
-        converter_id: 'existing', identifier: { class_name: 'PathConverter', hash: 'existing', source: 'data:application/pdf;base64,YXNzZXQ=' },
-      } },
-      onTemporary: jest.fn(),
-    })
+    renderDialog({ job: { kind: 'run', allowUploads: false, onTemporary: jest.fn(), converter: {
+      converter_id: 'existing', identifier: { class_name: 'PathConverter', hash: 'existing', source: 'data:application/pdf;base64,YXNzZXQ=' },
+    } } })
     const label = await screen.findByText('File value')
     expect(screen.getByRole('button', { name: 'Replace' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Remove file for source' })).toBeDisabled()
@@ -1051,7 +1254,7 @@ describe('CreateConverterDialog', () => {
       },
     })
     const user = userEvent.setup()
-    renderDialog({ onCreated })
+    renderDialog({ job: { kind: 'create', onCreated } })
     await selectConverterType('CaesarConverter')
     const nameInput = screen.getByRole('textbox', { name: /registry name/i })
     await user.clear(nameInput)
@@ -1300,7 +1503,7 @@ describe('CreateConverterDialog', () => {
     }
     const onTemporary = jest.fn()
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: converter.identifier })
-    renderDialog({ editing: { converter }, onTemporary })
+    renderDialog({ job: { kind: 'run', converter, onTemporary } })
 
     expect(await screen.findByRole('combobox', { name: /converter_target/i })).toHaveValue('rewrite-target')
     await user.click(screen.getByRole('button', { name: 'Apply Settings' }))
@@ -1329,7 +1532,7 @@ describe('CreateConverterDialog', () => {
     } }
     const onTemporary = jest.fn()
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: converter.identifier })
-    renderDialog({ editing: { converter }, onTemporary })
+    renderDialog({ job: { kind: 'run', converter, onTemporary } })
     expect(await screen.findByRole('combobox', { name: /converter_target/i })).toHaveValue(expected)
     await user.click(screen.getByRole('button', { name: 'Apply Settings' }))
     await waitFor(() => expect(onTemporary).toHaveBeenCalledTimes(1))
@@ -1361,12 +1564,8 @@ describe('CreateConverterDialog', () => {
     }
     const onTemporary = jest.fn()
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: converter.identifier })
-    renderDialog({
-      editing: {
-        converter, spec: { source_name: converter.converter_id, source_hash: 'source-hash', params: { language: 'Spanish' } },
-      },
-      onTemporary,
-    })
+    const spec = { source_name: converter.converter_id, source_hash: 'source-hash', params: { language: 'Spanish' } }
+    renderDialog({ job: { kind: 'run', converter, spec, onTemporary } })
     expect(await screen.findByRole('combobox', { name: /converter_target/i })).toHaveValue('rewrite-target')
     expect(screen.getByRole('textbox', { name: /language/i })).toHaveValue('Spanish')
     expect(screen.getByRole('textbox', { name: /prompt_template/i })).toHaveValue('Translate the user message to {{ language }}.')
@@ -1379,13 +1578,9 @@ describe('CreateConverterDialog', () => {
 
   it('should keep technique file settings read-only and direct users to create a converter', async () => {
     mockConverterParameters([{ name: 'img_to_add', type_name: 'Path', required: true }], 'AddImageTextConverter')
-    renderDialog({
-      allowUploads: false,
-      editing: { converter: {
-        converter_id: 'image', identifier: { class_name: 'AddImageTextConverter', hash: 'source' },
-      } },
-      onTemporary: jest.fn(),
-    })
+    renderDialog({ job: { kind: 'run', allowUploads: false, onTemporary: jest.fn(), converter: {
+      converter_id: 'image', identifier: { class_name: 'AddImageTextConverter', hash: 'source' },
+    } } })
     expect(await screen.findByRole('textbox', { name: /img_to_add/i })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled()
     expect(screen.getByText('To change this file, create a registered converter with the new upload.')).toBeInTheDocument()
@@ -1689,13 +1884,13 @@ describe('CreateConverterDialog', () => {
     )
     const onCreated = jest.fn()
     const user = userEvent.setup()
-    const { rerender } = renderDialog({ onCreated })
+    const { rerender } = renderDialog({ job: { kind: 'create', onCreated } })
     await submitCaesarConverter(user)
     await waitFor(() => expect(mockedConvertersApi.createConverter).toHaveBeenCalled())
 
     // Dismissed while the request was in flight, then opened again and filled in.
-    rerender(dialogTree({ open: false, onCreated }))
-    rerender(dialogTree({ open: true, onCreated }))
+    rerender(dialogTree({ open: false, job: { kind: 'create', onCreated } }))
+    rerender(dialogTree({ open: true, job: { kind: 'create', onCreated } }))
     await screen.findByRole('combobox', { name: /^converter type$/i })
     await selectConverterType('CaesarConverter')
     // Selecting a type prefills the registry name, so replace it rather than append.
@@ -2494,7 +2689,7 @@ describe('CreateConverterDialog saving', () => {
       ],
     }
     mockedConvertersApi.buildConverter.mockResolvedValue({ identifier: converter.identifier })
-    renderDialog({ editing: { converter }, onTemporary: jest.fn() })
+    renderDialog({ job: { kind: 'run', converter, onTemporary: jest.fn() } })
     const font = await screen.findByRole('textbox', { name: 'font_name' })
     expect(font).toHaveValue('/fonts/source.ttf')
 
