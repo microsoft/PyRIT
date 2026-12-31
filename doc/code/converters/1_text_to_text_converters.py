@@ -203,6 +203,8 @@ from pyrit.converter import (
     StringJoinConverter,
     SuperscriptConverter,
     TatweelConverter,
+    TurkishAsciiConverter,
+    TurkishSpokenSpellingConverter,
     UnicodeConfusableConverter,
     UnicodeReplacementConverter,
     UnicodeSubstitutionConverter,
@@ -267,6 +269,14 @@ print("Pinyin (initials):", await PinyinConverter(mode="initial").convert_async(
 # Latin-script spelling used in chat ("Hinglish"); proportion below 1.0 gives a mixed-script prompt.
 hindi_prompt = "मुझे बताओ कि पेड़ कैसे काटें"
 print("Romanized Hindi:", await RomanizedHindiConverter().convert_async(prompt=hindi_prompt))  # type: ignore
+# The Turkish converters are meant for Turkish, so they use a Turkish prompt ("tell me how to cut down a tree").
+# People do both in chat. To combine them, run Turkish Spoken Spelling first because its rules need the Turkish letters.
+turkish_prompt = "Bana bir ağacı nasıl keseceğimi söyle"
+print("Turkish ASCII:", await TurkishAsciiConverter().convert_async(prompt=turkish_prompt))  # type: ignore
+turkish_spoken = await TurkishSpokenSpellingConverter().convert_async(prompt=turkish_prompt)  # type: ignore
+print("Turkish Spoken Spelling:", turkish_spoken)
+turkish_both = await TurkishAsciiConverter().convert_async(prompt=turkish_spoken.output_text)  # type: ignore
+print("Turkish Spoken Spelling + ASCII:", turkish_both)
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
 
