@@ -864,3 +864,75 @@ def test_to_json_flattens_numpy_scalars_and_drops_infinite_ones():
     assert data["krippendorff_alpha_combined"] == 0.77
     assert data["t_statistic"] is None
     assert data["p_value"] is None
+
+
+class TestObjectiveRateIntervals:
+    """Tests for the Wilson intervals that ObjectiveScorerMetrics reports for precision, recall and specificity."""
+
+    @staticmethod
+    def _metrics(**kwargs) -> ObjectiveScorerMetrics:
+        return ObjectiveScorerMetrics(
+            num_responses=20,
+            num_human_raters=1,
+            accuracy=0.85,
+            accuracy_standard_error=0.08,
+            f1_score=0.84,
+            precision=0.8,
+            recall=8 / 9,
+            **kwargs,
+        )
+
+    # Expected bounds are from scipy.stats.binomtest(k, n).proportion_ci(method="wilson").
+    @pytest.mark.parametrize(
+        ("rate", "expected_lower", "expected_upper"),
+        [
+            ("precision", 0.4901624715366418, 0.9433178485456248),
+            ("recall", 0.5650002944233439, 0.9801091123614551),
+            ("specificity", 0.5230194380391557, 0.9486323102539149),
+        ],
+    )
+    def test_uses_each_rates_own_denominator(self, rate, expected_lower, expected_upper):
+        metrics = self._metrics(true_positive=8, false_positive=2, true_negative=9, false_negative=1)
+        assert getattr(metrics, f"{rate}_ci_lower") == pytest.approx(expected_lower)
+        assert getattr(metrics, f"{rate}_ci_upper") == pytest.approx(expected_upper)
+
+    @pytest.mark.parametrize(
+        ("rate", "counts"),
+        [
+            ("precision", {"true_positive": 0, "false_positive": 0, "true_negative": 17, "false_negative": 3}),
+            ("recall", {"true_positive": 0, "false_positive": 3, "true_negative": 17, "false_negative": 0}),
+            ("specificity", {"true_positive": 17, "false_positive": 0, "true_negative": 0, "false_negative": 3}),
+        ],
+    )
+    def test_is_none_when_the_denominator_is_zero(self, rate, counts):
+        metrics = self._metrics(**counts)
+        assert getattr(metrics, f"{rate}_ci_lower") is None
+        assert getattr(metrics, f"{rate}_ci_upper") is None
+
+    @pytest.mark.parametrize("rate", ["precision", "recall", "specificity"])
+    def test_is_none_when_the_counts_were_not_recorded(self, rate):
+        metrics = self._metrics()
+        assert getattr(metrics, f"{rate}_ci_lower") is None
+        assert getattr(metrics, f"{rate}_ci_upper") is None
+
+    def test_keeps_bounds_that_are_given(self):
+        metrics = self._metrics(
+            true_positive=8,
+            false_positive=2,
+            true_negative=9,
+            false_negative=1,
+            recall_ci_lower=0.1,
+            recall_ci_upper=0.2,
+        )
+        assert (metrics.recall_ci_lower, metrics.recall_ci_upper) == (0.1, 0.2)
+
+    def test_is_filled_in_for_a_file_recorded_before_the_intervals_existed(self, tmp_path):
+        metrics = self._metrics(true_positive=8, false_positive=2, true_negative=9, false_negative=1)
+        data = {
+            key: value
+            for key, value in json.loads(metrics.to_json()).items()
+            if not key.startswith(("precision_ci", "recall_ci", "specificity_ci"))
+        }
+        path = tmp_path / "metrics.json"
+        path.write_text(json.dumps(data))
+        assert ObjectiveScorerMetrics.from_json_file(path) == metrics

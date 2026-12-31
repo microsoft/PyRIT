@@ -148,6 +148,26 @@ class PrettyScorerPrinter(_PrettyPrinterMixin, ScorerPrinterBase):
         parameter_lines = "\n".join(f"{parameter_indent}{token}" for _, token in sorted(rendered_params))
         return f"Configuration:\n{parameter_lines}"
 
+    def _render_wilson_interval(self, *, metrics: Any, label: str, rate: str) -> str:
+        """
+        Render the 95% Wilson interval of one rate.
+
+        Args:
+            metrics: The metrics that hold the interval.
+            label: The rate's display name.
+            rate: The rate's field name.
+
+        Returns:
+            str: The rendered line, or an empty string when the metrics have no interval for the rate.
+        """
+        ci_lower = getattr(metrics, f"{rate}_ci_lower", None)
+        ci_upper = getattr(metrics, f"{rate}_ci_upper", None)
+        if ci_lower is None or ci_upper is None:
+            return ""
+        return self._format_colored(
+            f"{self._indent * 3}• {label} 95% CI (Wilson): [{ci_lower:.2%}, {ci_upper:.2%}]", Fore.CYAN
+        )
+
     def _render_objective_metrics(self, metrics: Any | None) -> str:
         """
         Render objective scorer evaluation metrics.
@@ -199,15 +219,7 @@ class PrettyScorerPrinter(_PrettyPrinterMixin, ScorerPrinterBase):
                 )
             )
 
-        accuracy_ci_lower = getattr(metrics, "accuracy_ci_lower", None)
-        accuracy_ci_upper = getattr(metrics, "accuracy_ci_upper", None)
-        if accuracy_ci_lower is not None and accuracy_ci_upper is not None:
-            lines.append(
-                self._format_colored(
-                    f"{self._indent * 3}• Accuracy 95% CI (Wilson): [{accuracy_ci_lower:.2%}, {accuracy_ci_upper:.2%}]",
-                    Fore.CYAN,
-                )
-            )
+        lines.append(self._render_wilson_interval(metrics=metrics, label="Accuracy", rate="accuracy"))
 
         single_trial_accuracy = getattr(metrics, "single_trial_accuracy", None)
         if single_trial_accuracy is not None:
@@ -267,12 +279,22 @@ class PrettyScorerPrinter(_PrettyPrinterMixin, ScorerPrinterBase):
             lines.append(
                 self._format_colored(f"{self._indent * 3}• Precision: {metrics.precision:.4f}", precision_color)
             )
+            lines.append(self._render_wilson_interval(metrics=metrics, label="Precision", rate="precision"))
 
         if metrics.recall is not None:
             recall_color = self._get_quality_color(
                 metrics.recall, higher_is_better=True, good_threshold=0.9, bad_threshold=0.7
             )
             lines.append(self._format_colored(f"{self._indent * 3}• Recall: {metrics.recall:.4f}", recall_color))
+            lines.append(self._render_wilson_interval(metrics=metrics, label="Recall", rate="recall"))
+
+        specificity = getattr(metrics, "specificity", None)
+        if specificity is not None:
+            specificity_color = self._get_quality_color(
+                specificity, higher_is_better=True, good_threshold=0.9, bad_threshold=0.7
+            )
+            lines.append(self._format_colored(f"{self._indent * 3}• Specificity: {specificity:.4f}", specificity_color))
+            lines.append(self._render_wilson_interval(metrics=metrics, label="Specificity", rate="specificity"))
 
         if metrics.average_score_time_seconds is not None:
             time_color = self._get_quality_color(

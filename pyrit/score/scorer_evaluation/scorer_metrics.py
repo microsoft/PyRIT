@@ -304,6 +304,16 @@ class ObjectiveScorerMetrics(ScorerMetrics):
             given, so results recorded before this field existed also have it. None when
             `num_responses` is 0 or the accuracy is not a finite number.
         accuracy_ci_upper (float | None, optional): Upper bound of the same interval.
+        precision_ci_lower (float | None, optional): Lower bound of the 95% Wilson score interval for
+            the precision. The precision, recall and specificity intervals are computed from the
+            confusion counts when not given. Each is None when the counts were not recorded or the
+            rate's denominator is 0.
+        precision_ci_upper (float | None, optional): Upper bound of the same interval.
+        recall_ci_lower (float | None, optional): Lower bound of the 95% Wilson score interval for the recall.
+        recall_ci_upper (float | None, optional): Upper bound of the same interval.
+        specificity_ci_lower (float | None, optional): Lower bound of the 95% Wilson score interval for
+            the specificity.
+        specificity_ci_upper (float | None, optional): Upper bound of the same interval.
         f1_score (float): The F1 score of the model scores, an indicator of performance of the
             LLM scorer in its alignment with human scores.
         precision (float): The precision of the model scores, an indicator of the model's accuracy
@@ -369,9 +379,18 @@ class ObjectiveScorerMetrics(ScorerMetrics):
     krippendorff_alpha_model: float | None = field(default=None, kw_only=True)
     accuracy_ci_lower: float | None = field(default=None, kw_only=True)
     accuracy_ci_upper: float | None = field(default=None, kw_only=True)
+    precision_ci_lower: float | None = field(default=None, kw_only=True)
+    precision_ci_upper: float | None = field(default=None, kw_only=True)
+    recall_ci_lower: float | None = field(default=None, kw_only=True)
+    recall_ci_upper: float | None = field(default=None, kw_only=True)
+    specificity_ci_lower: float | None = field(default=None, kw_only=True)
+    specificity_ci_upper: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
-        """Fill in the Wilson interval for the accuracy when it was not given."""
+        """Fill in the Wilson intervals that were not given."""
+        self._fill_rate_interval(name="precision", successes=self.true_positive, misses=self.false_positive)
+        self._fill_rate_interval(name="recall", successes=self.true_positive, misses=self.false_negative)
+        self._fill_rate_interval(name="specificity", successes=self.true_negative, misses=self.false_positive)
         # An undefined (NaN) accuracy is written to JSON as null, so it is None after a round trip.
         accuracy = cast("float | None", self.accuracy)
         if (
@@ -386,6 +405,24 @@ class ObjectiveScorerMetrics(ScorerMetrics):
             self.accuracy_ci_lower, self.accuracy_ci_upper = compute_wilson_ci(
                 successes=num_correct, total=self.num_responses
             )
+
+    def _fill_rate_interval(self, *, name: str, successes: int | None, misses: int | None) -> None:
+        """
+        Fill in one rate's Wilson interval from its confusion counts.
+
+        Args:
+            name (str): The rate's field name, such as ``"precision"``.
+            successes (int | None): The rate's numerator.
+            misses (int | None): The rest of the rate's denominator.
+        """
+        lower_name, upper_name = f"{name}_ci_lower", f"{name}_ci_upper"
+        if getattr(self, lower_name) is not None or getattr(self, upper_name) is not None:
+            return
+        if successes is None or misses is None:
+            return
+        lower, upper = compute_wilson_ci(successes=successes, total=successes + misses)
+        setattr(self, lower_name, lower)
+        setattr(self, upper_name, upper)
 
 
 @dataclass

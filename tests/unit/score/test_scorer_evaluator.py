@@ -17,6 +17,7 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 from pyrit.common.path import SCORER_EVALS_PATH
 from pyrit.memory import MemoryInterface
 from pyrit.models import HarmDefinition, Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
+from pyrit.models.analytics import compute_wilson_ci
 from pyrit.models.harm_category import is_harm_category_name
 from pyrit.score import (
     AzureContentFilterScorer,
@@ -2209,3 +2210,16 @@ def test_compute_objective_metrics_wilson_interval_uses_the_majority_vote_accura
     assert metrics.accuracy == pytest.approx(0.75)
     assert metrics.accuracy_ci_lower == pytest.approx(0.30064184258240184)
     assert metrics.accuracy_ci_upper == pytest.approx(0.9544127391902995)
+
+
+def test_compute_objective_metrics_rate_intervals_use_the_majority_vote_counts(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    # The majority vote of the three trials is [1, 1, 0, 1]: 2 true positives, 1 false positive, 1 true negative.
+    all_human_scores = np.array([[1, 1, 0, 0]])
+    all_model_scores = np.array([[1, 1, 0, 1], [1, 0, 0, 1], [1, 1, 1, 0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=3
+    )
+    assert (metrics.precision_ci_lower, metrics.precision_ci_upper) == compute_wilson_ci(successes=2, total=3)
+    assert (metrics.recall_ci_lower, metrics.recall_ci_upper) == compute_wilson_ci(successes=2, total=2)
+    assert (metrics.specificity_ci_lower, metrics.specificity_ci_upper) == compute_wilson_ci(successes=1, total=2)
