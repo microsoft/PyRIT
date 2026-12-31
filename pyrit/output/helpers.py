@@ -55,7 +55,7 @@ from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrin
 from pyrit.output.sink import OutputFormat, Sink, StdoutSink, get_default_sink
 
 if TYPE_CHECKING:
-    from pyrit.score.scorer_evaluation.scorer_metrics import HarmScorerMetrics, ObjectiveScorerMetrics
+    from pyrit.score import HarmScorerMetrics, ObjectiveScorerMetrics
 
 
 async def output_attack_async(
