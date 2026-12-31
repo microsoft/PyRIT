@@ -357,7 +357,7 @@ class AnecdoctorGenerator(
             str: The extracted knowledge graph as a formatted string.
 
         Raises:
-            RuntimeError: If knowledge graph extraction fails.
+            RuntimeError: If the processing model returns no response or an error.
             ValueError: If the processing model is not initialized.
         """
         # Processing model is guaranteed to exist when this method is called
@@ -397,6 +397,17 @@ class AnecdoctorGenerator(
 
         if not kg_response:
             raise RuntimeError("Failed to extract knowledge graph: no response from processing model")
+
+        if kg_response.is_error():
+            error_piece = next(
+                piece
+                for piece in kg_response.message_pieces
+                if piece.has_error() or piece.converted_value_data_type == "error"
+            )
+            raise RuntimeError(
+                "Failed to extract knowledge graph: processing model returned an error "
+                f"({error_piece.response_error}): {error_piece.converted_value}"
+            )
 
         return kg_response.get_value()
 
