@@ -5,7 +5,7 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 
 import { apiClient } from '@/services/api'
-import type { DatasetInfo } from '@/types'
+import type { DatasetInfo, SeedGroupSummary } from '@/types'
 
 import { DATASET_DETAIL_PATH, datasetDetailPath, datasetQueryName } from '@/utils/routeParams'
 
@@ -16,6 +16,13 @@ import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoR
 installAutoRefreshTimers()
 
 let mockGet: jest.SpyInstance
+
+const SEED_ROW: SeedGroupSummary = {
+  dataset_name: 'harmbench', group_id: 'group-1', name: null, preview: 'A stored row', preview_truncated: false,
+  preview_seed_id: 'objective-1', preview_seed_type: 'objective', preview_media: [], modalities: ['text'], seed_types: ['objective'],
+  piece_count: 1, objective_count: 1, attached_prompts: 0, turn_count: 0, harm_categories: [], has_unlabeled_harm: false,
+  fingerprint: 'f'.repeat(64),
+}
 
 const EMPTY_SEED_PAGE = {
   items: [],
@@ -310,7 +317,7 @@ describe('DatasetCatalog', () => {
       if (url === '/datasets/seeds') {
         const hasMore = config?.params?.dataset_name === datasetQueryName(LOADED) && !config.params.cursor
         return Promise.resolve({ data: {
-          ...EMPTY_SEED_PAGE, total: 40,
+          items: [SEED_ROW], total: 40,
           pagination: { limit: 20, has_more: hasMore, next_cursor: hasMore ? 'dataset-a-page-2' : null, prev_cursor: null },
         } })
       }

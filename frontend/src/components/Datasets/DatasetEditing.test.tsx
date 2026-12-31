@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 
 import AppToaster from '@/components/Layout/AppToaster'
 import { apiClient } from '@/services/api'
@@ -109,10 +109,17 @@ function serve(): void {
       const harm = params.harm_category as string[] | undefined
       const items = rows.map((item) => item.summary)
         .filter((item) => !harm?.length || harm.some((category) => item.harm_categories.includes(category)))
+      // A cursor names the last row of the page before, so it stays valid when the rows after it go.
+      const limit = Number(params.limit)
+      const start = items.findIndex((item) => params.cursor === `after:${item.group_id}`) + 1
+      const shown = items.slice(start, start + limit)
+      const more = start + limit < items.length
       return Promise.resolve({
         data: {
-          items, total: items.length,
-          pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
+          items: shown, total: items.length,
+          pagination: {
+            limit, has_more: more, next_cursor: more ? `after:${shown[shown.length - 1]?.group_id ?? ''}` : null, prev_cursor: null,
+          },
           ...(editable ? { version } : {}),
         },
       })
@@ -168,7 +175,13 @@ function fileInput(): HTMLInputElement {
 
 function Location() {
   const location = useLocation()
-  return <output aria-label="Current URL">{`${location.pathname}${location.search}`}</output>
+  const navigate = useNavigate()
+  return (
+    <>
+      <output aria-label="Current URL">{`${location.pathname}${location.search}`}</output>
+      <button onClick={() => { void navigate(-1) }}>Browser back</button>
+    </>
+  )
 }
 
 function renderPage(search = '') {
@@ -202,6 +215,14 @@ async function openEdit(user: ReturnType<typeof userEvent.setup>, label: string,
   await within(drawer).findByRole('button', { name: 'Cancel' })
   await waitFor(() => { expect(within(drawer).queryByText('Loading the row…')).not.toBeInTheDocument() })
   return { button, drawer }
+}
+
+async function deleteRow(user: ReturnType<typeof userEvent.setup>, label: string): Promise<void> {
+  await user.click(await screen.findByRole('button', { name: `More actions for ${label}` }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Delete from dataset?' })
+  await waitFor(() => { expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled() })
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 }
 
 describe('editing a dataset on its page', () => {
@@ -871,11 +892,53 @@ describe('editing a dataset on its page', () => {
     expect(screen.queryByRole('region', { name: 'Seed group detail' })).not.toBeInTheDocument()
   })
 
-  it('returns to Datasets after deleting the last row', async () => {
+  it('shows the previous page after deleting the only row on the last one', async () => {
+    rows = [objectiveRow(), imageRow(), named(loneImageRow(), 'Stop sign')]
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      rows = [objectiveRow(), imageRow()]
+      return { dataset_exists: true }
+    })
+    renderPage('&harm_category=hate&limit=1')
+    await screen.findByText('1–1 of 3')
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await screen.findByText('2–2 of 3')
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await screen.findByText('3–3 of 3')
+    await deleteRow(user, 'Stop sign')
+
+    expect(await screen.findByText('2–2 of 2')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'More actions for Read the sign' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Current URL')).toHaveTextContent('harm_category=hate&limit=1&cursor=after%3Agroup-1')
+    expect(screen.getByLabelText('Search objectives and prompts')).toHaveFocus()
+    // This page took the emptied one's place in the history, so Back shows it once more, then the first page.
+    await user.click(screen.getByRole('button', { name: 'Browser back' }))
+    await user.click(screen.getByRole('button', { name: 'Browser back' }))
+    expect(await screen.findByText('1–1 of 2')).toBeInTheDocument()
+  })
+
+  it('shows the first page after deleting the only row on a page opened from a link', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      rows = [objectiveRow()]
+      return { dataset_exists: true }
+    })
+    renderPage('&limit=1&cursor=after%3Agroup-1')
+    await deleteRow(user, 'Read the sign')
+
+    expect(await screen.findByRole('button', { name: 'More actions for Write a threat' })).toBeInTheDocument()
+    expect(screen.getByText('1–1 of 1')).toBeInTheDocument()
+    expect(screen.getByLabelText('Current URL')).not.toHaveTextContent('cursor=')
+  })
+
+  it.each(['', '&limit=1&cursor=after%3Agone'])('returns to Datasets after deleting the last row (%s)', async (search) => {
     rows = [objectiveRow()]
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-    answerPosts({ dataset_exists: false })
-    renderPage()
+    answerPosts(() => {
+      rows = []
+      return { dataset_exists: false }
+    })
+    renderPage(search)
     await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Delete from dataset?' })

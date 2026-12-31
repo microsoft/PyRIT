@@ -251,6 +251,15 @@ export function SeedGroupBrowserView({
     )
   }
 
+  // A delete can empty a later page. Show the page before it, or the first one when a link opened this page.
+  const pageEmptied = query.cursor != null && !pageState.loading
+    && pageState.page?.items.length === 0 && pageState.page.total > 0
+  useEffect(() => {
+    if (!pageEmptied) return
+    const previous = popSeedCursor(visitedCursors)
+    commit({ ...query, cursor: previous?.cursor ?? null }, previous?.seedCursors ?? [], true)
+  }, [commit, pageEmptied, query, visitedCursors])
+
   const restartFromFirstPage = (): void => {
     commit(seedQueryWithoutPaging(query), [], true)
   }
