@@ -27,7 +27,6 @@ from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRou
 from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure
 from pyrit.executor.attack.multi_turn.tree_of_attacks import (
     AttackScoringConfig,
-    TAPAttackScoringConfig,
     _TAPAttackConfiguration,
     _TreeOfAttacksNode,
     _TreeOfAttacksNodeExecutor,
@@ -3184,22 +3183,6 @@ def test_tap_init_raises_when_objective_scorer_is_none():
         )
 
 
-def test_tap_scoring_config_threshold_raises_for_a_scorer_without_a_threshold():
-    """The deprecated threshold property reads only a FloatScaleThresholdScorer objective scorer."""
-    mock_threshold_scorer = MagicMock(spec=FloatScaleThresholdScorer)
-    mock_threshold_scorer.threshold = 0.8
-    with pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig is deprecated"):
-        scoring_config = TAPAttackScoringConfig(objective_scorer=mock_threshold_scorer)
-
-    scoring_config.objective_scorer = MagicMock(spec=Scorer)
-
-    with (
-        pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig.threshold"),
-        pytest.raises(TypeError, match="needs a FloatScaleThresholdScorer objective scorer"),
-    ):
-        _ = scoring_config.threshold
-
-
 @pytest.mark.parametrize("has_root", [False, True])
 def test_tap_attack_result_tree_visualization_getter_returns_value(has_root):
     """Test that TAPAttackResult.tree_visualization returns the stored tree."""
@@ -4043,22 +4026,8 @@ class TestFloatFeedbackScorers:
         ):
             self._build(attack_builder.with_default_mocks(), config)
 
-    def test_the_deprecated_config_is_checked_the_same_way(self, attack_builder):
-        with pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig is deprecated"):
-            config = TAPAttackScoringConfig(objective_scorer=_FloatFeedbackJudge(promises=False))
-        with pytest.raises(ValueError, match="preserves_float_scale_value"):
-            self._build(attack_builder.with_default_mocks(), config)
-
     def test_tap_requires_a_verdict_that_keeps_its_float_value(self):
         assert TreeOfAttacksWithPruningAttack.OBJECTIVE_SCORER_REQUIREMENTS.required == {
             ScorerCapabilityName.TRUE_FALSE,
             ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE,
         }
-
-    def test_reading_the_threshold_is_deprecated(self):
-        with pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig is deprecated"):
-            config = TAPAttackScoringConfig(
-                objective_scorer=FloatScaleThresholdScorer(scorer=MagicMock(spec=FloatScaleScorer), threshold=0.6)
-            )
-        with pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig.threshold"):
-            assert config.threshold == 0.6

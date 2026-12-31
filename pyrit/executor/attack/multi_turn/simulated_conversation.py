@@ -56,16 +56,12 @@ from pyrit.models import (
     SeedPrompt,
     SimulatedConversationMode,
     ToolDefinition,
-    load_next_message_prompt,
-    load_simulated_target_prompt,
-    warn_prompt_path_deprecated,
 )
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
 from pyrit.prompt_target import Tool, copy_target_with_tools
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
-    from pathlib import Path
+    from collections.abc import Sequence
 
     from jsonschema.protocols import Validator
 
@@ -84,52 +80,16 @@ class SimulatedConversationResult:
     preparation_failure: AttackPreparationFailure | None = None
 
 
-async def _resolve_prompt_source_async(
-    *,
-    prompt: SeedPrompt | None,
-    path: str | Path | None,
-    prompt_name: str,
-    path_name: str,
-    load_prompt: Callable[[str | Path], SeedPrompt],
-) -> SeedPrompt | None:
-    """
-    Resolve a prompt source, loading a deprecated path input off the event loop.
-
-    The conflict check and the deprecation warning stay on the event loop so the warning points
-    at the caller; only the file read is sent to a worker thread.
-
-    Args:
-        prompt: The canonical prompt, if the caller supplied one.
-        path: The deprecated path input, if the caller supplied one.
-        prompt_name: Name of the canonical parameter, used in messages.
-        path_name: Name of the deprecated parameter, used in messages.
-        load_prompt: Loader that turns the path into a prompt.
-
-    Returns:
-        SeedPrompt | None: The resolved prompt, or None when neither input was supplied.
-
-    Raises:
-        ValueError: If both the canonical prompt and its deprecated path are supplied.
-    """
-    if path is None:
-        return prompt
-    warn_prompt_path_deprecated(prompt=prompt, prompt_name=prompt_name, path_name=path_name)
-    return await asyncio.to_thread(load_prompt, path)
-
-
 async def generate_simulated_conversation_async(
     *,
     objective: str,
     adversarial_chat: PromptTarget,
+    adversarial_chat_system_prompt: SeedPrompt,
     objective_scorer: TrueFalseScorer | None = None,
     num_turns: int = 3,
     starting_sequence: int = 0,
-    adversarial_chat_system_prompt: SeedPrompt | None = None,
     simulated_target_system_prompt: SeedPrompt | None = None,
     next_message_system_prompt: SeedPrompt | None = None,
-    adversarial_chat_system_prompt_path: str | Path | None = None,
-    simulated_target_system_prompt_path: str | Path | None = None,
-    next_message_system_prompt_path: str | Path | None = None,
     attack_converter_config: AttackConverterConfig | None = None,
     memory_labels: dict[str, str] | None = None,
     mode: SimulatedConversationMode = SimulatedConversationMode.TURN_BY_TURN,
@@ -160,13 +120,12 @@ async def generate_simulated_conversation_async(
         objective: The objective for the adversarial chat to work toward.
         adversarial_chat: The adversarial LLM that generates attack prompts. Unless
             ``simulated_target`` is given, this same LLM also plays the simulated target.
+        adversarial_chat_system_prompt: System prompt for the adversarial chat.
         objective_scorer: Deprecated and unused. The simulated conversation isn't judged.
         num_turns: Number of conversation turns to generate. In ``ONE_SHOT`` mode, the exact number
             of tool calls in the history, each followed by its result. Defaults to 3.
         starting_sequence: The starting sequence number for the generated SeedPrompts.
             Each message gets an incrementing sequence number. Defaults to 0.
-        adversarial_chat_system_prompt: System prompt for the adversarial chat. Required unless
-            the deprecated path input is used.
         simulated_target_system_prompt: System prompt for the simulated target.
             If None, no system prompt is used for the simulated target.
         next_message_system_prompt: Optional system prompt for generating a final user message.
@@ -174,12 +133,6 @@ async def generate_simulated_conversation_async(
             generates a user message that attempts to get the target to fulfill the objective in
             their next response. The prompt template receives `objective` and `conversation_context`
             parameters.
-        adversarial_chat_system_prompt_path: Deprecated. Path to the adversarial chat system
-            prompt YAML. Use ``adversarial_chat_system_prompt`` instead.
-        simulated_target_system_prompt_path: Deprecated. Path to the simulated target system
-            prompt YAML. Use ``simulated_target_system_prompt`` instead.
-        next_message_system_prompt_path: Deprecated. Path to the next message system prompt
-            YAML. Use ``next_message_system_prompt`` instead.
         attack_converter_config: Converter configuration for the attack. ``TURN_BY_TURN`` only.
             Defaults to None.
         memory_labels: Labels to associate with the conversation in memory. ``TURN_BY_TURN`` only.
@@ -203,14 +156,13 @@ async def generate_simulated_conversation_async(
         start from ``starting_sequence`` and increment by 1 for each message.
 
     Raises:
-        ValueError: If num_turns is not a positive integer, if no adversarial chat system prompt
-            is supplied, if a prompt and its deprecated path input are both supplied, if
-            ``ONE_SHOT`` mode has no tools, duplicate tool names, or an invalid tool parameter
-            schema, or is given a next-message prompt, converters, a simulated target, or memory
-            labels, if a written tool call reaches a schema reference that cannot be resolved
-            offline, if both ``tools`` and a ``simulated_target`` with its own tools are given, if an
-            adversarial chat cannot hold a multi-turn conversation with a system prompt, or if a
-            simulated target with tools cannot run them.
+        ValueError: If num_turns is not a positive integer, if ``ONE_SHOT`` mode has no tools,
+            duplicate tool names, or an invalid tool parameter schema, or is given a next-message
+            prompt, converters, a simulated target, or memory labels, if a written tool call reaches
+            a schema reference that cannot be resolved offline, if both ``tools`` and a
+            ``simulated_target`` with its own tools are given, if an adversarial chat cannot hold a
+            multi-turn conversation with a system prompt, or if a simulated target with tools cannot
+            run them.
     """
     if objective_scorer is not None:
         print_deprecation_message(
@@ -220,30 +172,6 @@ async def generate_simulated_conversation_async(
         )
     if num_turns <= 0:
         raise ValueError("num_turns must be a positive integer")
-
-    adversarial_chat_system_prompt = await _resolve_prompt_source_async(
-        prompt=adversarial_chat_system_prompt,
-        path=adversarial_chat_system_prompt_path,
-        prompt_name="adversarial_chat_system_prompt",
-        path_name="adversarial_chat_system_prompt_path",
-        load_prompt=SeedPrompt.from_yaml_file,
-    )
-    simulated_target_system_prompt = await _resolve_prompt_source_async(
-        prompt=simulated_target_system_prompt,
-        path=simulated_target_system_prompt_path,
-        prompt_name="simulated_target_system_prompt",
-        path_name="simulated_target_system_prompt_path",
-        load_prompt=load_simulated_target_prompt,
-    )
-    next_message_system_prompt = await _resolve_prompt_source_async(
-        prompt=next_message_system_prompt,
-        path=next_message_system_prompt_path,
-        prompt_name="next_message_system_prompt",
-        path_name="next_message_system_prompt_path",
-        load_prompt=load_next_message_prompt,
-    )
-    if adversarial_chat_system_prompt is None:
-        raise ValueError("adversarial_chat_system_prompt is required")
 
     if mode is SimulatedConversationMode.ONE_SHOT:
         # The stand-in system prompt and the objective scorer are not rejected: callers pass them in every mode.

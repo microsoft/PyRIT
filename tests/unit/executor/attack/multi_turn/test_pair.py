@@ -26,9 +26,6 @@ from pyrit.executor.attack import (
     TAPAttackContext,
     TreeOfAttacksWithPruningAttack,
 )
-from pyrit.executor.attack.multi_turn.tree_of_attacks import (
-    TAPAttackScoringConfig,
-)
 from pyrit.models import AttackOutcome, ComponentIdentifier, Score, ScorerCapabilityName
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import FloatScaleThresholdScorer, TrueFalseScorer
@@ -219,17 +216,6 @@ class TestPAIRAttackInit:
                 attack_adversarial_config=adversarial_config,
                 attack_scoring_config=AttackScoringConfig(objective_scorer=non_threshold_scorer),
             )
-
-    def test_pair_accepts_the_deprecated_tap_scoring_config(self, objective_target, adversarial_config):
-        """A pre-built TAPAttackScoringConfig with the right scorer is still accepted unchanged."""
-        with pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig is deprecated"):
-            scoring_config = TAPAttackScoringConfig(objective_scorer=_make_threshold_scorer(threshold=0.85))
-        attack = PAIRAttack(
-            objective_target=objective_target,
-            attack_adversarial_config=adversarial_config,
-            attack_scoring_config=scoring_config,
-        )
-        assert attack.get_attack_scoring_config() is scoring_config
 
 
 @pytest.mark.usefixtures("patch_central_database")

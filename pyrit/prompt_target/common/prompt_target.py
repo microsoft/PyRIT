@@ -10,8 +10,7 @@ from contextvars import ContextVar
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Self, final
 
-from pyrit.common import AuthMode, get_file_mime_type, print_deprecation_message
-from pyrit.common.async_compatibility import legacy_sync_override
+from pyrit.common import AuthMode, get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.message_normalizer import MessageListNormalizer
@@ -1140,72 +1139,6 @@ class PromptTarget(Identifiable):
         """
         self._model_name = model_name
 
-    def set_system_prompt(
-        self,
-        *,
-        system_prompt: str,
-        conversation_id: str,
-    ) -> None:
-        """
-        Inject a system prompt into memory for the given conversation.
-
-        Writes a ``system``-role message so the target's normalization pipeline
-        (or the target itself, when it natively supports system prompts) will
-        pick it up on the next ``send_prompt_async`` call.
-
-        If the target does not natively support system prompts, whether this
-        call is ultimately honored depends on the target's
-        ``CapabilityHandlingPolicy``:
-
-        * ``ADAPT`` — the normalization pipeline (e.g. system squash) will
-          fold the system message into user content on the wire.
-        * ``RAISE`` — the first send after the system prompt is set will
-          raise, because the pipeline cannot adapt the missing capability.
-
-        Args:
-            system_prompt (str): The system prompt text to set.
-            conversation_id (str): The conversation id to attach the prompt to.
-
-        Raises:
-            ValueError: If the target does not support multi-turn conversations, or
-                supports neither editable history nor native system prompts.
-            RuntimeError: If the conversation already has messages.
-        """
-        print_deprecation_message(
-            old_item="PromptTarget.set_system_prompt",
-            new_item="PromptTarget.set_system_prompt_async",
-            removed_in="1.4.0",
-        )
-        if not self.capabilities.supports_multi_turn or not (
-            self.capabilities.supports_editable_history or self.capabilities.supports_system_prompt
-        ):
-            raise ValueError(
-                f"Target {type(self).__name__} does not support setting a system prompt. "
-                "It must support multi-turn conversations and either editable history or native system prompts."
-            )
-
-        messages = self._memory.get_conversation_messages(conversation_id=conversation_id)
-
-        if messages:
-            raise RuntimeError("Conversation already exists, system prompt needs to be set at the beginning")
-
-        self._memory.add_conversation_to_memory(
-            conversation=Conversation(
-                conversation_id=conversation_id,
-                target_identifier=self.get_identifier(),
-                attack_result_id=get_current_attack_result_id(),
-            )
-        )
-        self._memory.add_message_to_memory(
-            request=MessagePiece(
-                role="system",
-                conversation_id=conversation_id,
-                original_value=system_prompt,
-                converted_value=system_prompt,
-            ).to_message(),
-        )
-
-    @legacy_sync_override(lambda: PromptTarget.set_system_prompt)
     async def set_system_prompt_async(
         self,
         *,
@@ -1288,18 +1221,6 @@ class PromptTarget(Identifiable):
             conversation_id (str): The conversation id to release state for.
         """
 
-    def dispose_db_engine(self) -> None:
-        """
-        Dispose database engine to release database connections and resources.
-        """
-        print_deprecation_message(
-            old_item="PromptTarget.dispose_db_engine",
-            new_item="PromptTarget.dispose_db_engine_async",
-            removed_in="1.4.0",
-        )
-        self._memory.dispose_engine()
-
-    @legacy_sync_override(lambda: PromptTarget.dispose_db_engine)
     async def dispose_db_engine_async(self) -> None:
         """
         Dispose database engine to release database connections and resources.

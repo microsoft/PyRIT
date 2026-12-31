@@ -491,10 +491,7 @@ async def test_set_system_prompt_preserves_existing_conversation(azure_openai_ta
 
 
 async def test_dispose_db_engine_awaits_memory_cleanup(azure_openai_target: OpenAIChatTarget) -> None:
-    with (
-        patch.object(azure_openai_target._memory, "dispose_engine_async", new_callable=AsyncMock) as dispose,
-        patch.object(azure_openai_target._memory, "dispose_engine", side_effect=AssertionError("Sync cleanup")),
-    ):
+    with patch.object(azure_openai_target._memory, "dispose_engine_async", new_callable=AsyncMock) as dispose:
         await azure_openai_target.dispose_db_engine_async()
     dispose.assert_awaited_once()
 

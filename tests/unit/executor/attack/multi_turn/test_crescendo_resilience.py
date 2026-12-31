@@ -383,7 +383,9 @@ class TestCrescendoMixedFailureRecovery:
         adversarial_pieces = await memory.get_message_pieces_async(conversation_id=adversarial_conversation_id)
         assert len(adversarial_pieces) == 25
         assert partial_adversarial_reply not in {piece.original_value for piece in adversarial_pieces}
-        adversarial_conversation = memory._get_conversation(conversation_id=adversarial_conversation_id)
+        adversarial_conversation = await memory.get_conversation_metadata_async(
+            conversation_id=adversarial_conversation_id
+        )
         assert adversarial_conversation is not None
         assert len(adversarial_conversation.retries) == 1
 
@@ -924,7 +926,7 @@ class TestCrescendoTerminalBoundaries:
         values = [piece.original_value for piece in pieces]
         assert malformed not in values
         assert partial in values
-        conversation = attack._memory._get_conversation(conversation_id=adversarial_conversation_id)
+        conversation = await attack._memory.get_conversation_metadata_async(conversation_id=adversarial_conversation_id)
         assert conversation is not None
         assert len(conversation.retries) == 1
 

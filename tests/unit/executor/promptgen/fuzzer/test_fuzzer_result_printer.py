@@ -66,11 +66,7 @@ class TestFuzzerResultPrinter:
             ]
         )
         result = FuzzerResult(jailbreak_conversation_ids=["jailbreak"])
-        with (
-            patch.object(sqlite_instance, "get_message_pieces", side_effect=AssertionError("Sync read")),
-            patch.object(sqlite_instance, "get_prompt_scores", side_effect=AssertionError("Sync score read")),
-        ):
-            await result.print_formatted_async(enable_colors=False, width=80)
+        await result.print_formatted_async(enable_colors=False, width=80)
 
         output = capsys.readouterr().out
         assert "Conversation 1 (ID: jailbreak)" in output
@@ -91,29 +87,6 @@ class TestFuzzerResultPrinter:
         expected = "No conversation data found" if conversation_ids else "No jailbreak conversations found"
         assert expected in output
         assert "End of Fuzzer Results" in output
-
-    def test_legacy_formatted_result_warns_and_preserves_output(self, capsys: pytest.CaptureFixture[str]) -> None:
-        with pytest.warns(DeprecationWarning, match="FuzzerResult.print_formatted"):
-            FuzzerResult(successful_templates=["example {{ prompt }}"]).print_formatted(enable_colors=False)
-        output = capsys.readouterr().out
-        assert "example {{ prompt }}" in output
-        assert "End of Fuzzer Results" in output
-
-    async def test_legacy_formatted_result_prints_conversation_messages(
-        self, sqlite_instance: SQLiteMemory, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        request = MessagePiece(role="user", original_value="test question", conversation_id="jailbreak")
-        response = MessagePiece(role="assistant", original_value="test answer", conversation_id="jailbreak")
-        for piece in (request, response):
-            await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
-
-        # The legacy path also warns for the printer and for each synchronous memory read.
-        with pytest.warns(DeprecationWarning, match="is deprecated"):
-            FuzzerResult(jailbreak_conversation_ids=["jailbreak"]).print_formatted(enable_colors=False, width=80)
-
-        output = capsys.readouterr().out
-        assert "USER:" in output and "  test question\n" in output
-        assert "ASSISTANT:" in output and "  test answer\n" in output
 
     @pytest.mark.parametrize("enable_colors", [True, False])
     @pytest.mark.parametrize("payload", AnsiAttackConverter.LIVE_PAYLOADS)
