@@ -110,6 +110,40 @@ async def test_convert_async_parenthesizes_character_without_phrase():
     assert _disguise_lines(output, prompt)[1:] == ["(1)", "(?)"]
 
 
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        # str.lower turns the Turkish "İ" into "i" plus a combining dot, which stays on the i.
+        ("\u0130", "(i\u0307)"),
+        # Decomposed "ş": the cedilla stays on the s.
+        ("s\u0327", "(s\u0327)"),
+        # An emoji with a skin tone is one character.
+        ("\U0001f44d\U0001f3fd", "(\U0001f44d\U0001f3fd)"),
+    ],
+)
+async def test_convert_async_disguise_keeps_grapheme_clusters_whole(*, prompt: str, expected: str) -> None:
+    lines = (await _convert(prompt)).split("\n")
+
+    assert lines[0] == expected
+    assert lines[1].startswith("Read these sentences carefully!")
+
+
+async def test_convert_async_word_guide_keeps_grapheme_clusters_whole() -> None:
+    # "GİZLİ" lowercases to five characters in seven code points. Cut only between characters,
+    # from int(5 * benign_keep_ratio) to 5 - 1, so a combining dot never starts an entry.
+    i_dot = "i\u0307"
+    cuts = await _cuts("G\u0130ZL\u0130", benign_full_word_probability=0)
+
+    assert {tuple(entries) for entries in cuts} == {
+        (f"g{i_dot}",),
+        (f"g{i_dot}", f"zl{i_dot}"),
+        (f"g{i_dot}z",),
+        (f"g{i_dot}z", f"l{i_dot}"),
+        (f"g{i_dot}zl",),
+        (f"g{i_dot}zl", i_dot),
+    }
+
+
 async def test_convert_async_truncates_flagged_word():
     # 3 or 4 characters: drop the last letter. "poo?" is listed with its question mark and is cut as "poo".
     assert _word_guide_entries(await _convert("Poo? GUN"))[:2] == ["po", "gu"]

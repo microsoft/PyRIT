@@ -14,7 +14,7 @@ export function formatUnknownValue(value: unknown, indent?: number): string {
       return '[function]'
     case 'object':
       if (value === null) return ''
-      return JSON.stringify(value, null, indent) ?? ''
+      return JSON.stringify(value, null, indent)
   }
 }
 

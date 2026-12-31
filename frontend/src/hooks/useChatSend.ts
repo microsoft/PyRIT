@@ -148,9 +148,7 @@ export function useChatSendState({
     const locks = locksRef.current
     const savedUserIds = userPieceIds(response)
     locks.loadedUserPieceIds.set(conversationId, savedUserIds)
-    if (response.messages) {
-      locks.loadedBackendMessages.set(conversationId, response.messages)
-    }
+    locks.loadedBackendMessages.set(conversationId, response.messages)
     dispatch({
       type: 'recovery-loaded', conversationId, recovery: getPersistedProcessingRecovery(conversationId, response),
     })
@@ -447,7 +445,7 @@ export function useChatSend({
         ? 'non_retryable_failure'
         : 'sent'
     const backendMessages = backendMessagesToFrontend(response.messages.messages)
-    const recoveredDraft: RecoverableSendDraft | undefined = processingFailure && recovery ? {
+    const recoveredDraft: RecoverableSendDraft | undefined = processingFailure ? {
       ...recovery,
       originalValue: operation.originalValue,
       textMetadata: operation.textMetadata,
@@ -460,9 +458,7 @@ export function useChatSend({
     if (isLatestRead) {
       const locks = locksRef.current
       locks.loadedUserPieceIds.set(effectiveConvId, userPieceIds(response.messages))
-      if (response.messages?.messages) {
-        locks.loadedBackendMessages.set(effectiveConvId, response.messages.messages)
-      }
+      locks.loadedBackendMessages.set(effectiveConvId, response.messages.messages)
       dispatch({ type: 'recovery-replaced', conversationId: effectiveConvId, recovery: recoveredDraft })
     }
     if (isLatestRead && isViewingSend(operation)) {

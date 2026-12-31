@@ -64,7 +64,7 @@ export function useLaunchModuleState(): LaunchModuleState {
   }, [setSearchParams, navigationState])
 
   const setQuery = useCallback((value: string) => {
-    const fromKey = typedLocation && typed ? typed.fromKey : location.key
+    const fromKey = typedLocation ? typed.fromKey : location.key
     setTyped({ query: value, fromKey })
     const state = typeof navigationState === 'object' && navigationState !== null ? navigationState : {}
     setSearchParams((current) => {

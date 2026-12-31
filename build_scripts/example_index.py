@@ -48,6 +48,7 @@ _EXAMPLE_DOC_EXCLUDED_PREFIXES = (
     "blog/",
     "contributing/",
     "generate_docs/",
+    "maintainers/",
 )
 
 

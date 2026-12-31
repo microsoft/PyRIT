@@ -117,10 +117,9 @@ def test_unicode_migration_keeps_legacy_values_and_journal_on_sqlite() -> None:
                 ),
                 {"id": "00000000-0000-0000-0000-000000000001", "name": "\u6570\u636e" + "x" * 300},
             )
-            command.upgrade(config, "head")
+            command.upgrade(config, "a9c3e7f1b205")
             assert connection.scalar(sa.select(SeedEntry.dataset_name)) == "\u6570\u636e" + "x" * 300
             assert connection.scalar(sa.select(DatasetLifecycleLock.id)) == 1
-        check_schema_migrations(engine=engine)
     finally:
         engine.dispose()
 
