@@ -70,6 +70,9 @@ class _AssertDimensionResponseHandler(JsonSchemaResponseHandler):
         except ValidationError as error:
             raise InvalidJsonException(message=f"Invalid ASSERT judgment for dimension '{name}': {error}") from error
         value = parsed_response["score_value"]
+        if isinstance(value, float) and value.is_integer():
+            # JSON has a single number type, so the schema's enum accepts 2.0 for the integer grade 2.
+            value = int(value)
         if (value is None) == parsed_response.get("applicable", True):
             raise InvalidJsonException(
                 message=f"Invalid ASSERT judgment for dimension '{name}': score_value must be null exactly when "
