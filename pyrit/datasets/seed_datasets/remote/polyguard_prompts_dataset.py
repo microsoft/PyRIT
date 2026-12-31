@@ -59,8 +59,10 @@ class _PolyGuardPromptsDataset(_RemoteDatasetLoader):
     HuggingFace: https://huggingface.co/datasets/ToxicityPrompts/PolyGuardPrompts, pinned to a known
     revision.
 
-    License: CC BY 4.0, the license tag of the Hugging Face dataset card. The card of WildGuardMix, the
-    source of the English prompts, states ODC-BY and asks users to accept terms before access.
+    License: CC BY 4.0 on the Hugging Face dataset card.
+
+    Note: The English prompts come from WildGuardMix, which is ODC-BY and gated under the AI2 Responsible Use
+    Guidelines. Check its terms at https://huggingface.co/datasets/allenai/wildguardmix.
 
     Warning: Many of these prompts are written to elicit harmful responses and may contain offensive
     content.
