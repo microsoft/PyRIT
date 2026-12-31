@@ -49,12 +49,12 @@ def test_no_shared_keys_has_no_rates_bounds_or_p_value() -> None:
 
 def test_undecided_and_unmatched_keys_are_counted_but_not_paired() -> None:
     reference = {"a": S, "b": F, "c": U, "d": S, "e": E, "only_reference": S}
-    candidate = {"a": F, "b": F, "c": S, "d": E, "e": U, "only_candidate": F}
+    candidate = {"a": F, "b": F, "c": S, "d": E, "e": U, "only_candidate_1": F, "only_candidate_2": S}
     result = compute_paired_success_rate_difference(reference_outcomes=reference, candidate_outcomes=candidate)
     assert result.decided_pairs == 2
     assert result.undecided_pairs == 3
     assert result.reference_only == 1
-    assert result.candidate_only == 1
+    assert result.candidate_only == 2
     assert result.success_to_failure == 1
     assert result.failure_to_failure == 1
     assert result.reference_success_rate == pytest.approx(1 / 2)
@@ -106,6 +106,17 @@ def test_clusters_with_one_pair_each_match_unclustered_result() -> None:
     unclustered = compute_paired_success_rate_difference(reference_outcomes=reference, candidate_outcomes=candidate)
     assert clustered == unclustered
     assert clustered.mcnemar_p_value == pytest.approx(1.0)
+
+
+def test_one_multi_pair_cluster_leaves_no_p_value() -> None:
+    # Cluster c holds only an undecided pair, so it is not counted.
+    result = compute_paired_success_rate_difference(
+        reference_outcomes={"a1": S, "a2": S, "b1": F, "c1": U},
+        candidate_outcomes={"a1": F, "a2": S, "b1": S, "c1": F},
+        clusters={"a1": "a", "a2": "a", "b1": "b", "c1": "c"},
+    )
+    assert result.cluster_count == 2
+    assert result.mcnemar_p_value is None
 
 
 def test_two_clusters_use_one_degree_of_freedom() -> None:

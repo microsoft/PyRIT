@@ -351,14 +351,18 @@ with fewer than two clusters or zero variance, and are clamped to [-1, 1].
 
 `mcnemar_p_value` is the significance check and the interval is context. It is
 `None` when a cluster holds more than one decided pair, since the exact test assumes
-independent pairs. With few changed pairs the two can disagree: if 4 of 1,000 pairs
-go from failure to success, the interval is about [0.0001, 0.0079] yet the p-value
-is 0.125. The 95% level is nominal, as for `compute_clustered_success_rate_ci`.
+independent pairs. With `seed_group_id` clusters, one objective with several decided
+pairs, such as a baseline and a technique, is enough to leave no p-value. With few
+changed pairs the two can disagree: if 4 of 1,000 pairs go from failure to success,
+the interval is about [0.0001, 0.0079] yet the p-value is 0.125. The 95% level is
+nominal, as for `compute_clustered_success_rate_ci`.
 
 The function does not check that the runs are comparable. A unit's ID records the
-objective target's class and temperature but not its model name, endpoint, or
-objective scorer, so both runs need the same target class, temperature, and
-objective scorer for the pairing to mean what it says.
+objective target's `temperature` and `reasoning_effort` arguments, so runs that differ
+in either share no units and every unit is in `reference_only` or `candidate_only`. The
+ID does not record the target's class, model name, endpoint, or `extra_body_parameters`,
+so a difference there still pairs. Outside scorer-pool runs it does not record the
+objective scorer either, so use the same one for both runs.
 
 ### ASSERT policy metrics
 
