@@ -6076,7 +6076,7 @@ requires-dist = [
     { name = "colorama", specifier = ">=0.4.6" },
     { name = "confusable-homoglyphs", specifier = ">=3.3.1" },
     { name = "confusables", specifier = ">=1.2.0" },
-    { name = "datasets", specifier = ">=4.8.0" },
+    { name = "datasets", specifier = ">=5.2.0" },
     { name = "ecoji", specifier = ">=0.1.1" },
     { name = "fastapi", specifier = ">=0.143.1" },
     { name = "filelock", specifier = ">=4.2.1" },

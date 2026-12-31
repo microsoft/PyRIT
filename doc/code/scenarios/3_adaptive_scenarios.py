@@ -345,7 +345,7 @@ for eval_hash, stats in first_attempts.items():
 #   "summary": {
 #     "atomic_groups": [
 #       {"atomic_attack_name": "baseline", "kind": "baseline", "completed": 1, "planned": 1},
-#       {"atomic_attack_name": "adaptive_airt_hate::4f0c...", "kind": "adaptive", "completed": 1, "planned": 1}
+#       {"atomic_attack_name": "adaptive_text_airt_hate::4f0c...", "kind": "adaptive", "completed": 1, "planned": 1}
 #     ]
 #   }
 # }
@@ -362,7 +362,7 @@ for eval_hash, stats in first_attempts.items():
 #
 # # Tune max attempts and restrict techniques
 # pyrit_scan run adaptive.text_adaptive --target openai_chat \
-#     --params max_attempts_per_objective=5 \
+#     --max-attempts-per-objective 5 \
 #     --techniques single_turn
 #
 # # Use specific datasets and limit size
