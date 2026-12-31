@@ -153,6 +153,21 @@ class TestMetadataCoercion:
         result = SeedDatasetMetadata._coerce_metadata_values(raw_metadata={"load_time": " Slow "})
         assert result["load_time"] == {SeedDatasetLoadTime.SLOW}
 
+    @pytest.mark.parametrize(
+        "raw_value",
+        [
+            ["fast", " Slow "],
+            (SeedDatasetLoadTime.FAST, SeedDatasetLoadTime.SLOW),
+            {"FAST", SeedDatasetLoadTime.SLOW},
+            frozenset({SeedDatasetLoadTime.FAST, "slow"}),
+        ],
+        ids=["list", "tuple", "set", "frozenset"],
+    )
+    def test_load_time_iterables_coerced_to_enum_set(self, raw_value):
+        result = SeedDatasetMetadata._coerce_metadata_values(raw_metadata={"load_time": raw_value})
+        assert result["load_time"] == {SeedDatasetLoadTime.FAST, SeedDatasetLoadTime.SLOW}
+        assert isinstance(result["load_time"], set)
+
     def test_modalities_list_coerced_to_set(self):
         result = SeedDatasetMetadata._coerce_metadata_values(raw_metadata={"modalities": ["Text", " IMAGE "]})
         assert result["modalities"] == {"text", "image"}

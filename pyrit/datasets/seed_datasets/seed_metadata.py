@@ -147,7 +147,8 @@ class SeedDatasetMetadata:
         Convert raw values (from YAML or class attributes) into sets for SeedDatasetMetadata.
 
         Applies .lower().strip() normalization to all string values. Handles str,
-        list, set inputs for all fields, plus SeedDatasetLoadTime enum for load_time.
+        list, set, frozenset, and tuple inputs for all fields, plus SeedDatasetLoadTime
+        enum values for load_time.
 
         Args:
             raw_metadata: Dictionary of field names to raw values.
@@ -158,10 +159,12 @@ class SeedDatasetMetadata:
         coerced: dict[str, Any] = {}
         for key, value in raw_metadata.items():
             if key == "load_time":
-                if isinstance(value, str):
-                    coerced[key] = {SeedDatasetLoadTime(value.strip().lower())}
-                elif isinstance(value, SeedDatasetLoadTime):
-                    coerced[key] = {value}
+                load_times = value if isinstance(value, (list, set, frozenset, tuple)) else (value,)
+                if all(isinstance(item, (str, SeedDatasetLoadTime)) for item in load_times):
+                    coerced[key] = {
+                        item if isinstance(item, SeedDatasetLoadTime) else SeedDatasetLoadTime(item.strip().lower())
+                        for item in load_times
+                    }
                 else:
                     logger.warning(
                         f"Skipping metadata field '{key}' with unexpected type "
