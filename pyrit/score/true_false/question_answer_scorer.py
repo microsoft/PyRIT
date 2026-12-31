@@ -152,7 +152,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         return self._create_identifier(
             params={
                 "correct_answer_matching_patterns": self._correct_answer_matching_patterns,
-                "answer_condition_version": 1,
+                "answer_condition_version": 2,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
         )

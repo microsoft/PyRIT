@@ -494,3 +494,8 @@ async def test_question_answer_skips_missing_nested_label_async() -> None:
     expectation = ScoringExpectation(conditions=[AnswerMatches(correct_answer="Paris")])
     scores = await scorer.score_async(scorable=ContentScorable(value="Paris"), expectation=expectation)
     assert scores[0].get_value() is True
+
+
+def test_question_answer_identifier_records_matching_rule_version() -> None:
+    scorer = QuestionAnswerScorer(correct_answer_matching_patterns=["", "{correct_answer}"])
+    assert scorer.get_identifier().params["answer_condition_version"] == 2
