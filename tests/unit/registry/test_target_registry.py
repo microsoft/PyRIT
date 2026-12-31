@@ -607,6 +607,41 @@ class TestOpenAITargetDefaults:
         assert copy._extra_body_parameters is None
 
     @pytest.mark.parametrize("external_input", [True, False])
+    def test_synchronous_external_input_takes_no_defaults(
+        self, registry: TargetRegistry, temperature_default: Callable[[], None], external_input: bool
+    ) -> None:
+        temperature_default()
+        set_default_value(class_type=OpenAITarget, parameter_name="headers", value='{"X-Secret": "server"}')
+
+        target = registry.create_named_instance(
+            name="contoso", type_name="OpenAIChatTarget", params=self._SETTINGS, external_input=external_input
+        )
+
+        assert target._temperature == (None if external_input else 0.9)
+        assert target._headers == ({} if external_input else {"X-Secret": "server"})
+
+    @pytest.mark.parametrize("external_input", [True, False])
+    def test_a_copy_that_clears_a_setting_takes_no_default(
+        self, registry: TargetRegistry, temperature_default: Callable[[], None], external_input: bool
+    ) -> None:
+        source = OpenAIChatTarget(**self._SETTINGS, temperature=0.2)
+        temperature_default()
+
+        copy = registry.recreate_instance(source=source, params={"temperature": None}, external_input=external_input)
+
+        assert copy._temperature is None
+
+    def test_an_external_copy_keeps_a_default_its_source_took(
+        self, registry: TargetRegistry, temperature_default: Callable[[], None]
+    ) -> None:
+        temperature_default()
+        source = OpenAIChatTarget(**self._SETTINGS)
+
+        copy = registry.recreate_instance(source=source, params={"top_p": 0.5}, external_input=True)
+
+        assert copy._temperature == 0.9
+
+    @pytest.mark.parametrize("external_input", [True, False])
     async def test_external_input_takes_no_defaults(
         self, registry: TargetRegistry, temperature_default: Callable[[], None], external_input: bool
     ) -> None:
