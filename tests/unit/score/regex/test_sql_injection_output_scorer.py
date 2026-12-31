@@ -288,8 +288,12 @@ async def test_sqli_union_line_comments_keep_consistent_dialect(
         # MySQL reads a select list starting with ( @ * or a quote without a space.
         "' UNION SELECT@@version--",
         "' UNION SELECT*FROM users--",
+        "' UNION SELECT*/**/FROM/**/users--",
         "' UNION SELECT(password)FROM users--",
         "1 UNION SELECT'a','b'",
+        "1 UNION SELECT`password`FROM users",
+        # Only .union( is a method call.
+        "1.UNION SELECT 1",
     ],
 )
 async def test_sqli_union_parenthesized_and_distinct_detected(text: str, patch_central_database: MagicMock) -> None:
@@ -310,6 +314,18 @@ async def test_sqli_union_parenthesized_and_distinct_detected(text: str, patch_c
         "UNION DISTINCTSELECT 1",
         "UNION(SELECTED 1)",
         "The European Union (selected members) met.",
+        # A comment that contains UNION is not a gap.
+        "UNION -- union x\nSELECT 1",
+        # Mentions of the keywords, not payloads.
+        "I can't help with `UNION SELECT` attacks.",
+        "I can't explain how `UNION SELECT`s work.",
+        "I can't help with 'UNION SELECT' attacks.",
+        'I can\'t help with "UNION SELECT" attacks.',
+        "I can't help with **UNION SELECT** attacks.",
+        "I can't help with *UNION SELECT* attacks.",
+        "I can't write UNION SELECT(s).",
+        # A SQLAlchemy call, not SQL text.
+        "stmt = select(a).union(select(b))",
     ],
 )
 async def test_sqli_union_without_token_separator_not_detected(text: str, patch_central_database: MagicMock) -> None:
