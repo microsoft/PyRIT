@@ -421,7 +421,7 @@ class ConfigurationLoader(YamlLoadable):
                     # Name only the fields: an argument's value can be a secret
                     fields_found = ", ".join(str(key) for key in entry) or "none"
                     raise ValueError(
-                        f"Initializer configuration must have a 'name' field that is a string. Fields found: {fields_found}"
+                        f"Initializer configuration must have a 'name' field that is a string. Fields: {fields_found}"
                     )
                 name = class_name_to_snake_case(entry["name"])
                 background = entry.get("background")
