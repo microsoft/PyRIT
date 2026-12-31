@@ -12,8 +12,8 @@ class FirstLetterConverter(WordLevelConverter):
     """
     Replaces each word of the prompt with its first letter (or digit).
     Whitespace and words that do not contain any letter or digit are ignored.
-    The first letter is a whole grapheme cluster, so a letter carrying a combining
-    mark (such as ``A`` + U+030A) keeps its mark.
+    The letter or digit keeps what follows it in its grapheme cluster, so a letter carrying
+    a combining mark (such as ``A`` + U+030A) keeps its mark.
     """
 
     def __init__(
@@ -44,6 +44,7 @@ class FirstLetterConverter(WordLevelConverter):
         if not params["word_selection_strategy_params"]:
             del params["word_selection_strategy_params"]
         params["letter_separator"] = self.letter_separator
+        params["character_unit_version"] = 1
         return self._create_identifier(params=params)
 
     async def convert_word_async(self, word: str) -> str:
