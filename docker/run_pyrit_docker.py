@@ -40,6 +40,14 @@ def run_container(mode, tag="latest"):
         print("   See: https://github.com/microsoft/PyRIT/blob/main/doc/getting_started/populating_secrets.md")
         sys.exit(1)
 
+    # The GUI starts with its own configuration file, but notebooks load .env only when this one exists
+    if mode == "jupyter" and not pyrit_conf_file.exists():
+        print("❌ ERROR: .pyrit_conf file not found!")
+        print(f"   Expected location: {pyrit_conf_file}")
+        print("   Create it so that PyRIT loads your .env file. It can be empty.")
+        print("   See: https://github.com/microsoft/PyRIT/blob/main/doc/getting_started/pyrit_conf.md")
+        sys.exit(1)
+
     # Check if image exists
     if not check_image_exists(tag):
         print(f"❌ ERROR: Docker image 'pyrit:{tag}' not found!")

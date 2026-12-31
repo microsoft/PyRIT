@@ -7,7 +7,7 @@ After installing, you need to tell PyRIT where your AI endpoints are and how to 
 Set three environment variables and run three lines of Python — no files needed.
 
 ```{tip}
-**Using Docker?** Set these environment variables inside the container (e.g., in a JupyterLab terminal or notebook cell with `%env`), not on your host machine. In the container, `~` refers to `/home/vscode`. Alternatively, skip ahead to [Persistent Setup](#for-persistent-setup) — the Docker install already mounts your host `~/.pyrit/.env` into the container.
+**Using Docker?** Set these environment variables inside the container (e.g., in a JupyterLab terminal or notebook cell with `%env`), not on your host machine. In the container, `~` refers to `/home/vscode`. Alternatively, skip ahead to [Persistent Setup](#for-persistent-setup) — the Docker install already mounts your host's `~/.pyrit` files into the container.
 ```
 
 ::::{tab-set}
@@ -50,7 +50,7 @@ For anything beyond a quick test — especially `pyrit_scan`, scenarios, and rep
 :link: ./populating_secrets
 **Set Up Your .env File**
 
-Create `~/.pyrit/.env` with your provider credentials. Tabbed examples for OpenAI, Azure, Ollama, Groq, HuggingFace, and more.
+Create `~/.pyrit/.env` with your provider credentials, and a `~/.pyrit/.pyrit_conf` so that PyRIT loads it. Tabbed examples for OpenAI, Azure, Ollama, Groq, HuggingFace, and more.
 ::::
 
 ::::{card} 📄 Configuration File (Recommended)

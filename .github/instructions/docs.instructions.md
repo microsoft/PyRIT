@@ -69,8 +69,9 @@ Before running `jupytext --execute`, make sure the kernel will exercise *the cod
    - If you genuinely need an isolated named kernel, scope it to the virtual environment:
      `uv run python -m ipykernel install --sys-prefix --name <name>`.
 2. **Credentials must be pre-configured.** Most notebooks call live targets
-   (OpenAI, Azure, etc.) and load creds from `~/.pyrit/.env`. Make sure the
-   required keys are present before executing.
+   (OpenAI, Azure, etc.) and load creds from `~/.pyrit/.env`, which needs a
+   `~/.pyrit/.pyrit_conf` (it can be empty). Make sure the required keys are
+   present before executing.
 
 ### Keep the cell outputs
 

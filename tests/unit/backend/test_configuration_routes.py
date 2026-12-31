@@ -19,7 +19,11 @@ from pyrit.backend.routes.configuration import (
     _get_configuration_file_service,
     _get_environment_file_service,
 )
-from pyrit.backend.services.configuration_file_service import ConfigurationFileConflictError, ConfigurationFileService
+from pyrit.backend.services.configuration_file_service import (
+    ConfigurationFileConflictError,
+    ConfigurationFileService,
+    _validate_configuration_content,
+)
 from pyrit.backend.services.environment_file_service import EnvironmentFileService
 
 
@@ -334,3 +338,14 @@ def test_configuration_audit_includes_authenticated_user_name(caplog: pytest.Log
     assert "oid=admin-1" in caplog.text
     assert "user_name='Admin User\\nInjected'" in caplog.text
     assert "Admin User\nInjected" not in caplog.text
+
+
+@pytest.mark.parametrize("content", ["", "# nothing set\n", "{}"])
+def test_configuration_that_sets_nothing_is_valid(content: str) -> None:
+    _validate_configuration_content(content)
+
+
+@pytest.mark.parametrize("content", ["- a list", "text"])
+def test_configuration_must_be_a_mapping(content: str) -> None:
+    with pytest.raises(ValueError, match="must be a YAML mapping"):
+        _validate_configuration_content(content)

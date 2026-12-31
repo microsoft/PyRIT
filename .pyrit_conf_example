@@ -3,6 +3,10 @@
 # This is a YAML-formatted configuration file. Copy to ~/.pyrit/.pyrit_conf
 # or specify a custom path when loading via --config-file.
 #
+# Scripts and notebooks that call initialize_pyrit_async read ~/.pyrit/.pyrit_conf too.
+# What they pass wins over the same setting here. ~/.pyrit/.env and ~/.pyrit/.env.local
+# load only when a configuration file exists, even an empty one.
+#
 # For documentation on configuration options, see:
 # https://github.com/microsoft/PyRIT/blob/main/doc/getting_started/pyrit_conf.md
 
@@ -110,7 +114,7 @@ operator: roakey
 #   - https://my-vault.vault.azure.net/secrets/my-pyrit-env
 # env_akv_strict: true
 
-# Auto-discovered ~/.pyrit/.env remains supported but emits a security warning.
+# ~/.pyrit/.env and ~/.pyrit/.env.local load unless env_files is set. .env emits a security warning.
 # Prefer env_akv_ref for shared or deployed secrets.
 # Use ~/.pyrit/.env.local for quick local plaintext patches or when Azure is unavailable.
 # Process values remain authoritative; AKV and ordinary env_files fill gaps in load order.

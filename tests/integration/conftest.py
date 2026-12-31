@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import inspect
 
+from integration.notebook_kernel import CONFIG_FILE
 from pyrit.memory import AzureSQLMemory, CentralMemory, SQLiteMemory
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from test_support.async_fixture_errors import pytest_fixture_setup  # noqa: F401
@@ -22,7 +23,7 @@ os.environ["RETRY_WAIT_MAX_SECONDS"] = "1"
 
 
 async def _initialize_integration_memory_async() -> None:
-    await initialize_pyrit_async(memory_db_type=IN_MEMORY)
+    await initialize_pyrit_async(memory_db_type=IN_MEMORY, config_file=CONFIG_FILE)
     await CentralMemory.get_memory_instance().dispose_loop_resources_async()
 
 

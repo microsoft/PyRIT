@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "describe_unread_environment_files",
     "load_environment_async",
     "load_environment_files",
     "validate_env_akv_strict",
@@ -100,7 +101,7 @@ def load_environment_files(
             _print_msg(message=message, quiet=False, log=True)
     else:
         selected_files = list(env_files)
-        if not silent:
+        if selected_files and not silent:
             _print_msg(
                 message=f"Loading custom environment files: {[str(file) for file in selected_files]}",
                 quiet=False,
@@ -159,6 +160,25 @@ def _load_dotenv_source(
         if loaded_value is None:
             continue
         candidates.setdefault(variable_name, []).append((loaded_value, expected_vault_url))
+
+
+def describe_unread_environment_files() -> str | None:
+    """
+    Say which default environment files aren't loaded because no configuration file points to them.
+
+    Call this only when PyRIT starts without a configuration file.
+
+    Returns:
+        str | None: The message, with the fix, or None if there are no such files.
+    """
+    folder = path.CONFIGURATION_DIRECTORY_PATH
+    found = [str(folder / name) for name in (".env", ".env.local") if (folder / name).exists()]
+    if not found:
+        return None
+    return (
+        f"WARNING: {' and '.join(found)} {'was' if len(found) == 1 else 'were'} not loaded, because there is no "
+        f"{folder / path.DEFAULT_CONFIG_FILENAME}. Create that file to load them. It can be empty."
+    )
 
 
 def _default_pyrit_file_exists(file: pathlib.Path) -> bool:

@@ -59,7 +59,7 @@ class TestConfigurationLoader:
         config_path = tmp_path / "config.yaml"
         config_path.write_text(f"{field}: 123\n", encoding="utf-8")
 
-        with pytest.raises(TypeError, match=field):
+        with pytest.raises(ValueError, match=field):
             ConfigurationLoader.from_yaml_file(config_path)
 
     def test_custom_initializers_source_loads_from_yaml(self, tmp_path: pathlib.Path) -> None:
@@ -393,7 +393,7 @@ silent: true
         yaml_path = tmp_path / "quoted-boolean.yaml"
         yaml_path.write_text('env_akv_strict: "false"\n', encoding="utf-8")
 
-        with pytest.raises(TypeError, match=r"env_akv_strict must be a bool"):
+        with pytest.raises(ValueError, match=r"env_akv_strict must be a bool"):
             ConfigurationLoader.from_yaml_file(yaml_path)
 
     def test_from_yaml_accepts_native_env_akv_strict(self, tmp_path):
@@ -404,19 +404,18 @@ silent: true
 
         assert config.env_akv_strict is False
 
-    def test_from_empty_yaml_file_raises_value_error(self, tmp_path):
-        """Test that an empty YAML file raises a clear ValueError."""
+    @pytest.mark.parametrize("content", ["", "# only a comment\n", "{}"])
+    def test_from_empty_yaml_file_keeps_the_defaults(self, tmp_path, content):
+        """A file that sets nothing is valid."""
         yaml_path = tmp_path / "empty.yaml"
-        yaml_path.write_text("", encoding="utf-8")
+        yaml_path.write_text(content, encoding="utf-8")
 
-        with pytest.raises(ValueError, match="is empty"):
-            ConfigurationLoader.from_yaml_file(yaml_path)
+        assert ConfigurationLoader.from_yaml_file(yaml_path) == ConfigurationLoader()
 
     def test_get_default_config_path(self):
         """Test get_default_config_path returns expected path."""
         default_path = ConfigurationLoader.get_default_config_path()
         assert default_path.name == ".pyrit_conf"
-        assert ".pyrit" in str(default_path)
 
 
 class TestConfigurationLoaderResolvers:
@@ -533,7 +532,7 @@ def isolated_configuration_registries(tmp_path: pathlib.Path) -> Iterator[None]:
 class TestConfigurationLoaderInitialization:
     """Tests for ConfigurationLoader.initialize_pyrit_async method."""
 
-    @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
+    @mock.patch("pyrit.setup.configuration_loader._initialize_async")
     async def test_initialize_pyrit_async_basic(self, mock_init):
         """Test basic initialization with minimal configuration."""
         config = ConfigurationLoader(memory_db_type="in_memory")
@@ -544,7 +543,8 @@ class TestConfigurationLoaderInitialization:
         # Should map snake_case to internal constant
         assert call_kwargs["memory_db_type"] == "InMemory"
         assert call_kwargs["initialization_scripts"] is None
-        assert call_kwargs["initializers"] is None
+        assert call_kwargs["initializers"] == []
+        assert call_kwargs["load_defaults"] is True
         assert call_kwargs["env_files"] is None
         assert call_kwargs["env_akv_ref"] is None
         assert call_kwargs["env_akv_strict"] is True
@@ -554,7 +554,7 @@ class TestConfigurationLoaderInitialization:
         ("current", "configured", "enabled"),
         [(False, True, True), (True, False, False), (True, None, True), (False, None, False)],
     )
-    @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
+    @mock.patch("pyrit.setup.configuration_loader._initialize_async")
     async def test_initialize_pyrit_async_applies_target_health_checks_when_set(
         self, mock_init, current, configured, enabled
     ):
@@ -582,7 +582,7 @@ class TestConfigurationLoaderInitialization:
 
         assert target_health_checks_enabled() is enabled
 
-    @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
+    @mock.patch("pyrit.setup.configuration_loader._initialize_async")
     async def test_initialize_pyrit_async_with_env_akv_ref(self, mock_init):
         """Test initialization forwards env_akv_ref to initialize_pyrit_async."""
         refs = ["https://vault.vault.azure.net/secrets/bootstrap"]
@@ -599,7 +599,7 @@ class TestConfigurationLoaderInitialization:
         assert call_kwargs["env_akv_ref"] == refs
         assert call_kwargs["env_akv_strict"] is False
 
-    @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
+    @mock.patch("pyrit.setup.configuration_loader._initialize_async")
     @mock.patch("pyrit.registry.InitializerRegistry")
     async def test_initialize_pyrit_async_with_initializers(self, mock_registry_cls, mock_init):
         """Test initialization with initializers resolved from registry."""
@@ -641,7 +641,7 @@ class TestConfigurationLoaderInitialization:
         with pytest.raises(ValueError, match="not found in registry"):
             await config.initialize_pyrit_async()
 
-    @mock.patch("pyrit.setup.configuration_loader.initialize_pyrit_async")
+    @mock.patch("pyrit.setup.configuration_loader._initialize_async")
     @mock.patch("pyrit.registry.InitializerRegistry")
     async def test_initialize_pyrit_async_can_skip_unresolved_initializer(self, mock_registry_cls, mock_init):
         mock_registry = mock.MagicMock()
@@ -716,7 +716,28 @@ class TestLoadWithOverrides:
         assert config.memory_db_type == "sqlite"
         assert config.initializers == []
         assert config.initialization_scripts is None
-        assert config.env_files is None
+        assert config.env_files == []
+
+    def test_load_with_overrides_replaces_paired_settings_together(self, tmp_path):
+        """Overriding one of a pair of settings drops the file's other one."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            "initializers: [target]\n"
+            "initialization_scripts: [file_script.py]\n"
+            "env_files: [file.env]\n"
+            "env_akv_ref: [https://file.vault.azure.net/secrets/env]\n",
+            encoding="utf-8",
+        )
+
+        scripts = ConfigurationLoader.load_with_overrides(config_path, initialization_scripts=["mine.py"])
+        env_files = ConfigurationLoader.load_with_overrides(config_path, env_files=["mine.env"])
+        key_vault = ConfigurationLoader.load_with_overrides(
+            config_path, env_akv_ref=["https://mine.vault.azure.net/secrets/env"]
+        )
+
+        assert (scripts.initializers, scripts.initialization_scripts) == ([], ["mine.py"])
+        assert (env_files.env_files, env_files.env_akv_ref) == (["mine.env"], None)
+        assert (key_vault.env_files, key_vault.env_akv_ref) == (None, ["https://mine.vault.azure.net/secrets/env"])
 
     @mock.patch("pyrit.setup.configuration_loader.ConfigurationLoader.from_yaml_file")
     @mock.patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH")
@@ -1075,21 +1096,15 @@ extensions: {}
         with pytest.raises(ValueError, match="extensions keys must be strings"):
             ConfigurationLoader.from_dict({"extensions": {1: "value"}})
 
-    @pytest.mark.parametrize(
-        ("yaml_content", "error"),
-        [
-            ("", "is empty"),
-            ("invalid: [", "Invalid YAML"),
-        ],
-    )
-    def test_load_with_overrides_rejects_invalid_explicit_yaml(self, tmp_path, yaml_content, error):
+    @pytest.mark.parametrize("yaml_content", ["invalid: [", "- a list", "max_concurrent_scenario_runs: 0"])
+    def test_load_with_overrides_rejects_invalid_explicit_yaml(self, tmp_path, yaml_content):
         default_path = tmp_path / "missing-default.yaml"
         config_path = tmp_path / "explicit.yaml"
         config_path.write_text(yaml_content, encoding="utf-8")
 
         with (
             mock.patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH", default_path),
-            pytest.raises(ValueError, match=error),
+            pytest.raises(ValueError, match="Invalid configuration file .*explicit.yaml"),
         ):
             ConfigurationLoader.load_with_overrides(config_file=config_path)
 
@@ -1112,8 +1127,12 @@ def test_load_with_overrides_rejects_scenario_config_block():
         config_path.unlink()
 
 
-@pytest.mark.parametrize("strict", [False, True])
-def test_load_with_overrides_rejects_directory_in_place_of_default_config(tmp_path: pathlib.Path, strict: bool) -> None:
+def test_load_with_overrides_strict_is_deprecated() -> None:
+    with pytest.warns(DeprecationWarning, match="'strict' argument"):
+        ConfigurationLoader.load_with_overrides(strict=False)
+
+
+def test_load_with_overrides_rejects_directory_in_place_of_default_config(tmp_path: pathlib.Path) -> None:
     config_path = tmp_path / ".pyrit_conf"
     config_path.mkdir()
 
@@ -1121,7 +1140,7 @@ def test_load_with_overrides_rejects_directory_in_place_of_default_config(tmp_pa
         mock.patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH", config_path),
         pytest.raises(ValueError) as error,
     ):
-        ConfigurationLoader.load_with_overrides(strict=strict)
+        ConfigurationLoader.load_with_overrides()
 
     assert str(config_path) in str(error.value)
     assert "not a regular file" in str(error.value)

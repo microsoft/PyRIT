@@ -43,7 +43,7 @@ async def _migrate_async(
 
     source = ConfigurationFileService(config_file_value=config_file)
     async with source.resolve_async() as file:
-        config = await asyncio.to_thread(ConfigurationLoader.load_with_overrides, config_file=file, strict=True)
+        config = await asyncio.to_thread(ConfigurationLoader.load_with_overrides, config_file=file)
     if config.memory_db_type != "azure_sql":
         raise ValueError("Migration requires memory_db_type: AzureSQL.")
     await load_environment_async(

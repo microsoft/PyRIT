@@ -2,7 +2,8 @@
 #   docker build -f .devcontainer/Dockerfile -t pyrit-devcontainer .devcontainer
 # Or use: python docker/build_pyrit_docker.py --source local
 #
-# Environment files: ~/.pyrit/.env and ~/.pyrit/.env.local are mounted to the container.
+# Configuration: ~/.pyrit/.env, ~/.pyrit/.env.local, and ~/.pyrit/.pyrit_conf are mounted to the container.
+# PyRIT loads the first two only when .pyrit_conf exists; it can be empty.
 
 services:
   pyrit-jupyter:
@@ -23,6 +24,7 @@ services:
       - data:/app/data
       - ~/.pyrit/.env:/home/vscode/.pyrit/.env:ro
       - ~/.pyrit/.env.local:/home/vscode/.pyrit/.env.local:ro
+      - ~/.pyrit/.pyrit_conf:/home/vscode/.pyrit/.pyrit_conf:ro
     environment:
       - PYRIT_MODE=jupyter
     restart: unless-stopped

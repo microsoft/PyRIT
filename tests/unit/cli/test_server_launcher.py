@@ -428,6 +428,28 @@ async def test_start_async_spawns_subprocess_and_waits_for_health():
     assert record == {"host": "localhost", "port": 8001, "pid": 9876}
 
 
+@pytest.mark.parametrize(("has_config", "expected"), [(False, True), (True, False)])
+async def test_start_async_says_when_the_home_env_is_not_loaded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], has_config: bool, expected: bool
+) -> None:
+    """The backend's own output goes to a log file, so the launcher prints the message too."""
+    config_path = tmp_path / ".pyrit_conf"
+    (tmp_path / ".env").touch()
+    if has_config:
+        config_path.touch()
+
+    with (
+        patch("pyrit.common.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+        patch("pyrit.cli._config_reader._DEFAULT_CONFIG_FILE", config_path),
+        patch.object(ServerLauncher, "probe_health_async", new=AsyncMock(return_value=False)),
+        patch.object(_server_launcher, "_spawn_backend_process", side_effect=OSError("stop here")),
+        pytest.raises(OSError, match="stop here"),
+    ):
+        await ServerLauncher().start_async(host="localhost", port=8000)
+
+    assert ("was not loaded" in capsys.readouterr().out) is expected
+
+
 async def test_start_async_cleans_up_when_ready_message_cannot_be_printed():
     launcher = ServerLauncher()
     fake_proc = MagicMock()

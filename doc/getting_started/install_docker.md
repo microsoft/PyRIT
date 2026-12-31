@@ -49,16 +49,16 @@ cp .env_container_settings_example .env.container.settings
 ```
 
 ```{important}
-Edit the `.env` and `.env.local` files to add your API keys and configuration values. See [populating secrets](./populating_secrets.md) for details.
+Edit the `.env` and `.env.local` files to add your API keys and configuration values. `.pyrit_conf` makes PyRIT load them, and notebooks run the initializers it lists. See [populating secrets](./populating_secrets.md) for details.
 ```
 
-Compose requires `.env` and `.env.local` to be regular files before either
-profile starts; the GUI also requires `.pyrit_conf`. `.env.local` may be empty.
-For no configuration overrides, use `{}` as the contents of `.pyrit_conf`, not
-an empty file. Docker can create directories for missing bind sources, so
+Compose requires `.env`, `.env.local`, and `.pyrit_conf` to be regular files
+before either profile starts. `.env.local` and `.pyrit_conf` may be empty.
+Docker can create directories for missing bind sources, so
 create these files before starting Compose. The Python launcher in
-`docker/run_pyrit_docker.py` still permits
-omitting the optional `.env.local` and `.pyrit_conf` sources.
+`docker/run_pyrit_docker.py` permits omitting `.env.local`, and in GUI mode
+`.pyrit_conf`. Jupyter mode needs `.pyrit_conf`, because PyRIT loads `.env` only
+when that file exists.
 If you need no local overrides, `touch ~/.pyrit/.env.local` creates an empty
 environment file without truncating an existing one.
 

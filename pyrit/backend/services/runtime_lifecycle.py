@@ -108,7 +108,7 @@ class RuntimeLifecycle:
 
     async def _load_async(self) -> ConfigurationLoader:
         async with self.source.resolve_async() as file:
-            return await asyncio.to_thread(ConfigurationLoader.load_with_overrides, config_file=file, strict=True)
+            return await asyncio.to_thread(ConfigurationLoader.load_with_overrides, config_file=file)
 
     async def _management_async(self, config: ConfigurationLoader) -> None:
         resolved = config.resolve_env_files()

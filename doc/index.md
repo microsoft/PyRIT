@@ -91,7 +91,7 @@ pip install pyrit
 python -c "import pyrit; print(f'PyRIT version installed: {pyrit.__version__}')"
 ```
 
-2. Create and populate endpoint and startup configuration files in `~/.pyrit/.env` and `~/.pyrit/.pyrit_conf` with minimal content below.\
+2. Create and populate endpoint and startup configuration files in `~/.pyrit/.env` and `~/.pyrit/.pyrit_conf` with minimal content below. PyRIT loads `.env` only when `.pyrit_conf` exists.\
 For more details, see the [Configure PyRIT](getting_started/configuration) page.
 
 :::::{grid} 1 1 2 2
@@ -119,6 +119,7 @@ initializers:
         - default
         - scorer
   - name: scorer
+  - name: technique
 ```
 ::::
 

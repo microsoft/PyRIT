@@ -348,7 +348,7 @@ class ScriptInit(PyRITInitializer):
         )
         mock_set_memory.assert_called_once()
 
-    @pytest.mark.parametrize("invalid_value", ["false", "true", 0, 1, None, [], {}])
+    @pytest.mark.parametrize("invalid_value", ["false", "true", 0, 1, [], {}])
     async def test_initialize_rejects_non_boolean_env_akv_strict_before_loading(self, invalid_value):
         with mock.patch(
             "pyrit.setup.initialization.load_environment_async", new_callable=mock.AsyncMock

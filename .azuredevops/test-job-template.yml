@@ -72,7 +72,9 @@ jobs:
     name: create_env_file
   - bash: |
       cp build_scripts/env_local_integration_test ~/.pyrit/.env.local
-    displayName: "Create .env.local from example"
+      # PyRIT loads the .env files only when a configuration file exists; it can be empty.
+      touch ~/.pyrit/.pyrit_conf
+    displayName: "Create .env.local from example and an empty .pyrit_conf"
   - script:
       wget -qO- https://astral.sh/uv/install.sh | sh
     name: install_uv
@@ -209,7 +211,7 @@ jobs:
       artifactName: backend-logs-${{ parameters.jobName }}-$(Build.BuildId)-attempt-$(System.JobAttempt)
       publishLocation: pipeline
   - bash: |
-      rm -f ~/.pyrit/.env ~/.pyrit/.env.local
+      rm -f ~/.pyrit/.env ~/.pyrit/.env.local ~/.pyrit/.pyrit_conf
     name: clean_up_env_files
     condition: always()
   - task: PublishTestResults@2

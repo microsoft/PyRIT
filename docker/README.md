@@ -174,11 +174,10 @@ cp .env_container_settings_example .env.container.settings
 ```
 
 - **`.env`** and **`.env.local`**: API keys and secrets (in `~/.pyrit/`, mounted read-only)
-- **`.pyrit_conf`**: PyRIT configuration for the GUI (in `~/.pyrit/`, mounted read-only)
+- **`.pyrit_conf`**: PyRIT configuration, which also makes notebooks load `.env` (in `~/.pyrit/`, mounted read-only)
 - **`.env.container.settings`**: Container-specific settings like GPU and docs cloning
 
-Compose requires the files mounted by the selected profile to exist. `.env.local`
-may be empty; `.pyrit_conf` must contain valid YAML (`{}` keeps the defaults).
+Compose requires these files to exist. `.env.local` and `.pyrit_conf` may be empty.
 Docker can create directories for missing bind sources, so create the files
 before starting Compose. See
 [environment-file setup and recovery](../doc/getting_started/install_docker.md#2-set-up-environment-files)
@@ -250,7 +249,7 @@ For detailed troubleshooting steps, see the [Docker Installation Guide - Trouble
 - **JupyterLab not accessible**: Check logs with `docker compose --profile jupyter logs pyrit-jupyter`
 - **Missing source build variables**: Repeat [Source Build Provenance](#source-build-provenance) in the same shell
 - **Permission issues**: Run `chmod -R 777 notebooks/ data/`
-- **Environment file errors**: Ensure `.env`, `.env.local`, and `.env.container.settings` files exist
+- **Environment file errors**: Ensure `.env`, `.env.local`, `.pyrit_conf`, and `.env.container.settings` files exist
 
 ## Version Information
 

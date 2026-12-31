@@ -335,7 +335,8 @@ async def _fetch_with_retry_async(provider: SeedDatasetProvider) -> SeedDataset:
 @pytest.fixture(scope="module", autouse=True)
 def _init_memory():
     """Multimodal providers need CentralMemory to save downloaded images."""
-    asyncio.run(initialize_pyrit_async(memory_db_type=IN_MEMORY))
+    config_file = pathlib.Path(__file__).parent / "test_config.yaml"
+    asyncio.run(initialize_pyrit_async(memory_db_type=IN_MEMORY, config_file=config_file, load_defaults=False))
 
 
 class TestAllDatasets:

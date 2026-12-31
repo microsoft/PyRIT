@@ -32,7 +32,7 @@ No. `await initialize_pyrit_async(memory_db_type=IN_MEMORY)` gives you an in-mem
 
 ### Where does my `.env` file go?
 
-In `~/.pyrit/.env`. PyRIT finds it there automatically. Values in `~/.pyrit/.env.local` override it, which is useful for local changes. To load files from other locations, list them under `env_files` in `~/.pyrit/.pyrit_conf`. See [Populating Secrets](./getting_started/populating_secrets.md) and [Configuration File](./getting_started/pyrit_conf.md).
+In `~/.pyrit/.env`. PyRIT loads it when `~/.pyrit/.pyrit_conf` exists, and that file can be empty. Values in `~/.pyrit/.env.local` override it, which is useful for local changes. To load files from other locations, list them under `env_files` in `~/.pyrit/.pyrit_conf`. See [Populating Secrets](./getting_started/populating_secrets.md) and [Configuration File](./getting_started/pyrit_conf.md).
 
 ### Do I need all optional dependencies and credentials?
 

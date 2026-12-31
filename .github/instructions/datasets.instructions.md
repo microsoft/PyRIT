@@ -161,4 +161,4 @@ with patch.object(loader, "_fetch_from_huggingface", new_callable=AsyncMock, ret
 
 ## Sanity-check against the real dataset before opening the PR
 
-Markdown/HF schemas drift. Once per new loader, run it for real against the HF dataset — typically via `initialize_pyrit_async()` to pick up the token from `~/.pyrit/.env` — and confirm that row keys, category values, and counts match what the loader expects. This is not enforced in CI but catches the bugs unit tests with mocked rows cannot.
+Markdown/HF schemas drift. Once per new loader, run it for real against the HF dataset — typically via `initialize_pyrit_async()` to pick up the token from `~/.pyrit/.env` (which needs a `~/.pyrit/.pyrit_conf`; it can be empty) — and confirm that row keys, category values, and counts match what the loader expects. This is not enforced in CI but catches the bugs unit tests with mocked rows cannot.

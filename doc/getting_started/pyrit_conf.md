@@ -1,10 +1,19 @@
 # Configuration File (.pyrit_conf)
 
-The recommended way to configure PyRIT. A `.pyrit_conf` file declares your database, initializers, and environment files in one place. PyRIT loads it automatically on startup, so you don't have to pass options every time.
+The recommended way to configure PyRIT. A `.pyrit_conf` file declares your database, initializers, and environment files in one place. PyRIT loads it automatically, from the command line and from Python, so you don't have to pass options every time.
 
 ## Quick Setup
 
-Create `~/.pyrit/.pyrit_conf` and configure a Key Vault bootstrap document:
+Create `~/.pyrit/.pyrit_conf`. An empty file is enough to load your variables from `~/.pyrit/.env` and `~/.pyrit/.env.local`:
+
+```bash
+mkdir -p ~/.pyrit
+touch ~/.pyrit/.pyrit_conf
+```
+
+In PowerShell, use `New-Item ~/.pyrit/.pyrit_conf`.
+
+To load them from Key Vault instead, name a bootstrap document:
 
 ```yaml
 env_akv_ref:
@@ -21,12 +30,16 @@ The default configuration file path is:
 ~/.pyrit/.pyrit_conf
 ```
 
-PyRIT looks for this file automatically on startup (via the CLI, shell, or `ConfigurationLoader`). If the file does not exist, PyRIT falls back to built-in defaults.
+PyRIT looks for this file whenever it starts: from the CLI, the shell, the GUI backend, or `initialize_pyrit_async` in a script or notebook. To use another file, name it with `--config-file` or `config_file`.
+
+If the file doesn't exist, PyRIT uses its built-in defaults and the process environment. It doesn't read `~/.pyrit/.env` or `~/.pyrit/.env.local`, because only a configuration file points to them. If those files exist, PyRIT prints how to load them.
+
+A file that can't be parsed, or that has an invalid value, stops PyRIT with an error that names the file.
 
 ## Environment Configuration
 
 ```{important}
-Azure Key Vault is PyRIT's canonical environment source for shared, CI/CD, and deployed configuration. Auto-discovered `~/.pyrit/.env` remains supported, but PyRIT warns because plaintext files are less secure. Use `~/.pyrit/.env.local` for deliberate plaintext local iteration or when Azure is unavailable.
+Azure Key Vault is PyRIT's canonical environment source for shared, CI/CD, and deployed configuration. `~/.pyrit/.env` remains supported, but PyRIT warns because plaintext files are less secure. Use `~/.pyrit/.env.local` for deliberate plaintext local iteration or when Azure is unavailable.
 ```
 
 See [Populating Secrets](./populating_secrets.md) for provider-specific variable examples.
@@ -36,10 +49,12 @@ See [Populating Secrets](./populating_secrets.md) for provider-specific variable
 PyRIT loads environment sources in this order:
 
 1. Existing process environment variables.
-2. A Key Vault bootstrap document, auto-discovered `.env`, or explicit `env_files`. These sources fill only missing values.
+2. A Key Vault bootstrap document, `~/.pyrit/.env`, or explicit `env_files`. These sources fill only missing values.
 3. Files named `.env.local`. These are the only dotenv sources that override existing values.
 
-When `env_akv_ref` is configured, PyRIT ignores an auto-discovered `~/.pyrit/.env`, emits a security warning, and still loads `~/.pyrit/.env.local`. Explicit `env_files` are never blocked based on their filename or location.
+When `env_akv_ref` is configured, PyRIT ignores `~/.pyrit/.env`, emits a security warning, and still loads `~/.pyrit/.env.local`. Explicit `env_files` are never blocked based on their filename or location.
+
+This applies to scripts and notebooks too. If your file names a shared Key Vault document, they use its values, including database settings such as `AZURE_SQL_DB_CONNECTION_STRING`. For one script that should use your own values, pass `env_files=[Path.home() / ".pyrit" / ".env"]` to `initialize_pyrit_async`.
 
 ### Using .env.local for Overrides
 
@@ -329,7 +344,7 @@ Optional local dotenv paths. Key Vault remains the canonical shared source; expl
 
 | Value             | Behavior                                                 |
 | ----------------- | -------------------------------------------------------- |
-| Omitted or `null` | Auto-discover `~/.pyrit/.env` and `~/.pyrit/.env.local` |
+| Omitted or `null` | Load `~/.pyrit/.env` and `~/.pyrit/.env.local`           |
 | `[]` (empty list) | Load **no** environment files                            |
 | List of paths     | Load **only** the specified files (defaults are skipped) |
 
@@ -491,6 +506,10 @@ flowchart LR
 
 This means you can set sensible defaults in `~/.pyrit/.pyrit_conf` and override specific values on a per-run basis without modifying the file.
 
+Two pairs of settings are replaced together, because each pair is one choice: `initializers` with `initialization_scripts`, and `env_files` with `env_akv_ref`. Passing either one as an argument drops the file's value for both.
+
+`initialize_pyrit_async` and `initialize_from_config_async` read one file. If you name one, they don't read `~/.pyrit/.pyrit_conf`.
+
 ### Execution Order Within Resolved Configuration
 
 The 3-layer model above determines **which config values are selected**. Once resolved, the values are applied in a fixed runtime order:
@@ -516,7 +535,24 @@ Individual CLI arguments (like `--initializers`) override values from the config
 
 ### From Python
 
-Use `initialize_from_config_async` to initialize PyRIT directly from a config file:
+`initialize_pyrit_async` reads `~/.pyrit/.pyrit_conf`, and what you pass wins over the same setting in the file:
+
+```python
+from pyrit.setup import initialize_pyrit_async
+
+# Uses the file's environment and initializers, with an in-memory database
+await initialize_pyrit_async(memory_db_type="InMemory")
+
+# Uses another file, which must exist
+await initialize_pyrit_async(memory_db_type="InMemory", config_file="/path/to/my_config.yaml")
+```
+
+- `memory_db_type` always comes from the call, not the file.
+- Your `initializers` or `initialization_scripts` run instead of the file's. Pass `initializers=[]` to run PyRIT's built-in targets and techniques instead of the file's initializers, or `load_defaults=False` to run none.
+- If the file lists no initializers or scripts, the built-in targets and techniques are registered. If it lists any, only those run, so list `target` and `technique` too if you need them.
+- The file's `allow_custom_initializers` and `custom_initializers_source` apply, so it can name a stored custom initializer.
+
+Use `initialize_from_config_async` to take everything, including the database, from the file:
 
 ```python
 from pyrit.setup import initialize_from_config_async
