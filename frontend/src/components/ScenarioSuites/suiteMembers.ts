@@ -80,7 +80,9 @@ export function memberTechniques(member: SavedScenario): PresetTechnique[] {
 }
 
 export function memberDatasetNames(member: SuiteMember): string[] {
-  return member.preset?.preset.seed_groups?.dataset_names ?? member.scenario?.default_datasets ?? []
+  const seedGroups = member.preset?.preset.seed_groups
+  if (seedGroups && 'generator' in seedGroups) return []
+  return seedGroups?.dataset_names ?? member.scenario?.default_datasets ?? []
 }
 
 function suiteIssues(item: ScenarioSuiteResponse): PresetIssue[] {

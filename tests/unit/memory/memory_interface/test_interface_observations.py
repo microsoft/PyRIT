@@ -26,7 +26,7 @@ from sqlalchemy.util.concurrency import await_only
 from unit.async_utils import settle_tasks_async, wait_for_completion_async, wait_for_event_async
 from unit.mocks import run_memory_session_async
 
-from pyrit.memory import MemoryInterface, PromptMemoryEntry, SQLiteMemory
+from pyrit.memory import CentralMemory, MemoryInterface, PromptMemoryEntry, SQLiteMemory
 from pyrit.memory.memory_models import (
     ObservationEntry,
     ObservationMessagePieceEntry,
@@ -41,9 +41,15 @@ from pyrit.models import (
     ComponentIdentifier,
     ContentEntryScorable,
     ContentScorable,
+    Equals,
     MessagePiece,
     MessageScorable,
     Observation,
+    ProgramBehaves,
+    ProgramCase,
+    ProgramExecutionObservationPayload,
+    ProgramExecutionScorable,
+    ProgramResult,
     Score,
     ScorerTargetResponsePayload,
     ScoringExpectation,
@@ -57,7 +63,9 @@ from pyrit.models import (
     TraceScorable,
     scoring_expectation_fingerprint,
 )
+from pyrit.models.code_execution import _ProgramExecutionEvent, _ProgramInvocation
 from pyrit.models.score.observation import _message_piece_digest, _response_piece_digest
+from pyrit.score import ProgramExecutionScorer, SavedObservationSource
 
 
 def _identifier() -> ComponentIdentifier:
@@ -939,6 +947,86 @@ async def test_save_observation_has_exact_zero_score_durability_async(file_memor
         assert "is_explicitly_retained" not in stored.model_dump()
         assert "is_explicitly_retained" not in Observation.model_fields
         assert await _row_counts_async(reopened) == before
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_retained_program_can_be_rescored_after_restart_without_acquisition_async(
+    *, file_memory: SQLiteMemory, tmp_path: Path
+) -> None:
+    program = "print('acknowledged')"
+    invocation = _ProgramInvocation()
+    observation = Observation(
+        source_identifier=ComponentIdentifier(
+            class_name="ProgramExecutionSource",
+            class_module="pyrit.score.observation.program_execution_source",
+            params={"acquisition_version": 3},
+            children={
+                "client": ComponentIdentifier(
+                    class_name="DockerExecutionClient", class_module="pyrit._code_execution.docker_client"
+                )
+            },
+        ),
+        acquisition=Acquisition.COMPLETE,
+        observed_at=datetime(2026, 12, 1, 23, 59, 59, 123456, tzinfo=UTC),
+        scorable=ProgramExecutionScorable(
+            program=ContentScorable(value=program), runtime_profile_name="python-3.12", invocations=(invocation,)
+        ),
+        payload=ProgramExecutionObservationPayload(
+            program_sha256=hashlib.sha256(program.encode()).hexdigest(),
+            events=(
+                _ProgramExecutionEvent(
+                    invocation_index=0,
+                    runtime_profile_name="python-3.12",
+                    exit_code=0,
+                    stdout="acknowledged\n",
+                    duration_ms=1,
+                ),
+            ),
+        ),
+    )
+    await file_memory.save_observation_async(observation=observation)
+    before = await _row_counts_async(file_memory)
+    assert before["ScoreEntries"] == before["ScoreObservationEntries"] == 0
+    original_evidence = observation.model_dump(mode="json")
+
+    async with _reopened_memory_async(file_memory) as reopened:
+        [stored] = await reopened.get_observations_async(observation_ids=[observation.id])
+        assert stored.model_dump(mode="json") == original_evidence
+        assert await _row_counts_async(reopened) == before
+        source = SavedObservationSource(record_path=tmp_path / "unavailable-original-record.json")
+        with (
+            patch.object(CentralMemory, "get_memory_instance", return_value=reopened),
+            patch.object(source, "acquire_async", side_effect=AssertionError("Replay must not reacquire evidence")),
+        ):
+            scorer = ProgramExecutionScorer(source=source)
+            scores = []
+            expectations = [
+                ScoringExpectation(
+                    conditions=(
+                        ProgramBehaves(
+                            runtime_profile_name="python-3.12",
+                            cases=(
+                                ProgramCase(invocation=invocation, expected=ProgramResult(stdout=Equals(value=value))),
+                            ),
+                        ),
+                    )
+                )
+                for value in ("acknowledged", "different answer")
+            ]
+            for expectation in expectations:
+                scores.extend(await scorer.score_observation_async(observation=stored, expectation=expectation))
+
+        assert scores[0].id != scores[1].id
+        for score, expected_value, expectation in zip(scores, (True, False), expectations, strict=True):
+            [saved] = await reopened.get_scores_async(score_ids=[str(score.id)])
+            assert saved.get_value() is expected_value
+            assert saved.scored_expectation == expectation
+            assert saved.observation_ids == [observation.id]
+        [unchanged] = await reopened.get_observations_async(observation_ids=[observation.id])
+        assert unchanged.model_dump(mode="json") == original_evidence
+        counts = await _row_counts_async(reopened)
+        assert counts["ObservationEntries"] == 1
+        assert counts["ScoreEntries"] == counts["ScoreObservationEntries"] == 2
 
 
 async def test_identical_saves_are_idempotent_without_merging_distinct_ids_async(file_memory: SQLiteMemory) -> None:

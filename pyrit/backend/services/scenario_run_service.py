@@ -50,6 +50,7 @@ from pyrit.backend.services.pagination import (
 )
 from pyrit.backend.services.saved_conversation_read_service import SavedConversationReadService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
+from pyrit.backend.services.scenario_decomposition import read_decomposition_async
 from pyrit.backend.services.scenario_progress_read_model import (
     ScenarioPlanLookup,
     ScenarioProgressReadModel,
@@ -82,6 +83,7 @@ from pyrit.models import (
     ScenarioAttackResultDelta,
     ScenarioDatasetPreparation,
     ScenarioDatasetSettings,
+    ScenarioErrorPolicy,
     ScenarioHierarchyNode,
     ScenarioHierarchyProjection,
     ScenarioIdentifier,
@@ -104,8 +106,9 @@ from pyrit.models import (
     ScenarioTechniqueSummary,
     ScorerIdentifier,
     SeedGroupDrawReport,
+    SeedGroupGenerationRequest,
+    SeedGroupInput,
     SeedGroupQuery,
-    SeedGroupSelectionEntry,
     SeedGroupSelectionError,
     SeedObjective,
     StoredSeedGroupReference,
@@ -194,6 +197,7 @@ _LAUNCH_REQUEST_FIELDS = (
     "objective_scorer",
     "seed_groups",
     "max_concurrency",
+    "scenario_error_policy",
     "max_retries",
     "include_baseline",
 )
@@ -205,6 +209,7 @@ _OPTIONAL_LAUNCH_FIELDS = frozenset(
         "seed_groups",
         "technique_override",
         "objective_scorer",
+        "scenario_error_policy",
     }
 )
 
@@ -224,9 +229,7 @@ _SAFE_SCENARIO_PARAMETER_NAMES = frozenset(
     }
 )
 _STARTED_AT_ADAPTER = TypeAdapter(datetime)
-_SAVED_SEED_GROUPS_ADAPTER: TypeAdapter[SeedGroupQuery | list[SeedGroupSelectionEntry] | None] = TypeAdapter(
-    ScenarioSeedGroupsInput | None
-)
+_SAVED_SEED_GROUPS_ADAPTER: TypeAdapter[ScenarioSeedGroupsInput | None] = TypeAdapter(ScenarioSeedGroupsInput | None)
 
 
 class ScenarioRunConflictError(ValueError):
@@ -404,7 +407,10 @@ class ScenarioRunService:
         """
         Return saved launch inputs for a new run, without admitting or starting work.
 
-        A saved list comes back as it was sent, even if a stored seed group changed since. Readiness says which.
+        A saved list comes back as it was sent, even if a stored seed group changed since. Readiness says which. A
+        generator comes back as a typed list of the objectives it wrote, or as it was sent if the run stopped
+        before that or wrote a seed group that holds more than its objective, or an objective with conditions.
+        The run's own operation label is left out, so the new run joins an operation only when its launch names one.
 
         Returns:
             RunScenarioRequest | None: The inputs, or None for an unknown run.
@@ -425,12 +431,24 @@ class ScenarioRunService:
             # A run that stopped before its seed groups were planned has none stored. Its scorers and targets
             # depend only on which datasets its list names, so the rows aren't read: one that changed or was
             # deleted is for readiness to mark in the form.
-            assert isinstance(request.seed_groups, list)
-            names = {
-                entry.dataset_name if isinstance(entry, StoredSeedGroupReference) else None
-                for entry in request.seed_groups
-            }
+            entries = request.seed_groups if isinstance(request.seed_groups, list) else []
+            names = {entry.dataset_name if isinstance(entry, StoredSeedGroupReference) else None for entry in entries}
             seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="unread", dataset_name=name)]) for name in names]
+        elif isinstance(seed_groups, SeedGroupGenerationRequest):
+            planned = await self._memory.get_planned_seed_groups_async(scenario_result_id=str(stored.id))
+            written = [group for groups in planned.values() for group in groups]
+            # A list can't hold more than an objective here, so other seed groups come back as what to write.
+            if written and all(
+                len(group.seeds) == 1 and not group.objective.conditions and not group.adversarial_prompts
+                for group in written
+            ):
+                typed = [
+                    SeedGroupInput(
+                        objective=group.objective.value, harm_categories=group.objective.harm_categories or []
+                    )
+                    for group in written
+                ]
+                request = request.model_copy(update={"seed_groups": typed})
         await asyncio.to_thread(
             self._validate_rerun_references, stored=stored, request=request, seed_groups=seed_groups
         )
@@ -444,7 +462,7 @@ class ScenarioRunService:
         *,
         stored: ScenarioResult,
         request: RunScenarioRequest,
-        seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None,
+        seed_groups: SeedGroupQuery | SeedGroupGenerationRequest | list[AttackSeedGroup] | None,
     ) -> None:
         """Do not silently substitute changed runtime defaults for saved components."""
         registry = ScenarioRegistry.get_registry_singleton()
@@ -805,6 +823,7 @@ class ScenarioRunService:
                 ),
                 strict=True,
             )
+            saved_error_policy = ScenarioErrorPolicy.from_metadata(metadata=stored.metadata)
         except ValidationError as exc:
             raise ScenarioRunConflictError(
                 "The saved launch configuration is invalid; resume was not started."
@@ -819,7 +838,6 @@ class ScenarioRunService:
                 ("objective_target", "target_name"),
                 ("include_baseline", "include_baseline"),
                 ("max_concurrency", "max_concurrency"),
-                ("max_retries", "max_retries"),
             )
         ):
             raise ScenarioRunConflictError("The saved launch configuration is incomplete; resume was not started.")
@@ -854,6 +872,15 @@ class ScenarioRunService:
             # The identity sorts the names, but a run that stops on success depends on the order it tries them in.
             order = {technique.value: index for index, technique in enumerate(scenario_class.get_technique_class())}
             techniques = sorted(identifier.techniques, key=lambda name: order.get(name, len(order)))
+        # The run's own policy, which the request may have left to a default.
+        scenario_error_policy = saved_error_policy or request.scenario_error_policy
+        max_retries = request.max_retries if scenario_error_policy is None else None
+        if max_retries is not None and (plan := self._load_run_plan(scenario_result=stored)) is not None:
+            # Runs saved before there was a policy only have max_retries. A run that was never planned keeps it, because
+            # translating it takes the number of attacks.
+            attack_count = sum(len(group.seed_group_ids) for group in plan.atomic_groups)
+            scenario_error_policy = ScenarioErrorPolicy.from_max_retries(max_retries, attack_count=attack_count)
+            max_retries = None
         return request.model_copy(
             update={
                 "seed_groups": seed_groups,
@@ -864,6 +891,8 @@ class ScenarioRunService:
                 "techniques": techniques,
                 "labels": dict(stored.labels) if "memory_labels" in declared_names else None,
                 "operation_id": stored.operation_id,
+                "scenario_error_policy": scenario_error_policy,
+                "max_retries": max_retries,
             },
             deep=True,
         )
@@ -871,13 +900,12 @@ class ScenarioRunService:
     @staticmethod
     def _restore_seed_groups(
         *, raw_request: Mapping[str, Any], scenario_name: str, scenario_params: dict[str, Any]
-    ) -> SeedGroupQuery | list[SeedGroupSelectionEntry] | None:
+    ) -> ScenarioSeedGroupsInput | None:
         """
         Read a saved launch's seed groups, converting the dataset fields older launches saved.
 
         Returns:
-            SeedGroupQuery | list[SeedGroupSelectionEntry] | None: The saved query or list, or None for the
-                scenario's default.
+            ScenarioSeedGroupsInput | None: The saved query, generator, or list, or None for the scenario's default.
 
         Raises:
             ScenarioRunConflictError: If the saved settings are invalid.
@@ -904,9 +932,8 @@ class ScenarioRunService:
         Returns:
             RunScenarioRequest: The request, with the run's datasets if its scenario now defaults to others.
         """
-        if isinstance(request.seed_groups, list) or (
-            request.seed_groups is not None and request.seed_groups.dataset_names
-        ):
+        query = request.seed_groups or SeedGroupQuery()
+        if not isinstance(query, SeedGroupQuery) or query.dataset_names:
             return request
         defaults = ScenarioRegistry.get_registry_singleton().get_dataset_defaults(
             request.scenario_name, scenario_params=request.scenario_params
@@ -915,8 +942,7 @@ class ScenarioRunService:
         names = [name for name in saved_names if name not in defaults.required_datasets]
         if not names or names == defaults.dataset_names:
             return request
-        query = (request.seed_groups or SeedGroupQuery()).model_copy(update={"dataset_names": names})
-        return request.model_copy(update={"seed_groups": query})
+        return request.model_copy(update={"seed_groups": query.model_copy(update={"dataset_names": names})})
 
     async def _start_run_locked_async(
         self,
@@ -1184,6 +1210,7 @@ class ScenarioRunService:
                 owner=request.scenario_name,
             )
         request = request.model_copy(update={"seed_groups": await self._get_seed_groups_for_run_async(request=request)})
+        request = await self._drop_unused_writer_async(request=request, scenario_class=scenario_class)
         await self._run_initializers_async(request=request)
         reference_issues, _, _ = await run_legacy_sync_async(
             self._configuration_resolver.resolve_named_roles,
@@ -1220,9 +1247,8 @@ class ScenarioRunService:
                     max_concurrency=request.max_concurrency
                     if "max_concurrency" in declared_names or "max_concurrency" in request.model_fields_set
                     else None,
-                    max_retries=request.max_retries
-                    if "max_retries" in declared_names or "max_retries" in request.model_fields_set
-                    else None,
+                    scenario_error_policy=request.scenario_error_policy,
+                    max_retries=request.max_retries,
                     memory_labels=request.labels,
                     scenario_params=request.scenario_params,
                     scenario_result_id=request.scenario_result_id,
@@ -1253,26 +1279,24 @@ class ScenarioRunService:
             raise
         return _PreparedRun(runner=runner, adversarial_target=adversarial_target)
 
-    async def _get_seed_groups_for_run_async(
-        self, *, request: RunScenarioRequest
-    ) -> SeedGroupQuery | list[SeedGroupSelectionEntry] | None:
+    async def _get_seed_groups_for_run_async(self, *, request: RunScenarioRequest) -> ScenarioSeedGroupsInput | None:
         """
-        Use the caller's seed groups, except that a run saved with a list resumes with that list.
+        Use the caller's seed groups, except that a run saved with a list or a generator resumes with that.
 
         Older runs have no saved launch body. The run API still accepts the caller's
-        original configuration for those. Only a saved list is read, so the rest of
-        an older saved body does not block a run API continuation. The saved list wins,
+        original configuration for those. Only a saved list or generator is read, so the rest of
+        an older saved body does not block a run API continuation. The saved one wins,
         including when the caller omits ``seed_groups``, and different ones are
-        rejected. On resume the scenario runs the seed groups stored with the run, and the
-        listed ones are not resolved against memory again.
+        rejected. On resume the scenario runs the seed groups stored with the run: the
+        listed ones are not resolved against memory again, and none are generated again.
 
         Returns:
-            SeedGroupQuery | list[SeedGroupSelectionEntry] | None: The seed groups for this run.
+            ScenarioSeedGroupsInput | None: The seed groups for this run.
 
         Raises:
-            SeedGroupSelectionError: If a resume request supplies a list other than the saved one, or other
-                seed groups for a run saved with a list.
-            ScenarioRunConflictError: If the saved list is invalid or was saved before the rename.
+            SeedGroupSelectionError: If a resume request supplies a list or a generator other than the saved one,
+                or other seed groups for a run saved with one.
+            ScenarioRunConflictError: If the saved one is invalid or was saved before the rename.
         """
         if request.scenario_result_id is None:
             return request.seed_groups
@@ -1287,12 +1311,12 @@ class ScenarioRunService:
             )
             saved = (
                 _SAVED_SEED_GROUPS_ADAPTER.validate_json(json.dumps(raw_seed_groups), strict=True)
-                if isinstance(raw_seed_groups, list)
+                if isinstance(raw_seed_groups, list) or "generator" in (raw_seed_groups or {})
                 else None
             )
         except ValueError as exc:
-            raise ScenarioRunConflictError("The saved list of seed groups is invalid.") from exc
-        if saved is None and not isinstance(request.seed_groups, list):
+            raise ScenarioRunConflictError("The saved seed groups are invalid.") from exc
+        if saved is None and not isinstance(request.seed_groups, (list, SeedGroupGenerationRequest)):
             return request.seed_groups
         if "seed_groups" in request.model_fields_set and request.seed_groups != saved:
             raise SeedGroupSelectionError(
@@ -1303,6 +1327,29 @@ class ScenarioRunService:
                 ),
             )
         return saved
+
+    async def _drop_unused_writer_async(
+        self, *, request: RunScenarioRequest, scenario_class: type[Scenario]
+    ) -> RunScenarioRequest:
+        """
+        Leave out a resumed run's adversarial target if it only wrote the seed groups, so it needn't exist any more.
+
+        Returns:
+            RunScenarioRequest: The request, without the target when no attack of the run uses it.
+        """
+        if request.scenario_result_id is None or request.adversarial_target_name is None:
+            return request
+        metadata = ScenarioRegistry.get_registry_singleton().get_class_metadata(scenario_class)
+        seed_groups = request.seed_groups
+        generated = isinstance(seed_groups, SeedGroupGenerationRequest) or (
+            metadata.generates_default_seed_groups
+            and not (isinstance(seed_groups, SeedGroupQuery) and seed_groups.dataset_names)
+        )
+        stored = await self._memory.get_scenario_result_header_async(scenario_result_id=request.scenario_result_id)
+        references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
+        if generated and isinstance(references, dict) and "adversarial_target_hash" not in references:
+            return request.model_copy(update={"adversarial_target_name": None})
+        return request
 
     @staticmethod
     def _reject_pre_rename_selection(raw_request: Mapping[str, Any]) -> None:
@@ -2049,8 +2096,8 @@ class ScenarioRunService:
         ``ScenarioRegistry.create_and_prepare_runner_async`` so the registry owns
         scenario creation and preparation. The run-specific common parameters
         are resolved before this method and forwarded as ``init_kwargs``.
-        The saved launch record retains effective numeric values so resume does
-        not depend on current parameter defaults.
+        The saved launch record retains the effective concurrency so resume does
+        not depend on its current default.
 
         Args:
             request: The run request (for scenario_name, scenario_params, and
@@ -2088,20 +2135,15 @@ class ScenarioRunService:
             launch_request["incompatible_technique_policy"] = (
                 policy or scenario_class.INCOMPATIBLE_TECHNIQUE_POLICY
             ).value
-        numeric_parameters = [
-            parameter for parameter in declared if parameter.name in {"max_concurrency", "max_retries"}
-        ]
-        merged_args = {**(request.scenario_params or {}), **init_kwargs}
-        resolved_numeric = resolve_declared_params(
-            declared=numeric_parameters,
-            raw_args={parameter.name: merged_args.get(parameter.name) for parameter in numeric_parameters},
-            owner=f"Scenario '{request.scenario_name}'",
-        )
-        for name in ("max_concurrency", "max_retries"):
-            if name in declared_names:
-                launch_request[name] = resolved_numeric[name]
-            elif name not in request.model_fields_set:
-                launch_request[name] = None
+        if "max_concurrency" in declared_names:
+            merged_args = {**(request.scenario_params or {}), **init_kwargs}
+            launch_request["max_concurrency"] = resolve_declared_params(
+                declared=[parameter for parameter in declared if parameter.name == "max_concurrency"],
+                raw_args={"max_concurrency": merged_args.get("max_concurrency")},
+                owner=f"Scenario '{request.scenario_name}'",
+            )["max_concurrency"]
+        elif "max_concurrency" not in request.model_fields_set:
+            launch_request["max_concurrency"] = None
         if launch_request["include_baseline"] is None and "include_baseline" in declared_names:
             baseline_parameter = next(
                 (parameter for parameter in declared if parameter.name == "include_baseline"),
@@ -2337,8 +2379,9 @@ class ScenarioRunService:
                 error = error_ars[0].error_message
                 error_type = error_ars[0].error_type
 
-        # Fallback: in-memory error for in-flight tasks where DB hasn't been updated yet
-        if not error:
+        # Fallback: in-memory error for in-flight tasks where DB hasn't been updated yet. A run that completed has none,
+        # even if loading its result failed afterwards.
+        if not error and status != ScenarioRunState.COMPLETED:
             error = active_error
 
         terminal = status in (
@@ -3691,7 +3734,7 @@ class ScenarioRunService:
         if conversations is None:
             return None
 
-        return self._progress_read_model.build_hierarchy_node(
+        node = self._progress_read_model.build_hierarchy_node(
             delta=target_delta,
             result=target_result,
             children_deltas=children_deltas,
@@ -3706,6 +3749,13 @@ class ScenarioRunService:
             child_limit=max_immediate_children,
             next_children_cursor=next_children_cursor,
         )
+        if node.has_decomposition:
+            node.decomposition = await read_decomposition_async(
+                memory=self._memory,
+                attack_result_id=target_delta.attack_result_id,
+                attack_metadata=target_delta.attack_metadata,
+            )
+        return node
 
     async def get_run_results_async(self, *, scenario_result_id: str) -> ScenarioResult | None:
         """

@@ -12,12 +12,12 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.backend.services.scenario_progress_read_model import ScenarioProgressReadModel
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AttackSeedGroup,
     BoundedDatasetSize,
     ComponentIdentifier,
-    IndeterminateDatasetSize,
     ScenarioRunPlan,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateCondition,
@@ -31,13 +31,11 @@ from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegi
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioContext,
     ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial
@@ -88,12 +86,12 @@ def _scorer() -> MagicMock:
     return scorer
 
 
-class _MatrixEstimateScenario(DatasetConfigurationScenario):
-    def __init__(self, *, config: DatasetAttackConfiguration | None = None) -> None:
-        super().__init__(
-            default_dataset_config=config or DatasetAttackConfiguration(dataset_names=["missing"]),
-            objective_scorer=_scorer(),
-        )
+class _MatrixEstimateScenario(Scenario):
+    def __init__(self) -> None:
+        super().__init__(objective_scorer=_scorer())
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["missing"], max_seed_groups=5)
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
@@ -119,14 +117,7 @@ def no_preview_dataset_reads() -> Iterator[None]:
     with (
         patch.object(_AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Preview resolved seeds")),
         patch.object(
-            DatasetConfigurationScenario,
-            "_select_seed_groups_async",
-            side_effect=AssertionError("Preview resolved seeds"),
-        ),
-        patch.object(
-            DatasetAttackConfiguration,
-            "_collect_named_seeds_async",
-            side_effect=AssertionError("Preview queried datasets"),
+            MemoryInterface, "draw_seed_group_keys_async", side_effect=AssertionError("Preview queried datasets")
         ),
     ):
         yield
@@ -181,34 +172,15 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
             )
         )
     scenario.set_params_from_args(args={"objective_target": target, **run_args})
-    with (
-        patch.object(
-            _AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Resolved datasets")
-        ) as select,
-        patch.object(
-            DatasetConfigurationScenario,
-            "_select_seed_groups_async",
-            side_effect=AssertionError("Resolved datasets"),
-        ) as select_configured,
-    ):
+    with patch.object(
+        _AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Resolved datasets")
+    ) as select:
         with pytest.raises(ValueError, match=message):
             if preview:
                 scenario.get_run_size_estimate()
             else:
                 await ScenarioRunner(scenario).prepare_async()
     select.assert_not_called()
-    select_configured.assert_not_called()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_indeterminate_contract_does_not_trigger_population_reads() -> None:
-    scenario = _MatrixEstimateScenario()
-    budget = IndeterminateDatasetSize(detail="Custom population is not supported.")
-    with patch.object(scenario, "_get_seed_group_budget", return_value=budget):
-        estimate = scenario.get_run_size_estimate()
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    assert estimate.dataset_size == budget
-    assert estimate.note == budget.detail
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -220,7 +192,7 @@ def test_unavailable_formula_preserves_known_budget() -> None:
         estimate = scenario.get_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
     assert estimate.dataset_size == BoundedDatasetSize(value=5)
-    assert estimate.dataset_limit.value is None
+    assert estimate.dataset_limit.value == 5
     assert estimate.note == "No formula."
 
 
@@ -433,15 +405,16 @@ def test_encoding_keeps_converter_and_prompt_configuration_factors() -> None:
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
-        (SeedGroupQuery(), 5),
-        (SeedGroupQuery(max_seed_groups=3), 3),
-        (SeedGroupQuery(max_seed_groups=7), 5),
+        (None, 5),
+        (SeedGroupQuery(max_seed_groups=1), 1),
+        (SeedGroupQuery(max_seed_groups=8), 5),
+        (SeedGroupQuery(max_seed_groups="all"), 5),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"], max_seed_groups=8), 8),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"]), None),
     ],
 )
-def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limits(
-    *, query: SeedGroupQuery, expected: int | None
+def test_promptfoo_counts_the_tests_it_writes_or_the_supplied_maximum(
+    *, query: SeedGroupQuery | None, expected: int | None
 ) -> None:
     scenario = Hallucination(objective_scorer=_scorer())
     scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "seed_groups": query})

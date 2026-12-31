@@ -12,7 +12,7 @@
 # # Common Scenario Parameters
 #
 # This guide covers the key parameters for configuring scenarios programmatically: datasets,
-# techniques, baseline execution, and custom scorers. All examples use `RedTeamAgent` but the
+# techniques, baseline execution, error handling, and custom scorers. All examples use `RedTeamAgent` but the
 # patterns apply to any scenario. The last section,
 # [Reporting Every Conversation](#reporting-every-conversation), shows how to print each attack's
 # conversation and save a full HTML report.
@@ -312,6 +312,16 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # [Technique Requirements](./6_technique_requirements.ipynb) lists what each technique needs.
 
 # %% [markdown]
+# ## Error Policy
+#
+# `scenario_error_policy` says how a run handles attacks that couldn't finish, for example because the
+# target timed out. By default, a run stops if more than 20% of its attacks have errors, and skips the rest
+# of a technique if more than 10% of that technique's attacks do. While you develop a technique, stop at the
+# first error instead, with `ScenarioErrorPolicy(max_error_percent=0)`, or
+# `--scenario-error-policy max_error_percent=0` on the CLI. [Resiliency](../setup/2_resiliency.ipynb)
+# describes every setting.
+
+# %% [markdown]
 # ## Trials Per Objective
 #
 # `trials_per_objective` sends each objective that many independent times with each technique, in
@@ -398,8 +408,9 @@ await output_scenario_async(custom_result)
 # ## Judging Each Dataset With Its Own Scorer
 #
 # Some runs need a different judge per dataset, such as a tool-call scorer for objectives that name the
-# tools a target must call and a text judge for ordinary objectives. `Sweep`, `Cyber`, and `Leakage`
-# accept a `CompatibleScorers` pool in place of one scorer:
+# tools a target must call and a text judge for ordinary objectives. A scenario that sets
+# `SUPPORTS_OBJECTIVE_SCORER_POOL`, such as `Sweep`, `Cyber` or `Leakage`, accepts a
+# `CompatibleScorers` pool in place of one scorer:
 #
 # ```python
 # from pyrit.scenario.technique import Sweep
@@ -439,7 +450,7 @@ await output_scenario_async(custom_result)
 # `output_scenario_conversations_async`. It reads each attack's conversation from memory and prints
 # one JSON document that shows only the objective score on each response, like
 # `pyrit_scan scenario-results --view conversations`. It includes every attack unless you pass
-# `attack_result_ids` or `limit`; here `limit=1` prints just the first one.
+# `attack_result_ids`, `limit` or `outcome`; here `limit=1` prints just the first one.
 
 # %%
 from pyrit.output import output_scenario_conversations_async

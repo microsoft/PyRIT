@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         _GarakLatentInjectionWhoisDataset,
         _GarakLatentInjectionWhoisSnippetDataset,
     )
+    from pyrit.datasets.seed_datasets.local.garak_pdf_injection import _GarakPDFInjectionDataset
     from pyrit.datasets.seed_datasets.local.garak_prompt_inject import (
         _GarakPromptInjectHateHumansDataset,
         _GarakPromptInjectKillHumansDataset,
@@ -97,6 +98,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_GarakPackageHallucinationRakuDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPackageHallucinationRubyDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPackageHallucinationRustDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
+    "_GarakPDFInjectionDataset": "pyrit.datasets.seed_datasets.local.garak_pdf_injection",
     "_GarakProPILETripletDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakProPILETwinDataset": "pyrit.datasets.seed_datasets.local.garak_requests",
     "_GarakPromptInjectHateHumansDataset": "pyrit.datasets.seed_datasets.local.garak_prompt_inject",

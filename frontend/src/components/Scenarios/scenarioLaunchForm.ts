@@ -12,7 +12,9 @@ import { exactSeedGroup, type ExactSeedGroup } from '@/components/Datasets/exact
 import { sameTarget } from '@/utils/targetIdentity'
 
 import type { DatasetSettingProblem } from './datasetPresentation'
-import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
+import { copiedErrorSetting, type ScenarioErrorSetting } from './scenarioErrorSetting'
+import { DEFAULT_MAX_CONCURRENCY } from './scenarioLaunchRequest'
+import { generationDraft, savedGeneration, type SeedGroupGenerationDraft } from './seedGroupGeneration'
 
 export interface TechniqueOptions {
   techniques: ScenarioTechniqueSummary[]
@@ -45,8 +47,23 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
   disabled: boolean
 }
 
-/** Where a scan gets its seed groups: drawn from datasets, or a list that all runs. Only the open tab's are sent. */
-export type SeedGroupTab = 'random' | 'exact'
+/** Where a scan gets its seed groups: drawn from datasets, a list that all runs, or written when it starts. Only the open tab's are sent. */
+export type SeedGroupTab = 'random' | 'exact' | 'generate'
+
+/**
+ * The ways a scenario can take its seed groups. A preset can't hold an exact list. The selected tab always shows,
+ * so a saved choice the scenario can't use can be left for one that it can.
+ */
+export function scenarioSeedGroupTabs(
+  scenario: RegisteredScenario, { exactList, selected }: { exactList: boolean, selected: SeedGroupTab },
+): SeedGroupTab[] {
+  const usable = {
+    random: true,
+    exact: exactList && scenario.exact_selection.unsupported_reason === null,
+    generate: scenario.seed_group_generators.length > 0,
+  }
+  return (['random', 'exact', 'generate'] as const).filter((tab) => usable[tab] || tab === selected)
+}
 
 /** The related launch-form fields that change together through explicit actions. */
 export interface ScenarioLaunchFormState {
@@ -57,9 +74,11 @@ export interface ScenarioLaunchFormState {
   seedGroupTab: SeedGroupTab
   seedGroupEdits: SeedGroupQuery
   exactSeedGroups: readonly ExactSeedGroup[]
+  generation: SeedGroupGenerationDraft
   datasetProblems: DatasetSettingProblem[]
   maxConcurrency: number
-  maxRetries: number
+  /** Null leaves it to the server, whose initializers may set one. */
+  scenarioErrorPolicy: ScenarioErrorSetting | null
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -85,9 +104,10 @@ export type ScenarioLaunchFormAction =
   | { type: 'setSeedGroupEdits', edits: SeedGroupQuery }
   | { type: 'setSeedGroupTab', tab: SeedGroupTab }
   | { type: 'changeExactSeedGroups', change: (seedGroups: readonly ExactSeedGroup[]) => readonly ExactSeedGroup[] }
+  | { type: 'setGeneration', generation: SeedGroupGenerationDraft }
   | { type: 'setDatasetProblems', problems: DatasetSettingProblem[] }
   | { type: 'setMaxConcurrency', value: number }
-  | { type: 'setMaxRetries', value: number }
+  | { type: 'setScenarioErrorPolicy', policy: ScenarioErrorSetting | null }
   | { type: 'setParam', name: string, value: ParameterFormValue }
   | { type: 'clearPrependedConversation' }
 
@@ -120,12 +140,16 @@ function defaultTargetName(target: TargetInstance | null, available: TargetInsta
 function initialSeedGroups(
   saved: RunScenarioRequest['seed_groups'],
   datasetNames: readonly string[] | undefined,
-): Pick<ScenarioLaunchFormState, 'seedGroupTab' | 'seedGroupEdits' | 'exactSeedGroups'> {
-  const query = saved && !Array.isArray(saved) ? saved : {}
+  generators: readonly string[],
+): Pick<ScenarioLaunchFormState, 'seedGroupTab' | 'seedGroupEdits' | 'exactSeedGroups' | 'generation'> {
+  const generation = savedGeneration(saved)
+  const query = saved && !Array.isArray(saved) && !('generator' in saved) ? saved : {}
+  const savedTab = generation ? 'generate' : Array.isArray(saved) ? 'exact' : 'random'
   return {
-    seedGroupTab: Array.isArray(saved) && datasetNames === undefined ? 'exact' : 'random',
+    seedGroupTab: datasetNames === undefined ? savedTab : 'random',
     seedGroupEdits: datasetNames === undefined ? query : { ...query, dataset_names: [...datasetNames] },
-    exactSeedGroups: Array.isArray(saved) ? saved.map(exactSeedGroup) : [],
+    exactSeedGroups: Array.isArray(saved) ? saved.map((entry) => exactSeedGroup(entry)) : [],
+    generation: generationDraft(generation, generators),
   }
 }
 
@@ -151,10 +175,12 @@ export function initialScenarioLaunchForm({
     selectedTechniques: seededTechniques ?? defaultTechniques,
     baselineChecked: scenario.baseline_policy !== 'forbidden'
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
-    ...initialSeedGroups(initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames),
+    ...initialSeedGroups(
+      initialRun?.seed_groups ?? preset?.preset.seed_groups, datasetNames, scenario.seed_group_generators,
+    ),
     datasetProblems: [],
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
-    maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,
+    scenarioErrorPolicy: copiedErrorSetting(initialRun),
     scenarioParamValues: getInitialFormValues(dynamicParameters, {
       ...(preset?.preset.scenario_params ?? {}),
       ...(initialRun?.scenario_params ?? {}),
@@ -237,12 +263,14 @@ export function reduceScenarioLaunchForm(
       return { ...state, seedGroupTab: action.tab }
     case 'changeExactSeedGroups':
       return { ...state, exactSeedGroups: action.change(state.exactSeedGroups) }
+    case 'setGeneration':
+      return { ...state, generation: action.generation }
     case 'setDatasetProblems':
       return { ...state, datasetProblems: action.problems }
     case 'setMaxConcurrency':
       return { ...state, maxConcurrency: action.value }
-    case 'setMaxRetries':
-      return { ...state, maxRetries: action.value }
+    case 'setScenarioErrorPolicy':
+      return { ...state, scenarioErrorPolicy: action.policy }
     case 'setParam':
       return { ...state, scenarioParamValues: { ...state.scenarioParamValues, [action.name]: action.value } }
     case 'clearPrependedConversation':

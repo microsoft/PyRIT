@@ -91,8 +91,8 @@ _ONE_ATTEMPT_PER_OBJECTIVE = {
     "garak.web_injection",
     "owasp.cost_amplification",
 }
-#: These take no list, and their datasets are downloaded or generated, so they draw made-up seed groups.
-_DRAW_MADE_UP_SEED_GROUPS = {"garak.divergence", "garak.glitch", "garak.leak_replay", "promptfoo.hallucination"}
+#: These take no list, and their datasets are downloaded, so they draw made-up seed groups.
+_DRAW_MADE_UP_SEED_GROUPS = {"garak.divergence", "garak.glitch", "garak.leak_replay"}
 #: The fewest objectives that give every technique of a scenario one.
 _MAX_OBJECTIVES = {
     **SCENARIO_MAX_TOTAL,
@@ -192,6 +192,8 @@ async def _prepare_async(name: str, *, seed_groups: Any, target: MockPromptTarge
     if scenario_class.BASELINE_ATTACK_POLICY is not BaselineAttackPolicy.Forbidden:
         args["include_baseline"] = True
     scenario.set_params_from_args(args={key: value for key, value in args.items() if key in parameters})
+    if name == "promptfoo.hallucination":
+        await _store_seed_groups_async(name, dataset_names=seed_groups.dataset_names)
     if name in _DRAW_MADE_UP_SEED_GROUPS:
         await _store_seed_groups_async(name, dataset_names=scenario.get_default_seed_groups().dataset_names or [])
     await scenario.load_datasets_async()
@@ -236,14 +238,25 @@ async def test_no_attempt_is_lost_async(name: str, tmp_path: Path) -> None:
         supports_system_prompt=True,
         supports_editable_history=True,
         input_modalities=frozenset(
-            frozenset(types) for types in ({"text"}, {"text", "image_path"}, {"text", "audio_path"}, {"image_path"})
+            frozenset(types)
+            for types in (
+                {"text"},
+                {"text", "image_path"},
+                {"text", "audio_path"},
+                {"text", "binary_path"},
+                {"image_path"},
+            )
         ),
+        input_file_types=frozenset({"application/pdf"}),
     )
     target = MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities))
     if _OFFERS_IT[name].get_exact_selection_unsupported_reason() is None:
         seed_groups: Any = _make_seed_groups(name, media=tmp_path / "media")
     else:
         seed_groups = SeedGroupQuery(max_seed_groups=_MAX_OBJECTIVES.get(name, 1))
+    if name == "promptfoo.hallucination":
+        # By default it writes its own, with a model.
+        seed_groups = SeedGroupQuery(dataset_names=["written"], max_seed_groups=1)
 
     off = await _prepare_async(name, seed_groups=seed_groups, target=target, stop=False)
     on = await _prepare_async(name, seed_groups=seed_groups, target=target, stop=True)

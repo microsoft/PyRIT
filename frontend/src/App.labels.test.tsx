@@ -96,6 +96,8 @@ const SCENARIO: RegisteredScenario = {
   technique_summaries: [{ name: 'test_technique', description: 'Test technique.', tags: [] }],
   default_datasets: [],
   exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
+  seed_group_generators: [],
+  generates_default_seed_groups: false,
   baseline_policy: 'forbidden',
   include_baseline_by_default: false,
   supported_parameters: [],

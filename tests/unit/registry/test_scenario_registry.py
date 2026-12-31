@@ -95,6 +95,11 @@ class _MetadataScenario:
         """Accept exact selections."""
         return None
 
+    @classmethod
+    def get_generator_unsupported_reason(cls) -> str | None:
+        """Accept generators."""
+        return None
+
     def __init__(self) -> None:
         self.version = 1
         self.technique_class = _MetadataTechnique
@@ -113,6 +118,9 @@ class _MetadataScenario:
     def get_default_dataset_settings(self) -> ScenarioDatasetSettings:
         """Return default dataset settings."""
         return ScenarioDatasetSettings(dataset_names=["sample"], max_seed_groups=4)
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["sample"], max_seed_groups=4)
 
     def get_required_datasets(self) -> list[str]:
         return []

@@ -1546,7 +1546,6 @@ describe("api service", () => {
         target_name: "my-target",
         techniques: ["prompt_injection"],
         max_concurrency: 10,
-        max_retries: 0,
         include_baseline: true,
         labels: { operator: "roakey" },
       };

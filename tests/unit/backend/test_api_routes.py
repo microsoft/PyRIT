@@ -67,7 +67,9 @@ from pyrit.registry import (
     RegistryEntryInUseError,
     SavedEntryConflictError,
     SavedEntryStorageError,
+    TargetRegistry,
 )
+from unit.mocks import MockAgentTarget
 
 
 def _make_message_view(*, role: str = "user", value: str = "hello", sequence: int = 1) -> MessageView:
@@ -440,6 +442,88 @@ class TestAttackRoutes:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "outside the allowed results directory" in response.json()["detail"]
         store.assert_not_awaited()
+
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize("value", ["pics/dog1.png", "data:image/png;base64,@@@@", "aW1h\u00a0Z2U="])
+    def test_create_attack_non_base64_media_returns_400(self, *, client: TestClient, value: str) -> None:
+        """Media that is neither a stored file nor base64 is rejected instead of saved as a junk file."""
+        service = AttackService()
+        with (
+            patch("pyrit.backend.routes.attacks.get_attack_service", return_value=service),
+            patch.object(service._memory, "add_conversation_branches_to_attack_async", new_callable=AsyncMock) as store,
+        ):
+            response = client.post(
+                "/api/attacks",
+                json={
+                    "prepended_conversation": [
+                        {"role": "user", "pieces": [{"data_type": "image_path", "original_value": value}]}
+                    ]
+                },
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "Invalid image_path value" in response.json()["detail"]
+        store.assert_not_awaited()
+
+    def test_create_attack_conflict_returns_409(self, client: TestClient) -> None:
+        """An attack state conflict must return 409 Conflict rather than 404."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.create_attack_async = AsyncMock(
+                side_effect=AttackStateConflictError("The attack could not be created")
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.post("/api/attacks", json={"objective": "conflict"})
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "could not be created" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
+        ("source_name", "expected_status", "detail"),
+        [
+            ("agent", status.HTTP_400_BAD_REQUEST, "Source instance 'agent' has changed"),
+            ("not registered", status.HTTP_400_BAD_REQUEST, "Source instance 'not registered' has changed"),
+            ("gone", status.HTTP_404_NOT_FOUND, "Source instance 'gone' is missing or ambiguous"),
+        ],
+        ids=["changed", "changed-with-misleading-name", "missing"],
+    )
+    def test_create_attack_separates_changed_from_missing_target(
+        self,
+        *,
+        client: TestClient,
+        agent_target: MockAgentTarget,
+        source_name: str,
+        expected_status: int,
+        detail: str,
+    ) -> None:
+        """The real service's messages answer 400 for a changed target and 404 for a missing one."""
+        TargetRegistry.get_registry_singleton().instances.register(agent_target, name="not registered")
+        binding = {"source_name": source_name, "source_hash": "stale", "temperature": 0.5, "effective_hash": "stale"}
+
+        response = client.post("/api/attacks", json={"target_binding": binding})
+
+        assert response.status_code == expected_status
+        assert response.json()["detail"] == detail
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "The selected target is no longer registered",
+            "The attack target is not registered. Choose New attack without a target.",
+        ],
+    )
+    def test_create_attack_missing_target_variants_return_404(self, client: TestClient, message: str) -> None:
+        """A target that disappears while the attack is created still answers 404 Not Found."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.create_attack_async = AsyncMock(side_effect=ValueError(message))
+            mock_get_service.return_value = mock_service
+
+            response = client.post("/api/attacks", json={"target_registry_name": "missing"})
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["detail"] == message
 
     def test_get_attack_success(self, client: TestClient) -> None:
         """Test getting an attack by ID."""
@@ -1780,7 +1864,7 @@ class TestTargetRoutes:
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_list_targets_includes_target_specific_params(self, client: TestClient) -> None:
-        """Test that target_specific_params (e.g. reasoning_effort) are included in list response."""
+        """Test that target_specific_params (e.g. reasoning_summary) are included in list response."""
         with patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service:
             mock_service = MagicMock()
             mock_service.list_targets_async = AsyncMock(
@@ -1793,10 +1877,10 @@ class TestTargetRoutes:
                                 endpoint="https://api.openai.com",
                                 model_name="o3",
                                 temperature=1.0,
+                                reasoning_effort="high",
                             ),
                             capabilities=TargetCapabilities(supports_multi_turn=True),
                             target_specific_params={
-                                "reasoning_effort": "high",
                                 "reasoning_summary": "auto",
                                 "max_output_tokens": 4096,
                             },
@@ -1812,7 +1896,7 @@ class TestTargetRoutes:
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
             target = data["items"][0]
-            assert target["target_specific_params"]["reasoning_effort"] == "high"
+            assert target["identifier"]["reasoning_effort"] == "high"
             assert target["target_specific_params"]["reasoning_summary"] == "auto"
             assert target["target_specific_params"]["max_output_tokens"] == 4096
 

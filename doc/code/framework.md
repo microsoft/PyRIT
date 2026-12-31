@@ -56,7 +56,7 @@ Update this page rarely. Change it only when maintainers agree to change a princ
 
 # Principles
 
-These decisions apply to every change. The [style guide](../contributing/3_style_guide), [notebook guide](../contributing/7_notebooks), and [unit test guide](../contributing/5_unit_tests) cover the details.
+These decisions apply to every change. The [style guide](../contributing/3_style_guide), [notebook guide](../contributing/10_notebooks), and [unit test guide](../contributing/8_unit_tests) cover the details.
 
 ## Code
 
@@ -67,8 +67,9 @@ These decisions apply to every change. The [style guide](../contributing/3_style
 - **Be consistent, but do what's best.** Match the patterns in the code you change, so PyRIT reads as one codebase. Consistency never outranks doing what's best: when a better way exists, take it, and move existing uses to it in their own PR, not inside an unrelated change.
 - **Don't over-engineer.** Build what the change needs now, as simply as possible. Don't add options, layers, abstractions, or branches for hypothetical needs. Handle the cases that occur in practice, and reject the rest with a clear error.
 - **Fail fast.** Validate inputs and configuration at construction or at the boundary, and raise specific, actionable errors. Never guess: report an outcome you can't determine as undetermined or as an error, not as false.
-- **Fail loudly rather than run partially.** If configuration a run needs, persisted state, or initialization is broken, refusing to start or returning 503 until it is fixed is the correct default, not a defect. Don't add fallbacks, partial-availability paths, or opt-in strict modes just to stay up; a different failure boundary needs an explicit requirement. Declared policies, such as skipping incompatible techniques or adapting to a target's capabilities, aren't fallbacks. Scope each failure to what actually failed, and leave a supported way to recover.
+- **Fail loudly rather than run partially.** If configuration a run needs, persisted state, or initialization is broken, refusing to start or returning 503 until it is fixed is the correct default, not a defect. Don't add fallbacks, partial-availability paths, or opt-in strict modes just to stay up; a different failure boundary needs an explicit requirement. Declared policies, such as skipping incompatible techniques, skipping a technique that keeps erroring, or adapting to a target's capabilities, aren't fallbacks. Scope each failure to what actually failed, and leave a supported way to recover.
 - **Keep released APIs working.** Deprecate one before you remove or rename it, so users have time to move. If keeping it is unsafe or gives wrong results, break it now: mark the pull request `[BREAKING]`, and say how to migrate. Unreleased code can change freely, without compatibility code. So can a wrong default; say so in the pull request.
+- **Put doing the right thing before preserving old state.** Do what's best going forward, even if it breaks resuming, caching, or reusing earlier work. Don't add compatibility code to keep it working, and never reuse something that could be wrong.
 - **Write functions that do one thing and read clearly.** Use small functions, descriptive names, and explicit typed parameters. Readable beats clever.
 
 ## Security
@@ -118,9 +119,9 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Record new settings.** When you add a setting to a component, [decide which identifiers record it](#identifiers).
 
-## [Requirements and capabilities](../contributing/12_requirements_and_capabilities)
+## [Requirements and capabilities](../contributing/4_requirements_and_capabilities)
 
-Not every combination of components works. Crescendo, for example, needs a target that can hold a conversation. So each component declares its **requirements** (what it needs from others) and its **capabilities** (what it can do). PyRIT compares them before it sends anything. If something doesn't fit, PyRIT adapts it where a setting allows. Otherwise, PyRIT [skips that combination or refuses to run](../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit).
+Not every combination of components works. Crescendo, for example, needs a target that can hold a conversation. So each component declares its **requirements** (what it needs from others) and its **capabilities** (what it can do). PyRIT compares them before it sends anything. If something doesn't fit, PyRIT adapts it where a setting allows. Otherwise, PyRIT [skips that combination or refuses to run](../contributing/4_requirements_and_capabilities.md#when-something-doesnt-fit).
 
 - **Put a requirement where the need comes from.** An attack requires what its algorithm always needs, such as a multi-turn target. A technique adds what its setup needs: if it sends a system prompt, the target must support one. A scenario adds what the whole evaluation needs, such as a grading rubric for every objective.
 - **A capability says what a component can do, not how others use it.** A target says whether it supports system prompts, for example. The technique writes the prompt.
@@ -146,7 +147,7 @@ Not every combination of components works. Crescendo, for example, needs a targe
 **Responsibility**: Run PyRIT against something. A scenario pairs the seed groups a user chooses with attack techniques, and runs them against an objective target with its scorers.
 
 - **Declare the scenario; let `ScenarioRunner` run it.** Subclass `Scenario` and implement its two required methods: `get_technique_class`, the techniques a run can select, and `get_default_seed_groups`, the datasets and maximum of a run that doesn't choose any. Where your scenario differs from the base class, override only the member made for that: `SCORING_QUESTION_PATHS` for what counts as success, `additional_parameters()` for inputs of its own, and `_build_atomic_attacks_async` for how seed groups and techniques combine into attacks and how results are grouped. The `Scenario` docstring lists the others.
-- Leave the run to `ScenarioRunner`: preparation, concurrency, retries, resume, and results. The base class handles the run parameters (including the objective target) and seed group selection. If the base can't express what you need, propose a base change in its own PR.
+- Leave the run to `ScenarioRunner`: preparation, concurrency, retries, resume, and results. `ScenarioErrorPolicy` is the one place a run says how to handle errors, so don't add another error or retry setting to a scenario. The base class handles the run parameters (including the objective target) and seed group selection. If the base can't express what you need, propose a base change in its own PR.
 - Declare the scenario's requirements in `REQUIREMENTS`: what the evaluation needs whichever techniques run.
 - Let the user choose `seed_groups` in one of three ways: a random draw from datasets with one maximum for the run (`SeedGroupQuery`), an exact list, or one generator. A draw or a generator skips seed groups that don't fit, and says how many and why. An exact list is refused if one doesn't.
 - Let the user choose whether a technique that doesn't fit is skipped or stops the run. The scenario sets the default.
@@ -241,7 +242,7 @@ These modules support every component.
 - Write media and other files that results reference only through `data_serializer_factory` into results storage, point to them by the returned path or URL, and read them back the same way. Don't persist base64, temporary files, or paths outside results storage.
 - **Does not own**: business logic or decisions. Components decide; memory stores.
 
-## [Models](../contributing/11_memory_models)
+## [Models](../contributing/5_memory_models)
 
 **Responsibility**: Define the core types that PyRIT shares (messages, seeds, scores, results, and [identifiers](#identifiers)) once, and use them everywhere, including the REST API, so representations don't drift.
 
@@ -284,12 +285,12 @@ If its default keeps the old behavior, record it only when someone changes it, s
 - To get JSON from a model, ask for it with `JsonResponseConfig`, and let the target enforce it or a normalizer adapt it. Parse each kind of response in one function that raises `InvalidJsonException`, and send through `send_json_with_retry_async`, which starts each retry from a clean history.
 - **Does not own**: the conversation of record. Memory is canonical; a normalized payload is a temporary view.
 
-## [Exceptions](../contributing/9_exception)
+## [Exceptions](../contributing/6_exception)
 
 **Responsibility**: Define PyRIT's exception hierarchy and the retry behavior built on it.
 
-- **Three tiers of retry, each owned by one layer.** Targets retry known transient errors, such as rate limits, with backoff. Components that parse model output retry invalid responses, such as malformed JSON. The scenario owns everything else: how many unplanned failures a run absorbs, retrying the work that didn't finish, and when to give up. Nothing in between retries or swallows an unknown exception. Content-filter blocks are the one exception: targets return them as blocked responses.
-- **An error is unfinished work, not a result.** Record and link it, and let the scenario come back to it. Never report it as a failure or count it toward an outcome. A compound attack may move on to its next planned child after one raises; that is progress, not a retry. If its policy is still unmet, it reports the objective as incomplete.
+- **Three tiers of retry, each owned by one layer.** Targets retry known transient errors, such as rate limits, with backoff. Components that parse model output retry invalid responses, such as malformed JSON. The scenario owns everything else through one `ScenarioErrorPolicy`: how many errors a run may have, when to skip a broken technique, and when a run that starts badly stops. A run within its limits retries unfinished work once. Nothing in between retries or swallows an unknown exception. Content-filter blocks are the one exception: targets return them as blocked responses.
+- **An error is unfinished work, not a result.** Record and link it, and let the scenario come back to it. Never report it as a failure or count it toward an outcome. A run with unfinished work, including a skipped technique's, ends as failed and can be resumed. A compound attack may move on to its next planned child after one raises; that is progress, not a retry. If its policy is still unmet, it reports the objective as incomplete.
 - **Retries never repeat finished work.** A retry reruns only unfinished objectives and, within a compound attack, only its unfinished children.
 - When you raise a PyRIT exception, include context (a status code, a clear message, and the raising component from `ExecutionContext`) so failures point to their source. Invalid arguments stay `ValueError`.
 
@@ -323,14 +324,6 @@ If its default keeps the old behavior, record it only when someone changes it, s
 
 **Responsibility**: Authenticate to the external services PyRIT calls, behind a common `Authenticator`. Components get credentials through these helpers instead of handling tokens themselves.
 
-## Code Execution (Experimental)
-
-**Responsibility**: Run programs through caller-configured execution backends and return typed results. The API (`pyrit._code_execution`) is private and may change without deprecation.
-
-- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `ExecutionClient`. Select a runtime profile by name; the client owns its configuration.
-- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image. Isolation is a property of the environment, which a client cannot guarantee.
-- **Does not own**: interpreting results, scoring criteria, or persistence. The consumer does.
-
 # Application Surfaces
 
 Surfaces put PyRIT in front of people. Keep them thin: they expose and present the library and own no domain logic.
@@ -345,6 +338,7 @@ The backend is an adapter, not a second library. It owns HTTP and process concer
 - **Ask whether a notebook user would want it.** If so, it belongs in the library, not the backend.
 - **Don't add domain models.** `pyrit/backend/models` holds backend-only envelopes, such as pagination and presentation views, built from `pyrit.models` types. If a backend model or a service's dataclass would describe a domain concept, put it in `pyrit.models` instead.
 - Keep each layer thin. Routes and middleware handle HTTP, services call the library for a request, and mappers translate library objects into API views. None of them make domain decisions.
+- **Run background jobs on `BackgroundJobs`** (`pyrit.common.background_jobs`), in the library too. A job is work that a caller starts and doesn't wait for, such as a dataset load or an agent turn. Don't give jobs their own queue or a bare `asyncio.create_task`. Each owner has its own instance, reserves a job's key before saving anything, and records how the job ended in `finish`. The backend shuts its jobs down before memory closes. Only scans keep their own queue, because their order and state are saved.
 - The auth middleware scopes each request, and the work it starts, to its caller. Work that starts outside its request, such as a queued run, carries the caller captured when it was admitted.
 
 ## [Frontend](../gui/0_gui)

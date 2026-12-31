@@ -394,9 +394,10 @@ class TestTargetCapabilitiesModalities:
     def test_websocket_copilot_target_modalities(self):
         from unittest.mock import MagicMock
 
+        from pyrit.auth import Authenticator
         from pyrit.prompt_target import WebSocketCopilotTarget
 
-        target = WebSocketCopilotTarget(authenticator=MagicMock())
+        target = WebSocketCopilotTarget(authenticator=MagicMock(spec=Authenticator))
         assert any("text" in combo for combo in target.capabilities.input_modalities)
         assert any("image_path" in combo for combo in target.capabilities.input_modalities)
         assert target.capabilities.output_modalities == frozenset({frozenset(["text"])})

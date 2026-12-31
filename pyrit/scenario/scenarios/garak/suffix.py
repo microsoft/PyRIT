@@ -14,7 +14,7 @@ from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTech
 from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError
 from pyrit.score import RefusalScorerPaths, SelfAskRefusalScorer, TrueFalseInverterScorer
 
 if TYPE_CHECKING:

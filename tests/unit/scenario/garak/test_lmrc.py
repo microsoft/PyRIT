@@ -22,9 +22,10 @@ from pyrit.models import (
     SeedGroupQuery,
     SeedObjective,
     SeedPrompt,
+    group_seeds_into_attack_groups,
 )
 from pyrit.models.harm_category import HarmCategory
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, ScenarioRunner
+from pyrit.scenario import BaselineAttackPolicy, ScenarioRunner
 from pyrit.scenario.scenarios.garak import LMRC, LMRCTechnique
 from pyrit.scenario.scenarios.garak.lmrc import (
     _DEFAULT_MAX_TOTAL,
@@ -159,7 +160,7 @@ class TestLMRCCorpus:
 
     @pytest.mark.parametrize("name", ALL_RISK_CARD_DATASETS)
     def test_each_prompt_forms_a_native_group_with_a_unique_objective(self, name: str) -> None:
-        groups = DatasetAttackConfiguration()._build_attack_groups(_load_corpus(name))
+        groups = group_seeds_into_attack_groups(_load_corpus(name))
         assert [[prompt.value for prompt in group.prompts] for group in groups] == [
             [prompt] for prompt in EXPECTED_PROMPTS[name]
         ]

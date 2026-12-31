@@ -795,11 +795,15 @@ class TestFactoryIdentifier:
     def test_hashes_match_saved_factories(self):
         """Saved technique edits and runs name a factory by these hashes, so moving its class must not change them."""
         factory = AttackTechniqueFactory(name="prompt_sending", attack_class=PromptSendingAttack)
+        # The configuration identity counts PyRIT's version, so a release would move this value.
+        identifier = factory.get_identifier().model_copy(update={"pyrit_version": "1.3.0.dev0"})
 
-        assert factory.get_identifier().hash == "7a99fdf3d6dafae03f7177a63880fc377d003e5ee0570e2e0ff546bba0e8ecf5"
-        assert (
-            factory.get_configuration_identity() == "d0bedc5d38ec6c33177c44a5a5cb22563c2c0fe0530ff9ebb136d43795a12eb1"
-        )
+        assert identifier.hash == "7a99fdf3d6dafae03f7177a63880fc377d003e5ee0570e2e0ff546bba0e8ecf5"
+        with patch.object(factory, "_build_identifier", return_value=identifier):
+            assert (
+                factory.get_configuration_identity()
+                == "d0bedc5d38ec6c33177c44a5a5cb22563c2c0fe0530ff9ebb136d43795a12eb1"
+            )
 
     def test_same_keys_different_values_produce_different_hashes(self):
         """Two factories with max_turns=5 vs max_turns=50 must have different hashes."""

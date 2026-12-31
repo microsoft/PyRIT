@@ -962,7 +962,6 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
         if supports_common_inputs:
             assert resolve_target.call_count == 2
             assert kwargs["max_concurrency"] == restored.max_concurrency == 10
-            assert kwargs["max_retries"] == restored.max_retries == 0
             assert restored.target_name == "my_target"
             assert restored.include_baseline is True
         else:
@@ -1670,7 +1669,6 @@ class TestScenarioRunServiceStartRun:
             },
             objective_target=objective_target,
             max_concurrency=10,
-            max_retries=0,
             include_baseline=False,
             scenario_techniques=[_JailbreakTechnique.PROMPT_SENDING],
             operation_id=None,
@@ -2940,6 +2938,18 @@ class TestScenarioRunServiceStartRun:
 
 class TestScenarioRunServiceGetRun:
     "Tests for ScenarioRunService.get_run_async."
+
+    async def test_a_completed_run_has_no_error_when_loading_its_result_failed(self, mock_memory: MagicMock) -> None:
+        stored = make_scenario_result(attack_results={}, scenario_run_state=ScenarioRunState.COMPLETED)
+        run_id = str(stored.id)
+        service = ScenarioRunService()
+        service._active_tasks[run_id] = _svc_mod._ActiveTask(scenario_result_id=run_id, error="the load failed")
+        mock_memory.get_scenario_results_async.return_value = [stored]
+
+        fetched = await service.get_run_async(scenario_result_id=run_id)
+
+        assert fetched is not None
+        assert (fetched.status, fetched.error) == (ScenarioRunState.COMPLETED, None)
 
     async def test_get_run_keeps_live_snapshot_across_storage_await(self, mock_memory: MagicMock) -> None:
         db_result = make_scenario_result(attack_results={}, scenario_run_state=ScenarioRunState.IN_PROGRESS)

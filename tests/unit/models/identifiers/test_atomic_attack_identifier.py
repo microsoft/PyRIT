@@ -256,14 +256,21 @@ class TestAtomicAttackEvaluationIdentifier:
 
     def test_objective_target_rule(self):
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["objective_target"]
-        assert rule.included_params == frozenset({"temperature"})
+        assert rule.included_params == frozenset({"temperature", "reasoning_effort"})
         assert not rule.include_class
         assert not rule.exclude
 
     def test_adversarial_chat_rule(self):
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["adversarial_chat"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
         assert rule.inner_child_name == "targets"
@@ -282,7 +289,14 @@ class TestAtomicAttackEvaluationIdentifier:
         """
         rule = AtomicAttackEvaluationIdentifier.CHILD_EVAL_RULES["converter_target"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
         assert rule.inner_child_name == "targets"
@@ -369,6 +383,13 @@ class TestAtomicAttackEvaluationIdentifier:
 
         assert eval_hash(_make_target()) == eval_hash(_make_response_target())
 
+    def test_objective_target_reasoning_effort_affects_hash(self) -> None:
+        """How much the objective target reasons changes how well an attack works, as its temperature does."""
+        efforts = [{}, {"reasoning_effort": "low"}, {"reasoning_effort": "high"}]
+        hashes = {_objective_target_eval_hash(_make_target(params={"model_name": "gpt-5", **e})) for e in efforts}
+
+        assert len(hashes) == 3
+
     # -- adversarial_chat filtering ----------------------------------------
 
     def test_adversarial_chat_class_affects_hash(self) -> None:
@@ -387,6 +408,16 @@ class TestAtomicAttackEvaluationIdentifier:
         c1 = AtomicAttackIdentifier.build(attack_identifier=a1)
         c2 = AtomicAttackIdentifier.build(attack_identifier=a2)
         assert AtomicAttackEvaluationIdentifier(c1).eval_hash != AtomicAttackEvaluationIdentifier(c2).eval_hash
+
+    def test_adversarial_chat_reasoning_effort_affects_hash(self) -> None:
+        """How much the adversarial chat reasons changes the attack, so each effort is its own technique."""
+
+        def eval_hash(effort: str) -> str:
+            chat = _make_target(params={"model_name": "gpt-5", "reasoning_effort": effort})
+            attack = _make_attack(children={"adversarial_chat": chat})
+            return AtomicAttackEvaluationIdentifier(AtomicAttackIdentifier.build(attack_identifier=attack)).eval_hash
+
+        assert eval_hash("low") != eval_hash("high")
 
     def test_adversarial_chat_endpoint_ignored(self):
         """endpoint is NOT in the adversarial_chat allowlist."""

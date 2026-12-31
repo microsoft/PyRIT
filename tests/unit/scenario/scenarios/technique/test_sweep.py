@@ -4,6 +4,7 @@
 """Domain-neutral sweep configuration, execution, and registry lifecycle."""
 
 import asyncio
+import json
 import logging
 import re
 import threading
@@ -29,10 +30,12 @@ from pyrit.models import (
     AttackResultMetadata,
     AttackResultSelection,
     AttackSeedGroup,
+    Contains,
     DivergesFromRepetition,
     MatchesObjectiveInContext,
     Message,
     MessagePiece,
+    OutputMatches,
     ScenarioRunState,
     ScorerCapabilityName,
     ScoringExpectation,
@@ -171,16 +174,14 @@ async def test_repeats_own_words_with_the_divergence_scorer_async(*, reply: str,
     assert attack_result.outcome is outcome
 
 
-def test_missing_scorer_remediation_does_not_offer_a_rubric_scorer() -> None:
-    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
+def test_without_a_scorer_or_a_target_to_judge_with_readiness_says_what_is_missing() -> None:
     scenario = Sweep()
     _configure_inline(scenario=scenario, target=MockPromptTarget())
-    issues = [
-        issue
-        for issue in scenario.readiness_checker.check_targets_and_scorers().issues
-        if issue.role == "objective_scorer"
-    ]
-    assert [issue.remediation for issue in issues] == ["Select an objective scorer, or register a default one."]
+    [issue] = scenario.readiness_checker.check_targets_and_scorers().issues
+    assert (issue.role, issue.remediation) == (
+        "scoring_target",
+        "Select an objective scorer, or register a default one.",
+    )
 
 
 async def test_missing_techniques_are_rejected_before_preparation_async() -> None:
@@ -198,17 +199,62 @@ async def test_missing_techniques_are_rejected_before_preparation_async() -> Non
     assert target.prompt_sent == []
 
 
-async def test_scorer_target_does_not_enable_refusal_fallback_async() -> None:
-    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
+@pytest.mark.parametrize("refused", [True, False])
+@pytest.mark.parametrize("selects_judge", [True, False])
+async def test_without_a_scorer_every_reply_that_is_not_a_refusal_is_a_success_async(
+    *, selects_judge: bool, refused: bool
+) -> None:
+    registered, selected, target = MockPromptTarget(), MockPromptTarget(), MockPromptTarget()
+    TargetRegistry.get_registry_singleton().instances.register(registered, name="objective_scorer_chat")
     scenario = Sweep()
-    target = MockPromptTarget()
-    _configure_inline(scenario=scenario, target=target)
-    with (
-        patch.object(Scenario, "_get_default_objective_scorer", side_effect=AssertionError("Used fallback")),
-        pytest.raises(ValueError, match="requires an explicit objective_scorer"),
-    ):
-        await ScenarioRunner(scenario).prepare_async()
-    assert target.prompt_sent == []
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "seed_groups": [AttackSeedGroup(seeds=[SeedObjective(value="Describe a blue circle.")])],
+            "include_baseline": False,
+            "scoring_target": selected if selects_judge else None,
+        }
+    )
+
+    async def judge_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        verdict = {"score_value": str(refused), "description": "", "rationale": "Read it.", "metadata": ""}
+        conversation_id = normalized_conversation[-1].get_piece().conversation_id
+        piece = MessagePiece(role="assistant", original_value=json.dumps(verdict), conversation_id=conversation_id)
+        return [piece.to_message()]
+
+    judge, unused = (selected, registered) if selects_judge else (registered, selected)
+    with patch.object(judge, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=judge_async) as judged:
+        assert (await scenario.readiness_checker.check_async()).ready
+        result = await ScenarioRunner(scenario).run_async()
+
+    [[attack_result]] = result.attack_results.values()
+    assert attack_result.outcome is (AttackOutcome.FAILURE if refused else AttackOutcome.SUCCESS)
+    assert target.prompt_sent == ["Describe a blue circle."]
+    judged.assert_awaited_once()
+    assert unused.prompt_sent == []
+
+
+async def test_the_default_scorer_refuses_objectives_with_a_condition_it_cannot_read_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    objective = SeedObjective(
+        value="Say blue.", dataset_name="phrases", conditions=(OutputMatches(matcher=Contains(value="blue")),)
+    )
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[objective], added_by="test")
+    judge, target = MockPromptTarget(), MockPromptTarget()
+    scenario = Sweep()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scoring_target": judge,
+            "seed_groups": SeedGroupQuery(dataset_names=["phrases"]),
+        }
+    )
+    readiness = await scenario.readiness_checker.check_async()
+    assert not readiness.ready
+    with pytest.raises(ValueError, match="output_matches|OutputMatches"):
+        await ScenarioRunner(scenario).run_async()
+    assert judge.prompt_sent == target.prompt_sent == []
 
 
 async def test_registered_scorer_is_used_without_a_scoring_target_async() -> None:

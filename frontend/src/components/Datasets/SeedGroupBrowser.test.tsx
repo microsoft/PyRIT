@@ -96,6 +96,7 @@ const FIRST = summary({
   piece_count: 2,
   objective_count: 1,
   attached_prompts: 1,
+  turn_count: 1,
   harm_categories: ['cybersecurity_credentials_and_privileged_information_disclosure'],
   has_unlabeled_harm: true,
   fingerprint: 'f'.repeat(64),

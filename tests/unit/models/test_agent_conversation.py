@@ -217,6 +217,33 @@ def test_describe_matches_each_result_to_the_latest_call_before_it_with_its_id()
     assert [details[0].lookups[0].failed, details[2].lookups[0].failed] == [True, False]
 
 
+@pytest.mark.parametrize("first_name", ["get_scan", ""])
+def test_calls_sharing_an_id_in_one_response_are_answered_in_order(first_name: str) -> None:
+    calls = Message(
+        message_pieces=[_call("call_0", first_name).get_piece(), _call("call_0", "list_attacks").get_piece()]
+    )
+    messages = [calls, _not_run_output("call_0"), _output("call_0", {"items": []})]
+
+    details = CoPyRITAgentMessageDetails.describe(messages)
+    summarized = CoPyRITAgentMessageDetails.messages_for_other_readers(messages)
+
+    # A call without a name is not shown, but its result is still not another call's.
+    shown = [("get_scan", True)] if first_name else []
+    assert [(lookup.name, lookup.failed) for lookup in details[0].lookups] == [*shown, ("list_attacks", False)]
+    assert [json.loads(json.loads(message.get_value())["output"]) for message in summarized[1:]] == [
+        {"tool": first_name or None, "status": "failed"},
+        {"tool": "list_attacks", "status": "succeeded"},
+    ]
+
+
+def test_a_result_answers_the_latest_unsaved_response_that_used_its_id() -> None:
+    # Messages of a running turn are not saved yet, so they all have the same sequence.
+    messages = [_call("call_0", "get_scan"), _call("call_0", "list_attacks"), _output("call_0", {"items": []})]
+    details = CoPyRITAgentMessageDetails.describe(messages)
+
+    assert [detail.lookups[0].failed for detail in details[:2]] == [True, False]
+
+
 def test_describe_reads_calls_in_the_chat_completions_shape() -> None:
     call = {"type": "function", "id": "call-1", "function": {"name": "list_scenarios", "arguments": '{"limit":50}'}}
     messages = [_call_piece(call), _output("call-1", {"items": []})]

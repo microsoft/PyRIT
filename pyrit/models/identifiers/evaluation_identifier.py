@@ -54,9 +54,11 @@ if TYPE_CHECKING:
 # ``AttackIdentifier`` is imported for the eval-config deriver's type graph walk.
 _ = AttackIdentifier
 
-# Behavioral params that define model output quality for scoring.
-TARGET_EVAL_PARAMS: frozenset[str] = frozenset({"underlying_model_name", "temperature", "top_p"})
-TARGET_EVAL_PARAM_FALLBACKS: dict[str, str] = {"underlying_model_name": "model_name"}
+# The target params that count toward evaluation, and their fallbacks. ``TargetIdentifier`` declares
+# them, so code that compares targets by param agrees with the evaluation hash.
+_target_eval_params, _, _target_eval_param_fallbacks = _type_param_projection(TargetIdentifier)
+TARGET_EVAL_PARAMS: frozenset[str] = _target_eval_params or frozenset()
+TARGET_EVAL_PARAM_FALLBACKS: dict[str, str] = _target_eval_param_fallbacks or {}
 
 
 class ChildEvalRule(BaseModel):
@@ -479,10 +481,8 @@ class ScorerEvaluationIdentifier(EvaluationIdentifier):
 
     Rules are derived from ``ScorerIdentifier``'s field markers. The
     ``prompt_target`` child is projected to behavioral target params only
-    (``underlying_model_name``, ``temperature``, ``top_p`` and, for raw HTTP
-    targets, ``http_request_fingerprint``) and wrapper targets are unwrapped, so
-    the same scorer configuration on different deployments produces the same
-    eval hash.
+    (``TARGET_EVAL_PARAMS``) and wrapper targets are unwrapped, so the same scorer
+    configuration on different deployments produces the same eval hash.
     """
 
     EVAL_ROOT: ClassVar[type[ComponentIdentifier] | None] = ScorerIdentifier
@@ -494,9 +494,9 @@ class AtomicAttackEvaluationIdentifier(EvaluationIdentifier):
 
     Rules are derived from ``AtomicAttackIdentifier``'s field markers, which
     propagate down the technique/attack subtree. The behavioral projection of
-    targets, the ``objective_target`` restriction to ``temperature``, and the
-    exclusion of ``objective_scorer`` / ``seed_identifiers`` all live on the
-    typed identifier fields.
+    targets, the ``objective_target`` restriction to ``temperature`` and
+    ``reasoning_effort``, and the exclusion of ``objective_scorer`` /
+    ``seed_identifiers`` all live on the typed identifier fields.
     """
 
     EVAL_ROOT: ClassVar[type[ComponentIdentifier] | None] = AtomicAttackIdentifier
@@ -507,8 +507,7 @@ class ObjectiveTargetEvaluationIdentifier(EvaluationIdentifier):
     Evaluation identity for an objective target.
 
     Rules are derived from ``TargetIdentifier``'s field markers: the target's own
-    params are filtered to the behavioral set (``underlying_model_name``,
-    ``temperature``, ``top_p``, ``http_request_fingerprint``) via the derived
+    params are filtered to the behavioral set (``TARGET_EVAL_PARAMS``) via the derived
     ``OWN_RULE``, and wrapper targets (e.g. ``RoundRobinTarget``) are unwrapped
     at the root, so the same logical target produces the same eval hash whether
     bare or wrapped.

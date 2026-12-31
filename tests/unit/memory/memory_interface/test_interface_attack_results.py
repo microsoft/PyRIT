@@ -3298,6 +3298,62 @@ class TestAttackResultSelection:
         assert "ROW_NUMBER" not in sql
         assert "PARTITION BY" not in sql
 
+    @pytest.mark.parametrize("limit", [None, 10])
+    async def test_default_selection_keeps_results_with_no_conversation(
+        self, *, sqlite_instance: MemoryInterface, limit: int | None
+    ) -> None:
+        # SequentialAttack envelopes have no conversation, so they persist
+        # with conversation_id="". Empty means no conversation, not a shared
+        # conversation, so distinct envelopes must not supersede each other.
+        envelopes = [_make_attack_result("", ts_offset=1), _make_attack_result("", ts_offset=2)]
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=envelopes)
+
+        results = await sqlite_instance.get_attack_results_async(limit=limit)
+
+        assert {result.attack_result_id for result in results} == {envelope.attack_result_id for envelope in envelopes}
+        assert len(results) == 2
+
+    @pytest.mark.parametrize("limit", [None, 10])
+    async def test_default_selection_still_deduplicates_real_conversations_alongside_envelopes(
+        self, *, sqlite_instance: MemoryInterface, limit: int | None
+    ) -> None:
+        envelopes = [_make_attack_result("", ts_offset=1), _make_attack_result("", ts_offset=2)]
+        older_shared = _make_attack_result("shared", ts_offset=3)
+        newer_shared = _make_attack_result("shared", ts_offset=4)
+        await sqlite_instance.add_attack_results_to_memory_async(
+            attack_results=[*envelopes, older_shared, newer_shared]
+        )
+
+        results = await sqlite_instance.get_attack_results_async(limit=limit)
+
+        assert {result.attack_result_id for result in results} == {
+            envelopes[0].attack_result_id,
+            envelopes[1].attack_result_id,
+            newer_shared.attack_result_id,
+        }
+        assert len(results) == 3
+
+    def test_not_superseded_condition_exempts_empty_conversation_in_mssql_dialect(
+        self, *, sqlite_instance: MemoryInterface
+    ) -> None:
+        condition = sqlite_instance._attack_results_not_superseded_condition(conditions=[])
+        statement = select(AttackResultEntry.id).where(condition)
+        sql = str(statement.compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True}))
+        assert "!= ''" in sql
+
+    async def test_explicit_id_lookup_keeps_results_with_no_conversation(
+        self, *, sqlite_instance: MemoryInterface
+    ) -> None:
+        envelopes = [_make_attack_result("", ts_offset=1), _make_attack_result("", ts_offset=2)]
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=envelopes)
+
+        results = await sqlite_instance.get_attack_results_async(
+            attack_result_ids=[envelope.attack_result_id for envelope in envelopes]
+        )
+
+        assert {result.attack_result_id for result in results} == {envelope.attack_result_id for envelope in envelopes}
+        assert len(results) == 2
+
     async def test_all_results_updates_existing_id_without_adding_a_row(
         self, *, sqlite_instance: MemoryInterface
     ) -> None:

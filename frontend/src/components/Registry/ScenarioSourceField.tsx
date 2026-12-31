@@ -100,7 +100,6 @@ export default function ScenarioSourceField({
               onChange={source.updateConfig}
               onScenarioParamChange={source.updateScenarioParam}
               onDatasetValidationChange={source.setDatasetError}
-              offerGenerateDatasets={false}
               objectiveScorer={configuration.scenario.supports_objective_scorer
                 ? registeredScorerReference(configuration.objectiveScorer, scorers) : null}
             >

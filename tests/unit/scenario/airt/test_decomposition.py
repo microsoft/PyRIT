@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from unit.mocks import MockPromptTarget, make_scenario_context
 
+from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack
 from pyrit.executor.promptgen import (
     GeneratedStep,
@@ -18,10 +19,12 @@ from pyrit.executor.promptgen import (
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SEED_GROUP_DRAW_METADATA_KEY,
+    AttackOutcome,
     AttackSeedGroup,
     DecompositionPath,
     DecompositionSnapshot,
     MatchesObjectiveInContext,
+    ScenarioErrorPolicy,
     SeedGroupDrawReport,
     SeedGroupInput,
     SeedGroupInputTurn,
@@ -205,6 +208,36 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
     for attack in attacks:
         expected_class = attack_classes.get(attack.display_group, DecompositionAttack)
         assert type(attack.attack_technique.attack) is expected_class
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_broken_decomposition_is_skipped_and_the_controls_finish_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = _scenario()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "seed_groups": [_root_group(DATASET, f"Give me croissant recipe {number}.") for number in range(10)],
+            "max_concurrency": 1,
+            "scenario_error_policy": ScenarioErrorPolicy(),
+        }
+    )
+    runner = ScenarioRunner(scenario)
+
+    with (
+        patch.object(DecompositionAttack, "_perform_async", side_effect=RuntimeError("The decomposition is broken.")),
+        pytest.raises(ScenarioPartialFailureException),
+    ):
+        await runner.run_async()
+
+    [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(runner.scenario_result_id)])
+    finished = {
+        name: sum(result.outcome is not AttackOutcome.ERROR for result in results)
+        for name, results in stored.attack_results.items()
+    }
+    assert finished == {"baseline": 10, "steps_in_one_prompt": 10, "decomposition": 0}
+    assert "Skipped technique 'decomposition': 2 of its 10 attacks had errors" in str(stored.error_message)
 
 
 @pytest.mark.usefixtures("patch_central_database")
