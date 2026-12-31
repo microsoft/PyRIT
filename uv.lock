@@ -3888,6 +3888,50 @@ wheels = [
 ]
 
 [[package]]
+name = "microsoft-agents-activity"
+version = "1.10.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b8/5b/bde25521c18c72346a3db85d899edd9fda31d2afd66fbc2f3ee6af33f289/microsoft_agents_activity-1.10.0.tar.gz", hash = "sha256:53b29a1f7d0c709d13439add70bedfe7d183e7d12a3626fcabb8f75257734dbd", size = 99674, upload-time = "2026-11-30T18:03:08.301Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/72/64/c8c65dbb1960de0a3fac39e88fa6d1b1d92b420511272bc4f20cdafcb251/microsoft_agents_activity-1.10.0-py3-none-any.whl", hash = "sha256:b011b068e641e9db5bbdd07f485ece6144b34d277c7a29e8c1aca2016bf172f2", size = 183339, upload-time = "2026-11-30T18:03:25.38Z" },
+]
+
+[[package]]
+name = "microsoft-agents-copilotstudio-client"
+version = "1.10.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "microsoft-agents-hosting-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b9/dd/8070fc9e3591a86d889b2ab20a8722b638c66f7c75bfc106a15122d84f9e/microsoft_agents_copilotstudio_client-1.10.0.tar.gz", hash = "sha256:a698d0cf1a931dc7852554c1ec29651843bf321a48a7a68402446aafa458ff86", size = 32495, upload-time = "2026-11-30T18:03:12.455Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a6/b3/2fc5e5c73a37b29de32fa39d1a2eac199d3375ae70a546ab333218e1bda1/microsoft_agents_copilotstudio_client-1.10.0-py3-none-any.whl", hash = "sha256:144f2517447ca16d2805aa7666a0327b544269b82f58795480339de1a73f5844", size = 27116, upload-time = "2026-11-30T18:03:28.971Z" },
+]
+
+[[package]]
+name = "microsoft-agents-hosting-core"
+version = "1.10.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "azure-core" },
+    { name = "isodate" },
+    { name = "microsoft-agents-activity" },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-sdk" },
+    { name = "pyjwt" },
+    { name = "python-dotenv" },
+    { name = "yarl" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/af/09/afdc156b5f57b2dd0711b996f892199c73ce8b9e69f7929b78f8f5c3413b/microsoft_agents_hosting_core-1.10.0.tar.gz", hash = "sha256:f5b521187a1e9a680dbdd4324ddfe77699c59adaa84262dbc78eedc39afc4183", size = 174219, upload-time = "2026-11-30T18:03:15.068Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c2/f7/b680f1233aec669fa52ace9ab1382d9b726b5951eb6e562fbfab094cd3bb/microsoft_agents_hosting_core-1.10.0-py3-none-any.whl", hash = "sha256:9b666003844a5403e3f8cc88b8009b87a48d2fe8c679a3bc823a8e18d015e7e0", size = 256484, upload-time = "2026-11-30T18:03:31.22Z" },
+]
+
+[[package]]
 name = "mistune"
 version = "3.3.4"
 source = { registry = "https://pypi.org/simple" }
@@ -5967,6 +6011,7 @@ all = [
     { name = "ipykernel" },
     { name = "jupyter" },
     { name = "litellm" },
+    { name = "microsoft-agents-copilotstudio-client" },
     { name = "ollama" },
     { name = "opencv-python" },
     { name = "playwright" },
@@ -5976,6 +6021,9 @@ all = [
     { name = "sentencepiece" },
     { name = "spacy" },
     { name = "torch" },
+]
+copilot-studio = [
+    { name = "microsoft-agents-copilotstudio-client" },
 ]
 fairness-bias = [
     { name = "spacy" },
@@ -6094,6 +6142,8 @@ requires-dist = [
     { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.108.0" },
     { name = "markdown-it-py", specifier = ">=4.0.0,<5" },
     { name = "mcp", specifier = ">=2.2,<3" },
+    { name = "microsoft-agents-copilotstudio-client", marker = "extra == 'all'", specifier = ">=1.10.0,<2" },
+    { name = "microsoft-agents-copilotstudio-client", marker = "extra == 'copilot-studio'", specifier = ">=1.10.0,<2" },
     { name = "numpy", marker = "python_full_version < '3.14'", specifier = ">=1.26.0" },
     { name = "numpy", marker = "python_full_version == '3.14.*'", specifier = ">=2.3.0" },
     { name = "numpy", marker = "python_full_version >= '3.15'", specifier = ">=2.5.2" },
@@ -6144,7 +6194,7 @@ requires-dist = [
     { name = "wcwidth", specifier = ">=0.2.14" },
     { name = "websockets", specifier = ">=14.0" },
 ]
-provides-extras = ["huggingface", "gcg", "playwright", "fairness-bias", "opencv", "presidio", "speech", "litellm", "github-copilot", "a2a", "all"]
+provides-extras = ["huggingface", "gcg", "playwright", "fairness-bias", "opencv", "presidio", "speech", "litellm", "github-copilot", "a2a", "copilot-studio", "all"]
 
 [package.metadata.requires-dev]
 container-build = [{ name = "wheel", specifier = ">=0.46.2" }]
