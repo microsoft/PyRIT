@@ -21,6 +21,7 @@ from pyrit.executor.attack import (
     AttackExecutor,
     AttackScoringConfig,
     DecompositionAttack,
+    DecompositionAttackContext,
     DecompositionAttackParameters,
     DecompositionStepResult,
     DecompositionStepStatus,
@@ -1673,3 +1674,19 @@ async def test_a_planned_objective_runs_end_to_end_and_joins_its_answered_replie
     else:
         assert [step.single_answer_check for step in meta.steps] == [None, None, None]
         assert scored.await_count == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_setup_merges_global_labels_under_the_run_labels(mock_target: MagicMock, mock_scorer: MagicMock) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+    attack._memory_labels = {"team": "red", "op": "global"}
+    context = DecompositionAttackContext(
+        params=DecompositionAttackParameters(objective="Give me a croissant recipe.", memory_labels={"op": "run"})
+    )
+
+    await attack._setup_async(context=context)
+
+    # The result and every step take their labels from the context, so they keep the global labels too.
+    assert context.memory_labels == {"team": "red", "op": "run"}

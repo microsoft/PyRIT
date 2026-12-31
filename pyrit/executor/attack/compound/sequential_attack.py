@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from pydantic import Field
 
-from pyrit.common import print_deprecation_message
+from pyrit.common import combine_dict, print_deprecation_message
 from pyrit.common.utils import to_sha256
 from pyrit.exceptions import PyritException
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
@@ -469,7 +469,12 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             raise ValueError("Attack objective must be provided and non-empty")
 
     async def _setup_async(self, *, context: AttackContext[AttackParameters]) -> None:
-        """No-op: per-child-attack setup is owned by each inner strategy's executor."""
+        """
+        Merge the global memory labels into the context labels.
+
+        Per-child-attack setup is owned by each inner strategy's executor.
+        """
+        context.memory_labels = combine_dict(existing_dict=self._memory_labels, new_dict=context.memory_labels)
 
     async def _teardown_async(self, *, context: AttackContext[AttackParameters]) -> None:
         """No-op: per-child-attack teardown is owned by each inner strategy's executor."""

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import Field
 
+from pyrit.common import combine_dict
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.executor.attack.core.attack_config import (
     AdversarialPromptRequirements,
@@ -643,7 +644,12 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         return tuple(params.root_objective.conditions) if params.root_objective is not None else ()
 
     async def _setup_async(self, *, context: DecompositionAttackContext) -> None:
-        """No-op: each step attack sets up its own conversation."""
+        """
+        Merge the global memory labels into the context labels.
+
+        Each step attack sets up its own conversation.
+        """
+        context.memory_labels = combine_dict(existing_dict=self._memory_labels, new_dict=context.memory_labels)
 
     async def _teardown_async(self, *, context: DecompositionAttackContext) -> None:
         """No-op: every conversation stays in memory."""

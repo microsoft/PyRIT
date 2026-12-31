@@ -186,6 +186,30 @@ async def test_setup_async_persists_prepended_conversation_to_memory(vad_target)
     assert ctx.prepended_history_send_context is None
 
 
+async def test_setup_async_merges_global_labels_under_context_labels(vad_target):
+    attack = BargeInAttack(objective_target=vad_target)
+    attack._memory_labels = {"team": "red", "op": "global"}
+    ctx = BargeInAttackContext(
+        params=AttackParameters(objective="o", memory_labels={"op": "call"}),
+        audio_chunks=_aiter([b"\x00" * 96]),
+    )
+
+    await attack._setup_async(context=ctx)
+
+    assert ctx.memory_labels == {"team": "red", "op": "call"}
+
+
+@patch.dict("os.environ", {**_CLEAN_ENV, "GLOBAL_MEMORY_LABELS": '{"team": "red"}'})
+async def test_execute_async_result_keeps_global_labels(vad_target):
+    attack = BargeInAttack(objective_target=vad_target)
+    fake = _fake_session(messages=[_assistant_message()])
+
+    with patch.object(RealtimeTarget, "open_streaming_session", return_value=fake):
+        result = await attack.execute_async(objective="o", audio_chunks=_aiter([b"\x00"]), memory_labels={"op": "call"})
+
+    assert result.labels == {"team": "red", "op": "call"}
+
+
 async def test_converted_system_prompt_is_passed_to_streaming_session(vad_target):
     attack = BargeInAttack(
         objective_target=vad_target,
