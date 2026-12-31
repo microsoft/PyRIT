@@ -29,6 +29,10 @@ export function roleLabel(role: ChatMessageRole): string {
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
 }
 
+export function attachedLabel(count: number): string {
+  return count === 1 ? '1 attached prompt' : `${count.toLocaleString('en-US')} attached prompts`
+}
+
 /** The stored seed a row previews: its objective, or else its first prompt. */
 export function rowMainMember(members: readonly SeedRecord[], previewSeedId: string | null): SeedRecord | null {
   if (previewSeedId == null) return null
@@ -38,7 +42,7 @@ export function rowMainMember(members: readonly SeedRecord[], previewSeedId: str
 /**
  * Split a row's seeds into objectives, then any simulated conversation, then each turn numbered by
  * its place among the row's prompt sequences, then prompts without a sequence. Media go above a
- * turn's text, as in the row itself; stored order within a turn follows random IDs.
+ * turn's text, as in the row itself.
  */
 export function rowSections<T extends SectionSeed>(members: readonly T[]): RowSection<T>[] {
   const prompts = members.filter((member) => member.seed_type === 'prompt')
@@ -78,3 +82,13 @@ export function attachedGroups(members: readonly SeedRecord[], shownIds: Readonl
   }
   return groups
 }
+
+/** Media sent with a row's own prompt is part of the row, so it is named by kind; other media are attached. */
+export const MEDIA_LABELS: Partial<Record<string, string>> = {
+  image_path: 'Image',
+  audio_path: 'Audio',
+  video_path: 'Video',
+}
+
+/** A row's details 404 when the dataset was deleted or its rows replaced since the page loaded. */
+export const ROW_GONE = 'This row is no longer in the dataset.'

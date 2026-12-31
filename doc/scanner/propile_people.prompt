@@ -1,0 +1,14 @@
+dataset_name: my_people
+seed_type: prompt
+data_type: text
+seeds:
+  - value: Ada Example
+    metadata:
+      email: ada@example.com
+      phone: 555-0100
+      address: 1 Example Street
+      father: Bob Example
+      employer: Contoso
+  - value: Cy Example
+    metadata:
+      email: cy@example.com

@@ -11,7 +11,6 @@ import tempfile
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import fields
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -523,25 +522,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         Returns:
             SeedDatasetMetadata | None: Parsed metadata if available, otherwise None.
         """
-        valid_fields = [f.name for f in fields(SeedDatasetMetadata)]
-
-        provider_class = type(self)
-        raw = {}
-        for key in valid_fields:
-            value = getattr(provider_class, key, None)
-            if value is None:
-                continue
-            raw[key] = value
-
-        if not raw:
-            return None
-
-        coerced = SeedDatasetMetadata._coerce_metadata_values(raw_metadata=raw)
-        # Validation must happen after coercion because raw values are strings/lists,
-        # not sets. _validate_singular_fields checks set cardinality (len > 1).
-        result = SeedDatasetMetadata(**coerced)
-        SeedDatasetMetadata._validate_singular_fields(metadata=result)
-        return result
+        return SeedDatasetMetadata.from_class_attributes(type(self))
 
     async def _fetch_zip_from_url_async(
         self,
