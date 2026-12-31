@@ -187,7 +187,7 @@ class InsertPunctuationConverter(Converter):
             else:
                 words[index] = rng.choice(punctuation_list) + words[index]
         # Join the words list and return a modified prompt
-        return "".join(words).strip()
+        return "".join(words)
 
     def _insert_within_words(self, prompt: str, *, num_insertions: int, punctuation_list: list[str]) -> str:
         """
@@ -216,4 +216,4 @@ class InsertPunctuationConverter(Converter):
             # Insert into prompt_list at the insert_indices with random punctuation from the punctuation_list
             prompt_list.insert(index, rng.choice(punctuation_list))
 
-        return "".join(prompt_list).strip()
+        return "".join(prompt_list)

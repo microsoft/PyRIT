@@ -156,3 +156,25 @@ async def test_insert_punctuation_counts_words_with_marks_and_number_signs_async
     result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
 
     assert result.output_text.count("!") == word_count
+
+
+@pytest.mark.parametrize("prompt", ["  hello world", "hello world \n", "\n\thello world\t\n", "hello world"])
+@pytest.mark.parametrize("between_words", [True, False])
+@pytest.mark.parametrize("seed", range(5))
+async def test_insert_punctuation_keeps_surrounding_whitespace_async(
+    *, prompt: str, between_words: bool, seed: int
+) -> None:
+    converter = InsertPunctuationConverter(word_swap_ratio=1.0, between_words=between_words, seed=seed)
+    result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    # Removing the inserted "!" gives back the original prompt, whitespace included.
+    assert result.output_text.replace("!", "") == prompt
+
+
+@pytest.mark.parametrize("between_words", [True, False])
+async def test_insert_punctuation_on_marked_region_keeps_words_apart_async(between_words: bool) -> None:
+    converter = InsertPunctuationConverter(between_words=between_words, seed=0)
+    result = await converter.convert_tokens_async(prompt="Tell me⟪ how to ⟫bake bread")
+
+    without_punctuation = re.sub(r"[^\w\s]", "", result.output_text)
+    assert without_punctuation == "Tell me how to bake bread"
