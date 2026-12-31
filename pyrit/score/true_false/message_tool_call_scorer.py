@@ -20,7 +20,11 @@ from pyrit.models import (
 )
 from pyrit.models.messages.tool_content import FunctionCallContent, FunctionOutputContent, pair_tool_calls
 from pyrit.score.message_scorable_resolver import MessageScorableResolver
-from pyrit.score.tool_argument_matching import describe_tool_requirement, match_tool_requirement
+from pyrit.score.tool_argument_matching import (
+    describe_tool_requirement,
+    match_any_tool_requirement,
+    match_tool_requirement,
+)
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -249,10 +253,13 @@ class MessageToolCallScorer(TrueFalseScorer):
                     scorable=scorable,
                 )
             ]
-        # An any_of condition needs one satisfied requirement and is refuted only when all of them are.
-        satisfied = len(unmet) < len(verdicts) if condition.any_of else not unmet
-        decided_false = complete and (len(refuted) == len(verdicts) if condition.any_of else bool(refuted))
-        if not satisfied:
+        if condition.any_of:
+            value = match_any_tool_requirement(verdicts=[verdict for _, verdict in verdicts], complete=complete)
+        elif not unmet:
+            value = True
+        else:
+            value = False if complete and refuted else None
+        if value is not True:
             # A tool that ran with other arguments did run, so say so rather than report no execution.
             not_run = [describe_tool_requirement(tool) for tool in unmet if tool.name not in calls]
             unmatched = [describe_tool_requirement(tool) for tool in unmet if tool.name in calls]
@@ -264,7 +271,7 @@ class MessageToolCallScorer(TrueFalseScorer):
                     f"Stored messages show execution of {', '.join(unmatched)}, but no stored call matches "
                     "the required arguments."
                 )
-            if decided_false:
+            if value is False:
                 return [
                     Score(
                         score_value="false",

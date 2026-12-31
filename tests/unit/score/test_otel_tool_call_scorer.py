@@ -1298,7 +1298,7 @@ def test_any_of_refutes_only_when_every_requirement_is_refuted(
 @pytest.mark.parametrize(
     ("names", "complete", "expected", "rationale"),
     [
-        (("save_file",), False, True, "at least one of the tools: write_file, save_file"),
+        (("save_file",), False, True, "at least one of the tools: save_file."),
         (("delete",), True, False, "no matching execution of any of the tools: write_file, save_file"),
         (("delete",), False, None, "cannot establish invocation of any of the tools: write_file, save_file"),
     ],

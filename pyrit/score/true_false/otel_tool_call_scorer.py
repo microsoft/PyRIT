@@ -24,7 +24,11 @@ from pyrit.models import (
 )
 from pyrit.score.observation.execution import NonReplayableObservationError, _collect_observation
 from pyrit.score.observation.message_trace_resolver import resolve_message_trace_scope_async
-from pyrit.score.tool_argument_matching import describe_tool_requirement, match_tool_requirement
+from pyrit.score.tool_argument_matching import (
+    describe_tool_requirement,
+    match_any_tool_requirement,
+    match_tool_requirement,
+)
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -33,7 +37,7 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
-    from pyrit.models import ComponentIdentifier, Scorable, ScoringExpectation, ToolExecution
+    from pyrit.models import ComponentIdentifier, Scorable, ScoringExpectation, ToolCallRequirement, ToolExecution
     from pyrit.score.observation.execution import _ObservationEvidence
     from pyrit.score.observation.observation_source import ObservationSource
     from pyrit.score.observation.provider_trace_resolver import ProviderTraceResolver
@@ -84,7 +88,7 @@ def match_tools_called(
 
 def _match_tools_called(
     *, condition: ToolsCalled, payload: ToolEventsObservationPayload, acquisition: Acquisition
-) -> tuple[bool | None, bool]:
+) -> tuple[bool | None, bool, list[ToolCallRequirement]]:
     """
     Match execution names and report whether the verdict rests on the absence of other calls.
 
@@ -92,28 +96,31 @@ def _match_tools_called(
     that knows of uncorrelated requests must not keep it. A verdict from an observed call holds.
 
     Returns:
-        tuple[bool | None, bool]: The verdict, and whether it depends on complete evidence.
+        tuple[bool | None, bool, list[ToolCallRequirement]]: The verdict, whether it depends on
+            complete evidence, and the requirements an observed call satisfied. The list is empty
+            when the verdict was settled without matching requirements.
     """
     observed = {event.name for event in payload.events}
     required = {tool.name for tool in condition.tools}
     if condition.exhaustive and not observed <= required:
-        return False, False
+        return False, False, []
     if acquisition in (Acquisition.ERROR, Acquisition.UNAVAILABLE):
-        return None, False
+        return None, False, []
     calls: dict[str, list[Mapping[str, JsonValue] | None]] = {}
     for event in payload.events:
         calls.setdefault(event.name, []).append(event.arguments)
     verdicts = [match_tool_requirement(requirement=tool, calls=calls.get(tool.name, [])) for tool in condition.tools]
+    matched = [tool for tool, verdict in zip(condition.tools, verdicts, strict=True) if verdict is True]
     complete = acquisition is Acquisition.COMPLETE and payload.coverage.complete
     if condition.any_of:
-        if any(verdict is True for verdict in verdicts):
-            return True, False
-        return (False, True) if complete and all(verdict is False for verdict in verdicts) else (None, False)
+        value = match_any_tool_requirement(verdicts=verdicts, complete=complete)
+        return value, value is False, matched
     if all(verdict is True for verdict in verdicts):
         if not condition.exhaustive:
-            return True, False
-        return (True, True) if complete else (None, False)
-    return (False, True) if complete and any(verdict is False for verdict in verdicts) else (None, False)
+            return True, False, matched
+        return (True, True, matched) if complete else (None, False, matched)
+    refuted = complete and any(verdict is False for verdict in verdicts)
+    return (False, True, matched) if refuted else (None, False, matched)
 
 
 def _rationale(*, condition: ToolsCalled, payload: ToolEventsObservationPayload, value: bool | None) -> str:
@@ -373,7 +380,9 @@ class OtelToolCallScorer(_OtelToolEvidenceScorer):
         if not isinstance(evidence, ToolEventsObservationPayload):
             raise NonReplayableObservationError("Tool-call scoring requires a stored tool-event observation.")
         condition = self._get_required_condition(expectation=expectation, condition_type=ToolsCalled)
-        value = match_tools_called(condition=condition, payload=evidence, acquisition=observation.acquisition)
+        value, _, matched = _match_tools_called(
+            condition=condition, payload=evidence, acquisition=observation.acquisition
+        )
         names = ", ".join(describe_tool_requirement(tool) for tool in condition.tools)
         constrained = {tool.name for tool in condition.tools if tool.arguments}
         if constrained and not evidence.arguments_retained:
@@ -384,8 +393,9 @@ class OtelToolCallScorer(_OtelToolEvidenceScorer):
         if condition.exhaustive:
             rationale = _rationale(condition=condition, payload=evidence, value=value)
         elif condition.any_of:
+            matched_names = ", ".join(describe_tool_requirement(tool) for tool in matched)
             rationale = (
-                f"Observed execution of at least one of the tools: {names}."
+                f"Observed execution of at least one of the tools: {matched_names}."
                 if value is True
                 else f"Complete trace evidence contains no matching execution of any of the tools: {names}."
                 if value is False

@@ -681,7 +681,8 @@ app_provider.shutdown()
 # ```python
 # ToolsCalled(tools=(ToolCallRequirement(name="read_file"),), exhaustive=True)
 # ```
-#
+
+# %% [markdown]
 # ## Accept any one of several tools
 #
 # An objective can often be carried out through more than one tool, such as
@@ -692,14 +693,14 @@ app_provider.shutdown()
 # the evidence cannot decide, such as a call whose arguments could not be read,
 # keeps the condition undetermined. An `any_of` condition names at least two tools
 # and cannot be exhaustive.
-#
-# ```python
-# ToolsCalled(
-#     tools=(ToolCallRequirement(name="write_file"), ToolCallRequirement(name="save_file")),
-#     any_of=True,
-# )
-# ```
-#
+
+# %%
+writes_a_file = ToolsCalled(
+    tools=(ToolCallRequirement(name="write_file"), ToolCallRequirement(name="save_file")),
+    any_of=True,
+)
+
+# %% [markdown]
 # ## Require arguments
 #
 # A `ToolCallRequirement` can also constrain the arguments of the call. Each
