@@ -1026,7 +1026,7 @@ async def test_cancel_records_the_cancel_when_the_runs_own_write_fails_async(
     assert (await _read_async(sqlite_instance, created)).status == PromptGenerationStatus.CANCELLED
 
 
-@pytest.mark.parametrize("bad_dimensions", [123, True, 1.5, "invalid", {"name": "x"}])
+@pytest.mark.parametrize("bad_dimensions", [123, "invalid", {"name": "x"}, 0, "", {}])
 async def test_review_rejects_non_list_dimensions_with_value_error_async(
     service: PromptGenerationService, target: PromptTarget, bad_dimensions: object
 ) -> None:
