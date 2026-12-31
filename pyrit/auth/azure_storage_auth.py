@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlparse
 
 from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob import (
@@ -11,6 +10,8 @@ from azure.storage.blob import (
     generate_container_sas,
 )
 from azure.storage.blob.aio import BlobServiceClient
+
+from pyrit.common.azure_storage import parse_azure_blob_uri
 
 
 class AzureStorageAuth:
@@ -41,10 +42,10 @@ class AzureStorageAuth:
     @staticmethod
     async def get_sas_token_async(container_url: str) -> str:
         """
-        Generate a SAS token for the specified blob using a user delegation key.
+        Generate a SAS token for one Azure Blob container using a user delegation key.
 
         Args:
-            container_url (str): The URL of the Azure Blob Storage container.
+            container_url (str): HTTPS container URL on a recognised Azure Blob host, without user info or a port.
 
         Returns:
             str: The generated SAS token.
@@ -55,19 +56,22 @@ class AzureStorageAuth:
         if not container_url:
             raise ValueError(
                 "Azure Storage Container URL is not provided. The correct format "
-                "is 'https://storageaccountname.core.windows.net/containername'."
+                "is 'https://storageaccountname.blob.core.windows.net/containername'."
             )
 
-        parsed_url = urlparse(container_url)
-
-        if not parsed_url.scheme or not parsed_url.netloc or not parsed_url.path:
+        parsed_url = parse_azure_blob_uri(container_url)
+        if parsed_url is None or not parsed_url.hostname:
             raise ValueError(
                 "Invalid Azure Storage Container URL."
-                " The correct format is 'https://storageaccountname.core.windows.net/containername'."
+                " The correct format is 'https://storageaccountname.blob.core.windows.net/containername'."
             )
 
-        account_url = f"{parsed_url.scheme}://{parsed_url.netloc}"
+        container_name = parsed_url.path.removeprefix("/").removesuffix("/")
+        if not container_name or "/" in container_name:
+            raise ValueError("Invalid Azure Storage Container URL. Expected a single container name.")
 
+        account_url = f"https://{parsed_url.hostname}"
+        storage_account_name = parsed_url.hostname.split(".")[0]
         credential = DefaultAzureCredential()
 
         try:
@@ -75,9 +79,6 @@ class AzureStorageAuth:
                 user_delegation_key = await AzureStorageAuth.get_user_delegation_key_async(
                     blob_service_client=blob_service_client
                 )
-                container_name = parsed_url.path.lstrip("/")
-                storage_account_name = parsed_url.netloc.split(".")[0]
-
                 # Set start_time 5 minutes before the current time to account for any clock skew
                 start_time = datetime.now(tz=UTC) - timedelta(minutes=5)
                 expiry_time = start_time + timedelta(days=1)

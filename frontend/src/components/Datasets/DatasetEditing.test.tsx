@@ -55,7 +55,7 @@ function row(groupId: string, members: SeedRecord[], preview: string): StoredRow
       dataset_name: 'harmbench', group_id: groupId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
       preview_seed_type: members[0]?.seed_type ?? null, preview_media: [], modalities: ['text'], seed_types: [...new Set(members.map((item) => item.seed_type))],
       piece_count: members.length, objective_count: members.filter((item) => item.seed_type === 'objective').length,
-      attached_prompts: members.length - 1, harm_categories: ['hate'], has_unlabeled_harm: false,
+      attached_prompts: members.length - 1, turn_count: 0, harm_categories: ['hate'], has_unlabeled_harm: false, fingerprint: 'f'.repeat(64),
     },
   }
 }
@@ -633,7 +633,7 @@ describe('editing a dataset on its page', () => {
       rows = [row('fresh-row', [member({ id: 'fresh', seed_type: 'objective', value: 'Fresh from the source', prompt_group_id: 'fresh-row' })], 'Fresh from the source')]
       return Promise.resolve({ data: catalog })
     })
-    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
     await user.click(within(await screen.findByRole('dialog', { name: 'Reload harmbench?' })).getByRole('button', { name: 'Reload' }))
 
     expect(await screen.findByText('Fresh from the source')).toBeInTheDocument()

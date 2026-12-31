@@ -13,7 +13,7 @@
 #
 # A [technique](./0_attack_techniques.ipynb) is a named setup of one attack. It can only run with a target, a
 # scorer, and seed groups that suit it. This page shows how techniques and attacks declare their requirements. For
-# the idea behind it, see [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
+# the idea behind it, see [Requirements and Capabilities](../../contributing/4_requirements_and_capabilities.md).
 #
 # ## 1. See what techniques require
 #
@@ -80,7 +80,7 @@ factory = AttackTechniqueFactory(
 # %% [markdown]
 # `required` also accepts a target if PyRIT can
 # [put the system prompt in the user message](../targets/6_1_target_capabilities.ipynb) instead. Here's
-# [when not to use it](../../contributing/12_requirements_and_capabilities.md#rules-to-follow).
+# [when not to use it](../../contributing/4_requirements_and_capabilities.md#rules-to-follow).
 #
 # For now, a technique can't declare what its setup needs from the adversarial chat. Declare that in
 # [the scenario's `adversarial_chat`](./7_scenario_requirements.ipynb) instead.
@@ -166,6 +166,9 @@ print("adapted:", *atomic_attack.seed_group_adaptations.values())
 # | `TARGET_REQUIREMENTS` | The target being attacked |
 # | `OBJECTIVE_SCORER_REQUIREMENTS` | The scorer that decides success |
 # | `ADVERSARIAL_TARGET_REQUIREMENTS` | The adversarial chat that writes the attack's prompts |
+#
+# If the attack judges something other than a message, such as an answer that it builds from several replies, set
+# `OBJECTIVE_SCORABLE_TYPE` too. If its algorithm can't use some seed groups, override `validate_seed_group` to say why.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack

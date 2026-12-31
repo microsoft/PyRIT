@@ -57,12 +57,9 @@ class ScenarioReadiness(BaseModel):
         default_factory=list,
         description=(
             "Each passed seed group a technique, the baseline, or the scenario won't run as given, by its "
-            "position. These mark rows; whether the run can start is in issues."
+            "position. For a generator, position 0 stands for all the seed groups it writes. These mark rows; whether "
+            "the run can start is in issues."
         ),
-    )
-    unresolved_techniques: list[str] = Field(
-        default_factory=list,
-        description="Selected techniques the seed group marks leave out, because they resolve only at launch",
     )
     missing_datasets: list[str] = Field(
         default_factory=list,
@@ -78,6 +75,31 @@ class ScenarioReadiness(BaseModel):
             "Launch draws again, so it can keep other seed groups."
         ),
     )
+
+    def add_issue(self, *, role: str, component: str, reason: str, remediation: str) -> None:
+        """
+        Report a problem that keeps the run from starting.
+
+        Args:
+            role (str): The part of the run it is about, such as ``objective_scorer``.
+            component (str): What has the problem: a technique, a dataset, or the scenario.
+            reason (str): The problem.
+            remediation (str): What the user can do about it.
+        """
+        self.issues.append(
+            ScenarioConfigurationIssue(role=role, component=component, reason=reason, remediation=remediation)
+        )
+
+    def add_binding(self, *, role: str, component: str, identifier: ComponentIdentifier) -> None:
+        """
+        Record what fills a role. The bindings are saved with a run, so a resumed one must use the same.
+
+        Args:
+            role (str): The role, which is unique in the run.
+            component (str): What uses it: a technique, a dataset, or the scenario.
+            identifier (ComponentIdentifier): What fills it.
+        """
+        self.bindings.append(ScenarioRoleBinding(role=role, component=component, identifier=identifier))
 
     @property
     def ready(self) -> bool:

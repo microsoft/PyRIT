@@ -16,7 +16,7 @@
 # - `RedTeamAgent` combines converter-based attacks (encoding/obfuscation), multi-turn attacks
 #   (Crescendo, RedTeaming), and technique composition. It's organized into difficulty levels:
 #   EASY, MODERATE, and DIFFICULT.
-# - `AssertPolicy` runs stored ASSERT seed groups against a target and judges each conversation
+# - `AssertPolicy` runs ASSERT seed groups against a target and judges each conversation
 #   against the group's own policy.
 #
 # For full programming details, see
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
-from pyrit.scenario import SeedGroupQuery
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.scenario.foundry import FoundryTechnique, RedTeamAgent
 from pyrit.setup import initialize_from_config_async
 
@@ -70,12 +70,13 @@ scenario.set_params_from_args(  # type: ignore
     }
 )
 await scenario.load_datasets_async()  # type: ignore
-await scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+await runner.prepare_async()  # type: ignore
 
 print(f"Scenario: {scenario.name}")
-print(f"Atomic attacks: {scenario.atomic_attack_count}")
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-scenario_result = await scenario.run_async()  # type: ignore
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -100,13 +101,14 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## AssertPolicy
 #
-# Runs stored ASSERT seed groups [@assert2026; @agarwal2026systematization] against a target and
+# Runs ASSERT seed groups [@assert2026; @agarwal2026systematization] against a target and
 # judges each conversation against the group's own policy. Its registry name is
 # `foundry.assert_policy`. There's no default dataset: generate groups with `AssertGenerator`
 # (see [Prompt Generators](../code/executor/7_promptgen.ipynb)), store them with `AssertProvider`,
 # and pass the stored dataset name. In the GUI, **Datasets > Generate datasets** turns a written
 # policy or a bundled ASSERT behavior into a stored dataset, with an optional taxonomy review, and
-# then opens this scenario with the dataset selected.
+# then opens this scenario with the dataset selected. The scan's **Generate** tab writes seed groups
+# for a policy for that scan only.
 #
 # **CLI example:**
 #
@@ -208,10 +210,11 @@ assert_scenario.set_params_from_args(  # type: ignore
     }
 )
 await assert_scenario.load_datasets_async()  # type: ignore
-await assert_scenario.initialize_async()  # type: ignore
-print(f"Atomic attacks: {assert_scenario.atomic_attack_count}")
+runner = ScenarioRunner(assert_scenario)
+await runner.prepare_async()  # type: ignore
+print(f"Atomic attacks: {len(runner.atomic_attacks)}")
 
-assert_scenario_result = await assert_scenario.run_async()  # type: ignore
+assert_scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(assert_scenario_result)
