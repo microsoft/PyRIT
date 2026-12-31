@@ -19,6 +19,7 @@ from pyrit.models import (
     OutcomeStatistics,
 )
 from unit.memory.test_attack_analytics import make_result
+from unit.mocks import add_legacy_attack_results_async
 
 
 def _make_result(*, eval_hash: str | None, outcome: AttackOutcome) -> MagicMock:
@@ -89,7 +90,7 @@ class TestComputeTechniqueStats:
         second = make_result(index=2, outcome=AttackOutcome.ERROR)
         first.conversation_id = "first"
         second.conversation_id = "second"
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[first, second])
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=[first, second])
         eval_hash = first.atomic_attack_identifier.eval_hash
         statistics = await compute_technique_stats_async(
             memory=sqlite_instance, technique_eval_hashes=[eval_hash], include_outcome_statistics=True
@@ -104,7 +105,7 @@ class TestComputeTechniqueStats:
         chat = make_result(target_class_name="OpenAIChatTarget")
         response = make_result(index=2, outcome=AttackOutcome.FAILURE, target_class_name="OpenAIResponseTarget")
         response.conversation_id = "response"
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[chat, response])
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=[chat, response])
         eval_hash = AtomicAttackEvaluationIdentifier(chat.atomic_attack_identifier).eval_hash
 
         statistics = await compute_technique_stats_async(memory=sqlite_instance, technique_eval_hashes=[eval_hash])
@@ -339,7 +340,7 @@ class TestComputeTechniqueStatsByAttempt:
                 result_role=AttackResultRole.TARGET_FACING, attempt_index=attempt_index
             ).to_metadata()
             saved.append(result)
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=saved)
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=saved)
         eval_hash = saved[0].atomic_attack_identifier.eval_hash
 
         first = await compute_technique_stats_async(

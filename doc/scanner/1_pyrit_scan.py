@@ -54,9 +54,7 @@
 # ```
 #
 # Use an ID returned by `list-operations`. Omitting `--operation-id` leaves the run
-# unassigned. `operation` in `--memory-labels` is deprecated and will be removed in 1.4.0.
-# Until then it links the run to the saved Operation with that name when one exists,
-# and is otherwise kept as a plain name.
+# unassigned. `--memory-labels` can't name an Operation: `operation` there is an error.
 #
 # **Tip**: You can also surface user-defined scenarios. List your initializer script in the
 # `initialization_scripts` section of the config file the backend loads (see [here](../getting_started/pyrit_conf.md)).

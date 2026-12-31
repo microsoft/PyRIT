@@ -25,10 +25,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, get_args
 from uuid import UUID
 
-from pyrit.common import print_deprecation_message
 from pyrit.common.cli_helpers import (
     CONFIG_FILE_HELP,
-    validate_log_level,
     validate_log_level_argparse,
 )
 
@@ -358,7 +356,7 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
         Dictionary of labels.
 
     Raises:
-        ValueError: If JSON is invalid or contains non-string values.
+        ValueError: If JSON is invalid, contains non-string values, or names an Operation.
     """
     try:
         labels = json.loads(json_string)
@@ -375,11 +373,11 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
             raise ValueError(f"All label keys and values must be strings. Got: {key}={value}")
         validated_labels[key] = value
 
-    # TODO(PyRIT 1.4): Remove this notice with Operation name attribution.
     if "operation" in validated_labels:
-        print_deprecation_message(old_item="--memory-labels operation", new_item="--operation-id", removed_in="1.4.0")
-        # DeprecationWarning is suppressed by default in a CLI, so also print a visible note.
-        print("Note: 'operation' in --memory-labels is deprecated; use --operation-id instead.", file=sys.stderr)
+        raise ValueError(
+            "--memory-labels contains 'operation', which no longer links a run to an Operation. "
+            "Remove it, and pass the saved Operation's ID with --operation-id."
+        )
 
     return validated_labels
 
@@ -781,11 +779,6 @@ _OPERATION_ID_ARG = _ArgSpec(
     flags=["--operation-id"],
     result_key="operation_id",
     parser=UUID,
-)
-_LOG_LEVEL_ARG = _ArgSpec(
-    flags=["--log-level"],
-    result_key="log_level",
-    parser=lambda v: validate_log_level(log_level=v),
 )
 _DATASET_FILTERS_ARG = _ArgSpec(
     flags=["--dataset-filters"],

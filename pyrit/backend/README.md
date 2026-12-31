@@ -658,7 +658,7 @@ missing, duplicate, non-file, and unreferenced media parts are rejected. Media
 in any of a simulated conversation's three inline system-prompt fields follows
 the same explicit-type, multipart, ownership, and shared-reference rules. Those
 fields remain canonical `SeedPrompt` objects, not arbitrary configuration files.
-Nested prompt types must be explicit, and deprecated simulation `*_system_prompt_path`
+Nested prompt types must be explicit, and simulation `*_system_prompt_path`
 inputs are rejected before construction. Simulation configuration persists nested
 prompt values, types, parameters, and response schemas using its canonical serializer,
 not nested descriptive metadata. Adversarial association prompts remain text-only
@@ -938,11 +938,6 @@ source results keep their original strategy types.
 New and edited manual objectives are marked as non-placeholder, so even the literal
 `"Manual attack via GUI"` is preserved in summaries. Unmarked historical manual
 placeholders retain their legacy empty-summary behavior.
-
-Until PyRIT 1.4, `name` remains a deprecated input alias for `objective`, with
-the same text validation. When `objective` is omitted or null, `name` supplies
-the goal. If both are non-null they must match exactly, including empty strings;
-conflicts return 422 rather than silently discarding either value.
 
 This fixes new results, not existing malformed identifiers. Older manual results
 may have their initial objective stored as the strategy class name. History,

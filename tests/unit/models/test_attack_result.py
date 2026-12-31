@@ -464,27 +464,6 @@ class TestAttackResultValidation:
         result = AttackResult(conversation_id="c1", objective="test", timestamp="2026-01-01T12:00:00+00:00")
         assert result.timestamp == datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
-    def test_legacy_attribution_labels_are_normalized_without_mutation(self) -> None:
-        labels = {"operator": "alice", "operation": "nightly", "team": "red"}
-
-        with pytest.warns(DeprecationWarning, match="removed in 1.4.0"):
-            result = AttackResult(conversation_id="c1", objective="test", labels=labels)
-
-        assert result.operator == "alice"
-        assert result.operation == "nightly"
-        assert result.labels == {"team": "red"}
-        assert labels == {"operator": "alice", "operation": "nightly", "team": "red"}
-        assert result.model_dump(mode="json")["labels"] == {"team": "red"}
-
-    def test_conflicting_legacy_attribution_label_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="operator conflicts"):
-            AttackResult(
-                conversation_id="c1",
-                objective="test",
-                operator="alice",
-                labels={"operator": "bob"},
-            )
-
     @pytest.mark.parametrize("field_name", ["operator", "operation"])
     def test_attribution_value_longer_than_128_is_rejected(self, field_name: str) -> None:
         with pytest.raises(ValueError, match="at most 128"):
@@ -504,12 +483,6 @@ class TestAttackResultValidation:
         assert dumped["operator"] == "alice"
         assert dumped["operation"] == "nightly"
         assert dumped["labels"] == {"team": "red"}
-
-        result.labels["operator"] = "legacy-mutation"
-        assert result.model_dump(mode="json")["labels"] == {
-            "team": "red",
-            "operator": "legacy-mutation",
-        }
 
 
 class TestAttackResultDuplicate:

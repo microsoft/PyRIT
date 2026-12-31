@@ -26,7 +26,7 @@
 # Passed-in labels will be combined with `GLOBAL_MEMORY_LABELS` into one dictionary. In the case of collisions,
 # the passed-in labels take precedence.
 #
-# You can query AzureSQL or SQLite for prompts with labels such as `operator`, `campaign`, or `harm_category`.
+# You can query AzureSQL or SQLite for attacks by `operator`, or with labels such as `campaign` or `harm_category`.
 # Select a saved Operation with `operation_id`; it is separate from memory labels.
 #
 # Labels are stored on attack results. To get the prompts for a label, query the attack results

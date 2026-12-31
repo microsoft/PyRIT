@@ -13,7 +13,8 @@ const API_RESPONSES: Record<string, unknown> = {
   "/auth/access": { isAdmin: false },
   "/labels": {
     source: "attacks",
-    labels: { operator: ["test"], operation: ["feedback"] },
+    labels: {},
+    operators: ["test"],
   },
   "/attacks": { items: [], pagination: EMPTY_PAGINATION },
 };

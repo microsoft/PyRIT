@@ -25,6 +25,7 @@ from pyrit.models import (
     Operation,
     Score,
 )
+from unit.mocks import add_legacy_attack_results_async
 
 
 @pytest.fixture(name="metadata_attack")
@@ -56,7 +57,7 @@ async def metadata_attack_async(sqlite_instance: SQLiteMemory) -> AttackResult:
             for kind in (ConversationType.PREPARATION, ConversationType.ADVERSARIAL)
         },
     )
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[attack])
     return attack
 
 
@@ -111,7 +112,7 @@ async def test_metadata_validates_off_page_membership_without_mapping_full_refer
 async def test_metadata_names_saved_operation_by_id_and_current_name_async(sqlite_instance: SQLiteMemory) -> None:
     operation = await sqlite_instance.add_operation_async(Operation(name="Contoso Assessment"))
     attack = AttackResult(conversation_id="main", objective="Saved objective", operation_id=operation.id)
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[attack])
 
     metadata = await AttackService().get_attack_metadata_async(attack_result_id=attack.attack_result_id)
 
@@ -159,7 +160,7 @@ async def test_metadata_preserves_canonical_execution_policy_without_scenario_pr
         ),
         metadata={"target_registry_name": "original-target"},
     )
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[attack])
     service = AttackService()
     metadata = await service.get_attack_metadata_async(attack_result_id=attack.attack_result_id)
     legacy = await service.get_attack_async(attack_result_id=attack.attack_result_id)
@@ -240,7 +241,7 @@ async def test_paged_conversation_read_keeps_the_saved_scoring_async(sqlite_inst
             attack_identifier=ComponentIdentifier(class_name="SavedAttack", class_module="pyrit.executor.attack")
         ),
     )
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[attack])
     service = AttackService()
 
     full = await service.get_conversation_messages_async(

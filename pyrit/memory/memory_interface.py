@@ -232,7 +232,7 @@ from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import (
     ATTRIBUTION_FIELDS,
     ATTRIBUTION_VALUE_MAX_LENGTH,
-    normalize_legacy_attack_attribution,
+    reject_attribution_labels,
 )
 from pyrit.models.seeds.seed_dataset_summary import INLINE_MEDIA_DATA_TYPES
 
@@ -331,9 +331,7 @@ def _normalize_attribution_filter_values(*, field: str, raw: str | Sequence[obje
 
 def _activity_operation_name(entry: AttackResultEntry | ScenarioResultEntry) -> str | None:
     """
-    Read the deprecated Operation name stored on activity.
-
-    TODO(PyRIT 1.4): Remove this helper with Operation name attribution.
+    Read the Operation name that activity from before Operation IDs was saved with.
 
     Returns:
         str | None: The attack's dedicated name, else the ``operation`` label, else None.
@@ -344,22 +342,26 @@ def _activity_operation_name(entry: AttackResultEntry | ScenarioResultEntry) -> 
     return name
 
 
-def _check_operation_name_change(*, existing: AttackResultEntry | ScenarioResultEntry, incoming: str | None) -> None:
+def _check_attribution_update(
+    *, existing: AttackResultEntry | ScenarioResultEntry, update_fields: Mapping[str, Any]
+) -> None:
     """
-    Allow changing the Operation name only on activity without an Operation ID, as before IDs existed.
-
-    TODO(PyRIT 1.4): Remove this helper with Operation name attribution.
+    Keep the Operation of saved activity, and attribution out of attack labels.
 
     Raises:
-        ValueError: If the name of activity attributed by Operation ID changes.
+        ValueError: If an update changes the activity's Operation ID or name, or an attack's updated labels name
+            an operator or Operation.
     """
-    if incoming == _activity_operation_name(existing):
-        return
-    if existing.operation_id is not None:
+    labels = update_fields.get("labels") or {}
+    if isinstance(existing, AttackResultEntry):
+        reject_attribution_labels(labels)
+    name = _activity_operation_name(existing)
+    if (
+        update_fields.get("operation_id", existing.operation_id) != existing.operation_id
+        or update_fields.get("operation", name) != name
+        or labels.get("operation", name) != name
+    ):
         raise ValueError("Operation attribution is immutable")
-    print_deprecation_message(
-        old_item="Changing the Operation name of saved activity", new_item="operation_id", removed_in="1.4.0"
-    )
 
 
 def _operation_ids(items: Sequence[object]) -> set[uuid.UUID]:
@@ -796,13 +798,11 @@ class _AttackResultQuery:
 
     def __post_init__(self) -> None:
         """
-        Snapshot mutable inputs and normalize legacy attribution aliases.
-
-        TODO(PyRIT 1.4): Remove attribution handling in ``labels``.
+        Snapshot mutable inputs.
 
         Raises:
-            ValueError: If result selection is invalid, or attribution aliases conflict
-                or exceed their maximum length.
+            ValueError: If result selection is invalid, an attribution value exceeds its maximum length,
+                or ``labels`` filters by attribution.
         """
         object.__setattr__(self, "result_selection", AttackResultSelection(self.result_selection))
         validate_text_search(value=self.objective, pattern=self.objective_pattern)
@@ -823,21 +823,10 @@ class _AttackResultQuery:
         if self.labels is not None:
             labels = {key: value if isinstance(value, str) else tuple(value) for key, value in self.labels.items()}
             for field_name in ATTRIBUTION_FIELDS:
-                if field_name not in labels:
-                    continue
-                legacy_values = _normalize_attribution_filter_values(
-                    field=f"labels.{field_name}",
-                    raw=labels.pop(field_name),
-                )
-                dedicated_values = getattr(self, field_name)
-                if dedicated_values is not None and set(dedicated_values) != set(legacy_values):
-                    raise ValueError(f"{field_name} conflicts with legacy labels.{field_name}")
-                print_deprecation_message(
-                    old_item=f"_AttackResultQuery.labels['{field_name}']",
-                    new_item=f"_AttackResultQuery.{field_name}",
-                    removed_in="1.4.0",
-                )
-                object.__setattr__(self, field_name, legacy_values)
+                if field_name in labels:
+                    raise ValueError(
+                        f"Attack results have no '{field_name}' label. Filter by {field_name} instead of labels."
+                    )
             object.__setattr__(self, "labels", MappingProxyType(labels) if labels else None)
 
 
@@ -1125,7 +1114,7 @@ class MemoryInterface(abc.ABC):
         """
         Permanently remove an Operation that no findings, attacks, or scenario runs refer to by ID.
 
-        Activity attributed only by a deprecated Operation name does not prevent deletion and is unchanged.
+        Activity saved with only an Operation name does not prevent deletion and is unchanged.
 
         Raises:
             LookupError: If the Operation does not exist.
@@ -1409,36 +1398,21 @@ class MemoryInterface(abc.ABC):
                 raise RuntimeError("Prompt generation deletion did not return a database cursor result.")
             return bool(result.rowcount)
 
-    async def resolve_operation_id_async(
-        self, *, operation_id: uuid.UUID | str | None, operation_name: str | None = None
-    ) -> uuid.UUID | None:
+    async def resolve_operation_id_async(self, *, operation_id: uuid.UUID | str | None) -> uuid.UUID | None:
         """
-        Return the saved Operation for an ID or a deprecated Operation name, without creating one.
-
-        An ID takes precedence over a name. Names match regardless of case and surrounding whitespace.
-        Until 1.4.0, a name that matches no saved Operation is kept as a plain name rather than rejected.
-
-        TODO(PyRIT 1.4): Remove ``operation_name`` with Operation name attribution.
+        Return the ID of a saved Operation.
 
         Returns:
-            uuid.UUID | None: The saved Operation's ID, or None when no ID is given and no saved Operation
-                has the name.
+            uuid.UUID | None: The saved Operation's ID, or None when no ID is given.
 
         Raises:
             ValueError: If the ID is malformed.
             LookupError: If the ID does not belong to a saved Operation.
         """
-        if operation_name is not None:
-            print_deprecation_message(
-                old_item="Attributing activity by Operation name", new_item="operation_id", removed_in="1.4.0"
-            )
-        if operation_id is not None:
-            normalized = operation_id if isinstance(operation_id, uuid.UUID) else uuid.UUID(str(operation_id))
-            return (await self.require_operation_async(operation_id=normalized)).id
-        if operation_name is None:
+        if operation_id is None:
             return None
-        operations = await self.get_operations_async(name=operation_name)
-        return operations[0].id if operations else None
+        normalized = operation_id if isinstance(operation_id, uuid.UUID) else uuid.UUID(str(operation_id))
+        return (await self.require_operation_async(operation_id=normalized)).id
 
     async def add_finding_async(self, *, finding: Finding, evidence: FindingEvidence | None = None) -> Finding:
         """
@@ -3667,14 +3641,7 @@ class MemoryInterface(abc.ABC):
                             entry_in_session, (AttackResultEntry, ScenarioResultEntry)
                         )
                         current = entry_in_session if entry_in_session is not None else entry
-                        if "operation_id" in update_fields and update_fields["operation_id"] != current.operation_id:
-                            raise ValueError("Operation attribution is immutable")
-                        if "operation" in update_fields:
-                            _check_operation_name_change(existing=current, incoming=update_fields["operation"])
-                        if "operation" in (update_fields.get("labels") or {}):
-                            _check_operation_name_change(
-                                existing=current, incoming=update_fields["labels"]["operation"]
-                            )
+                        _check_attribution_update(existing=current, update_fields=update_fields)
                         self._validate_activity_operation(session=session, entry=entry, existing=entry_in_session)
                     if entry_in_session is None:
                         entry_in_session = session.merge(entry)
@@ -8368,23 +8335,20 @@ class MemoryInterface(abc.ABC):
         existing: AttackResultEntry | ScenarioResultEntry | None = None,
     ) -> None:
         """
-        Enforce saved references and keep Operation IDs and ID-attributed names unchanged on existing activity.
-
-        Until 1.4.0, new activity may still carry only an Operation name, with a deprecation warning.
-
-        TODO(PyRIT 1.4): Reject Operation names on new activity and drop the name checks.
+        Require new activity to refer to a saved Operation by ID, and keep the Operation of existing activity.
 
         Raises:
             LookupError: If the supplied Operation does not exist.
-            ValueError: If an existing ID, or the name of ID-attributed activity, changes.
+            ValueError: If new activity has an Operation name, or existing activity's Operation changes.
         """
+        name = _activity_operation_name(entry)
         if existing is not None:
-            if entry.operation_id != existing.operation_id:
+            if entry.operation_id != existing.operation_id or name != _activity_operation_name(existing):
                 raise ValueError("Operation attribution is immutable")
-            _check_operation_name_change(existing=existing, incoming=_activity_operation_name(entry))
-        elif entry.operation_id is None and _activity_operation_name(entry) is not None:
-            print_deprecation_message(
-                old_item="Saving activity with only an Operation name", new_item="operation_id", removed_in="1.4.0"
+        elif name is not None:
+            raise ValueError(
+                f"New activity cannot be saved with the Operation name {name!r}. "
+                "Set operation_id to the ID of a saved Operation instead."
             )
         if entry.operation_id is not None and session.get(OperationEntry, entry.operation_id) is None:
             raise LookupError(f"Operation {entry.operation_id} not found")
@@ -8447,8 +8411,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
-                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or labels name an
+                operator or Operation.
             AttackStateConflictError: An expected field or creation identity changed, or a prepared
                 conversation ID is already in use.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
@@ -8585,8 +8549,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
-                with the dedicated value.
+            ValueError: If updated labels name an operator or Operation.
         """
         with closing(self._get_session()) as session, session.begin():
             entry = self._get_locked_attack_result(session=session, attack_result_id=attack_result_id)
@@ -8684,17 +8647,12 @@ class MemoryInterface(abc.ABC):
         Persist prepared fields and their identifier references in the caller's transaction.
 
         Raises:
-            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, names a
-                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If an update changes the attack's Operation, names a key derived from the atomic attack
+                identifier, or its labels name an operator or Operation.
         """
         self._reject_derived_attack_result_fields(update_fields=update_fields)
-        update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
         # Check attribution against the unchanged row before any field (such as labels) is written.
-        if "operation_id" in update_fields and update_fields["operation_id"] != entry.operation_id:
-            raise ValueError("Operation attribution is immutable")
-        if "operation" in update_fields:
-            _check_operation_name_change(existing=entry, incoming=update_fields["operation"])
+        _check_attribution_update(existing=entry, update_fields=update_fields)
         for field_name, value in update_fields.items():
             if field_name == "atomic_attack_identifier":
                 self._update_attack_result_identifier(session=session, entry=entry, identifier=value)
@@ -8749,47 +8707,6 @@ class MemoryInterface(abc.ABC):
         )
         return session.get(AttackResultEntry, result_id, populate_existing=True)
 
-    @staticmethod
-    def _normalize_attack_result_label_update(
-        *, entry: AttackResultEntry, update_fields: dict[str, Any]
-    ) -> dict[str, Any]:
-        """
-        Move legacy ``labels.operator`` / ``labels.operation`` aliases in an update to their columns.
-
-        Stored rows are read back through ``AttackResult``, which rejects a legacy alias that disagrees
-        with the dedicated column. Applying the same normalization as an insert keeps an update from
-        committing a row that every later read would fail on.
-
-        TODO(PyRIT 1.4): Remove with legacy attribution label aliases.
-
-        Args:
-            entry (AttackResultEntry): The row being updated, for its current attribution values.
-            update_fields (dict[str, Any]): The requested column updates.
-
-        Returns:
-            dict[str, Any]: The update fields with the aliases moved to the columns they name, or the input
-                when there are none.
-
-        Raises:
-            ValueError: If an alias is invalid or conflicts with the row's (or the update's) dedicated value.
-        """
-        labels = update_fields.get("labels")
-        if not labels or not any(field in labels for field in ATTRIBUTION_FIELDS):
-            return update_fields
-        remaining, operator, operation = normalize_legacy_attack_attribution(
-            labels=labels,
-            operator=update_fields.get("operator", entry.operator),
-            operation=update_fields.get("operation", entry.operation),
-        )
-        normalized = {**update_fields, "labels": remaining}
-        # Write only the columns this update names, so the row's other attribution column is not
-        # rewritten with the value read before the update (a concurrent change would be lost).
-        resolved = {"operator": operator, "operation": operation}
-        for attribution_field in ATTRIBUTION_FIELDS:
-            if attribution_field in labels or attribution_field in update_fields:
-                normalized[attribution_field] = resolved[attribution_field]
-        return normalized
-
     def _execute_update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
         Update specific fields of an existing AttackResultEntry identified by conversation_id.
@@ -8807,8 +8724,7 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If update_fields is empty, or its labels name an operator or Operation.
         """
         if not update_fields:
             raise ValueError("update_fields must not be empty")
@@ -8823,7 +8739,6 @@ class MemoryInterface(abc.ABC):
         # When duplicate rows exist for the same conversation_id (legacy bug),
         # pick the newest entry — it has the most up-to-date data.
         target_entry = max(entries, key=lambda e: e.timestamp)
-        update_fields = self._normalize_attack_result_label_update(entry=target_entry, update_fields=update_fields)
         self._update_entries(entries=[target_entry], update_fields=update_fields)
         return True
 
@@ -8839,8 +8754,7 @@ class MemoryInterface(abc.ABC):
             True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
-                or conflicts with the dedicated value.
+            ValueError: If updated labels name an operator or Operation.
         """
         try:
             attack_result_uuid = uuid.UUID(attack_result_id)
@@ -8857,7 +8771,6 @@ class MemoryInterface(abc.ABC):
         )
         if not entries:
             return False
-        update_fields = self._normalize_attack_result_label_update(entry=entries[0], update_fields=update_fields)
         self._update_entries(entries=[entries[0]], update_fields=update_fields)
         return True
 
@@ -8926,9 +8839,7 @@ class MemoryInterface(abc.ABC):
             include_scenario_attacks (bool, optional): Whether to include attacks created as part
                 of scenario runs. Defaults to ``True``.
             labels (Mapping[str, str | Sequence[str]] | None, optional): Filter results
-                by arbitrary attack labels. The legacy ``operator`` and ``operation`` aliases
-                are accepted through PyRIT 1.3 and normalized to dedicated filters. Entries
-                are AND-combined across label names; within a
+                by arbitrary attack labels. Entries are AND-combined across label names; within a
                 single entry, a string value is an equality match and a sequence value is
                 an OR match over the listed values. An empty sequence applies no filter
                 for that label. Defaults to None.
@@ -12750,8 +12661,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, an update names a
-                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+                key derived from the atomic attack identifier, or labels name an operator or Operation.
             AttackStateConflictError: An expected field or creation identity changed, or a prepared
                 conversation ID is already in use.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
@@ -12786,8 +12696,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
-            ValueError: If an update names a key derived from the atomic attack identifier, or a legacy
-                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If an update names a key derived from the atomic attack identifier, or its labels name an
+                operator or Operation.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_conditionally,
@@ -12832,8 +12742,7 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If update_fields is empty, or its labels name an operator or Operation.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result, conversation_id=conversation_id, update_fields=update_fields
@@ -12851,8 +12760,7 @@ class MemoryInterface(abc.ABC):
             True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
-                or conflicts with the dedicated value.
+            ValueError: If updated labels name an operator or Operation.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_by_id, attack_result_id=attack_result_id, update_fields=update_fields
@@ -12923,9 +12831,7 @@ class MemoryInterface(abc.ABC):
             include_scenario_attacks (bool, optional): Whether to include attacks created as part
                 of scenario runs. Defaults to ``True``.
             labels (Mapping[str, str | Sequence[str]] | None, optional): Filter results
-                by arbitrary attack labels. The legacy ``operator`` and ``operation`` aliases
-                are accepted through PyRIT 1.3 and normalized to dedicated filters. Entries
-                are AND-combined across label names; within a
+                by arbitrary attack labels. Entries are AND-combined across label names; within a
                 single entry, a string value is an equality match and a sequence value is
                 an OR match over the listed values. An empty sequence applies no filter
                 for that label. Defaults to None.

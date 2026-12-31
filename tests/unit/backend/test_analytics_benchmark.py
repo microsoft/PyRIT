@@ -32,6 +32,7 @@ from test_support.analytics_benchmark import (  # noqa: F401
     sqlite_instance,
 )
 from unit.memory.test_attack_analytics import make_result
+from unit.mocks import add_legacy_attack_results_async
 
 
 @pytest.fixture
@@ -230,8 +231,8 @@ async def test_wrong_page_bounds_and_repeated_continuations_fail(
     empty = await analytics_service.results_async()
     with pytest.raises(ValueError, match="full page"):
         measurements._validate(kind="page", data=empty, previous=None, lower_count=100_000)
-    await sqlite_instance.add_attack_results_to_memory_async(
-        attack_results=[make_result(index=index) for index in range(1, 27)]
+    await add_legacy_attack_results_async(
+        sqlite_instance, attack_results=[make_result(index=index) for index in range(1, 27)]
     )
     page = await analytics_service.results_async(query=AttackAnalyticsResultsQuery(limit=25))
     with pytest.raises(ValueError, match="disjoint"):

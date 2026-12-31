@@ -10,6 +10,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from pyrit.common import default_values
+from pyrit.models.operation import reject_operation_label
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -24,7 +25,8 @@ async def resolve_run_operation_async(
     """
     Work out a run's Operation, and the labels to save with it and its attacks.
 
-    A resumed run keeps the Operation it was saved with. Its parameters may name it again, but not another one.
+    A resumed run keeps the Operation it was saved with. Its parameters may repeat it, but not name another one.
+    That includes the ``operation`` label of a run saved before Operation IDs, which its new attacks don't get.
 
     Args:
         memory (MemoryInterface): Where Operations are stored.
@@ -33,39 +35,23 @@ async def resolve_run_operation_async(
 
     Returns:
         tuple[uuid.UUID | None, dict[str, str]]: The Operation, and the run's labels.
+
+    Raises:
+        ValueError: If the labels of a new run or ``GLOBAL_MEMORY_LABELS`` name an Operation, or a resumed run's
+            Operation changes.
+        LookupError: If a new run's Operation isn't saved.
     """
+    reject_operation_label(
+        ast.literal_eval(default_values.get_non_required_value(env_var_name="GLOBAL_MEMORY_LABELS") or "{}"),
+        source="GLOBAL_MEMORY_LABELS",
+    )
     labels: dict[str, str] = dict(params.get("memory_labels") or {})
-    name = labels.pop("operation", None)
     raw_id = params.get("operation_id")
     operation_id = uuid.UUID(str(raw_id)) if raw_id is not None else None
-    if stored_result is not None:
-        await _require_same_operation_async(
-            memory=memory, operation_id=operation_id, name=name, stored_result=stored_result
-        )
-        operation_id, name = stored_result.operation_id, stored_result.labels.get("operation")
-    elif operation_id is not None:
-        operation_id = await memory.resolve_operation_id_async(operation_id=operation_id, operation_name=name)
-        name = None
-    else:
-        name = name or _get_default_operation_name()
-        operation_id = await memory.resolve_operation_id_async(operation_id=None, operation_name=name)
-    # TODO(PyRIT 1.4): Remove with Operation name attribution, which keeps the name on the run and its attacks.
-    if name is not None:
-        labels["operation"] = name
-    return operation_id, labels
-
-
-async def _require_same_operation_async(
-    *, memory: MemoryInterface, operation_id: uuid.UUID | None, name: str | None, stored_result: ScenarioResult
-) -> None:
-    requested: list[uuid.UUID | None] = [operation_id] if operation_id is not None else []
-    if name is not None and name != stored_result.labels.get("operation"):
-        requested.append(await memory.resolve_operation_id_async(operation_id=None, operation_name=name))
-    if any(one is None or one != stored_result.operation_id for one in requested):
+    if stored_result is None:
+        reject_operation_label(labels)
+        return await memory.resolve_operation_id_async(operation_id=operation_id), labels
+    saved_name = stored_result.labels.get("operation")
+    if operation_id not in (None, stored_result.operation_id) or labels.pop("operation", saved_name) != saved_name:
         raise ValueError("Operation attribution is immutable on resume")
-
-
-def _get_default_operation_name() -> str | None:
-    labels = ast.literal_eval(default_values.get_non_required_value(env_var_name="GLOBAL_MEMORY_LABELS") or "{}")
-    name = labels.get("operation")
-    return str(name) if name is not None else None
+    return stored_result.operation_id, labels

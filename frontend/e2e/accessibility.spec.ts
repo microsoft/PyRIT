@@ -222,7 +222,7 @@ test.describe("Accessibility", () => {
       }
       if (path === "/version") return json(mockVersion({ display: "a11y-test" }));
       if (path === "/labels") {
-        return json({ source: "attacks", labels: { operator: ["roakey"], operation: [] } });
+        return json({ source: "attacks", labels: {}, operators: ["roakey"] });
       }
       if (path === "/attacks") return json({ items: [], total: 0, limit: 5, offset: 0 });
       return json({});

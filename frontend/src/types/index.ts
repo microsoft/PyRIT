@@ -1392,8 +1392,6 @@ export interface CreateAttackRequest {
   target_binding?: TargetBinding
   /** The attack goal, independent of the ManualAttack strategy type. */
   objective?: string | null | undefined
-  /** @deprecated Use objective. Non-null name and objective must match if both are supplied. */
-  name?: string
   chat_scorer?: RegisteredComponentReference | null
   operator?: string
   operation_id?: string

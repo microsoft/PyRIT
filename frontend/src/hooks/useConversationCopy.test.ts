@@ -233,9 +233,9 @@ describe('useConversationCopy', () => {
     expect(createAttack).toHaveBeenCalledWith(expect.objectContaining({
       target_registry_name: undefined,
       objective: sent,
-      labels: { operator: 'me' },
+      operator: 'me',
+      labels: {},
     }))
-    expect(createAttack.mock.calls[0][0]).not.toHaveProperty('name')
     expect(saveConversation).not.toHaveBeenCalled()
     expect(options.onConversationCreated).toHaveBeenCalledWith('retry', 'retry-conv', objective, null)
     expect(options.restoreRecoverableDraft).toHaveBeenCalled()

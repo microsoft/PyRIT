@@ -56,6 +56,7 @@ from pyrit.models import (
     TargetIdentifier,
     UndeterminedScoreError,
 )
+from pyrit.models.operation import reject_operation_label
 from pyrit.prompt_target import (
     CapabilityName,
     TargetRequirements,
@@ -574,12 +575,17 @@ class _DefaultAttackStrategyEventHandler(StrategyEventHandler[AttackStrategyCont
         round-trip into ``AttackResultEntry``. Without it,
         ``attribution_parent_id`` stays None.
 
+        The ``operator`` memory label, which ``GLOBAL_MEMORY_LABELS`` usually sets, becomes the result's operator.
+
         Args:
             context: The per-task AttackContext.
             result: The AttackResult that is about to be persisted.
         """
         attribution = context._attribution
         result.operation_id = context.params.operation_id
+        if "operator" in result.labels:
+            result.labels = dict(result.labels)
+            result.operator = result.labels.pop("operator")
         if context._atomic_attack_identifier is not None:
             result.atomic_attack_identifier = context._atomic_attack_identifier
         result.metadata.update(context._result_metadata)
@@ -863,8 +869,6 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             logger=logger,
         )
         self._default_event_handler = event_handler
-        # TODO(PyRIT 1.4): Remove with Operation name attribution from GLOBAL_MEMORY_LABELS.
-        self._global_operation_name = self._memory_labels.pop("operation", None)
         # Local import avoids the component package's import cycle through attack config.
         from pyrit.executor.attack.component.prepended_conversation_config import (
             PrependedConversationConfig,
@@ -1263,36 +1267,21 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
 
     async def _resolve_operation_async(self, *, context: AttackStrategyContextT) -> None:
         """
-        Resolve the execution's saved Operation before setup, accepting deprecated Operation names.
+        Check the execution's saved Operation before setup.
 
-        An explicit ID wins, and a ``memory_labels["operation"]`` name is then removed. Otherwise the name,
-        or one from ``GLOBAL_MEMORY_LABELS``, stays in the labels so prompts and the result keep it, and
-        links the execution to the saved Operation with that name when one exists. Executions attributed
-        by a parent, such as a scenario, keep the labels and ID the parent resolved. An ID that an enclosing
-        execution or batch already admitted is not checked again, so a mid-run deletion doesn't stop the run.
+        An ID that an enclosing execution or batch already admitted is not checked again, so a mid-run deletion
+        doesn't stop the run.
 
         Raises:
-            ValueError: If the ID is malformed.
+            ValueError: If the ID is malformed, or the labels name an Operation.
             LookupError: If the ID does not belong to a saved Operation.
         """
-        labels = context.memory_labels
-        # TODO(PyRIT 1.4): Remove name handling with Operation name attribution; keep only the ID check.
-        operation_name = labels.get("operation")
+        reject_operation_label(self._memory_labels, source="GLOBAL_MEMORY_LABELS")
+        reject_operation_label(context.memory_labels)
         operation_id = context.params.operation_id
-        if context._attribution is not None:
-            if operation_id is not None:
-                operation_name = None
-        elif operation_id is not None:
-            if operation_name is not None:
-                context.memory_labels = {key: value for key, value in labels.items() if key != "operation"}
-        elif operation_name is None and self._global_operation_name is not None:
-            operation_name = self._global_operation_name
-            context.memory_labels = {**labels, "operation": operation_name}
-        if operation_id is not None and operation_id in _admitted_operation_ids.get():
+        if operation_id is None or operation_id in _admitted_operation_ids.get():
             return
-        resolved = await CentralMemory.get_memory_instance().resolve_operation_id_async(
-            operation_id=operation_id, operation_name=operation_name
-        )
+        resolved = await CentralMemory.get_memory_instance().resolve_operation_id_async(operation_id=operation_id)
         if resolved != operation_id:
             context.params = dataclasses.replace(context.params, operation_id=resolved)
 

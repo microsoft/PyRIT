@@ -9,7 +9,6 @@ import json
 import os
 import tempfile
 import uuid
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -240,8 +239,7 @@ class TestAttackRoutes:
             assert response.status_code == status.HTTP_200_OK
             assert mock_service.list_attacks_async.call_args.kwargs["include_scenario_attacks"] is False
 
-    @pytest.mark.parametrize("field", ["objective", "name"])
-    def test_create_attack_success(self, *, client: TestClient, field: str) -> None:
+    def test_create_attack_success(self, client: TestClient) -> None:
         """Test successful attack creation."""
         now = datetime.now(UTC)
 
@@ -256,15 +254,10 @@ class TestAttackRoutes:
             )
             mock_get_service.return_value = mock_service
 
-            with (
-                pytest.warns(DeprecationWarning, match="CreateAttackRequest.objective")
-                if field == "name"
-                else nullcontext()
-            ):
-                response = client.post(
-                    "/api/attacks",
-                    json={"target_registry_name": "target-1", field: "Test objective"},
-                )
+            response = client.post(
+                "/api/attacks",
+                json={"target_registry_name": "target-1", "objective": "Test objective"},
+            )
 
             assert response.status_code == status.HTTP_201_CREATED
             data = response.json()
@@ -272,93 +265,12 @@ class TestAttackRoutes:
             request = mock_service.create_attack_async.call_args.kwargs["request"]
             assert request.objective == "Test objective"
 
-    def test_create_attack_rejects_conflicting_objective_alias(self, client: TestClient) -> None:
-        with (
-            patch("pyrit.backend.routes.attacks.get_attack_service") as service,
-            pytest.warns(DeprecationWarning, match="CreateAttackRequest.objective"),
-        ):
-            response = client.post("/api/attacks", json={"objective": "", "name": "Legacy objective"})
+    @pytest.mark.parametrize("body", [{"name": "Old name"}, {"operation": "Name"}, {"labels": {"operator": "alice"}}])
+    def test_create_attack_rejects_replaced_inputs(self, client: TestClient, body: dict[str, object]) -> None:
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as service:
+            response = client.post("/api/attacks", json=body)
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         service.assert_not_called()
-
-    @pytest.mark.parametrize("legacy_name", ["operator", "operation"])
-    def test_legacy_attribution_alias_accepts_value_at_limit(self, client: TestClient, legacy_name: str) -> None:
-        """A legacy alias accepts the dedicated parameter's maximum value length."""
-        value = "x" * 128
-        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
-            mock_service = MagicMock()
-            mock_service.list_attacks_async = AsyncMock(
-                return_value=AttackListResponse(
-                    items=[],
-                    pagination=PaginationInfo(limit=20, has_more=False, next_cursor=None, prev_cursor=None),
-                )
-            )
-            mock_get_service.return_value = mock_service
-
-            response = client.get("/api/attacks", params={"label": f"{legacy_name}:{value}"})
-
-        assert response.status_code == status.HTTP_200_OK
-        assert mock_service.list_attacks_async.call_args.kwargs[legacy_name] == [value]
-
-    @pytest.mark.parametrize("legacy_name", ["operator", "operation"])
-    def test_legacy_attribution_alias_rejects_value_over_limit(self, client: TestClient, legacy_name: str) -> None:
-        """A legacy alias rejects values beyond the dedicated parameter's maximum length."""
-        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
-            response = client.get("/api/attacks", params={"label": f"{legacy_name}:{'x' * 129}"})
-
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-        mock_get_service.assert_not_called()
-
-    def test_legacy_operator_alias_same_set_in_any_order(self, client: TestClient) -> None:
-        """An identical operator set in a different order reaches the service unchanged."""
-        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
-            mock_service = MagicMock()
-            mock_service.list_attacks_async = AsyncMock(
-                return_value=AttackListResponse(
-                    items=[],
-                    pagination=PaginationInfo(limit=20, has_more=False, next_cursor=None, prev_cursor=None),
-                )
-            )
-            mock_get_service.return_value = mock_service
-
-            response = client.get(
-                "/api/attacks",
-                params=[
-                    ("operator", "alice"),
-                    ("operator", "bob"),
-                    ("label", "operator:bob"),
-                    ("label", "operator:alice"),
-                ],
-            )
-
-        assert response.status_code == status.HTTP_200_OK
-        assert sorted(mock_service.list_attacks_async.call_args.kwargs["operator"]) == ["alice", "bob"]
-
-    def test_legacy_operator_alias_ignores_duplicate_values(self, client: TestClient) -> None:
-        """Duplicates on either side still describe one filter, not a conflict.
-
-        IN (...) and the pagination fingerprint both deduplicate values, so
-        one alice and two alices are the same filter set.
-        """
-        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
-            mock_service = MagicMock()
-            mock_service.list_attacks_async = AsyncMock(
-                return_value=AttackListResponse(
-                    items=[],
-                    pagination=PaginationInfo(limit=20, has_more=False, next_cursor=None, prev_cursor=None),
-                )
-            )
-            mock_get_service.return_value = mock_service
-
-            response = client.get(
-                "/api/attacks",
-                params=[("operator", "alice"), ("label", "operator:alice"), ("label", "operator:alice")],
-            )
-
-        assert response.status_code == status.HTTP_200_OK
-        # The legacy alias list is forwarded verbatim; downstream IN filters and
-        # the pagination fingerprint deduplicate it, so the set is the contract.
-        assert set(mock_service.list_attacks_async.call_args.kwargs["operator"]) == {"alice"}
 
     def test_create_attack_half_branch_spec_is_a_bad_request(self, client: TestClient) -> None:
         """A half provided branching spec answers 400 like the conversation endpoint, not 404."""
@@ -957,29 +869,13 @@ class TestAttackRoutes:
             assert call_kwargs["operator"] == ["alice"]
             assert call_kwargs["operation"] == ["nightly"]
 
-    def test_list_attacks_legacy_attribution_label_warns_and_normalizes(self, client: TestClient) -> None:
-        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
-            mock_service = MagicMock()
-            mock_service.list_attacks_async = AsyncMock(
-                return_value=AttackListResponse(
-                    items=[],
-                    pagination=PaginationInfo(limit=20, has_more=False, next_cursor=None, prev_cursor=None),
-                )
-            )
-            mock_get_service.return_value = mock_service
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize("field", ["operator", "operation"])
+    def test_list_attacks_rejects_attribution_labels(self, client: TestClient, field: str) -> None:
+        response = client.get(f"/api/attacks?label={field}:alice")
 
-            with pytest.warns(DeprecationWarning, match="removed in 1.4.0"):
-                response = client.get("/api/attacks?label=operator:alice")
-
-            assert response.status_code == status.HTTP_200_OK
-            call_kwargs = mock_service.list_attacks_async.call_args.kwargs
-            assert call_kwargs["operator"] == ["alice"]
-            assert call_kwargs["labels"] is None
-
-    def test_list_attacks_rejects_conflicting_attribution_filters(self, client: TestClient) -> None:
-        response = client.get("/api/attacks?operator=alice&label=operator:bob")
-
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert f"Filter by {field} instead" in response.json()["detail"]
 
     def test_list_attacks_rejects_overlength_operator(self, client: TestClient) -> None:
         response = client.get("/api/attacks", params={"operator": "x" * 129})
@@ -1112,26 +1008,6 @@ class TestAttackRoutes:
             call_kwargs = mock_service.list_attacks_async.call_args[1]
             assert call_kwargs["labels"] == {"url": ["http://example.com:8080"]}
 
-    def test_parse_labels_normalizes_legacy_attribution_aliases(self, client: TestClient) -> None:
-        """Legacy attribution label filters are routed to dedicated columns."""
-        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
-            mock_service = MagicMock()
-            mock_service.list_attacks_async = AsyncMock(
-                return_value=AttackListResponse(
-                    items=[],
-                    pagination=PaginationInfo(limit=20, has_more=False, next_cursor=None, prev_cursor=None),
-                )
-            )
-            mock_get_service.return_value = mock_service
-
-            response = client.get("/api/attacks?label=operator:alice&label=operation:redteam")
-
-            assert response.status_code == status.HTTP_200_OK
-            call_kwargs = mock_service.list_attacks_async.call_args[1]
-            assert call_kwargs["operator"] == ["alice"]
-            assert call_kwargs["operation"] == ["redteam"]
-            assert call_kwargs["labels"] is None
-
     def test_list_attacks_forwards_converter_types_param(self, client: TestClient) -> None:
         """Test that converter_types query params are forwarded to service."""
         with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
@@ -1180,12 +1056,11 @@ class TestAttackRoutes:
             )
             mock_get_service.return_value = mock_service
 
-            response = client.get("/api/attacks?label=operator:alice&label=operator:bob")
+            response = client.get("/api/attacks?label=team:red&label=team:blue")
 
             assert response.status_code == status.HTTP_200_OK
             call_kwargs = mock_service.list_attacks_async.call_args[1]
-            assert call_kwargs["operator"] == ["alice", "bob"]
-            assert call_kwargs["labels"] is None
+            assert call_kwargs["labels"] == {"team": ["red", "blue"]}
 
     def test_list_attacks_forwards_converter_types_match(self, client: TestClient) -> None:
         """converter_types_match query param is forwarded verbatim to service."""

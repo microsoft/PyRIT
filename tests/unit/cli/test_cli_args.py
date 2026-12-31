@@ -14,12 +14,10 @@ from pyrit.cli._cli_args import (
 from pyrit.models import Parameter
 
 
-def test_parse_memory_labels_warns_visibly_about_an_operation_name(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.warns(DeprecationWarning, match="--operation-id"):
-        assert parse_memory_labels('{"operation": "x", "team": "red"}') == {"operation": "x", "team": "red"}
-    assert "'operation' in --memory-labels is deprecated" in capsys.readouterr().err
-    assert parse_memory_labels('{"team": "red"}') == {"team": "red"}
-    assert capsys.readouterr().err == ""
+def test_parse_memory_labels_rejects_an_operation_name() -> None:
+    assert parse_memory_labels('{"operator": "alice", "team": "red"}') == {"operator": "alice", "team": "red"}
+    with pytest.raises(ValueError, match="--memory-labels contains 'operation'.*--operation-id"):
+        parse_memory_labels('{"operation": "x", "team": "red"}')
 
 
 def test_the_shell_says_what_replaces_max_retries(capsys: pytest.CaptureFixture[str]) -> None:

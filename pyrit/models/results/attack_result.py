@@ -8,10 +8,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Generic
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, field_validator
 from typing_extensions import TypeVar
 
-from pyrit.common import print_deprecation_message
 from pyrit.models.component_spec import RegisteredComponentReference  # noqa: TC001 (runtime-required by Pydantic)
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.identifiers.seed_identifier import compute_seed_group_hash
@@ -33,52 +32,39 @@ ATTRIBUTION_FIELDS: tuple[str, str] = ("operator", "operation")
 ATTRIBUTION_VALUE_MAX_LENGTH: int = 128
 
 
-def normalize_legacy_attack_attribution(
-    *,
-    labels: Mapping[str, Any],
-    operator: str | None,
-    operation: str | None,
-) -> tuple[dict[str, Any], str | None, str | None]:
+def check_attack_attribution(*, labels: Mapping[str, Any], operator: str | None, operation: str | None) -> None:
     """
-    Move scalar legacy label aliases to dedicated attribution fields.
-
-    TODO(PyRIT 1.4): Remove this helper with legacy attribution label aliases.
+    Check the attribution an attack result is about to be saved with.
 
     Args:
-        labels (Mapping[str, Any]): Labels that may still carry the legacy aliases.
-        operator (str | None): Dedicated operator value.
-        operation (str | None): Dedicated operation value.
-
-    Returns:
-        tuple[dict[str, Any], str | None, str | None]: Arbitrary labels and resolved attribution.
+        labels (Mapping[str, Any]): The result's labels, which hold no attribution.
+        operator (str | None): The result's operator.
+        operation (str | None): The result's Operation name.
 
     Raises:
-        ValueError: If an alias is invalid or disagrees with its dedicated value.
+        ValueError: If the labels name an operator or Operation, or a value isn't a string that fits its column.
     """
-    remaining = dict(labels)
-    resolved: dict[str, Any] = {"operator": operator, "operation": operation}
-    for field in ATTRIBUTION_FIELDS:
-        current = resolved[field]
-        if current is not None and not isinstance(current, str):
+    reject_attribution_labels(labels)
+    for field, value in zip(ATTRIBUTION_FIELDS, (operator, operation), strict=True):
+        if value is not None and not isinstance(value, str):
             raise ValueError(f"{field} must be a string")
-        if current is not None and len(current) > ATTRIBUTION_VALUE_MAX_LENGTH:
+        if value is not None and len(value) > ATTRIBUTION_VALUE_MAX_LENGTH:
             raise ValueError(f"{field} must be at most {ATTRIBUTION_VALUE_MAX_LENGTH} characters")
-        if field in remaining:
-            legacy_value = remaining.pop(field)
-            if not isinstance(legacy_value, str):
-                raise ValueError(f"labels.{field} must be a string")
-            if len(legacy_value) > ATTRIBUTION_VALUE_MAX_LENGTH:
-                raise ValueError(f"labels.{field} must be at most {ATTRIBUTION_VALUE_MAX_LENGTH} characters")
-            if current is not None and current != legacy_value:
-                raise ValueError(f"{field} conflicts with legacy labels.{field}: {current!r} != {legacy_value!r}")
-            print_deprecation_message(
-                old_item=f"labels.{field}",
-                # The dedicated operation name is itself deprecated in favor of a saved Operation's ID.
-                new_item="operation_id" if field == "operation" else field,
-                removed_in="1.4.0",
-            )
-            resolved[field] = legacy_value
-    return remaining, resolved["operator"], resolved["operation"]
+
+
+def reject_attribution_labels(labels: Mapping[str, Any]) -> None:
+    """
+    Require an attack's attribution in its own fields instead of its labels.
+
+    Raises:
+        ValueError: If the labels name an operator or Operation.
+    """
+    if "operator" in labels:
+        raise ValueError("Attack labels cannot contain 'operator'. Set the operator field instead.")
+    if "operation" in labels:
+        raise ValueError(
+            "Attack labels cannot contain 'operation'. Set operation_id to the ID of a saved Operation instead."
+        )
 
 
 class AttackOutcome(StrEnum):
@@ -235,7 +221,7 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
     # First-class attribution fields. These are deliberately separate from
     # arbitrary labels so they can be indexed and queried efficiently.
     operator: str | None = Field(default=None, max_length=ATTRIBUTION_VALUE_MAX_LENGTH)
-    # TODO(PyRIT 1.4): Remove this name with Operation name attribution; use operation_id.
+    # The Operation name of results saved before Operation IDs. New results only have operation_id.
     operation: str | None = Field(default=None, max_length=ATTRIBUTION_VALUE_MAX_LENGTH)
     operation_id: uuid.UUID | None = None
 
@@ -280,32 +266,6 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
             return None
         failure = ScoringFailure.model_validate(value)
         return failure if failure.objective == self.objective else None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_legacy_attribution_labels(cls, data: Any) -> Any:
-        """
-        Move legacy attribution label aliases to their dedicated fields.
-
-        Returns:
-            The normalized model input.
-
-        Raises:
-            ValueError: If an alias is not a string or conflicts with a dedicated field.
-        """
-        if not isinstance(data, dict) or not isinstance(data.get("labels"), dict):
-            return data
-
-        normalized = dict(data)
-        remaining, operator, operation = normalize_legacy_attack_attribution(
-            labels=normalized["labels"],
-            operator=normalized.get("operator"),
-            operation=normalized.get("operation"),
-        )
-        normalized["labels"] = remaining
-        normalized["operator"] = operator
-        normalized["operation"] = operation
-        return normalized
 
     @property
     def last_score(self) -> Score | None:

@@ -277,11 +277,12 @@ async def test_facet_search_matches_greek_sigma_verbatim(
 ) -> None:
     """Facet search folds per character, so final sigma never hides an exact match."""
     astros = "\u0391\u03a3\u03a4\u03a1\u039f\u03a3"
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(labels={"case": astros}, categories=[astros], attack_class_name=astros),
             make_result(index=2, labels={"case": "other"}, categories=["other"], attack_class_name="Other"),
-        ]
+        ],
     )
     query = AttackAnalyticsFacetQuery(dimension=dimension, search=search)
     facet = await AttackAnalyticsReader(memory=sqlite_instance).facets_async(query=query, control=control())
@@ -316,13 +317,14 @@ async def test_sqlite_lower_avoids_callbacks_only_when_native_lower_is_exact(
 
 
 async def test_scalar_facet_filter_uses_index_and_preserves_exact_any_values(sqlite_instance: SQLiteMemory) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(index=1, operation="operation-a", labels={"case": "first"}),
             make_result(index=2, operation="operation-b", labels={"case": "second"}),
             make_result(index=3, operation="OPERATION-A", labels={"case": "excluded"}),
             make_result(index=4, operation=None, labels={"case": "missing"}),
-        ]
+        ],
     )
     filters = AttackAnalyticsFilters.model_validate(
         {
@@ -385,11 +387,12 @@ async def test_scalar_facet_materialization_preserves_exact_keys_absence_and_pag
     *, sqlite_instance: SQLiteMemory, search: str
 ) -> None:
     values = [None, "", "A", "a", "K", "\u212a", "\u00c9", "\u00e9", "A"]
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(index=index, labels={} if value is None else {"case": value})
             for index, value in enumerate(values, 1)
-        ]
+        ],
     )
     reader = AttackAnalyticsReader(memory=sqlite_instance)
     query = AttackAnalyticsFacetQuery(
@@ -521,7 +524,7 @@ async def test_real_attacks_without_converters_are_no_converters_async(
     ).execute_async(objective="converted")
     unidentified = make_result(index=3)
     unidentified.atomic_attack_identifier = None
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[unidentified])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[unidentified])
     dimension = AttackAnalyticsDimension(name="converter_type", converter_direction=direction)
     reader = AttackAnalyticsReader(memory=sqlite_instance)
 

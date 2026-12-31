@@ -45,6 +45,7 @@ from pyrit.models import (
 )
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_completion_async, wait_for_event_async
 from unit.memory.test_attack_analytics import make_result
+from unit.mocks import add_legacy_attack_results_async
 
 
 @pytest.fixture
@@ -93,7 +94,8 @@ async def analytics_client(
 
 @pytest.fixture
 async def analytics_results(sqlite_instance: SQLiteMemory) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(
                 index=index,
@@ -103,7 +105,7 @@ async def analytics_results(sqlite_instance: SQLiteMemory) -> None:
                 labels={"case": f"case-{index}"},
             )
             for index, outcome in enumerate(AttackOutcome, 1)
-        ]
+        ],
     )
 
 

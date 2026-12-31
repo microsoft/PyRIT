@@ -26,6 +26,7 @@ from pyrit.models import (
     AttackOutcome,
 )
 from unit.memory.test_attack_analytics import control, make_result
+from unit.mocks import add_legacy_attack_results_async
 
 if TYPE_CHECKING:
     from pyrit.analytics import AttackResultAnalytics
@@ -74,7 +75,7 @@ async def mixed_reader(sqlite_instance: SQLiteMemory) -> AttackAnalyticsReader:
             make_result(index=9, categories=["privacy"], converters=["Beta"]),
         ]
     )
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     legacy = {
         "children": {
             "attack": {
@@ -188,7 +189,7 @@ async def test_duplicate_and_reordered_arrays_share_profiles_without_losing_resu
         for outcome_index, outcome in enumerate(AttackOutcome)
         for variant_index, (categories, converters) in enumerate(variants)
     ]
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     reader = AttackAnalyticsReader(memory=sqlite_instance)
     query = AttackAnalyticsQuery(
         group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
@@ -299,7 +300,7 @@ async def test_empty_profile_cohort_is_not_sql_fallback(sqlite_instance: SQLiteM
 
 
 async def test_non_categorical_dimension_uses_complete_sql(sqlite_instance: SQLiteMemory) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[make_result()])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[make_result()])
     raw = await AttackAnalyticsReader(memory=sqlite_instance).report_async(
         query=AttackAnalyticsQuery(), control=control(), use_compact_profiles=True
     )
@@ -313,7 +314,7 @@ async def test_non_categorical_dimension_uses_complete_sql(sqlite_instance: SQLi
 async def test_profile_null_classification_matches_sql_not_json_decoder_defaults(
     sqlite_instance: SQLiteMemory, raw: str
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[make_result()])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[make_result()])
     async with sqlite_instance._get_async_engine().begin() as connection:
         await connection.execute(text("UPDATE AttackResultEntries SET targeted_harm_categories = :raw"), {"raw": raw})
     reader = AttackAnalyticsReader(memory=sqlite_instance)

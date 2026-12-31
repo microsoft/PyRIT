@@ -250,25 +250,21 @@ async def test_invalid_persisted_header_blocks_execution_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("explicit_id", [False, True])
-async def test_fresh_run_keeps_deprecated_name_unless_an_id_is_given_async(sqlite_instance, explicit_id: bool) -> None:
+@pytest.mark.parametrize("with_id", [False, True])
+async def test_fresh_run_rejects_an_operation_name_async(sqlite_instance, with_id: bool) -> None:
     operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
     service = ScenarioRunService()
-    labels = {"operation": "engagement", "team": "red"}
+    request = RunScenarioRequest(
+        scenario_name="test",
+        target_name="target",
+        labels={"operation": "engagement", "team": "red"},
+        operation_id=operation.id if with_id else None,
+    )
     try:
-        request = await service._validate_run_operation_async(
-            request=RunScenarioRequest(
-                scenario_name="test",
-                target_name="target",
-                labels=labels,
-                operation_id=operation.id if explicit_id else None,
-            )
-        )
+        with pytest.raises(ValueError, match="labels contains 'operation'.*operation_id"):
+            await service._validate_run_operation_async(request=request)
     finally:
         await service.close_async()
-    # The scenario resolves a remaining name when it initializes.
-    expected = (operation.id, {"team": "red"}) if explicit_id else (None, labels)
-    assert (request.operation_id, request.labels) == expected
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -642,122 +638,42 @@ def _make_request(
     )
 
 
-def test_capture_launch_references_skips_unused_shared_adversarial_target() -> None:
+@pytest.mark.parametrize(
+    ("registered", "catalog", "local", "scenario", "expected"),
+    [
+        pytest.param(False, None, None, True, False, id="unused-shared-target"),
+        pytest.param(True, False, None, True, False, id="catalog-over-registered-namesake"),
+        pytest.param(None, None, True, False, True, id="run-local-simulation"),
+        pytest.param(None, None, None, True, True, id="scenario-metadata"),
+    ],
+)
+def test_launch_uses_default_adversarial_target_follows_the_selected_factory(
+    registered: bool | None, catalog: bool | None, local: bool | None, scenario: bool, expected: bool
+) -> None:
+    def factories(uses_target: bool | None) -> dict[str, SimpleNamespace]:
+        if uses_target is None:
+            return {}
+        return {"role_play": SimpleNamespace(name="role_play", uses_default_adversarial_target=uses_target)}
+
     service = ScenarioRunService(memory=MagicMock())
-    scorer = SimpleNamespace(hash="launch-scorer")
-    metadata = SimpleNamespace(
-        default_objective_scorer_identifier=scorer,
-        technique_class=_StubTechnique,
-        default_techniques=("role_play",),
-        uses_default_adversarial_target=True,
-    )
-    registry = MagicMock()
-    registry.get_class_metadata.return_value = metadata
+    metadata = SimpleNamespace(technique_class=_StubTechnique, uses_default_adversarial_target=scenario)
     technique_registry = MagicMock()
-    technique_registry.get_factories.return_value = {
-        "role_play": SimpleNamespace(uses_default_adversarial_target=False),
-    }
-    request = RunScenarioRequest(scenario_name="test", target_name=None, techniques=["role_play"])
+    technique_registry.get_factories.return_value = factories(registered)
 
     with (
-        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(_StubTechnique, "_factory_sources", factories(catalog), create=True),
         patch(
             "pyrit.registry.components.attack_technique_registry.AttackTechniqueRegistry.get_registry_singleton",
             return_value=technique_registry,
         ),
-        patch.object(_svc_mod, "get_default_adversarial_target", side_effect=AssertionError("unused target resolved")),
-        patch.object(service._configuration_resolver, "resolve_adversarial_target") as resolve_target,
     ):
-        references = service._capture_launch_references(
-            request=request,
-            scenario_class=MagicMock(),
-            init_kwargs={"scenario_techniques": [_StubTechnique.ROLE_PLAY]},
+        uses_target = service._launch_uses_default_adversarial_target(
+            request=RunScenarioRequest(scenario_name="test", target_name=None, techniques=["role_play"]),
+            metadata=metadata,
+            local_factory=factories(local).get("role_play"),
         )
 
-    assert references == {"objective_scorer_hash": "launch-scorer"}
-    resolve_target.assert_not_called()
-
-
-def test_capture_launch_references_uses_the_catalog_factory_over_a_registered_namesake() -> None:
-    service = ScenarioRunService(memory=MagicMock())
-    metadata = SimpleNamespace(
-        default_objective_scorer_identifier=SimpleNamespace(hash="launch-scorer"),
-        technique_class=_StubTechnique,
-        default_techniques=("role_play",),
-        uses_default_adversarial_target=True,
-    )
-    registry = MagicMock()
-    registry.get_class_metadata.return_value = metadata
-    technique_registry = MagicMock()
-    technique_registry.get_factories.return_value = {
-        "role_play": SimpleNamespace(uses_default_adversarial_target=True),
-    }
-    request = RunScenarioRequest(scenario_name="test", target_name=None, techniques=["role_play"])
-
-    with (
-        patch.object(
-            _StubTechnique,
-            "_factory_sources",
-            {"role_play": SimpleNamespace(uses_default_adversarial_target=False)},
-            create=True,
-        ),
-        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
-        patch(
-            "pyrit.registry.components.attack_technique_registry.AttackTechniqueRegistry.get_registry_singleton",
-            return_value=technique_registry,
-        ),
-        patch.object(_svc_mod, "get_default_adversarial_target", side_effect=AssertionError("unused target resolved")),
-        patch.object(service._configuration_resolver, "resolve_adversarial_target") as resolve_target,
-    ):
-        references = service._capture_launch_references(
-            request=request,
-            scenario_class=MagicMock(),
-            init_kwargs={"scenario_techniques": [_StubTechnique.ROLE_PLAY]},
-        )
-
-    assert references == {"objective_scorer_hash": "launch-scorer"}
-    resolve_target.assert_not_called()
-
-
-def test_capture_launch_references_includes_run_local_simulation_target() -> None:
-    service = ScenarioRunService(memory=MagicMock())
-    metadata = SimpleNamespace(
-        default_objective_scorer_identifier=SimpleNamespace(hash="launch-scorer"),
-        technique_class=_StubTechnique,
-        default_techniques=("role_play",),
-        uses_default_adversarial_target=False,
-    )
-    registry = MagicMock()
-    registry.get_class_metadata.return_value = metadata
-    technique_registry = MagicMock()
-    technique_registry.get_factories.return_value = {}
-    local_factory = SimpleNamespace(name="role_play", uses_default_adversarial_target=True)
-    target = SimpleNamespace(get_identifier=lambda: SimpleNamespace(hash="adversarial-target"))
-    request = RunScenarioRequest(scenario_name="test", target_name=None, techniques=["role_play"])
-
-    with (
-        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
-        patch(
-            "pyrit.registry.components.attack_technique_registry.AttackTechniqueRegistry.get_registry_singleton",
-            return_value=technique_registry,
-        ),
-        patch.object(service._configuration_resolver, "resolve_adversarial_target", return_value=None),
-        patch.object(_svc_mod, "get_default_adversarial_target", return_value=target) as get_default,
-    ):
-        references = service._capture_launch_references(
-            request=request,
-            scenario_class=MagicMock(),
-            init_kwargs={
-                "scenario_techniques": [_StubTechnique.ROLE_PLAY],
-                "local_technique_factory": local_factory,
-            },
-        )
-
-    assert references == {
-        "objective_scorer_hash": "launch-scorer",
-        "adversarial_target_hash": "adversarial-target",
-    }
-    get_default.assert_called_once()
+    assert uses_target is expected
 
 
 @pytest.mark.parametrize("current_hash", ["launch-scorer", "changed-scorer"])
@@ -1237,7 +1153,7 @@ def mock_memory():
     # Default: no error AttackResults linked to any scenario. Tests that exercise
     # the error fallback path explicitly set get_attack_results.return_value.
     mock.get_attack_results_async = AsyncMock(return_value=[])
-    mock.resolve_operation_id_async = AsyncMock(side_effect=lambda *, operation_id, operation_name=None: operation_id)
+    mock.resolve_operation_id_async = AsyncMock(side_effect=lambda *, operation_id: operation_id)
     with patch(_MEMORY_PATCH, return_value=mock):
         yield mock
 

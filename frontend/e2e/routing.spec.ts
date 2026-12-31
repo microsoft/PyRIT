@@ -146,7 +146,7 @@ async function mockRoutingAPIs(page: Page) {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ source: "attacks", labels: { operator: ["alice"], operation: [] } }),
+      body: JSON.stringify({ source: "attacks", labels: {}, operators: ["alice"] }),
     });
   });
 

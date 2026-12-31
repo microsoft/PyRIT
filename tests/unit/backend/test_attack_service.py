@@ -11,7 +11,6 @@ import asyncio
 import base64
 import json
 import uuid
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -86,7 +85,7 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import PromptNormalizer
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_event_async
 from unit.backend.mocks import _make_matching_target_mock, make_attack_result, make_mock_memory
-from unit.mocks import MockPromptTarget
+from unit.mocks import MockPromptTarget, add_legacy_attack_results_async
 
 
 @pytest.fixture
@@ -123,23 +122,6 @@ async def test_create_attack_rejects_a_half_provided_branch_spec_async() -> None
     # The both and neither shapes keep working.
     plain = await AttackService().create_attack_async(request=CreateAttackRequest())
     assert plain.attack_result_id
-
-
-@pytest.mark.parametrize("name", [" engagement", "missing"])
-async def test_create_attack_keeps_deprecated_name_and_links_a_saved_operation_async(
-    sqlite_instance, name: str
-) -> None:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        created = await AttackService().create_attack_async(
-            request=CreateAttackRequest(labels={"operation": name, "team": "red"})
-        )
-    stored = (await sqlite_instance.get_attack_results_async(attack_result_ids=[created.attack_result_id]))[0]
-    assert (stored.operation_id, stored.operation, stored.labels) == (
-        operation.id if name == " engagement" else None,
-        name,
-        {"team": "red", "source": "gui"},
-    )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -420,7 +402,7 @@ class TestListAttacks:
         # Equal recency exercises the existing UUID-string tie break as well as the seek.
         for result in results:
             result.timestamp = datetime(2026, 1, 1, tzinfo=UTC)
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
         service = get_attack_service()
         pages = []
         cursor = None
@@ -1025,9 +1007,8 @@ class TestCreateAttack:
 
     @pytest.mark.parametrize("copy_history", [False, True])
     @pytest.mark.parametrize("objective", ["", "Evaluate the response", "Manual attack via GUI"])
-    @pytest.mark.parametrize("field", ["objective", "name"])
     async def test_manual_creation_registers_ownership_async(
-        self, *, sqlite_instance: SQLiteMemory, copy_history: bool, objective: str, field: str
+        self, *, sqlite_instance: SQLiteMemory, copy_history: bool, objective: str
     ) -> None:
         target = MockPromptTarget()
         source_owner = str(uuid.uuid4())
@@ -1045,19 +1026,12 @@ class TestCreateAttack:
         with patch("pyrit.backend.services.attack_service.get_target_service") as targets:
             targets.return_value.get_target_async = AsyncMock(return_value=target_object_to_instance("target", target))
             targets.return_value.get_target_object.return_value = target
-            with (
-                pytest.warns(DeprecationWarning, match="CreateAttackRequest.objective")
-                if field == "name"
-                else nullcontext()
-            ):
-                request = CreateAttackRequest.model_validate(
-                    {
-                        "target_registry_name": "target",
-                        "source_conversation_id": source_id if copy_history else None,
-                        "cutoff_index": 0 if copy_history else None,
-                        field: objective,
-                    }
-                )
+            request = CreateAttackRequest(
+                target_registry_name="target",
+                source_conversation_id=source_id if copy_history else None,
+                cutoff_index=0 if copy_history else None,
+                objective=objective,
+            )
             service = AttackService()
             created = await service.create_attack_async(request=request)
         [owned] = await sqlite_instance.get_attack_result_conversations_async(attack_result_id=created.attack_result_id)
@@ -1452,8 +1426,8 @@ class TestCreateAttack:
             assert stored_ar.get_attack_strategy_identifier().class_name == "ManualAttack"
             assert stored_ar.metadata["objective_is_placeholder"] is False
 
-    async def test_create_attack_with_name_marks_objective_explicit(self, attack_service, mock_memory) -> None:
-        """Test that a user-supplied request.name is persisted directly as the objective."""
+    async def test_create_attack_with_objective_marks_it_explicit(self, attack_service, mock_memory) -> None:
+        """Test that a user-supplied objective is saved as it was given."""
         with patch("pyrit.backend.services.attack_service.get_target_service") as mock_get_target_service:
             mock_target_obj = MagicMock()
             mock_target_obj.get_identifier.return_value = ComponentIdentifier(
@@ -1464,8 +1438,7 @@ class TestCreateAttack:
             mock_target_service.get_target_object.return_value = mock_target_obj
             mock_get_target_service.return_value = mock_target_service
 
-            with pytest.warns(DeprecationWarning, match="CreateAttackRequest.objective"):
-                request = CreateAttackRequest(target_registry_name="target-1", name="Extract the secret")
+            request = CreateAttackRequest(target_registry_name="target-1", objective="Extract the secret")
             await attack_service.create_attack_async(request=request)
 
             stored_ar = mock_memory.add_conversation_branches_to_attack_async.call_args.kwargs["new_attack"]
@@ -3645,18 +3618,6 @@ class TestAttackServiceAdditionalCoverage:
         assert copies[0].prompt_metadata[MessagePiece.PREPENDED_HISTORY_METADATA_KEY]
         mock_memory.add_conversation_to_memory_async.assert_not_called()
         mock_memory.add_message_pieces_to_memory_async.assert_not_called()
-
-
-def test_create_attack_request_normalizes_legacy_attribution_labels() -> None:
-    labels = {"operator": "alice", "team": "red"}
-
-    with pytest.warns(DeprecationWarning, match="removed in 1.4.0"):
-        request = CreateAttackRequest(target_registry_name="target", labels=labels)
-
-    assert request.operator == "alice"
-    assert request.operation_id is None
-    assert request.labels == {"team": "red"}
-    assert labels == {"operator": "alice", "team": "red"}
 
 
 def test_create_attack_request_rejects_overlength_values() -> None:

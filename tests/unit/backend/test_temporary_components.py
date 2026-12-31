@@ -1334,10 +1334,7 @@ class TestTemporaryComponents:
             await sender.shutdown_async()
             await source.cleanup_target_async()
 
-    @pytest.mark.parametrize("operation_by_id", [False, True])
-    async def test_repeated_send_owns_each_temperature_target_async(
-        self, sqlite_instance: SQLiteMemory, operation_by_id: bool
-    ) -> None:
+    async def test_repeated_send_owns_each_temperature_target_async(self, sqlite_instance: SQLiteMemory) -> None:
         source = source_target()
         TargetRegistry.get_registry_singleton().instances.register(source, name="source")
         built = await TargetService().build_from_source_async(
@@ -1359,8 +1356,7 @@ class TestTemporaryComponents:
                 request=CreateAttackRequest(
                     target_registry_name="source",
                     target_binding=binding,
-                    operation_id=operation.id if operation_by_id else None,
-                    operation=None if operation_by_id else operation.name,
+                    operation_id=operation.id,
                 )
             )
             [saved] = await sqlite_instance.get_attack_results_async(attack_result_ids=[created.attack_result_id])

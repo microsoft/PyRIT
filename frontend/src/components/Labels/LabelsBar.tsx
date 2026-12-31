@@ -111,8 +111,7 @@ export default function LabelsBar({
       // so keep anything already collected rather than replacing outright.
       .then(resp => setExistingLabels(prev => ({
         ...resp.labels,
-        // TODO(PyRIT 1.4): Remove the labels.* fallbacks with legacy attribution aliases.
-        operator: [...new Set([...(resp.operators ?? resp.labels.operator ?? []), ...(prev.operator || [])])],
+        operator: [...new Set([...(resp.operators ?? []), ...(prev.operator || [])])],
       })))
       .catch(() => setError('Could not load label suggestions.'))
   }, [])

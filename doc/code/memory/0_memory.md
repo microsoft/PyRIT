@@ -16,8 +16,7 @@ memory = CentralMemory.get_memory_instance()
 messages = await memory.get_conversation_messages_async(conversation_id="example")
 ```
 
-Use the `_async` memory methods in async code. The synchronous methods remain
-available during deprecation. In-memory SQLite serializes transactions across
+Memory reads and writes are async. In-memory SQLite serializes transactions across
 threads and event loops to prevent shared-cache table locks. File-backed SQLite
 waits up to 2 minutes for another connection's lock before raising
 `database is locked`.
@@ -26,10 +25,6 @@ Repeated initialization reuses the existing memory without running schema setup
 again. Setup raises an error if `CentralMemory` and the requested backend singleton
 disagree, or if setup tries to change an existing SQLite instance between in-memory
 and persistent modes.
-
-Do not overlap synchronous and async sessions on the same event-loop thread.
-In-memory SQLite raises an error instead of blocking that loop. Use async methods
-for concurrent work on an event loop.
 
 Before an event loop stops, call `await memory.dispose_loop_resources_async()`
 on that loop. After all memory work stops, call `await memory.dispose_engine_async()`
@@ -60,4 +55,4 @@ Both SQLite options need Python to link SQLite 3.35.5 or newer, and raise an err
        long an operation waits for a free connection.
      - Async operations run on a dedicated thread pool with one thread per pooled connection, so lock contention in
        the database cannot exhaust the event loop's default executor.
-   - Async statements that run longer than `AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS` (default 300; `0` disables the limit) are cancelled on the server and raise an error. Synchronous methods and schema migrations are not limited.
+   - Async statements that run longer than `AZURE_SQL_DB_QUERY_TIMEOUT_SECONDS` (default 300; `0` disables the limit) are cancelled on the server and raise an error. Schema migrations are not limited.

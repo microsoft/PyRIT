@@ -178,7 +178,7 @@ async def test_model_less_targets_group_filter_facet_and_label_apart_async(sqlit
         _result(index=3, target=hr, outcome=AttackOutcome.FAILURE, operation="night"),
         _result(index=4, target=model, outcome=AttackOutcome.FAILURE, operation="day"),
     ]
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     reader = AttackAnalyticsReader(memory=sqlite_instance)
     axis = AttackAnalyticsDimension(name="objective_target")
     bank_key, hr_key, model_key = (ObjectiveTargetAnalyticsIdentityV1.hash(identifier=t) for t in (bank, hr, model))

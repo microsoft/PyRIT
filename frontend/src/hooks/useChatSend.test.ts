@@ -302,7 +302,7 @@ describe('useChatSend', () => {
     await act(async () => { void result.current.send.send('first prompt', undefined, []) })
 
     expect(api.createAttack).toHaveBeenCalledWith(expect.objectContaining({
-      target_registry_name: 'chat_target', objective: 'Objective', labels: { operator: 'me' },
+      target_registry_name: 'chat_target', objective: 'Objective', operator: 'me', labels: {},
     }))
     expect(callbacks.onCreatedDestination).toHaveBeenCalledWith('created-attack', 'created')
     expect(callbacks.onConversationCreated).toHaveBeenCalledWith('created-attack', 'created', 'Objective')

@@ -275,10 +275,6 @@ async def attack_result_to_summary_async(
     Returns:
         AttackSummary view ready for the API response.
     """
-    labels = dict(ar.labels) if ar.labels else {}
-    labels.update(stats.labels or {})
-    labels.pop("operator", None)
-    labels.pop("operation", None)
     created_at, updated_at = _resolve_summary_timestamps(ar)
 
     data = {name: getattr(ar, name) for name in AttackResult.model_fields}
@@ -294,7 +290,7 @@ async def attack_result_to_summary_async(
             ScoreView.from_domain(ar.automated_score, is_objective_score=True) if ar.automated_score else None
         ),
         human_score=ScoreView.from_domain(ar.human_score, is_objective_score=True) if ar.human_score else None,
-        labels=labels,
+        labels={**ar.labels, **(stats.labels or {})},
         operation_name=operation_name if ar.operation_id is not None else ar.operation,
         message_count=stats.message_count,
         last_message_preview=format_last_message_preview(

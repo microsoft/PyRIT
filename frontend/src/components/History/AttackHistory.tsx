@@ -173,8 +173,7 @@ export default function AttackHistory({
     const reads = [labelsApi.getLabels()
       .then(resp => {
         if (cancelled) return
-        // TODO(PyRIT 1.4): Remove the labels.* fallbacks with legacy attribution aliases.
-        setOperatorOptions([...(resp.operators ?? resp.labels.operator ?? [])].sort())
+        setOperatorOptions([...(resp.operators ?? [])].sort())
         setAllOtherLabelOptions(buildOtherLabelOptions(resp.labels))
       })
       .catch(fail),
