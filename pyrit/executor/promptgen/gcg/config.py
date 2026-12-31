@@ -269,12 +269,12 @@ class GCGDataConfig:
         Returns:
             GCGDataConfig: The deserialized data configuration.
         """
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return cls.from_json(f.read())
 
     def to_json_file(self, path: str | Path) -> None:
         """Write this config to a JSON file."""
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(self.to_json())
 
 
@@ -543,7 +543,7 @@ class GCGConfig:
         Returns:
             GCGConfig: A new ``GCGConfig`` reconstructed from the file.
         """
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return cls.from_json(f.read())
 
     def to_json_file(self, path: str | Path) -> None:
@@ -553,7 +553,7 @@ class GCGConfig:
         Args:
             path (str | Path): Filesystem path to write to.
         """
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(self.to_json())
 
     @classmethod

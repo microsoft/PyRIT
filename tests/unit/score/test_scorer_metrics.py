@@ -71,6 +71,24 @@ class TestScorerMetricsSerialization:
         assert_type(loaded, ObjectiveScorerMetrics)
         assert loaded == metrics
 
+    def test_from_json_file_reads_utf8(self, tmp_path):
+        """A UTF-8 metrics file is read as UTF-8 whatever the platform's default encoding is."""
+        metrics = ObjectiveScorerMetrics(
+            num_responses=10,
+            num_human_raters=3,
+            accuracy=0.9,
+            accuracy_standard_error=0.05,
+            f1_score=0.8,
+            precision=0.85,
+            recall=0.75,
+            dataset_name="\u00e9valuation \u0939\u093f\u0902\u0926\u0940",
+        )
+        data = json.loads(metrics.to_json())
+        file_path = tmp_path / "metrics.json"
+        file_path.write_bytes(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+        assert ObjectiveScorerMetrics.from_json_file(file_path) == metrics
+
     def test_harm_metrics_to_json_serializes_trial_scores(self, tmp_path):
         trial_scores = np.array([[0.2, 0.4], [0.2, 0.4]])
         metrics = HarmScorerMetrics(
