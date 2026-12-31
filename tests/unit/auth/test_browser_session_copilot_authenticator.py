@@ -930,6 +930,23 @@ async def test_capture_moves_on_to_the_next_page_when_one_sends_no_token() -> No
     assert page.goto.await_args_list == [call("https://copilot.example/chat"), call(_CHAT_URL)]
 
 
+async def test_capture_tries_another_page_before_returning_to_an_earlier_one() -> None:
+    first, second, third = (
+        CopilotConnection(name=name, copilot_url=page, token_base_url=f"https://{name}.example/api")
+        for name, page in [("first", _CHAT_URL), ("second", "https://copilot.example/chat"), ("third", _CHAT_URL)]
+    )
+    authenticator = BrowserSessionCopilotAuthenticator(connections=[first, second, third])
+    page = _CopilotPage(
+        {
+            _CHAT_URL: [("https://third.example/api/x", "third")],
+            "https://copilot.example/chat": [("https://second.example/api/x", "second")],
+        }
+    )
+
+    assert await _capture_async(authenticator=authenticator, page=page) == "second"
+    assert authenticator.connection == second
+
+
 async def test_capture_keeps_the_chosen_connection_when_refreshing() -> None:
     authenticator = BrowserSessionCopilotAuthenticator()
     await _capture_async(authenticator=authenticator, page=_CopilotPage({_CHAT_URL: [(_TOKEN_SOCKET, "socket")]}))

@@ -6,6 +6,7 @@ import json
 import logging
 import pathlib
 import uuid
+from collections.abc import Sequence
 from dataclasses import asdict, replace
 from enum import IntEnum
 from typing import Any, ClassVar
@@ -221,12 +222,13 @@ class WebSocketCopilotTarget(PromptTarget):
         self._address_overrides = {name: address for name, address in addresses.items() if address is not None}
 
         # The authenticator chooses among these later, so the identifier records what was configured.
-        self._configured_connections = getattr(self._authenticator, "connections", DEFAULT_COPILOT_CONNECTIONS)
-        first_connection = replace(self._configured_connections[0], **self._address_overrides)
+        self._configured_connections = self._apply_address_overrides(
+            getattr(self._authenticator, "connections", DEFAULT_COPILOT_CONNECTIONS)
+        )
 
         super().__init__(
             max_requests_per_minute=max_requests_per_minute,
-            endpoint=first_connection.websocket_base_url.removesuffix("/"),
+            endpoint=self._configured_connections[0].websocket_base_url.removesuffix("/"),
             model_name=model_name,
             custom_configuration=custom_configuration,
             trace_config=trace_config,
@@ -240,12 +242,25 @@ class WebSocketCopilotTarget(PromptTarget):
             ComponentIdentifier: The identifier for this target instance.
         """
         params: dict[str, Any] = {"response_timeout_seconds": self._response_timeout_seconds}
-        if self._configured_connections != DEFAULT_COPILOT_CONNECTIONS:
+        # The endpoint already records a chat address that all the default connections share
+        chat_address = self._configured_connections[0].websocket_base_url
+        if self._configured_connections != tuple(
+            replace(connection, websocket_base_url=chat_address) for connection in DEFAULT_COPILOT_CONNECTIONS
+        ):
             params["connections"] = [asdict(connection) for connection in self._configured_connections]
-        image_upload_url = self._address_overrides.get("image_upload_url")
-        if image_upload_url not in (None, CopilotConnection.M365.image_upload_url):
-            params["image_upload_url"] = image_upload_url
         return self._create_identifier(params=params)
+
+    def _apply_address_overrides(self, connections: Sequence[CopilotConnection]) -> tuple[CopilotConnection, ...]:
+        """
+        Apply this target's own addresses to connections.
+
+        Args:
+            connections (Sequence[CopilotConnection]): The authenticator's connections.
+
+        Returns:
+            tuple[CopilotConnection, ...]: The connections with the addresses this target uses.
+        """
+        return tuple(replace(connection, **self._address_overrides) for connection in connections)
 
     def _get_connection(self) -> CopilotConnection:
         """
@@ -257,7 +272,7 @@ class WebSocketCopilotTarget(PromptTarget):
             CopilotConnection: The authenticator's connection, with this target's own addresses applied.
         """
         connection = getattr(self._authenticator, "connection", CopilotConnection.M365)
-        return replace(connection, **self._address_overrides)
+        return self._apply_address_overrides([connection])[0]
 
     @staticmethod
     def _dict_to_websocket(data: dict[str, Any]) -> str:

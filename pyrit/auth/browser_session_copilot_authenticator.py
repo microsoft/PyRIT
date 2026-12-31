@@ -10,6 +10,8 @@ from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import Future
 from contextlib import AsyncExitStack
 from dataclasses import replace
+from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, TypeVar
@@ -69,7 +71,7 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
             headless (bool): Whether to run the browser in headless mode. Defaults to False.
             copilot_url (str | None): URL for the Copilot chat interface. Must be a valid HTTPS URL. Changes every
                 default connection. Defaults to ``https://m365.cloud.microsoft/chat``.
-            connections (Sequence[CopilotConnection] | None): Copilot connections to try, in order. Connections with
+            connections (Sequence[CopilotConnection] | None): Copilot connections to try, in order. Neighbors with
                 the same ``copilot_url`` share one page load. Defaults to ``CopilotConnection.M365``, then
                 ``CopilotConnection.M365_LEGACY``.
 
@@ -429,8 +431,9 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
         page.on("websocket", handle_websocket)
 
         try:
-            for copilot_url in dict.fromkeys(candidate.copilot_url for candidate in candidates):
-                on_page[:] = [candidate for candidate in candidates if candidate.copilot_url == copilot_url]
+            # Only neighbors share a page load, so a later connection never goes ahead of one on another page
+            for copilot_url, neighbors in groupby(candidates, key=attrgetter("copilot_url")):
+                on_page[:] = neighbors
                 await page.goto(copilot_url)
                 if await self._wait_for_token_async(token_captured=token_captured):
                     break

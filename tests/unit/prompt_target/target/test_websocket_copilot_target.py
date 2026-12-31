@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -259,8 +259,30 @@ class TestCopilotConnections:
     def test_default_connections_are_not_recorded(self, mock_authenticator):
         identifier = WebSocketCopilotTarget(authenticator=mock_authenticator).get_identifier()
 
-        assert not {"connections", "image_upload_url"} & identifier.params.keys()
+        assert "connections" not in identifier.params
         assert identifier.endpoint == "wss://substrate.svc.cloud.microsoft/m365Copilot/Chathub"
+
+    def test_chat_address_for_the_default_connections_is_recorded_once(self, mock_authenticator):
+        identifier = WebSocketCopilotTarget(
+            authenticator=mock_authenticator, websocket_base_url="wss://target.example/hub"
+        ).get_identifier()
+
+        assert identifier.endpoint == "wss://target.example/hub"
+        assert "connections" not in identifier.params
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            pytest.param({"image_upload_url": CopilotConnection.M365.image_upload_url}, id="default-upload-address"),
+            pytest.param({"websocket_base_url": _FIRST.websocket_base_url}, id="first-connections-chat-address"),
+        ],
+    )
+    def test_target_address_that_changes_only_some_connections_is_recorded(self, authenticator, override):
+        configured = WebSocketCopilotTarget(authenticator=authenticator).get_identifier()
+        overridden = WebSocketCopilotTarget(authenticator=authenticator, **override).get_identifier()
+
+        assert overridden.params["connections"] == [asdict(replace(c, **override)) for c in (_FIRST, _SECOND)]
+        assert overridden.hash != configured.hash
 
     @pytest.mark.parametrize("change", ["connections", "image_upload_url"])
     def test_addresses_change_the_identifier_but_not_the_evaluation_hash(
