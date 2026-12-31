@@ -29,7 +29,15 @@ def _pattern_fields(pattern: str) -> set[str]:
     Returns:
         set[str]: The names the pattern substitutes.
     """
-    return {name for _, name, _, _ in Formatter().parse(pattern) if name}
+    fields: set[str] = set()
+    formatter = Formatter()
+    for _, name, spec, _ in formatter.parse(pattern):
+        if name is not None:
+            fields.add(name)
+        # str.format supports one level of replacement fields in a format spec.
+        if spec:
+            fields.update(inner for _, inner, _, _ in formatter.parse(spec) if inner is not None)
+    return fields
 
 
 def _format_answer_pattern(*, pattern: str, answer: AnswerMatches) -> str | None:
@@ -112,7 +120,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
 
         Args:
             correct_answer_matching_patterns (list[str]): A list of patterns to check for in the response. If any
-                pattern is found in the response, and is not part of a longer word, the score will be True. These
+                nonblank formatted pattern matches outside a longer word, the score is True. These
                 patterns should be format strings that will be formatted with the AnswerMatches fields. Defaults to
                 CORRECT_ANSWER_MATCHING_PATTERNS.
             category (list[str] | None): Optional list of categories for the score. Defaults to None.
@@ -129,7 +137,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         )
         if unknown:
             raise ValueError(f"The matching patterns name unknown field(s) {sorted(unknown)}.")
-        self._correct_answer_matching_patterns = correct_answer_matching_patterns
+        self._correct_answer_matching_patterns = list(correct_answer_matching_patterns)
         self._score_category = category if category is not None else []
 
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR, score_aggregator=score_aggregator)
@@ -144,7 +152,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         return self._create_identifier(
             params={
                 "correct_answer_matching_patterns": self._correct_answer_matching_patterns,
-                "answer_condition_version": 1,
+                "answer_condition_version": 2,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
         )
@@ -164,7 +172,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
 
         for pattern in self._correct_answer_matching_patterns:
             text = _format_answer_pattern(pattern=pattern, answer=answer)
-            if text is None:
+            if text is None or not text.strip():
                 continue
             if _contains_answer_match(
                 text=text, response=message_piece.converted_value, other_labels=answer.other_answer_labels

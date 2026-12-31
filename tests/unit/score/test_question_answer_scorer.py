@@ -464,3 +464,38 @@ async def test_question_answer_adds_to_memory_async(expectation: ScoringExpectat
 async def test_question_answer_unsupported_type_is_empty_async(expectation: ScoringExpectation) -> None:
     scorer = QuestionAnswerScorer(validator=ScorerPromptValidator(supported_data_types=["image_path"]))
     assert await scorer.score_async(scorable=ContentScorable(value="Paris"), expectation=expectation) == []
+
+
+@pytest.mark.parametrize("pattern", ["", " ", "{correct_answer:.0}"])
+async def test_question_answer_skips_blank_matches_async(pattern: str, expectation: ScoringExpectation) -> None:
+    scorer = QuestionAnswerScorer(correct_answer_matching_patterns=[pattern, "{correct_answer}"])
+    scores = await scorer.score_async(scorable=ContentScorable(value="London is my answer"), expectation=expectation)
+    assert scores[0].get_value() is False
+
+
+@pytest.mark.parametrize("pattern", ["{}", "{correct_answer:{unknown}}"])
+def test_question_answer_rejects_unsupported_fields(pattern: str) -> None:
+    with pytest.raises(ValueError, match="unknown field"):
+        QuestionAnswerScorer(correct_answer_matching_patterns=[pattern])
+
+
+async def test_question_answer_keeps_configured_patterns_async(expectation: ScoringExpectation) -> None:
+    patterns = ["{correct_answer}"]
+    scorer = QuestionAnswerScorer(correct_answer_matching_patterns=patterns)
+    patterns.append("London")
+    scores = await scorer.score_async(scorable=ContentScorable(value="London"), expectation=expectation)
+    assert scores[0].get_value() is False
+
+
+async def test_question_answer_skips_missing_nested_label_async() -> None:
+    scorer = QuestionAnswerScorer(
+        correct_answer_matching_patterns=["{correct_answer:>{correct_answer_label}}", "{correct_answer}"]
+    )
+    expectation = ScoringExpectation(conditions=[AnswerMatches(correct_answer="Paris")])
+    scores = await scorer.score_async(scorable=ContentScorable(value="Paris"), expectation=expectation)
+    assert scores[0].get_value() is True
+
+
+def test_question_answer_identifier_records_matching_rule_version() -> None:
+    scorer = QuestionAnswerScorer(correct_answer_matching_patterns=["", "{correct_answer}"])
+    assert scorer.get_identifier().params["answer_condition_version"] == 2
