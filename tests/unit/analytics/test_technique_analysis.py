@@ -107,6 +107,17 @@ class TestComputeTechniqueStats:
         assert statistics[eval_hash].success_rate_decided == 1.0
         assert statistics[eval_hash].success_rate_all == 0.5
 
+    async def test_counts_empty_conversation_results_under_one_eval_hash(self, sqlite_instance: SQLiteMemory) -> None:
+        first = make_result()
+        second = make_result(index=2)
+        first.conversation_id = ""
+        second.conversation_id = ""
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[first, second])
+        eval_hash = first.atomic_attack_identifier.eval_hash
+        statistics = await compute_technique_stats_async(memory=sqlite_instance, technique_eval_hashes=[eval_hash])
+        assert statistics[eval_hash].successes == 2
+        assert statistics[eval_hash].total_decided == 2
+
     async def test_combines_results_from_different_objective_target_classes_async(
         self, sqlite_instance: SQLiteMemory
     ) -> None:
