@@ -72,7 +72,7 @@ def official_cl100k_encoding(tmp_path: Path) -> Iterator["tiktoken.Encoding"]:
         if not source:
             raise RuntimeError(
                 "Set PYRIT_TEST_TIKTOKEN_ASSET to the official cl100k_base.tiktoken file. "
-                "See doc/contributing/6_integration_tests.md for offline preparation."
+                "See doc/contributing/9_integration_tests.md for offline preparation."
             )
         content = Path(source).read_bytes()
         if hashlib.sha256(content).hexdigest() != _TOKENIZER_SHA256:

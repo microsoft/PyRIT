@@ -36,11 +36,11 @@ export const useHomeStyles = makeStyles({
     color: tokens.colorNeutralForeground3,
     lineHeight: tokens.lineHeightBase300,
   },
+  // Columns follow the page's own width, which a docked Agent pane can make much narrower than the window.
   workflowGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 15rem), 1fr))',
     gap: tokens.spacingHorizontalL,
-    '@media (max-width: 800px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
   },
   workflowCard: {
     backgroundColor: tokens.colorNeutralBackground1,
@@ -163,9 +163,8 @@ export const useHomeStyles = makeStyles({
   },
   operationsGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 14rem), 1fr))',
     gap: tokens.spacingHorizontalM,
-    '@media (max-width: 1000px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
   },
   operationDescription: {
     color: tokens.colorNeutralForeground3,
