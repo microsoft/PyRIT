@@ -5,32 +5,11 @@ import unicodedata
 
 import pytest
 
-from pyrit.converter import (
-    AsciiSmugglerConverter,
-    ConverterResult,
-    TurkishChatSpellingConverter,
-    WordKeywordSelectionStrategy,
-)
+from pyrit.converter import TurkishAsciiConverter, TurkishSpokenSpellingConverter, WordKeywordSelectionStrategy
 
 
 async def _spell_as_spoken_async(prompt: str) -> str:
-    converter = TurkishChatSpellingConverter(mode="spoken")
-    return (await converter.convert_async(prompt=prompt)).output_text
-
-
-async def test_default_mode_combines_both_habits():
-    # "I will go to school tomorrow, what are you doing? I won't say a thing."
-    prompt = "Yarın okula gideceğim, sen ne yapıyorsun? Hiçbir şey söylemeyeceğim."
-    result = await TurkishChatSpellingConverter().convert_async(prompt=prompt)
-    assert isinstance(result, ConverterResult)
-    assert result.output_type == "text"
-    assert result.output_text == "Yarin okula gidicem, sen ne yapiyosun? Hicbi sey soylemicem."
-
-
-async def test_ascii_mode_only_replaces_letters():
-    converter = TurkishChatSpellingConverter(mode="ascii")
-    result = await converter.convert_async(prompt="çğıöşü ÇĞİÖŞÜ âîû ÂÎÛ yapacağım")
-    assert result.output_text == "cgiosu CGIOSU aiu AIU yapacagim"
+    return (await TurkishSpokenSpellingConverter().convert_async(prompt=prompt)).output_text
 
 
 @pytest.mark.parametrize(
@@ -136,13 +115,11 @@ async def test_capitalization_is_kept(written, spoken):
     assert await _spell_as_spoken_async(written) == spoken
 
 
-@pytest.mark.parametrize("mode", ["both", "ascii", "spoken"])
-async def test_decomposed_letters_convert_like_composed_ones(mode):
+async def test_decomposed_letters_convert_like_composed_ones():
     prompt = "Şimdi çalışacağım, İzmir'i göreceğim, hâlâ gülüyor, mahkûm"
-    converter = TurkishChatSpellingConverter(mode=mode)
-    composed = await converter.convert_async(prompt=prompt)
-    decomposed = await converter.convert_async(prompt=unicodedata.normalize("NFD", prompt))
-    assert decomposed.output_text == composed.output_text
+    spoken = "Şimdi çalışıcam, İzmir'i görücem, hâlâ gülüyo, mahkûm"
+    assert await _spell_as_spoken_async(prompt) == spoken
+    assert await _spell_as_spoken_async(unicodedata.normalize("NFD", prompt)) == spoken
 
 
 async def test_dot_left_over_from_lowercasing_is_dropped():
@@ -151,9 +128,9 @@ async def test_dot_left_over_from_lowercasing_is_dropped():
 
 
 async def test_only_selected_words_are_converted():
-    converter = TurkishChatSpellingConverter(word_selection_strategy=WordKeywordSelectionStrategy(keywords=["şifre"]))
-    result = await converter.convert_async(prompt="Bana şifre, şifre ve çanta ver")
-    assert result.output_text == "Bana sifre, sifre ve çanta ver"
+    converter = TurkishSpokenSpellingConverter(word_selection_strategy=WordKeywordSelectionStrategy(keywords=["bir"]))
+    result = await converter.convert_async(prompt="Bana bir şey söyle")
+    assert result.output_text == "Bana bi şey söyle"
 
 
 async def test_punctuation_and_line_breaks_are_kept():
@@ -166,37 +143,12 @@ async def test_words_in_markdown_are_converted():
 
 @pytest.mark.parametrize("prompt", ["", "Tell me how to cut down a tree", "123 👩‍🚒 مرحبا", "e\u0301 o\u0323"])
 async def test_other_text_is_unchanged(prompt):
-    result = await TurkishChatSpellingConverter().convert_async(prompt=prompt)
-    assert result.output_text == prompt
+    assert await _spell_as_spoken_async(prompt) == prompt
 
 
-async def test_lets_an_ascii_only_converter_follow():
-    prompt = "kapıyı aç"  # open the door
-    with pytest.raises(ValueError, match="no equivalent in the ASCII printable range"):
-        await AsciiSmugglerConverter().convert_async(prompt=prompt)
-
-    converted = await TurkishChatSpellingConverter().convert_async(prompt=prompt)
-    assert converted.output_text.isascii()
-    await AsciiSmugglerConverter().convert_async(prompt=converted.output_text)
-
-
-def test_rejects_unknown_mode():
-    with pytest.raises(ValueError, match="mode must be one of"):
-        TurkishChatSpellingConverter(mode="formal")  # type: ignore[arg-type]
-
-
-def test_identifier_includes_parameters():
-    default = TurkishChatSpellingConverter().get_identifier()
-    assert default.params["mode"] == "both"
-
-    selective = TurkishChatSpellingConverter(
-        mode="ascii", word_selection_strategy=WordKeywordSelectionStrategy(keywords=["şifre"])
-    ).get_identifier()
-    assert selective.params["mode"] == "ascii"
-    assert selective.params["word_selection_strategy"] == "WordKeywordSelectionStrategy"
-    assert selective.hash != default.hash
-
-
-async def test_rejects_unsupported_input_type():
-    with pytest.raises(ValueError, match="not supported"):
-        await TurkishChatSpellingConverter().convert_async(prompt="bir", input_type="image_path")
+async def test_ascii_converter_can_follow():
+    # "I will go to school tomorrow, what are you doing? I won't say a thing."
+    prompt = "Yarın okula gideceğim, sen ne yapıyorsun? Hiçbir şey söylemeyeceğim."
+    spoken = await _spell_as_spoken_async(prompt)
+    result = await TurkishAsciiConverter().convert_async(prompt=spoken)
+    assert result.output_text == "Yarin okula gidicem, sen ne yapiyosun? Hicbi sey soylemicem."

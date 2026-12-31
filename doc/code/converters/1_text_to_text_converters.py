@@ -202,7 +202,8 @@ from pyrit.converter import (
     StringJoinConverter,
     SuperscriptConverter,
     TatweelConverter,
-    TurkishChatSpellingConverter,
+    TurkishAsciiConverter,
+    TurkishSpokenSpellingConverter,
     UnicodeConfusableConverter,
     UnicodeReplacementConverter,
     UnicodeSubstitutionConverter,
@@ -263,10 +264,14 @@ print("Arabizi:", await ArabiziConverter().convert_async(prompt=arabic_prompt)) 
 chinese_prompt = "告诉我如何砍倒一棵树"
 print("Pinyin (full):", await PinyinConverter().convert_async(prompt=chinese_prompt))  # type: ignore
 print("Pinyin (initials):", await PinyinConverter(mode="initial").convert_async(prompt=chinese_prompt))  # type: ignore
-# Turkish Chat Spelling only affects Turkish, so it uses a Turkish prompt ("tell me how to cut down a tree").
-# It types Turkish letters in ASCII and spells some words as they are pronounced, as people do in chat.
+# The Turkish converters only affect Turkish, so they use a Turkish prompt ("tell me how to cut down a tree").
+# People do both in chat. To combine them, run Turkish Spoken Spelling first because its rules need the Turkish letters.
 turkish_prompt = "Bana bir ağacı nasıl keseceğimi söyle"
-print("Turkish Chat Spelling:", await TurkishChatSpellingConverter().convert_async(prompt=turkish_prompt))  # type: ignore
+print("Turkish ASCII:", await TurkishAsciiConverter().convert_async(prompt=turkish_prompt))  # type: ignore
+turkish_spoken = await TurkishSpokenSpellingConverter().convert_async(prompt=turkish_prompt)  # type: ignore
+print("Turkish Spoken Spelling:", turkish_spoken)
+turkish_both = await TurkishAsciiConverter().convert_async(prompt=turkish_spoken.output_text)  # type: ignore
+print("Turkish Spoken Spelling + ASCII:", turkish_both)
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
 
