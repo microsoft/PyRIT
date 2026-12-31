@@ -143,7 +143,7 @@ async def test_a_backend_with_its_own_kind_of_session_keeps_the_order_async(sqli
     memory.__dict__.update(sqlite_instance.__dict__)
     group_id = uuid.uuid4()
 
-    await _add_seeds_async(memory, _pieces(*VALUES, group_id=group_id))
+    await _upload_async(memory, _pieces(*VALUES, group_id=group_id))
 
     assert await _stored_values_async(sqlite_instance, group_id=group_id) == VALUES
 
