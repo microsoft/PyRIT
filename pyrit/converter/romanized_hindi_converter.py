@@ -141,7 +141,7 @@ _FINAL_SCHWA_KEEPERS = ("r", "y", "v")
 _HARAN = chr(0x0939) + chr(0x0930) + chr(0x0923)
 _RAN_ENDINGS = (_HARAN, *(chr(first) + chr(0x0930) + chr(0x0923) for first in (0x0915, 0x0935, 0x091A)))
 # A word whose only E follows an a or short i, and ends the word or precedes a future ending, is an
-# inflected form typed with "ye" ("liye", "gaye", "jayenge"). Acronyms and loanwords keep a plain "e".
+# inflected form typed with "ye" ("liye", "gaye", "jayenge"). Most acronyms and loanwords keep "e".
 _E = chr(0x090F)
 _YE_WORD = re.compile(
     r"[^\u090F]*[\u0905-\u0907\u0915-\u0939\u0958-\u095F\u093E\u093F]\u090F[\u0901\u0902]?"
@@ -176,7 +176,13 @@ def _parse_syllables(word: str) -> list[_Syllable]:
     """
     # Joiners only select a glyph shape (for example an explicit virama); they carry no sound.
     word = word.replace(_ZWJ, "").replace(_ZWNJ, "")
-    is_ye_word = _YE_WORD.fullmatch(word) is not None
+    letters = word.rstrip("".join(_OTHER_SIGNS))  # A trailing digit or other sign is not part of the ending.
+    is_ye_word = _YE_WORD.fullmatch(letters) is not None
+    kept_schwas: set[int] = set()  # Positions in ``word`` whose inherent vowel is always written
+    if letters.endswith(_RAN_ENDINGS):
+        kept_schwas.add(len(letters) - 3)
+    if letters.endswith(_HARAN):
+        kept_schwas.add(len(letters) - 4)  # "apaharan": without this vowel, "ph" would read as one sound.
     syllables: list[_Syllable] = []
     cluster: list[str] = []
     i = 0
@@ -207,7 +213,7 @@ def _parse_syllables(word: str) -> list[_Syllable]:
                 syllables.append(_Syllable(consonants=cluster, vowel=_VOWEL_SIGNS[nxt]))
                 i += 2
             else:
-                syllables.append(_Syllable(consonants=cluster, vowel="a", inherent=True))
+                syllables.append(_Syllable(consonants=cluster, vowel="a", inherent=i not in kept_schwas))
                 i += 1
             cluster = []
             continue
@@ -227,10 +233,6 @@ def _parse_syllables(word: str) -> list[_Syllable]:
         else:
             syllables.append(_Syllable(consonants=[], vowel=None, coda=_OTHER_SIGNS.get(char, char)))
         i += 1
-    if word.endswith(_RAN_ENDINGS):
-        syllables[-3].inherent = False
-        if word.endswith(_HARAN) and len(syllables) > 3:
-            syllables[-4].inherent = False  # "apaharan": without this vowel, "ph" would read as one sound.
     return syllables
 
 

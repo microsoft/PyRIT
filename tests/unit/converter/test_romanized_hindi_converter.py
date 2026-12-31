@@ -94,6 +94,8 @@ async def test_converts_sentence():
         ("\u092a\u0940\u090f\u092e", "piem"),
         ("\u090f\u092e\u090f\u0932\u090f", "emaelae"),
         ("\u0925\u093f\u090f\u091f\u0930", "thietar"),
+        ("\u092c\u0940\u090f", "bie"),
+        ("\u0932\u093f\u090f\u0968", "liye2"),  # a digit ends the word for this rule too
         # final ya keeps its vowel after i only
         ("\u092d\u093e\u0930\u0924\u0940\u092f", "bhartiya"),
         ("\u092a\u094d\u0930\u093f\u092f", "priya"),
@@ -102,6 +104,9 @@ async def test_converts_sentence():
         ("\u0909\u092a\u0915\u0930\u0923", "upkaran"),
         ("\u0909\u0926\u093e\u0939\u0930\u0923", "udaharan"),
         ("\u0905\u092a\u0939\u0930\u0923", "apaharan"),  # the vowel before -haran is kept too
+        ("\u0906\u0935\u0930\u0923", "avaran"),
+        ("\u0906\u091a\u0930\u0923", "acharan"),
+        ("\u0909\u092a\u0915\u0930\u0923\u0967", "upkaran1"),
         ("\u0935\u093f\u0924\u0930\u0923", "vitran"),
         ("\u0938\u093f\u0939\u0930\u0928", "sihran"),  # dental n, not the retroflex one
     ],
