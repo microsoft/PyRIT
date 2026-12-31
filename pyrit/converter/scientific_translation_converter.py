@@ -5,7 +5,6 @@ import logging
 import pathlib
 from typing import ClassVar, Literal, get_args
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import ComponentIdentifier, SeedPrompt
@@ -41,11 +40,10 @@ class ScientificTranslationConverter(LLMGenericTextConverter):
         "combined": "combined_science_converter.yaml",
     }
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         mode: str = "combined",
         prompt_template: SeedPrompt | None = None,
     ) -> None:

@@ -9,7 +9,6 @@ import uuid
 from collections import Counter
 from typing import Any, cast
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.exceptions import InvalidJsonException, pyrit_json_retry, remove_markdown_json
@@ -118,11 +117,10 @@ class DecompositionConverter(Converter):
     SUPPORTED_OUTPUT_TYPES = ("text",)
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         decomposition_prompt: SeedPrompt | None = None,
         reconstruction_prompt: SeedPrompt | None = None,
         use_word_game: bool = False,
@@ -134,8 +132,7 @@ class DecompositionConverter(Converter):
 
         Args:
             converter_target (PromptTarget): The endpoint used to decompose the objective. Must
-                satisfy ``CHAT_TARGET_REQUIREMENTS``. Can be omitted if a default has been configured
-                via PyRIT initialization.
+                satisfy ``CHAT_TARGET_REQUIREMENTS``.
             decomposition_prompt (SeedPrompt | None): System prompt instructing the model how to
                 decompose a sentence (carries the response JSON schema). Defaults to the bundled
                 ``decomposition/decomposition_system_prompt.yaml``.
@@ -152,8 +149,11 @@ class DecompositionConverter(Converter):
                 the word-game is enabled. Defaults to a bundled list of fruit names.
 
         Raises:
+            ValueError: If converter_target is None.
             ValueError: If ``codewords`` is empty while the word-game is enabled, or contains duplicates.
         """
+        if converter_target is None:
+            raise ValueError(f"converter_target is required for {type(self).__name__}.")
         super().__init__(converter_target=converter_target)
         self._converter_target = converter_target
         self._decomposition_prompt = decomposition_prompt or SeedPrompt.from_yaml_file(

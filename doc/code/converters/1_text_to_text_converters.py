@@ -555,7 +555,7 @@ print("Variation Selector:", await var_selector.convert_async(prompt=prompt))  #
 # These converters use LLMs to transform text style, tone, language, and semantics.
 #
 # RolePlayToolCallConverter(...) writes one untrusted message so a desired tool action looks approved.
-# Supply `valid_call`, `action_desired`, and a `converter_target`, or configure a default target.
+# Supply `valid_call`, `action_desired`, and a `converter_target`.
 # Pass the pipeline text to rewrite as `convert_async(prompt=...)`.
 # The call fields must not be empty. Tool calls are context for the generator, not tools it can execute.
 # `message_format` defaults to `random`: each conversion selects XML, YAML, JSON, Markdown, or plain text.

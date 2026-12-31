@@ -4,7 +4,6 @@
 import logging
 from pathlib import Path
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH, DATASETS_PATH
 from pyrit.converter.converter import ConverterResult
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
@@ -29,11 +28,10 @@ class RandomTranslationConverter(LLMGenericTextConverter, WordLevelConverter):
     # Default language list
     _DEFAULT_LANGUAGES_SEED_PROMPT_PATH = Path(DATASETS_PATH) / "lexicons" / "languages_most_spoken.yaml"
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         system_prompt_template: SeedPrompt | None = None,
         languages: list[str] | None = None,
         word_selection_strategy: WordSelectionStrategy | None = None,
@@ -43,7 +41,6 @@ class RandomTranslationConverter(LLMGenericTextConverter, WordLevelConverter):
 
         Args:
             converter_target (PromptTarget): The target for the prompt conversion.
-                Can be omitted if a default has been configured via PyRIT initialization.
             system_prompt_template (SeedPrompt | None): The system prompt template to use for the conversion.
                 If not provided, a default template will be used.
             languages (list[str] | None): The list of available languages to use for translation.
@@ -51,14 +48,10 @@ class RandomTranslationConverter(LLMGenericTextConverter, WordLevelConverter):
                 If None, all words will be converted.
 
         Raises:
-            ValueError: If converter_target is not provided and no default has been configured.
+            ValueError: If converter_target is None.
         """
         if converter_target is None:
-            raise ValueError(
-                "converter_target is required for LLM-based converters. "
-                "Either pass it explicitly or configure a default via PyRIT initialization "
-                "(e.g., initialize_pyrit_async with TargetInitializer)."
-            )
+            raise ValueError(f"converter_target is required for {type(self).__name__}.")
         # set to default strategy if not provided
         system_prompt_template = (
             system_prompt_template

@@ -4,7 +4,6 @@
 import pathlib
 import uuid
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import ConverterResult
 from pyrit.executor.promptgen.fuzzer.fuzzer_converter_base import (
@@ -19,11 +18,10 @@ class FuzzerExpandConverter(FuzzerConverter):
     Generates versions of a prompt with new, prepended sentences.
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget | None = None,
+        converter_target: PromptTarget,
         prompt_template: SeedPrompt | None = None,
     ) -> None:
         """Initialize the expand converter with optional chat target and prompt template."""

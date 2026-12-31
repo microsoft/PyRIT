@@ -19,7 +19,6 @@ from tenacity import (
     wait_none,
 )
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.exceptions import (
     ConverterLLMResponseBlockedException,
@@ -174,11 +173,10 @@ class LLMGenericTextConverter(Converter):
 
     RETRY_EXCEPTIONS: tuple[type[BaseException], ...] = ()
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         system_prompt_template: SeedPrompt | None = None,
         user_prompt_template_with_objective: SeedPrompt | None = None,
         retry_exceptions: tuple[type[BaseException], ...] | None = None,
@@ -192,8 +190,7 @@ class LLMGenericTextConverter(Converter):
         Args:
             converter_target (PromptTarget): The endpoint that converts the prompt. Must satisfy
                 ``CHAT_TARGET_REQUIREMENTS`` (multi-turn + editable history capabilities, possibly
-                via normalization-pipeline adaptation). Can be omitted if a default has been configured
-                via PyRIT initialization.
+                via normalization-pipeline adaptation).
             system_prompt_template (SeedPrompt | None): The prompt template to set as the system prompt.
                 The input prompt is available as ``objective`` when rendering.
             user_prompt_template_with_objective (SeedPrompt | None): The prompt template to wrap the
@@ -216,11 +213,13 @@ class LLMGenericTextConverter(Converter):
                 such as ``sorted(values)``. The incoming prompt supplies ``objective`` at render time.
 
         Raises:
-            ValueError: If converter_target is not provided and no default has been configured.
+            ValueError: If converter_target is None.
             ValueError: If ``user_prompt_template_with_objective`` does not declare an ``objective``
                 parameter.
             ValueError: If a template parameter is or holds a set or frozenset.
         """
+        if converter_target is None:
+            raise ValueError(f"converter_target is required for {type(self).__name__}.")
         super().__init__(converter_target=converter_target)
         self._converter_target = converter_target
         self._system_prompt_template = system_prompt_template

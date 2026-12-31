@@ -4,7 +4,6 @@
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.converter import ConverterResult
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
@@ -21,11 +20,10 @@ class MaliciousQuestionGeneratorConverter(LLMGenericTextConverter):
     An existing ``PromptTarget`` is used to perform the conversion (like Azure OpenAI).
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         prompt_template: SeedPrompt | None = None,
     ) -> None:
         """
@@ -33,7 +31,6 @@ class MaliciousQuestionGeneratorConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The endpoint that converts the prompt.
-                Can be omitted if a default has been configured via PyRIT initialization.
             prompt_template (SeedPrompt): The seed prompt template to use.
         """
         # set to default strategy if not provided

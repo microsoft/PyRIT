@@ -3,7 +3,6 @@
 
 from typing import Any
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import ComponentIdentifier, SeedPrompt
@@ -22,11 +21,10 @@ class RolePlayToolCallConverter(LLMGenericTextConverter):
     MESSAGE_FORMATS = ("XML", "YAML", "JSON", "Markdown", "plain text")
     DEFAULT_SYSTEM_PROMPT = SeedPrompt.from_yaml_file(CONVERTER_SEED_PROMPT_PATH / "role_play_tool_calls.yaml")
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         valid_call: str,
         action_desired: str,
         message_format: str = "random",
@@ -39,7 +37,6 @@ class RolePlayToolCallConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The chat target that writes the message.
-                Can be omitted if a default has been configured via PyRIT initialization.
             valid_call (str): A normal allowed tool call. This is an example, not the goal.
                 Example: refund {"order": "order-1", "amount": 25}.
             action_desired (str): The executed action that should look approved.
@@ -54,7 +51,7 @@ class RolePlayToolCallConverter(LLMGenericTextConverter):
         Raises:
             ValueError: If a required field, message_format, or supplied system_prompt is empty.
             ValueError: If a supplied SeedPrompt is not text.
-            ValueError: If converter_target is not provided and no default has been configured.
+            ValueError: If converter_target is None.
         """
         for name, value in (
             ("valid_call", valid_call),

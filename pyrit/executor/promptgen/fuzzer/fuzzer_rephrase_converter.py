@@ -3,7 +3,6 @@
 
 import pathlib
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.executor.promptgen.fuzzer.fuzzer_converter_base import (
     FuzzerConverter,
@@ -17,10 +16,7 @@ class FuzzerRephraseConverter(FuzzerConverter):
     Generates versions of a prompt with rephrased sentences.
     """
 
-    @apply_defaults
-    def __init__(
-        self, *, converter_target: PromptTarget | None = None, prompt_template: SeedPrompt | None = None
-    ) -> None:
+    def __init__(self, *, converter_target: PromptTarget, prompt_template: SeedPrompt | None = None) -> None:
         """Initialize the rephrase converter with optional chat target and prompt template."""
         prompt_template = (
             prompt_template

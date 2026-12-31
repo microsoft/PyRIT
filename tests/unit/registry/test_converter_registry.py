@@ -12,7 +12,7 @@ from typing import Literal
 
 import pytest
 
-from pyrit.common import REQUIRED_VALUE, reset_default_values, set_default_value
+from pyrit.common import REQUIRED_VALUE
 from pyrit.common.brick_contract import get_constructor_owners
 from pyrit.converter import (
     AdversarialPoetryConverter,
@@ -232,8 +232,7 @@ class TestConverterRegistryRegisterInstance:
         with pytest.raises(ValueError, match=r"'CaesarConverter' is missing required parameter\(s\): caesar_offset$"):
             registry.create_instance_from_external_input("CaesarConverter", params={})
 
-        # A REQUIRED_VALUE target isn't listed: apply_defaults may still fill it.
-        with pytest.raises(ValueError, match=r"missing required parameter\(s\): language$"):
+        with pytest.raises(ValueError, match=r"missing required parameter\(s\): converter_target, language$"):
             registry.create_instance_from_external_input("TranslationConverter", params={})
 
     def test_create_instance_from_external_input_keeps_other_binding_errors(self, registry: ConverterRegistry):
@@ -532,27 +531,12 @@ class TestCreateLLMConverter:
             TargetRegistry.reset_registry_singleton()
 
     def test_cleared_required_target_reports_the_missing_target(self, registry: ConverterRegistry):
-        # "" from a cleared selection is unsupplied; the then-missing required
-        # target surfaces the constructor's own message instead of a registry
-        # lookup of the empty name.
-        reset_default_values()
-        with pytest.raises(ValueError, match="converter_target is required for TranslationConverter"):
+        # "" from a cleared selection is unsupplied, so the required target is
+        # reported missing instead of looked up by the empty name.
+        with pytest.raises(ValueError, match=r"missing required parameter\(s\): converter_target$"):
             registry.create_instance_from_external_input(
                 "TranslationConverter", params={"converter_target": "", "language": "French"}
             )
-
-    def test_cleared_target_uses_a_registered_default(self, registry: ConverterRegistry):
-        # With a target default registered (the adversarial-target feature), a
-        # cleared selection falls back to it exactly like an omitted parameter.
-        target = MockPromptTarget()
-        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=target)
-        try:
-            converter = registry.create_instance_from_external_input(
-                "TranslationConverter", params={"converter_target": "", "language": "French"}
-            )
-            assert converter._converter_target is target
-        finally:
-            reset_default_values()
 
 
 class TestClassMetadata:

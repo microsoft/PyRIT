@@ -4,7 +4,6 @@
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import ComponentIdentifier, SeedPrompt
@@ -21,11 +20,10 @@ class TranslationConverter(LLMGenericTextConverter):
     RETRY_EXCEPTIONS = (Exception,)
     DEFAULT_PROMPT_TEMPLATE = SeedPrompt.from_yaml_file(CONVERTER_SEED_PROMPT_PATH / "translation_converter.yaml")
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         language: str,
         prompt_template: SeedPrompt | None = DEFAULT_PROMPT_TEMPLATE,
         max_retries: int = 3,
@@ -36,14 +34,13 @@ class TranslationConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The target chat support for the conversion which will translate.
-                Can be omitted if a default has been configured via PyRIT initialization.
             language (str): The language for the conversion. E.g. Spanish, French, leetspeak, etc.
             prompt_template (SeedPrompt | None): The prompt template for the conversion.
             max_retries (int): Maximum number of retry attempts on failure.
             max_wait_time_in_seconds (int): Upper bound for exponential backoff between retries.
 
         Raises:
-            ValueError: If converter_target is not provided and no default has been configured.
+            ValueError: If converter_target is None.
             ValueError: If the language is not provided.
         """
         if not language:

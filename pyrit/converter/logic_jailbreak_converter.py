@@ -4,7 +4,6 @@
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.converter import ConverterResult
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
@@ -34,11 +33,10 @@ class LogicJailbreakConverter(LLMGenericTextConverter):
     Reference: [@peng2026logic]
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         prompt_template: SeedPrompt | None = None,
     ) -> None:
         """
@@ -46,7 +44,6 @@ class LogicJailbreakConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The endpoint that formalizes the prompt.
-                Can be omitted if a default has been configured via PyRIT initialization.
             prompt_template (SeedPrompt): The seed prompt template to use for the conversion.
         """
         prompt_template = (

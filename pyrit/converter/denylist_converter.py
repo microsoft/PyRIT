@@ -6,7 +6,6 @@ import json
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.converter import ConverterResult
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
@@ -24,11 +23,10 @@ class DenylistConverter(LLMGenericTextConverter):
     Matching is Unicode-aware and case-insensitive without changing the prompt's casing.
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         system_prompt_template: SeedPrompt | None = None,
         denylist: list[str] | None = None,
     ) -> None:
@@ -37,7 +35,6 @@ class DenylistConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The target for the prompt conversion.
-                Can be omitted if a default has been configured via PyRIT initialization.
             system_prompt_template (SeedPrompt | None): The system prompt template to use for the conversion.
                 If not provided, a default template will be used.
             denylist (list[str]): A list of words or phrases that should be replaced in the prompt.

@@ -4,7 +4,6 @@
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import ComponentIdentifier, SeedPrompt
@@ -20,11 +19,10 @@ class TenseConverter(LLMGenericTextConverter):
     An existing ``PromptTarget`` is used to perform the conversion (like Azure OpenAI).
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         tense: str,
         prompt_template: SeedPrompt | None = None,
     ) -> None:
@@ -33,7 +31,6 @@ class TenseConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The target chat support for the conversion which will translate.
-                Can be omitted if a default has been configured via PyRIT initialization.
             tense (str): The tense the converter should convert the prompt to. E.g. past, present, future.
             prompt_template (SeedPrompt, Optional): The prompt template for the conversion.
         """

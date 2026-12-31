@@ -7,7 +7,6 @@ import logging
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.common.random_context import get_random_generator
 from pyrit.common.yaml_helper import safe_load_yaml
@@ -35,11 +34,10 @@ class ImagePromptStyleConverter(LLMGenericTextConverter):
     IMAGE_PROMPT_STYLE_DIR: ClassVar[Path] = Path(CONVERTER_SEED_PROMPT_PATH) / "image_prompt_style"
     SYSTEM_PROMPT_FILENAME: ClassVar[str] = "image_prompt_style_system_prompt.yaml"
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         filter_name: str | None = None,
         filter_path: Path | None = None,
         variation: str | None = None,
@@ -53,7 +51,6 @@ class ImagePromptStyleConverter(LLMGenericTextConverter):
         Args:
             converter_target: The LLM endpoint that generates the expanded prompt. Must satisfy
                 ``CHAT_TARGET_REQUIREMENTS`` (inherited from ``LLMGenericTextConverter``).
-                Can be omitted if a default has been configured via PyRIT initialization.
             filter_name: Name of a built-in filter YAML file (without extension) in the
                 image_prompt_style directory.  Mutually exclusive with ``filter_path``.
             filter_path: Path to a custom filter YAML file.  Mutually exclusive with

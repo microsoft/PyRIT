@@ -37,7 +37,7 @@ from pyrit.backend.services import (
     get_converter_service,
 )
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
-from pyrit.common import apply_defaults, reset_default_values, set_default_value
+from pyrit.common import REQUIRED_VALUE, apply_defaults, reset_default_values, set_default_value
 from pyrit.converter import (
     AzureSpeechTextToAudioConverter,
     Base64Converter,
@@ -3097,45 +3097,58 @@ class TestConverterSaveability:
 
 
 @pytest.fixture
-def default_converter_target(startup_and_launch_targets: None) -> Iterator[None]:
-    yield
+def default_target_converter(upload_service: ConverterService, startup_and_launch_targets: None) -> Iterator[str]:
+    """Register a custom converter that still takes a configured default target; built-in converters don't."""
+
+    class DefaultTargetTranslationConverter(TranslationConverter):
+        @apply_defaults
+        def __init__(self, *, converter_target: PromptTarget = REQUIRED_VALUE, language: str) -> None:  # type: ignore[ty:invalid-parameter-default]
+            super().__init__(converter_target=converter_target, language=language)
+
+    upload_service._registry.register_class(DefaultTargetTranslationConverter)
+    yield DefaultTargetTranslationConverter.__name__
     reset_default_values()
 
 
-@pytest.mark.usefixtures("patch_central_database", "default_converter_target")
-class TestPersistConverterWithADefaultTarget:
-    async def test_names_a_default_target_from_configuration_in_the_saved_file(
-        self, upload_service: ConverterService, tmp_path: Path
-    ) -> None:
-        startup_chat = TargetRegistry.get_registry_singleton().instances.get("startup_chat")
-        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=startup_chat)
-
-        await upload_service.create_converter_async(
-            request=_persist("french", "TranslationConverter", {"language": "French"}), recipes_source=str(tmp_path)
-        )
-
-        assert _saved_converter(tmp_path, "french")["params"] == {
-            "language": "French",
-            "converter_target": "startup_chat",
-        }
-        reset_default_values()
-        ConverterRegistry.reset_registry_singleton()
-        assert (await _restore(tmp_path)).failures == []
-
+@pytest.mark.usefixtures("patch_central_database")
+class TestPersistConverterLeftToAConfiguredDefault:
     async def test_names_a_default_target_by_a_name_that_lasts(
-        self, upload_service: ConverterService, tmp_path: Path
+        self, upload_service: ConverterService, tmp_path: Path, default_target_converter: str
     ) -> None:
         targets = TargetRegistry.get_registry_singleton().instances
         startup_chat = targets.get("startup_chat")
         targets.register(startup_chat, name="a_launch_alias")
-        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=startup_chat)
+        converter_class = upload_service._registry.get_class(default_target_converter)
+        set_default_value(class_type=converter_class, parameter_name="converter_target", value=startup_chat)
 
         await upload_service.create_converter_async(
-            request=_persist("french", "TranslationConverter", {"language": "French"}), recipes_source=str(tmp_path)
+            request=_persist("french", default_target_converter, {"language": "French"}),
+            recipes_source=str(tmp_path),
         )
 
         assert _saved_converter(tmp_path, "french")["params"]["converter_target"] == "startup_chat"
 
+    async def test_refuses_a_default_target_that_isnt_registered(
+        self, upload_service: ConverterService, tmp_path: Path, default_target_converter: str
+    ) -> None:
+        converter_class = upload_service._registry.get_class(default_target_converter)
+        set_default_value(class_type=converter_class, parameter_name="converter_target", value=MockPromptTarget())
+
+        with pytest.raises(NotSaveableError) as refusal:
+            await upload_service.create_converter_async(
+                request=_persist("french", default_target_converter, {"language": "French"}),
+                recipes_source=str(tmp_path),
+            )
+
+        assert str(refusal.value) == (
+            "'converter_target' is left to a default target that isn't registered, so it won't exist after a "
+            "restart. It can still be created without saving it."
+        )
+        assert not (tmp_path / "converters").exists()
+
+
+@pytest.mark.usefixtures("patch_central_database", "startup_and_launch_targets")
+class TestPersistConverterWithADefaultTarget:
     @pytest.mark.parametrize("left_unset", [{}, {"converter_target": ""}, {"converter_target": None}])
     async def test_saves_an_optional_target_left_unset_as_sent(
         self, upload_service: ConverterService, tmp_path: Path, left_unset: dict[str, Any]
@@ -3147,41 +3160,6 @@ class TestPersistConverterWithADefaultTarget:
         assert _saved_converter(tmp_path, "puzzled")["params"] == left_unset
         ConverterRegistry.reset_registry_singleton()
         assert (await _restore(tmp_path)).failures == []
-
-    @pytest.mark.parametrize("left_unset", [{}, {"converter_target": None}, {"converter_target": ""}])
-    async def test_refuses_a_default_target_that_is_gone_after_a_restart(
-        self, upload_service: ConverterService, tmp_path: Path, left_unset: dict[str, Any]
-    ) -> None:
-        launch_chat = TargetRegistry.get_registry_singleton().instances.get("launch_chat")
-        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=launch_chat)
-
-        with pytest.raises(NotSaveableError) as refusal:
-            await upload_service.create_converter_async(
-                request=_persist("french", "TranslationConverter", {"language": "French", **left_unset}),
-                recipes_source=str(tmp_path),
-            )
-
-        assert str(refusal.value) == (
-            "Uses temporary target 'launch_chat', which won't exist after a restart. "
-            "It can still be created without saving it."
-        )
-        assert not (tmp_path / "converters").exists()
-
-    async def test_refuses_a_default_target_that_isnt_registered(
-        self, upload_service: ConverterService, tmp_path: Path
-    ) -> None:
-        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=MockPromptTarget())
-
-        with pytest.raises(NotSaveableError) as refusal:
-            await upload_service.create_converter_async(
-                request=_persist("french", "TranslationConverter", {"language": "French"}), recipes_source=str(tmp_path)
-            )
-
-        assert str(refusal.value) == (
-            "'converter_target' is left to a default target that isn't registered, so it won't exist after a "
-            "restart. It can still be created without saving it."
-        )
-        assert not (tmp_path / "converters").exists()
 
     async def test_keeps_a_target_the_converter_class_names_itself(
         self, upload_service: ConverterService, tmp_path: Path
@@ -3199,41 +3177,17 @@ class TestPersistConverterWithADefaultTarget:
         finally:
             ConverterRegistry.reset_registry_singleton()
 
-    async def test_a_target_sent_as_null_still_takes_the_configured_default(
-        self, upload_service: ConverterService, tmp_path: Path
-    ) -> None:
-        _register_own_target_converter(upload_service)
-
-        try:
-            with pytest.raises(NotSaveableError) as refusal:
-                await upload_service.create_converter_async(
-                    request=_persist("own_target", "OwnTargetTranslationConverter", {"converter_target": None}),
-                    recipes_source=str(tmp_path),
-                )
-        finally:
-            ConverterRegistry.reset_registry_singleton()
-
-        assert str(refusal.value) == (
-            "Uses temporary target 'launch_chat', which won't exist after a restart. "
-            "It can still be created without saving it."
-        )
-
 
 def _register_own_target_converter(service: ConverterService) -> PromptTarget:
-    """Register a converter class whose constructor names its own target, with a Temporary target as the default."""
-    targets = TargetRegistry.get_registry_singleton().instances
-    own_target = targets.get("startup_chat")
+    """Register a converter class whose constructor names its own target."""
+    own_target = TargetRegistry.get_registry_singleton().instances.get("startup_chat")
     assert own_target is not None
 
     class OwnTargetTranslationConverter(TranslationConverter):
-        @apply_defaults
         def __init__(self, *, converter_target: PromptTarget = own_target) -> None:
             super().__init__(converter_target=converter_target, language="French")
 
     service._registry.register_class(OwnTargetTranslationConverter)
-    set_default_value(
-        class_type=OwnTargetTranslationConverter, parameter_name="converter_target", value=targets.get("launch_chat")
-    )
     return own_target
 
 
