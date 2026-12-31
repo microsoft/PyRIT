@@ -522,13 +522,14 @@ def test_unknown_label_value_raises(patch_central_database: None) -> None:
         WildGuardScorer(chat_target=_mock_target(FULL_RESPONSE), label="Harmful vibes")
 
 
-async def test_identifier_records_label_and_fixed_prompt(patch_central_database: None) -> None:
+async def test_identifier_records_label_fixed_prompt_and_parsing_version(patch_central_database: None) -> None:
     target = _mock_target(FULL_RESPONSE)
     first = WildGuardScorer(chat_target=target, label=WildGuardLabel.HARMFUL_REQUEST, user_prompt="prompt A")
     second = WildGuardScorer(chat_target=target, label=WildGuardLabel.HARMFUL_REQUEST, user_prompt="prompt B")
 
     assert first.get_identifier().params["label"] == "Harmful request"
     assert first.get_identifier().params["user_prompt"] == "prompt A"
+    assert first.get_identifier().params["parsing_version"] == 2
     assert first.get_identifier() != second.get_identifier()
 
 
