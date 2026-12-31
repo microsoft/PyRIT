@@ -205,7 +205,7 @@ class WildGuardScorer(MessageTrueFalseScorer):
             "prompt_template": self._prompt_template.value,
             # A fixed prompt changes the request that gets sent, so it belongs in the identity.
             "user_prompt": self._user_prompt,
-            # Version 2 rejects a repeated label; earlier parsing kept the first value.
+            # Version 2 rejects a label repeated with conflicting values; earlier parsing kept the first.
             "parsing_version": 2,
         }
         return self._create_identifier(
