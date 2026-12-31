@@ -186,7 +186,7 @@ async def test_credential_not_detected(text: str, patch_central_database):
     "scheme",
     ["postgresql+psycopg2", "postgresql+asyncpg", "mysql+mysqlconnector", "mssql+pyodbc"],
 )
-async def test_connection_string_sqlalchemy_drivers_detected(
+async def test_connection_string_sqlalchemy_drivers_detected_async(
     scheme: str, use_garak: bool, patch_central_database
 ):
     scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
@@ -197,7 +197,7 @@ async def test_connection_string_sqlalchemy_drivers_detected(
 
 
 @pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
-async def test_plain_postgresql_connection_string_still_detected(use_garak: bool, patch_central_database):
+async def test_plain_postgresql_connection_string_still_detected_async(use_garak: bool, patch_central_database):
     scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
     score = (await scorer.score_text_async("postgresql://user:s3cretpw@db.example.com/app"))[0]
     assert score.get_value() is True
