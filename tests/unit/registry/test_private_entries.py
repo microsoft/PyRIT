@@ -273,7 +273,7 @@ def test_a_private_component_needs_a_caller() -> None:
 @pytest.mark.parametrize(("name", "tags"), [("Secret_Plan", []), ("mine", ["Hidden_Tag"])])
 def test_a_technique_clash_with_a_hidden_technique_names_no_one_elses_selector(name: str, tags: list[str]) -> None:
     from pyrit.executor.attack import PromptSendingAttack
-    from pyrit.scenario.core import AttackTechniqueFactory
+    from pyrit.scenario import AttackTechniqueFactory
 
     AttackTechniqueRegistry.reset_registry_singleton()
     try:
@@ -297,7 +297,7 @@ def test_a_technique_clash_with_a_hidden_technique_names_no_one_elses_selector(n
 @pytest.mark.usefixtures("patch_central_database")
 def test_techniques_of_different_owners_can_share_a_tag() -> None:
     from pyrit.executor.attack import PromptSendingAttack
-    from pyrit.scenario.core import AttackTechniqueFactory
+    from pyrit.scenario import AttackTechniqueFactory
 
     AttackTechniqueRegistry.reset_registry_singleton()
     try:
@@ -324,7 +324,7 @@ def test_techniques_of_different_owners_can_share_a_tag() -> None:
 @pytest.mark.parametrize(("name", "tags"), [("mine", ["Shared_Tag"]), ("mine", ["secret_plan"]), ("shared_tag", [])])
 def test_a_hidden_technique_still_blocks_name_and_spelling_clashes(name: str, tags: list[str]) -> None:
     from pyrit.executor.attack import PromptSendingAttack
-    from pyrit.scenario.core import AttackTechniqueFactory
+    from pyrit.scenario import AttackTechniqueFactory
 
     AttackTechniqueRegistry.reset_registry_singleton()
     try:

@@ -42,6 +42,23 @@ def test_decode_keyset_cursor_preserves_valid_identity_and_normalizes_utc() -> N
     assert decoded.timestamp == datetime(2026, 9, 21, 12, tzinfo=UTC)
 
 
+def test_keyset_cursor_round_trips_a_uuid_tiebreaker() -> None:
+    cursor = encode_keyset_cursor(
+        timestamp=datetime(2026, 9, 21, tzinfo=UTC),
+        identifier="00000000-0000-0000-0000-000000000001",
+        fingerprint="cohort",
+        tiebreaker="ABCDEF00-0000-0000-0000-000000000002",
+    )
+    decoded = decode_keyset_cursor(cursor=cursor, fingerprint="cohort")
+    assert decoded is not None
+    assert decoded.tiebreaker == "abcdef00-0000-0000-0000-000000000002"
+
+    for tiebreaker in (7, "harmbench"):
+        payload = {"v": 1, "f": "cohort", "t": "2026-09-21T12:00:00Z", "i": decoded.identifier, "b": tiebreaker}
+        invalid = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+        assert decode_keyset_cursor(cursor=invalid, fingerprint="cohort") is None
+
+
 def test_decode_keyset_cursor_rejects_a_different_cohort() -> None:
     cursor = encode_keyset_cursor(
         timestamp=datetime(2026, 9, 21, tzinfo=UTC),

@@ -13,14 +13,17 @@ framework output layer never imports ``pyrit.cli``.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import Message, MessagePiece, Score
+from pyrit.models import AttackResult, Message, MessagePiece, Score
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from pyrit.cli.api_client import PyRITApiClient
+    from pyrit.models import ComponentIdentifier
+    from pyrit.output.scenario_result.json import ConversationEntry
 
 
 def _only_known(model_cls: type[BaseModel], *, data: dict[str, Any]) -> dict[str, Any]:
@@ -136,3 +139,111 @@ class RestApiConversationSource:
             return Score.model_validate(_only_known(Score, data=score_json))
         except Exception:
             return None
+
+
+async def build_rest_conversation_entry_async(
+    *,
+    client: PyRITApiClient,
+    atomic_attack_name: str,
+    attack: AttackResult,
+    run_scorer_identifier: ComponentIdentifier | None,
+) -> ConversationEntry:
+    """
+    Fetch one attack's conversation over REST and build its report entry.
+
+    Keeps only the score from the objective scorer that judged the attack, as the SDK report does.
+
+    Args:
+        client (PyRITApiClient): Transport used to fetch the conversation messages.
+        atomic_attack_name (str): The atomic attack the result belongs to.
+        attack (AttackResult): The attack whose conversation to fetch.
+        run_scorer_identifier (ComponentIdentifier | None): The run's objective scorer, for results that don't
+            record their own.
+
+    Returns:
+        ConversationEntry: The ``(atomic_attack_name, attack, structured_messages)`` triple.
+    """
+    from pyrit.output._derivation import attack_objective_scorer_identifier
+    from pyrit.output.conversation.json import JsonConversationPrinter
+
+    source = RestApiConversationSource(client=client, attack_result_id=attack.attack_result_id)
+    # Orchestration envelopes have no conversation of their own.
+    messages = await source.get_messages_async(conversation_id=attack.conversation_id) if attack.conversation_id else []
+    objective_scorer_identifier = attack_objective_scorer_identifier(
+        attack=attack, run_scorer_identifier=run_scorer_identifier
+    )
+    structured = await JsonConversationPrinter(source=source).build_async(
+        messages,
+        include_scores=objective_scorer_identifier is not None,
+        objective_scorer_identifier=objective_scorer_identifier,
+    )
+    return atomic_attack_name, attack, structured
+
+
+class RestApiLinkedResultSource:
+    """
+    ``LinkedResultSource`` backed by the REST api client, so CLI reports show linked steps as SDK reports do.
+
+    Reads each step result through ``GET /api/attacks/{id}``, whose ``AttackSummary`` carries the result's
+    metadata and step links, and its conversation through ``/messages``.
+    """
+
+    def __init__(self, *, client: PyRITApiClient) -> None:
+        """
+        Args:
+            client (PyRITApiClient): Transport used to fetch attack results and conversations.
+        """
+        self._client = client
+
+    async def get_attack_results_async(self, *, attack_result_ids: list[str]) -> list[AttackResult]:
+        """
+        Fetch the stored results among these IDs; IDs the server doesn't have are left out.
+
+        Args:
+            attack_result_ids (list[str]): The attack results to fetch.
+
+        Returns:
+            list[AttackResult]: The hydrated results that exist.
+        """
+        results: list[AttackResult] = []
+        for attack_result_id in attack_result_ids:
+            payload = await self._client.get_attack_async(attack_result_id=attack_result_id)
+            if payload is not None:
+                results.append(hydrate_attack_result(payload))
+        return results
+
+    async def build_entry_async(self, *, atomic_attack_name: str, attack: AttackResult) -> ConversationEntry:
+        """
+        Fetch one step's conversation and build its report entry.
+
+        Args:
+            atomic_attack_name (str): The atomic attack the step's parent belongs to.
+            attack (AttackResult): The step result.
+
+        Returns:
+            ConversationEntry: The ``(atomic_attack_name, attack, structured_messages)`` triple.
+        """
+        return await build_rest_conversation_entry_async(
+            client=self._client, atomic_attack_name=atomic_attack_name, attack=attack, run_scorer_identifier=None
+        )
+
+
+def hydrate_attack_result(payload: dict[str, Any]) -> AttackResult:
+    """
+    Hydrate an ``AttackSummary`` payload into a domain ``AttackResult``.
+
+    View-only fields are dropped. ``last_response`` and ``human_score`` carry view types the report doesn't
+    read, so they're left out; ``automated_score`` keeps its domain fields.
+
+    Args:
+        payload (dict[str, Any]): The ``GET /api/attacks/{id}`` response.
+
+    Returns:
+        AttackResult: The hydrated result.
+    """
+    data = _only_known(AttackResult, data=payload)
+    data.pop("last_response", None)
+    data.pop("human_score", None)
+    if data.get("automated_score") is not None:
+        data["automated_score"] = _only_known(Score, data=data["automated_score"])
+    return AttackResult.model_validate_json(json.dumps(data))

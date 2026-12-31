@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -599,15 +600,26 @@ async def test_replay_scores_the_stored_observation_again_without_reading_or_run
 ) -> None:
     origin = ObservationOrigin(
         original_id=uuid.uuid4(),
-        original_source_identifier=ComponentIdentifier(class_name="Collector", class_module="tests"),
+        original_source_identifier=ComponentIdentifier(
+            class_name="ProgramExecutionSource",
+            class_module="pyrit.score.observation.program_execution_source",
+            children={
+                "client": ComponentIdentifier(
+                    class_name="DockerExecutionClient", class_module="pyrit._code_execution.docker_client"
+                )
+            },
+        ),
     )
     record = _with(("metadata",), {"batch": "sample", **origin.to_metadata()})
-    source = SavedObservationSource(record_path=_write(directory=tmp_path, record=record))
+    path = _write(directory=tmp_path, record=record)
+    source = SavedObservationSource(record_path=path)
     scorer = ProgramExecutionScorer(source=source)
 
     with patch.object(source, "acquire_async", wraps=source.acquire_async) as acquire:
         first = (await scorer.score_async(scorable=_EXECUTION, expectation=_expectation()))[0]
         observation = (await sqlite_instance.get_observations_async(observation_ids=first.observation_ids))[0]
+        original_evidence = observation.model_dump(mode="json")
+        await asyncio.to_thread(path.unlink)
         replayed = (
             await scorer.score_observation_async(
                 observation=observation, expectation=_expectation(three_lines_stdout="4")
@@ -625,9 +637,15 @@ async def test_replay_scores_the_stored_observation_again_without_reading_or_run
     assert "case 1 output did not match" in replayed.score_rationale
     assert replayed.id != first.id
     assert replayed.observation_ids == first.observation_ids == [observation.id]
-    stored = (await sqlite_instance.get_scores_async(score_ids=[str(replayed.id)]))[0]
-    assert stored.observation_ids == [observation.id]
-    assert stored.scorable == _EXECUTION
+    stored = await sqlite_instance.get_scores_async(score_ids=[str(first.id), str(replayed.id)])
+    by_id = {score.id: score for score in stored}
+    assert by_id[first.id].get_value() is True
+    assert by_id[replayed.id].get_value() is False
+    assert by_id[first.id].scored_expectation == _expectation()
+    assert by_id[replayed.id].scored_expectation == _expectation(three_lines_stdout="4")
+    assert all(score.observation_ids == [observation.id] and score.scorable == _EXECUTION for score in stored)
+    [unchanged] = await sqlite_instance.get_observations_async(observation_ids=[observation.id])
+    assert unchanged.model_dump(mode="json") == original_evidence
 
 
 async def test_replay_refuses_an_observation_rebuilt_from_the_file_async(

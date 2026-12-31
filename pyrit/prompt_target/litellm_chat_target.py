@@ -61,6 +61,7 @@ from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider
 from pyrit.prompt_target.common.utils import (
     advertises_function_tools,
     build_empty_truncated_response,
+    is_credential_header,
     limit_requests_per_minute,
     validate_frequency_penalty,
     validate_presence_penalty,
@@ -266,18 +267,6 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     # provider override these; None skips the lookup and leaves it to LiteLLM.
     _API_KEY_ENVIRONMENT_VARIABLE: ClassVar[str | None] = "LITELLM_API_KEY"
     _ENDPOINT_ENVIRONMENT_VARIABLE: ClassVar[str | None] = "LITELLM_ENDPOINT"
-    # Header names, compared case-insensitively, that identifiers never record.
-    _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "authorization",
-            "proxy-authorization",
-            "x-api-key",
-            "api-key",
-            "ocp-apim-subscription-key",
-            "cookie",
-            "set-cookie",
-        }
-    )
 
     # Fallback only. The real per-instance configuration is normally derived from LiteLLM's
     # model metadata at construction time (see ``_derive_capabilities_from_litellm``).
@@ -528,7 +517,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             dict[str, str] | None: The non-credential headers, or None when there are none.
         """
         return {
-            name: value for name, value in (self._headers or {}).items() if name.lower() not in self._CREDENTIAL_HEADERS
+            name: value for name, value in (self._headers or {}).items() if not is_credential_header(name=name)
         } or None
 
     def get_reconstruction_parameters(self) -> dict[str, object]:
