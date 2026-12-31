@@ -2088,3 +2088,18 @@ class TestPollStreamsRetryWarnings:
         assert out.count("retry #3") == 1
         assert "RateLimitError" in out
         assert "endpoint https://ep/" in out
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("target:tags", "expected key=value format"),
+        (":tags=a", "missing name before ':'"),
+        ("target:=a", "empty key"),
+    ],
+)
+def test_run_reports_why_an_initializer_value_was_rejected(value, reason, capsys):
+    with pytest.raises(SystemExit):
+        pyrit_scan.parse_args(["run", "some.scenario", "--initializers", value])
+
+    assert reason in capsys.readouterr().err

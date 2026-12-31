@@ -327,7 +327,7 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
     )
     parser.add_argument(
         "--initializers",
-        type=_parse_initializer_arg,
+        type=_argparse_validator(_parse_initializer_arg),
         nargs="+",
         help=ARG_HELP["initializers"],
     )
