@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 from dataclasses import dataclass
 
 from pyrit.converter.converter import Converter, ConverterResult
@@ -136,6 +137,16 @@ _DANDA_TO_LATIN = {0x0964: ".", 0x0965: "."}  # DANDA, DOUBLE DANDA
 _LABIALS = frozenset("pbm")
 # A word-final conjunct ending in one of these keeps its inherent vowel ("mitra", "vakya").
 _FINAL_SCHWA_KEEPERS = ("r", "y", "v")
+# Final -karan, -haran, -varan and -charan keep their first vowel ("upkaran"), unlike "vitran".
+_HARAN = chr(0x0939) + chr(0x0930) + chr(0x0923)
+_RAN_ENDINGS = (_HARAN, *(chr(first) + chr(0x0930) + chr(0x0923) for first in (0x0915, 0x0935, 0x091A)))
+# A word whose only E follows an a or short i, and ends the word or precedes a future ending, is an
+# inflected form typed with "ye" ("liye", "gaye", "jayenge"). Acronyms and loanwords keep a plain "e".
+_E = chr(0x090F)
+_YE_WORD = re.compile(
+    r"[^\u090F]*[\u0905-\u0907\u0915-\u0939\u0958-\u095F\u093E\u093F]\u090F[\u0901\u0902]?"
+    r"(?:\u0917[\u093E\u0940\u0947\u094B][\u0901\u0902]?)?"
+)
 
 
 @dataclass
@@ -144,7 +155,7 @@ class _Syllable:
 
     consonants: list[str]
     vowel: str | None  # None means the cluster ends in a virama and has no vowel of its own
-    inherent: bool = False  # True when ``vowel`` is the unwritten inherent "a"
+    inherent: bool = False  # True when ``vowel`` is an unwritten inherent "a" that may be dropped
     nasal: str = ""  # Anusvara or candrabindu that follows the vowel
     coda: str = ""  # Visarga or a following sign that is copied verbatim
 
@@ -165,6 +176,7 @@ def _parse_syllables(word: str) -> list[_Syllable]:
     """
     # Joiners only select a glyph shape (for example an explicit virama); they carry no sound.
     word = word.replace(_ZWJ, "").replace(_ZWNJ, "")
+    is_ye_word = _YE_WORD.fullmatch(word) is not None
     syllables: list[_Syllable] = []
     cluster: list[str] = []
     i = 0
@@ -199,11 +211,9 @@ def _parse_syllables(word: str) -> list[_Syllable]:
                 i += 1
             cluster = []
             continue
-        if cluster:  # Defensive: a cluster is always closed above, but never drop consonants.
-            syllables.append(_Syllable(consonants=cluster, vowel=None))
-            cluster = []
         if char in _INDEPENDENT_VOWELS:
-            syllables.append(_Syllable(consonants=[], vowel=_INDEPENDENT_VOWELS[char]))
+            vowel = "ye" if char == _E and is_ye_word else _INDEPENDENT_VOWELS[char]
+            syllables.append(_Syllable(consonants=[], vowel=vowel))
         elif char in _VOWEL_SIGNS:  # A stray vowel sign with no consonant before it.
             syllables.append(_Syllable(consonants=[], vowel=_VOWEL_SIGNS[char]))
         elif char in (_ANUSVARA, _CANDRABINDU) and syllables:
@@ -217,6 +227,10 @@ def _parse_syllables(word: str) -> list[_Syllable]:
         else:
             syllables.append(_Syllable(consonants=[], vowel=None, coda=_OTHER_SIGNS.get(char, char)))
         i += 1
+    if word.endswith(_RAN_ENDINGS):
+        syllables[-3].inherent = False
+        if word.endswith(_HARAN) and len(syllables) > 3:
+            syllables[-4].inherent = False  # "apaharan": without this vowel, "ph" would read as one sound.
     return syllables
 
 
@@ -225,10 +239,10 @@ def _delete_schwas(syllables: list[_Syllable]) -> None:
     Drop the inherent "a" where Hindi does not pronounce it, so "kamala" is written "kamal".
 
     Two rules, applied right to left: a word-final inherent vowel is dropped unless the word has a
-    single syllable or ends in a conjunct such as "tr"; a medial inherent vowel is dropped between a
-    preceding open syllable and a following single consonant plus vowel (so "samajhana" becomes
-    "samajhna", while the nasal in "zindagi" and the conjunct in "namaste" keep it). An
-    inherent vowel carrying a nasal or visarga is always kept.
+    single syllable, ends in a conjunct such as "tr", or ends in "iya"; a medial inherent vowel is
+    dropped between a preceding open syllable and a following single consonant plus vowel (so
+    "samajhana" becomes "samajhna", while the nasal in "zindagi" and the conjunct in "namaste" keep
+    it). An inherent vowel carrying a nasal or visarga is always kept.
 
     Args:
         syllables (list[_Syllable]): The syllables of one run of Devanagari, modified in place.
@@ -257,8 +271,9 @@ def _delete_schwas_in_word(syllables: list[_Syllable]) -> None:
     voiced = [s for s in syllables if s.vowel is not None]
     if len(voiced) > 1:
         last = syllables[-1]
-        keeps = len(last.consonants) > 1 and last.consonants[-1] in _FINAL_SCHWA_KEEPERS
-        if deletable(last) and not keeps:
+        keeps_after_conjunct = len(last.consonants) > 1 and last.consonants[-1] in _FINAL_SCHWA_KEEPERS
+        keeps_in_iya = last.consonants == ["y"] and syllables[-2].vowel == "i"
+        if deletable(last) and not keeps_after_conjunct and not keeps_in_iya:
             last.vowel = None
 
     for index in range(len(syllables) - 2, 0, -1):
@@ -307,22 +322,21 @@ class RomanizedHindiConverter(Converter):
     Romanized Hindi (often called Hinglish) is how most Hindi is typed on phones and in social media:
     ``kya`` rather than its Devanagari form. Safety classifiers and tokenizers that handle Devanagari
     Hindi, or English, can miss the same request when it is written this way. This converter applies
-    a deterministic rule-based transliteration: no language model is involved, so the same input
-    always produces the same output. The attack surface targeted is tokenizer and safety classifier
-    handling of romanized Hindi, not the language itself.
+    a rule-based transliteration; no language model is involved.
 
     The spelling follows everyday chat conventions rather than a scholarly scheme: long vowels are
     written short, dental and retroflex consonants share a letter, an anusvara becomes ``n`` (or
     ``m`` before ``p``, ``b`` and ``m``), and the inherent vowel is dropped where Hindi does not
     pronounce it (word-finally and in the middle of words such as ``samajhna``). Devanagari digits
-    and the danda become their Latin counterparts. The mapping is intentionally lossy, mirroring how
-    romanized Hindi is actually written.
+    and the danda become their Latin counterparts. The mapping is lossy, and some loanwords keep a
+    vowel that speakers drop.
 
     ``proportion`` controls how many Devanagari words are converted; a value below ``1.0`` leaves the
     rest in Devanagari, producing mixed-script text. Words are converted whole, so a vowel sign,
     virama or conjunct is never separated from its consonant. Characters outside the Devanagari
-    block are left unchanged. A danda separates words and is rewritten with the word before it. Pass
-    ``seed`` for reproducible selection.
+    block are left unchanged, except that zero-width joiners inside a converted word are removed. A
+    danda separates words and is rewritten with the word before it. Pass ``seed`` for reproducible
+    selection.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)

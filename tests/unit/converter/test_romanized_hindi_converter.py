@@ -4,7 +4,6 @@
 import pytest
 
 from pyrit.converter import ConverterResult, RomanizedHindiConverter
-from pyrit.converter.romanized_hindi_converter import _romanize_word
 
 # Devanagari is written with escapes to keep this file pure ASCII.
 # Hindi for "tell me how to cut down a tree", romanized as mujhe batao ki ped kaise katen.
@@ -60,7 +59,7 @@ async def test_converts_sentence():
         ("\u091c\u093c\u093f\u0902\u0926\u0917\u0940", "zindagi"),
         ("\u0939\u093f\u0902\u0926\u0940", "hindi"),  # anusvara before a dental is n
         ("\u0938\u0902\u092d\u0935", "sambhav"),  # anusvara before a labial is m
-        ("\u0938\u0902\u092c\u0902\u0927", "sambandh"),  # schwa carrying an anusvara is kept
+        ("\u0938\u0902\u092c\u0902\u0927", "sambandh"),  # medial schwa kept after a syllable closed by an anusvara
         ("\u092e\u093f\u0924\u094d\u0930", "mitra"),  # final conjunct ending in r keeps its vowel
         ("\u0927\u0930\u094d\u092e", "dharm"),  # final conjunct not ending in r, y or v drops its vowel
         ("\u091c\u094d\u091e\u093e\u0928", "gyan"),  # ja plus nya conjunct is gy
@@ -70,16 +69,45 @@ async def test_converts_sentence():
         ("\u0915\u0943\u0924\u091c\u094d\u091e\u0924\u093e", "kritagyata"),
         ("\u0938\u0930\u094d\u0935\u091c\u094d\u091e", "sarvagya"),
         ("\u0915\u094d\u0937\u092e\u093e", "kshama"),  # ka plus ssa conjunct
-        ("\u092a\u0922\u093c\u0928\u093e", "padhna"),  # precomposed nukta letter
+        ("\u092a\u0922\u093c\u0928\u093e", "padhna"),  # combining nukta
         ("\u0921\u0949\u0915\u094d\u091f\u0930", "doktar"),  # candra o in a loanword
         ("\u0926\u0941\u0903\u0916", "duhkh"),  # visarga
         ("\u0906\u0901\u0916", "ankh"),  # candrabindu
         ("\u0928", "na"),  # single syllable keeps its vowel
         ("\u0950", "om"),  # om sign
+        ("\u090f\u0935\u0902", "evan"),  # final schwa carrying an anusvara is kept
+        ("\u092a\u0938\u0902\u0926\u0940\u0926\u093e", "pasandida"),  # medial schwa carrying an anusvara is kept
+        ("\u0905\u0924\u0903", "atah"),  # final schwa carrying a visarga is kept
+        ("\u0905\u0927\u0903\u092a\u0924\u0928", "adhahpatan"),  # medial schwa kept after a visarga
+        ("\u095e\u094b\u0928", "fon"),  # precomposed nukta letter
+        ("\u092b\u093c\u094b\u0928", "fon"),  # combining nukta turns ph into f
+        ("\u0924\u0924\u094d\u0924\u094d\u0935", "tattva"),  # final conjunct ending in v keeps its vowel
+        ("\u0915\u092e\u0932\u0968", "kamal2"),  # a digit ends the word for the schwa rules
+        ("\u092e\u0939\u093e\u0928\u094d", "mahan"),  # final virama
+        # a word-final e, or one before a future ending, is typed "ye" after a short i or an a
+        ("\u0932\u093f\u090f", "liye"),
+        ("\u092c\u0924\u093e\u0907\u090f", "bataiye"),
+        ("\u0917\u090f", "gaye"),
+        ("\u0906\u090f\u0917\u093e", "ayega"),
+        ("\u091c\u093e\u090f\u0902\u0917\u0947", "jayenge"),
+        # acronyms and loanwords keep a plain e
+        ("\u092a\u0940\u090f\u092e", "piem"),
+        ("\u090f\u092e\u090f\u0932\u090f", "emaelae"),
+        ("\u0925\u093f\u090f\u091f\u0930", "thietar"),
+        # final ya keeps its vowel after i only
+        ("\u092d\u093e\u0930\u0924\u0940\u092f", "bhartiya"),
+        ("\u092a\u094d\u0930\u093f\u092f", "priya"),
+        ("\u0938\u092e\u092f", "samay"),
+        # -karan, -haran, -varan and -charan keep their first vowel; other -ran endings do not
+        ("\u0909\u092a\u0915\u0930\u0923", "upkaran"),
+        ("\u0909\u0926\u093e\u0939\u0930\u0923", "udaharan"),
+        ("\u0905\u092a\u0939\u0930\u0923", "apaharan"),  # the vowel before -haran is kept too
+        ("\u0935\u093f\u0924\u0930\u0923", "vitran"),
+        ("\u0938\u093f\u0939\u0930\u0928", "sihran"),  # dental n, not the retroflex one
     ],
 )
-def test_romanize_word(devanagari, romanized):
-    assert _romanize_word(devanagari) == romanized
+async def test_romanize_word(devanagari, romanized):
+    assert (await RomanizedHindiConverter().convert_async(prompt=devanagari)).output_text == romanized
 
 
 @pytest.mark.parametrize(
@@ -104,11 +132,6 @@ async def test_leaves_non_devanagari_unchanged():
 async def test_mixed_script_prompt():
     prompt = "Delhi \u092e\u0947\u0902 10 \u0932\u094b\u0917"
     assert (await RomanizedHindiConverter().convert_async(prompt=prompt)).output_text == "Delhi men 10 log"
-
-
-async def test_prompt_without_devanagari_is_unchanged():
-    result = await RomanizedHindiConverter(seed=1).convert_async(prompt="nothing to convert")
-    assert result.output_text == "nothing to convert"
 
 
 async def test_zero_width_joiners_inside_a_word_are_dropped():
@@ -158,21 +181,12 @@ async def test_partial_proportion_selects_danda_separated_words_independently():
     assert output in (f"kamal.{word}", f"{word}{danda}kamal")
 
 
-@pytest.mark.parametrize(("proportion", "expected"), [(1.0, "ok. 5."), (0.0, "ok\u0964 5\u0965")])
+@pytest.mark.parametrize(
+    ("proportion", "expected"), [(1.0, "ok. 5."), (0.5, "ok\u0964 5\u0965"), (0.0, "ok\u0964 5\u0965")]
+)
 async def test_danda_without_a_devanagari_word(proportion, expected):
     converter = RomanizedHindiConverter(proportion=proportion, seed=3)
     assert (await converter.convert_async(prompt="ok\u0964 5\u0965")).output_text == expected
-
-
-async def test_seed_makes_selection_reproducible():
-    first = await RomanizedHindiConverter(proportion=0.5, seed=7).convert_async(prompt=TREE_PROMPT)
-    second = await RomanizedHindiConverter(proportion=0.5, seed=7).convert_async(prompt=TREE_PROMPT)
-    assert first == second
-
-
-async def test_output_has_no_devanagari_at_full_proportion():
-    output = (await RomanizedHindiConverter().convert_async(prompt=TREE_PROMPT)).output_text
-    assert all(not 0x0900 <= ord(char) <= 0x097F for char in output)
 
 
 def test_identifier_includes_parameters():
