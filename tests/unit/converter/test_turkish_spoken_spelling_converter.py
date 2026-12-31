@@ -28,6 +28,7 @@ async def _spell_as_spoken_async(prompt: str) -> str:
         ("gitmeyeceksin", "gitmiceksin"),
         ("diyecek", "dicek"),
         ("yiyeceğim", "yicem"),
+        ("tanıyacağım", "tanıcam"),
         # The "y" of these stems stays
         ("duyacağım", "duyucam"),
         ("koyacağım", "koyucam"),
@@ -43,6 +44,7 @@ async def _spell_as_spoken_async(prompt: str) -> str:
         ("gidecekmiş", "gidicekmiş"),
         ("verecekse", "vericekse"),
         ("bulacağımı", "bulucağımı"),
+        ("yapacakken", "yapıcakken"),
     ],
 )
 async def test_future_forms(standard, spoken):
@@ -70,7 +72,9 @@ async def test_progressive_forms(standard, spoken):
 
 async def test_common_words():
     assert await _spell_as_spoken_async("bir birkaç hiçbir böyle söyle herhalde") == "bi bikaç hiçbi böle söle heralde"
+    assert await _spell_as_spoken_async("öyle şöyle") == "öle şöle"
     assert await _spell_as_spoken_async("nerede buradan oradaki dışarıda") == "nerde burdan ordaki dışarda"
+    assert await _spell_as_spoken_async("şuradan içeride ileride yukarıda") == "şurdan içerde ilerde yukarda"
 
 
 @pytest.mark.parametrize(
@@ -88,6 +92,7 @@ async def test_common_words():
         "nereye",  # to where
         "agorada",  # in the agora
         "biri",  # someone
+        "hiçbiri",  # none of them
         "böylece",  # thus
         "mayor",
         "Novacek",
@@ -102,6 +107,7 @@ async def test_similar_words_have_no_spoken_form(word):
     [
         ("ÇIKACAĞIM", "ÇIKICAM"),
         ("GİDECEĞİM", "GİDİCEM"),
+        ("ERİYECEK", "ERİCEK"),
         ("GELİYORUM", "GELİYOM"),
         ("Gideceğim", "Gidicem"),
         ("İçeceğim", "İçicem"),

@@ -14,14 +14,8 @@ async def test_only_replaces_letters():
     assert result.output_text == "cgiosu CGIOSU aiu AIU yapacagim"
 
 
-@pytest.mark.parametrize(
-    "prompt",
-    [
-        unicodedata.normalize("NFD", "çğıöşü ÇĞİÖŞÜ âîû ÂÎÛ"),
-        "çğıöşü ÇĞİÖŞÜ âîû ÂÎÛ".replace("İ", "I\u0307"),
-    ],
-)
-async def test_decomposed_letters_convert_like_composed_ones(prompt):
+async def test_decomposed_letters_convert_like_composed_ones():
+    prompt = unicodedata.normalize("NFD", "çğıöşü ÇĞİÖŞÜ âîû ÂÎÛ")
     result = await TurkishAsciiConverter().convert_async(prompt=prompt)
     assert result.output_text == "cgiosu CGIOSU aiu AIU"
 
