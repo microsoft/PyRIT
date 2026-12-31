@@ -421,7 +421,7 @@ class ConfigurationLoader(YamlLoadable):
                     # Name only the fields: an argument's value can be a secret
                     fields_found = ", ".join(str(key) for key in entry) or "none"
                     raise ValueError(
-                        f"Initializer configuration must have a 'name' field. Fields found: {fields_found}"
+                        f"Initializer configuration must have a 'name' field that is a string. Fields found: {fields_found}"
                     )
                 name = class_name_to_snake_case(entry["name"])
                 background = entry.get("background")
@@ -714,11 +714,8 @@ class ConfigurationLoader(YamlLoadable):
             console_messages.append(f"Loading configuration file: {config_file}")
             explicit_layer = cls._load_layer_from_yaml_file(file=config_file)
             cls._apply_layer(config_data=config_data, layer=explicit_layer, init_fields=init_fields)
-        elif not has_default_file:
-            # No configuration file points to the default environment files.
-            config_data["env_files"] = []
-            if env_files is None and not env_akv_ref:
-                warn_about_unread_environment_files(silent=False)
+        elif not has_default_file and env_files is None:
+            warn_about_unread_environment_files(uses_key_vault=bool(env_akv_ref), silent=False)
         # 3. Apply overrides (non-None values take precedence)
         # Convert Sequence to list to match dataclass field types
         if memory_db_type is not None:
@@ -739,6 +736,7 @@ class ConfigurationLoader(YamlLoadable):
 
         config_data |= cls._environment_overrides(env_files=env_files, env_akv_ref=env_akv_ref)
         if config_data["env_files"] is None and config_file is None and not has_default_file:
+            # No configuration file points to the default environment files
             config_data["env_files"] = []
 
         if env_akv_strict is not None:

@@ -91,22 +91,26 @@ def test_the_loader_used_by_the_cli_and_backend_gives_the_same_message(
     _write(home / ".env", "")
 
     ConfigurationLoader.load_with_overrides(env_files=[])
-    ConfigurationLoader.load_with_overrides(env_akv_ref=["https://contoso.vault.azure.net/secrets/env"])
+    config = ConfigurationLoader.load_with_overrides(env_akv_ref=["https://contoso.vault.azure.net/secrets/env"])
+    assert config.env_files == []
     assert "not loaded" not in capsys.readouterr().out
 
     ConfigurationLoader.load_with_overrides()
     assert "was not loaded, because there is no" in capsys.readouterr().out
 
 
-async def test_no_message_when_the_caller_names_a_key_vault(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """PyRIT ignores .env whenever a Key Vault is named, so creating the file wouldn't load it."""
+async def test_with_a_key_vault_the_message_names_only_env_local(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """PyRIT ignores .env whenever a Key Vault is named, so creating the file would load only .env.local."""
     _write(home / ".env", "")
+    _write(home / ".env.local", "")
 
     with patch("pyrit.setup.initialization._initialize_async", new_callable=AsyncMock) as initialize:
         await _initialize_async(env_akv_ref=["https://contoso.vault.azure.net/secrets/env"])
 
     assert initialize.await_args.kwargs["env_files"] == []
-    assert "not loaded" not in capsys.readouterr().out
+    assert f"WARNING: {home / '.env.local'} was not loaded" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("arguments", [{"env_files": []}, {"silent": True}])

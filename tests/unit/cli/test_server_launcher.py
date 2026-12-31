@@ -430,10 +430,21 @@ async def test_start_async_spawns_subprocess_and_waits_for_health():
 
 
 @pytest.mark.parametrize(
-    ("has_config", "variable", "expected"), [(False, "", True), (True, "", False), (False, "contoso.yaml", False)]
+    ("has_config", "variable", "config_file", "expected"),
+    [
+        (False, "", None, True),
+        (True, "", None, False),
+        (False, "contoso.yaml", None, False),
+        (False, "", Path("contoso.yaml"), False),
+    ],
 )
 async def test_start_async_says_when_the_home_env_is_not_loaded(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], has_config: bool, variable: str, expected: bool
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    has_config: bool,
+    variable: str,
+    config_file: Path | None,
+    expected: bool,
 ) -> None:
     """The backend's own output goes to a log file, so the launcher prints the message too."""
     config_path = tmp_path / ".pyrit_conf"
@@ -449,7 +460,7 @@ async def test_start_async_says_when_the_home_env_is_not_loaded(
         patch.object(_server_launcher, "_spawn_backend_process", side_effect=OSError("stop here")),
         pytest.raises(OSError, match="stop here"),
     ):
-        await ServerLauncher().start_async(host="localhost", port=8000)
+        await ServerLauncher().start_async(host="localhost", port=8000, config_file=config_file)
 
     assert ("was not loaded" in capsys.readouterr().out) is expected
 

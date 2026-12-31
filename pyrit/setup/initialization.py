@@ -274,8 +274,8 @@ async def initialize_pyrit_async(
         )
         return
 
-    if env_files is None and not env_akv_ref:
-        warn_about_unread_environment_files(silent=bool(silent))
+    if env_files is None:
+        warn_about_unread_environment_files(uses_key_vault=bool(env_akv_ref), silent=bool(silent))
     await _initialize_async(
         memory_db_type=memory_db_type,
         initialization_scripts=initialization_scripts,

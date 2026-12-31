@@ -37,17 +37,22 @@ DEFAULT_CONFIG_FILENAME = ".pyrit_conf"
 DEFAULT_CONFIG_PATH = CONFIGURATION_DIRECTORY_PATH / DEFAULT_CONFIG_FILENAME
 
 
-def describe_unread_environment_files() -> str | None:
+def describe_unread_environment_files(*, uses_key_vault: bool = False) -> str | None:
     """
     Say which default environment files aren't loaded because no configuration file points to them.
 
     Call this only when PyRIT starts without a configuration file.
 
+    Args:
+        uses_key_vault (bool): Whether variables come from a Key Vault. ``.env`` is then ignored even with a
+            configuration file, so only ``.env.local`` is described. Defaults to False.
+
     Returns:
         str | None: The message, with the fix, or None if there are no such files.
     """
     folder = CONFIGURATION_DIRECTORY_PATH
-    found = [str(folder / name) for name in (".env", ".env.local") if (folder / name).exists()]
+    names = (".env.local",) if uses_key_vault else (".env", ".env.local")
+    found = [str(folder / name) for name in names if (folder / name).exists()]
     if not found:
         return None
     return (

@@ -162,16 +162,17 @@ def _load_dotenv_source(
         candidates.setdefault(variable_name, []).append((loaded_value, expected_vault_url))
 
 
-def warn_about_unread_environment_files(*, silent: bool) -> None:
+def warn_about_unread_environment_files(*, uses_key_vault: bool, silent: bool) -> None:
     """
     Log, and print unless silent, that the default environment files need a configuration file.
 
-    Call this only when PyRIT starts without one, and the caller names no environment source.
+    Call this only when PyRIT starts without one, and the caller names no environment files.
 
     Args:
+        uses_key_vault (bool): Whether the caller names a Key Vault.
         silent (bool): Whether to only log the message.
     """
-    message = path.describe_unread_environment_files()
+    message = path.describe_unread_environment_files(uses_key_vault=uses_key_vault)
     if message is None:
         return
     _print_msg(message=f"WARNING: {message}", quiet=silent, log=False)
