@@ -330,8 +330,8 @@ class RomanizedHindiConverter(Converter):
     written short, dental and retroflex consonants share a letter, an anusvara becomes ``n`` (or
     ``m`` before ``p``, ``b`` and ``m``), and the inherent vowel is dropped where Hindi does not
     pronounce it (word-finally and in the middle of words such as ``samajhna``). Devanagari digits
-    and the danda become their Latin counterparts. The mapping is lossy, and some loanwords keep a
-    vowel that speakers drop.
+    and the danda become their Latin counterparts. The mapping is lossy, and the vowel rule is
+    approximate: some words keep a vowel that speakers drop, or lose one that they keep.
 
     ``proportion`` controls how many Devanagari words are converted; a value below ``1.0`` leaves the
     rest in Devanagari, producing mixed-script text. Words are converted whole, so a vowel sign,
