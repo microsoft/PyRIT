@@ -107,9 +107,10 @@ Never describe a vulnerability that isn't public yet in the notes or the work it
 
 [aka.ms/internal-release](https://aka.ms/internal-release) explains how to run the release pipeline.
 
-- [ ] **Tag the commit** that you tested:
+- [ ] **Tag the commit** that you tested, the last one on the release branch:
   ```bash
-  git tag --annotate vX.Y.Z --message "vX.Y.Z"
+  git fetch origin
+  git tag --annotate vX.Y.Z --message "vX.Y.Z" origin/releases/vX.Y.Z
   git push origin vX.Y.Z
   ```
 - [ ] **Build the package** by running the release pipeline for the tag, without publishing.
@@ -125,7 +126,8 @@ Never describe a vulnerability that isn't public yet in the notes or the work it
 A version on PyPI is permanent. If you find a problem before the pipeline publishes, stop the run, fix the branch, and test it again. Update the release notes, and ask the second maintainer to approve again. Then move the tag:
 
 ```bash
-git tag --force --annotate vX.Y.Z --message "vX.Y.Z"
+git fetch origin
+git tag --force --annotate vX.Y.Z --message "vX.Y.Z" origin/releases/vX.Y.Z
 git push --force origin vX.Y.Z
 ```
 

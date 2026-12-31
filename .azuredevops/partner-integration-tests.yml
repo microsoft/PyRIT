@@ -1,7 +1,7 @@
 # Builds the pyrit environment and runs partner integration tests. Partner integration tests are to ensure that we
 # are not breaking any contract between PyRIT and its partners.
 
-# A push to a release branch also runs these tests, because a release needs them to pass.
+# A push to a release branch also runs these tests, so a reviewer can look at the results.
 trigger:
   batch: true
   branches:
