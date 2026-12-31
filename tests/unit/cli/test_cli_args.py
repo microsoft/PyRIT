@@ -1,15 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import argparse
 from uuid import UUID
 
 import pytest
 
 from pyrit.cli._cli_args import (
-    _argparse_validator,
-    parse_list_targets_arguments,
     parse_memory_labels,
     parse_run_arguments,
+    positive_int,
 )
 from pyrit.models import Parameter
 
@@ -27,7 +27,6 @@ def test_the_shell_says_what_replaces_max_retries(capsys: pytest.CaptureFixture[
 
 def test_shell_parsers_omit_unsupplied_arguments() -> None:
     assert parse_run_arguments(args_string="test") == {"scenario_name": "test"}
-    assert parse_list_targets_arguments(args_string="") == {}
 
 
 @pytest.mark.parametrize("annotation", [list[int], list[int] | None, list[int | None] | None])
@@ -55,23 +54,10 @@ def _sp(*, name: str, description: str = "", param_type: str = "str") -> Paramet
     )
 
 
-def test_argparse_validator_no_params_raises():
-    """Validator with zero parameters should raise ValueError."""
-    no_param_func = eval("lambda: None")
-    with pytest.raises(ValueError, match="must have at least one parameter"):
-        _argparse_validator(no_param_func)
-
-
-def test_argparse_validator_wraps_keyword_only():
-    """Validator with keyword-only param should work via positional call."""
-
-    def validate_name(*, name: str) -> str:
-        if not name:
-            raise ValueError("name is required")
-        return name.upper()
-
-    wrapped = _argparse_validator(validate_name)
-    assert wrapped("hello") == "HELLO"
+def test_argparse_validator_reports_a_value_error_to_argparse() -> None:
+    assert positive_int("2") == 2
+    with pytest.raises(argparse.ArgumentTypeError, match="must be at least 1"):
+        positive_int("0")
 
 
 def test_parse_run_arguments_skips_scenario_params_colliding_with_builtins():

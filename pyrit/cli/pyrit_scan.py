@@ -40,8 +40,8 @@ from pyrit.cli._cli_args import (
     parse_max_retries,
     parse_scenario_error_policy_setting,
     positive_int,
-    validate_log_level_argparse,
 )
+from pyrit.common.cli_helpers import validate_log_level_argparse
 
 if TYPE_CHECKING:
     from collections.abc import Callable
