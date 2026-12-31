@@ -209,6 +209,8 @@ class TestStrategyExecutionContext:
         assert "on_post_teardown observer failed" in caplog.text
         assert "RaisingEventHandler" in caplog.text
         assert f"[MockStrategy (ID: {str(strategy._id)[:8]})]" in caplog.text
+        [record] = [record for record in caplog.records if record.exc_info]
+        assert isinstance(record.exc_info[1], RuntimeError)
 
     @pytest.mark.parametrize("event", [StrategyEvent.ON_PRE_VALIDATE, StrategyEvent.ON_POST_VALIDATE])
     async def test_validation_observer_failure_fails_validation(self, event: StrategyEvent):
@@ -299,6 +301,30 @@ class TestStrategyExecutionContext:
 
         assert "on_pre_validate observer failed" in caplog.text
         assert "RaisingEventHandler" in caplog.text
+
+    async def test_handler_failure_is_logged_when_run_is_cancelled(self, caplog: pytest.LogCaptureFixture):
+        """Cancelling the run while a handler is running does not hide another handler's failure from the log."""
+        handler_waiting = asyncio.Event()
+
+        class WaitingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_EXECUTE:
+                    handler_waiting.set()
+                    await asyncio.Event().wait()
+
+        # The failing handler is registered first, so it has already failed when the waiting one starts.
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=StrategyEvent.ON_PRE_EXECUTE))
+        strategy._register_event_handler(WaitingHandler())
+
+        with caplog.at_level(logging.ERROR):
+            run = asyncio.create_task(strategy.execute_with_context_async(context=MockContext()))
+            await handler_waiting.wait()
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+
+        assert "on_pre_execute observer failed" in caplog.text
+        assert strategy.teardown_calls == 1
 
     async def test_execute_with_context_extracts_root_cause(self):
         """Test that chained exceptions show root cause in error message."""
