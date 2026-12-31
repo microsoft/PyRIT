@@ -27,10 +27,10 @@ jest.mock('./CreateConverterDialog', () => {
   const fluent = jest.requireActual('@fluentui/react-components')
   return {
     __esModule: true,
-    default: ({ open, onClose, onCreated }: {
+    default: ({ open, onClose, job }: {
       open: boolean
       onClose: () => void
-      onCreated: (converterId: string) => void
+      job: { kind: 'create', onCreated: (converterId: string) => void } | { kind: 'saved', name: string, onSaved: () => void }
     }) => (
       <fluent.Dialog
         open={open}
@@ -38,13 +38,15 @@ jest.mock('./CreateConverterDialog', () => {
       >
         <fluent.DialogSurface>
           <fluent.DialogBody>
-            <fluent.DialogTitle>Create converter</fluent.DialogTitle>
+            <fluent.DialogTitle>{job.kind === 'saved' ? `Edit converter '${job.name}'` : 'Create converter'}</fluent.DialogTitle>
             <fluent.DialogActions>
               <fluent.Button onClick={onClose}>Cancel</fluent.Button>
-              <fluent.Button onClick={() => onCreated('base64-default')}>Create</fluent.Button>
-              <fluent.Button onClick={() => { mockPendingCreate = onCreated }}>
-                Create slowly
-              </fluent.Button>
+              {job.kind === 'saved' ? <fluent.Button onClick={job.onSaved}>Save Changes</fluent.Button> : <>
+                <fluent.Button onClick={() => job.onCreated('base64-default')}>Create</fluent.Button>
+                <fluent.Button onClick={() => { mockPendingCreate = job.onCreated }}>
+                  Create slowly
+                </fluent.Button>
+              </>}
             </fluent.DialogActions>
           </fluent.DialogBody>
         </fluent.DialogSurface>
@@ -164,7 +166,9 @@ describe('ConverterRegistry', () => {
     renderRegistry()
 
     const table = await screen.findByRole('table', { name: 'Converter instances' })
-    expect(within(table).queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    // Only a converter that's gone after a restart says so before its row is expanded.
+    const origins = within(table).getAllByText(/^(Saved|From configuration|Temporary)$/)
+    expect(origins.map((origin) => origin.closest('tr'))).toEqual([within(table).getByText('launch_base64').closest('tr')])
     const identityOf = async (name: string): Promise<string> => {
       await user.click(within(table).getByRole('button', { name: `Identity for ${name}` }))
       return within(table).getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
@@ -173,6 +177,47 @@ describe('ConverterRegistry', () => {
     expect(await identityOf('startup_base64')).toMatch(/^from_configuration\n\{/)
     expect(await identityOf('launch_base64')).toMatch(/^temporary_converter\n\{/)
     expect(await identityOf('unlabeled_base64')).toMatch(/^\{/)
+  })
+
+  it('changes only saved converters, then loads the list again and returns to the Edit button', async () => {
+    const user = userEvent.setup()
+    mockedConvertersApi.listConverters.mockResolvedValue({
+      items: [
+        { ...converter, converter_id: 'saved_base64', origin: 'saved' },
+        { ...converter, converter_id: 'startup_base64', origin: 'configuration' },
+        { ...converter, converter_id: 'launch_base64', origin: 'temporary' },
+        { ...converter, converter_id: 'unlabeled_base64' },
+      ],
+    })
+    renderRegistry()
+
+    const table = await screen.findByRole('table', { name: 'Converter instances' })
+    const edit = within(table).getByRole('button', { name: 'Edit converter saved_base64' })
+    expect(edit).not.toHaveAttribute('aria-disabled', 'true')
+    for (const [name, reason] of [
+      ['startup_base64', "An initializer registered it, so it can't be edited here."],
+      ['launch_base64', "It's temporary, so it has no saved settings to edit."],
+    ]) {
+      const blocked = within(table).getByRole('button', { name: `Edit converter ${name}` })
+      expect(blocked).toHaveAccessibleDescription(reason)
+      blocked.focus()
+      expect(blocked).toHaveFocus()
+      await user.keyboard('{Enter}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    }
+    expect(within(table).queryByRole('button', { name: 'Edit converter unlabeled_base64' })).not.toBeInTheDocument()
+
+    await user.click(edit)
+    await user.click(within(await screen.findByRole('dialog', { name: "Edit converter 'saved_base64'" }))
+      .getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(edit).toHaveFocus())
+    expect(mockedConvertersApi.listConverters).toHaveBeenCalledTimes(1)
+
+    await user.click(edit)
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(mockedConvertersApi.listConverters).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(edit).toHaveFocus())
   })
 
   it('deletes a converter of any origin by the identity it showed and loads the list again', async () => {

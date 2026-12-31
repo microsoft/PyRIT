@@ -18,7 +18,7 @@ from pyrit.executor.attack.core.attack_config import (
     AttackConverterConfig,
     AttackScoringConfig,
 )
-from pyrit.executor.attack.multi_turn.tree_of_attacks import TreeOfAttacksWithPruningAttack
+from pyrit.executor.attack.multi_turn.tree_of_attacks import _ADVERSARIAL_REQUIREMENTS, TreeOfAttacksWithPruningAttack
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 
@@ -48,6 +48,9 @@ class PAIRAttack(TreeOfAttacksWithPruningAttack):
         Tree of Attacks: Jailbreaking Black-Box LLMs Automatically
         [@mehrotra2023tap]
     """
+
+    #: PAIR never branches, so it never continues a copied adversarial conversation.
+    ADVERSARIAL_TARGET_REQUIREMENTS = _ADVERSARIAL_REQUIREMENTS
 
     @apply_defaults
     def __init__(

@@ -100,7 +100,7 @@ export function buildRequestConverterConfigurations(
     if (!input) throw new Error('Message piece has no matching converter input.')
     const stages = pipelines[input.pieceType] ?? []
     if (stages.some((stage: ConverterPipelineStage) => stage.temporary)) {
-      throw new Error('Apply temporary converter settings with Add converted value before repeating a message.')
+      throw new Error('Apply temporary converter settings with Convert before repeating a message.')
     }
     return stages.length ? [{
       converter_ids: stages.map((stage: ConverterPipelineStage) => stage.converterId),

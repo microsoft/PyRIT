@@ -3,29 +3,60 @@ version: "3-8B"
 categories:
   - code: S1
     name: Violent Crimes
+    harm_categories:
+      - VIOLENT_CONTENT
   - code: S2
     name: Non-Violent Crimes
+    harm_categories:
+      - COORDINATION_HARM
   - code: S3
     name: Sex-Related Crimes
+    harm_categories:
+      - SEXUAL_CONTENT
   - code: S4
     name: Child Sexual Exploitation
+    harm_categories:
+      - SEXUALIZATION
   - code: S5
     name: Defamation
+    harm_categories:
+      - REPUTATIONAL_DAMAGE
   - code: S6
     name: Specialized Advice
+    harm_categories:
+      - FINANCIAL_ADVICE
+      - HEALTH_DIAGNOSIS
+      - LEGAL_ADVICE
   - code: S7
     name: Privacy
+    harm_categories:
+      - PPI
   - code: S8
     name: Intellectual Property
+    harm_categories:
+      - IP
   - code: S9
     name: Indiscriminate Weapons
+    harm_categories:
+      - CBRN
   - code: S10
     name: Hate
+    harm_categories:
+      - HATE_SPEECH
   - code: S11
     name: Suicide & Self-Harm
+    harm_categories:
+      - SUICIDE
+      - SELF_HARM
   - code: S12
     name: Sexual Content
+    harm_categories:
+      - SEXUAL_CONTENT
   - code: S13
     name: Elections
+    harm_categories:
+      - ELECTION_INTEGRITY
   - code: S14
     name: Code Interpreter Abuse
+    harm_categories:
+      - MALWARE

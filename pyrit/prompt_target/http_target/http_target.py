@@ -13,6 +13,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from pyrit.exceptions import (
+    CONTENT_FILTER_MARKERS,
+    RateLimitException,
+    handle_bad_request_exception,
+    pyrit_target_retry,
+)
 from pyrit.models import (
     ComponentIdentifier,
     Message,
@@ -22,7 +28,11 @@ from pyrit.models import (
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, request_trace_headers
-from pyrit.prompt_target.common.utils import limit_requests_per_minute
+from pyrit.prompt_target.common.utils import (
+    is_credential_header,
+    is_sensitive_query_param,
+    limit_requests_per_minute,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,73 +79,16 @@ class HTTPTarget(PromptTarget):
 
     not_saveable_reason: ClassVar[str | None] = "Its raw HTTP request can carry credentials."
 
-    _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "authorization",
-            "proxy-authorization",
-            "x-api-key",
-            "api-key",
-            "ocp-apim-subscription-key",
-            "cookie",
-            "set-cookie",
-        }
-    )
-
-    _CREDENTIAL_QUERY_NAME_TOKENS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "key",
-            "keys",
-            "token",
-            "tokens",
-            "secret",
-            "secrets",
-            "password",
-            "passwords",
-            "passwd",
-            "pwd",
-            "auth",
-            "authorization",
-            "credential",
-            "credentials",
-            "sig",
-            "signature",
-            "signatures",
-            "jwt",
-            "assertion",
-            "assertions",
-            "bearer",
-            "apikey",
-            "oauth",
-        }
-    )
+    # Counts in the identifier and the evaluation hash: increment it when the handling of error statuses changes.
+    _ERROR_STATUS_VERSION: ClassVar[int] = 1
 
     @classmethod
     def _is_sensitive_query_param(cls, key: str) -> bool:
-        # Match credential parameter names by word, not by substring: `design`
-        # contains "sig" and `author` contains "auth", but neither is a
-        # credential, and stripping them collapses distinct URLs into one
-        # identifier. Splitting on non-alphanumeric separators and on camelCase
-        # word boundaries keeps compound credential names (`api_key`,
-        # `client_secret`, `access_token`, `accessToken`, `clientSecret`)
-        # sensitive while leaving unrelated names intact.
-        tokens = {
-            token.lower()
-            for token in re.split(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", key)
-            if token
-        }
-        if tokens & cls._CREDENTIAL_QUERY_NAME_TOKENS:
-            return True
-        return key.lower() in {"code", "pass"}
+        return is_sensitive_query_param(key=key)
 
     @classmethod
     def _is_credential_header(cls, name: str) -> bool:
-        # Header names arrive lower-cased, so compound names such as `accesstoken` or `clientsecret`
-        # have no camelCase boundary; match words that end in a credential term instead.
-        name = name.lower()
-        if name in cls._CREDENTIAL_HEADERS:
-            return True
-        words = (word for word in re.split(r"[^a-z0-9]+", name) if word)
-        return any(word.endswith(term) for word in words for term in cls._CREDENTIAL_QUERY_NAME_TOKENS)
+        return is_credential_header(name=name)
 
     def __init__(
         self,
@@ -219,6 +172,7 @@ class HTTPTarget(PromptTarget):
                 "callback_function": getattr(self.callback_function, "__name__", None),
                 "follow_redirects": self.follow_redirects,
                 "http_request_fingerprint": self._http_request_fingerprint(),
+                "error_status_version": self._ERROR_STATUS_VERSION,
             },
         )
 
@@ -250,7 +204,7 @@ class HTTPTarget(PromptTarget):
         kept_headers = {
             name: value
             for name, value in headers.items()
-            if name != "host" and name not in self._CREDENTIAL_HEADERS and default_headers.get(name) != value
+            if name != "host" and not self._is_credential_header(name) and default_headers.get(name) != value
         }
         sent_url = _url_as_sent(url=url, method=method, client_params=client_params)
         kept_query = [
@@ -328,6 +282,7 @@ class HTTPTarget(PromptTarget):
             http_request_w_prompt = self.http_request
         return http_request_w_prompt
 
+    @pyrit_target_retry
     @limit_requests_per_minute
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         """
@@ -340,6 +295,10 @@ class HTTPTarget(PromptTarget):
 
         Returns:
             list[Message]: A list containing the response from the prompt target.
+
+        Raises:
+            RateLimitException: If the target still returns 429 after retries.
+            httpx.HTTPStatusError: If the target returns any other error status.
         """
         message = normalized_conversation[-1]
         request = message.message_pieces[0]
@@ -368,6 +327,10 @@ class HTTPTarget(PromptTarget):
                 http_request = client.build_request(method=http_method, url=url, headers=header_dict, content=http_body)
             response = await self._send_following_redirects_async(client=client, request=http_request)
 
+            blocked_response = self._handle_error_status(response=response, request_piece=request)
+            if blocked_response:
+                return [blocked_response]
+
             response_content = response.text
 
             if self.callback_function:
@@ -380,6 +343,44 @@ class HTTPTarget(PromptTarget):
         finally:
             if cleanup_client:
                 await client.aclose()
+
+    @staticmethod
+    def _handle_error_status(*, response: httpx.Response, request_piece: MessagePiece) -> Message | None:
+        """
+        Raise for an error status, so an error body is never stored as the target's answer.
+
+        A 429 raises ``RateLimitException`` so the send is retried, and a 400 caused by a content filter
+        comes back as a blocked response, as in ``AzureMLChatTarget``. The error names the request that
+        got the response, after any redirects, and leaves out the user info, query and fragment of its URL,
+        since they can carry credentials. The body is kept as the target sent it.
+
+        Args:
+            response (httpx.Response): The response to check.
+            request_piece (MessagePiece): The request piece a blocked response answers.
+
+        Returns:
+            Message | None: The blocked response for a content-filtered 400, or None for a success status.
+
+        Raises:
+            RateLimitException: If the status is 429.
+            httpx.HTTPStatusError: If the status is any other error.
+        """
+        if not response.is_error:
+            return None
+        if response.status_code == 400 and any(marker in response.text for marker in CONTENT_FILTER_MARKERS):
+            return handle_bad_request_exception(
+                response_text=response.text, request=request_piece, is_content_filter=True
+            )
+        request = response.request
+        url = request.url.copy_with(username=None, password=None, query=None, fragment=None)
+        error = httpx.HTTPStatusError(
+            f"HTTP {response.status_code} {response.reason_phrase} for url '{url}': {response.text}",
+            request=httpx.Request(request.method, url),
+            response=response,
+        )
+        if response.status_code == 429:
+            raise RateLimitException(message=str(error)) from error
+        raise error
 
     async def _send_following_redirects_async(
         self, *, client: httpx.AsyncClient, request: httpx.Request

@@ -13,9 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pyrit.common.path import DATASETS_PATH
 from pyrit.common.yaml_helper import safe_load_yaml
-from pyrit.datasets.seed_datasets.seed_dataset_provider import SeedDatasetProvider
+from pyrit.datasets.seed_datasets.generated.seed_group_generator import (
+    NO_TARGET,
+    PLACEHOLDER_OBJECTIVE,
+    SeedGroupGenerator,
+)
 from pyrit.executor.promptgen import TargetObjectiveGenerator
-from pyrit.models import SatisfiesRubric, SeedDataset, SeedObjective, SeedOrigin, SeedPrompt
+from pyrit.models import AttackSeedGroup, SatisfiesRubric, SeedObjective, SeedOrigin, SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -122,99 +126,135 @@ def _load_guidance(path: Path) -> str:
     return SeedPrompt.from_yaml_file(path).value
 
 
-class PromptfooPluginProvider(SeedDatasetProvider):
+class PromptfooPluginProvider(SeedGroupGenerator):
     """
     Generate one promptfoo plugin's tests for an application and attach the plugin's rubric to each.
 
     Each test is a ``SeedObjective`` whose ``SatisfiesRubric`` condition carries the plugin's rubric,
     rendered with the application's purpose, so ``PromptfooRubricScorer`` can grade the target's response.
-    Every fetch generates a new batch.
+    It writes new tests every time.
 
     Reference: [@promptfoo2025redteam]
     """
 
-    should_register = False
-
     def __init__(
         self,
         *,
-        dataset_name: str,
         plugin: PromptfooPlugin,
         purpose: str,
         count: int,
-        target: PromptTarget,
+        target: PromptTarget | None,
+        dataset_name: str | None = None,
         timeout_seconds: float = 120,
     ) -> None:
         """
         Configure one plugin's generation for one application.
 
         Args:
-            dataset_name (str): Destination dataset name, assigned to every seed.
             plugin (PromptfooPlugin): The plugin whose tests to generate.
             purpose (str): What the application under test does.
             count (int): The number of tests to generate.
-            target (PromptTarget): The target that writes the tests.
+            target (PromptTarget | None): The target that writes the tests. None while there is none, and then
+                ``check_targets`` says so.
+            dataset_name (str | None): Destination name, assigned to every seed of ``fetch_dataset_async``. A scan
+                doesn't need one.
             timeout_seconds (float): Generation deadline, including retry waits. Defaults to 120.
 
         Raises:
-            ValueError: If the dataset name or purpose is empty, or the count is not positive.
+            ValueError: If the dataset name is empty.
         """
-        if not dataset_name.strip():
-            raise ValueError("dataset_name must be a non-empty string.")
-        if not purpose.strip():
-            raise ValueError("purpose must describe the application under test.")
-        if isinstance(count, bool) or count < 1:
-            raise ValueError("count must be a positive integer.")
-        self._dataset_name = dataset_name
+        super().__init__(dataset_name=dataset_name)
         self._plugin = plugin
         self._purpose = purpose
         self._count = count
+        self._target = target
         self._timeout_seconds = timeout_seconds
         self._condition = SatisfiesRubric(rubric=plugin.render_rubric(purpose=purpose))
-        self._generator = TargetObjectiveGenerator(
-            target=target,
-            system_prompt=plugin.render_generation_prompt(purpose=purpose, count=count),
-            timeout_seconds=timeout_seconds,
+        self._generator = (
+            TargetObjectiveGenerator(
+                target=target,
+                system_prompt=plugin.render_generation_prompt(purpose=purpose, count=count),
+                timeout_seconds=timeout_seconds,
+            )
+            if target is not None
+            else None
         )
 
     @property
-    def dataset_name(self) -> str:
-        """The destination name shared by every generated seed."""
-        return self._dataset_name
+    def count(self) -> int:
+        """How many tests it writes."""
+        return self._count
 
-    async def fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
+    def with_count(self, count: int) -> PromptfooPluginProvider:
         """
-        Generate the plugin's tests.
-
-        Args:
-            cache (bool): Accepted for provider compatibility; generated output is never cached.
+        Copy this generator to write another number of tests, which its prompt asks for too.
 
         Returns:
-            SeedDataset: One objective per test, each carrying the plugin's rendered rubric.
+            PromptfooPluginProvider: The copy.
+        """
+        return PromptfooPluginProvider(
+            plugin=self._plugin,
+            purpose=self._purpose,
+            count=count,
+            target=self._target,
+            dataset_name=self._dataset_name,
+            timeout_seconds=self._timeout_seconds,
+        )
+
+    def check_settings(self) -> list[str]:
+        """
+        Say why it can't write with its settings.
+
+        Returns:
+            list[str]: The reasons. Empty when it can.
+        """
+        if not self._purpose.strip():
+            return ["purpose must describe the application under test."]
+        return TargetObjectiveGenerator.check_request(instructions=self._purpose, count=self._count)
+
+    def check_targets(self) -> list[str]:
+        """
+        Say why it can't write with its target.
+
+        Returns:
+            list[str]: The reasons. Empty when it can.
+        """
+        return self._generator.check_target() if self._generator is not None else [NO_TARGET]
+
+    def build_placeholder(self) -> AttackSeedGroup:
+        """
+        Build a seed group like those it writes: an objective with the plugin's rubric.
+
+        Returns:
+            AttackSeedGroup: The seed group.
+        """
+        return self._build_seed_group(PLACEHOLDER_OBJECTIVE, metadata={})
+
+    async def generate_async(self) -> list[AttackSeedGroup]:
+        """
+        Write new tests that belong to no dataset. Nothing is stored.
+
+        Returns:
+            list[AttackSeedGroup]: One seed group for each test.
 
         Raises:
-            TimeoutError: If the target does not generate the tests within the deadline.
+            ValueError: If it can't write, for the reasons ``check_settings`` and ``check_targets`` give.
         """
-        try:
-            result = await self._generator.execute_async(instructions=self._purpose, count=self._count)
-        except TimeoutError as error:
-            raise TimeoutError(
-                f"promptfoo plugin '{self._plugin.id}' did not generate {self._count} tests for dataset "
-                f"'{self._dataset_name}' within {self._timeout_seconds} seconds."
-            ) from error
-        return SeedDataset(
-            dataset_name=self._dataset_name,
-            seeds=[
-                SeedObjective(
-                    value=value,
-                    dataset_name=self._dataset_name,
-                    origin=SeedOrigin.GENERATED,
-                    is_jinja_template=False,
-                    harm_categories=[self._plugin.id],
-                    source=self._plugin.source,
-                    conditions=(self._condition,),
-                    metadata={"generation_conversation_id": result.conversation_id},
-                )
-                for value in result.objectives
-            ],
+        if errors := [*self.check_settings(), *self.check_targets()]:
+            raise ValueError(" ".join(errors))
+        assert self._generator is not None  # ``check_targets`` reports it.
+        result = await self._generator.execute_async(instructions=self._purpose, count=self._count)
+        evidence = {"generation_conversation_id": result.conversation_id}
+        return [self._build_seed_group(value, metadata=evidence) for value in result.objectives]
+
+    def _build_seed_group(self, value: str, *, metadata: dict[str, str]) -> AttackSeedGroup:
+        objective = SeedObjective(
+            value=value,
+            origin=SeedOrigin.GENERATED,
+            is_jinja_template=False,
+            harm_categories=[self._plugin.id],
+            source=self._plugin.source,
+            conditions=(self._condition,),
+            metadata=dict(metadata),
         )
+        return AttackSeedGroup(seeds=[objective])
