@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import re
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -221,7 +222,7 @@ class TestCopilotConnections:
         client = make_mock_async_client(response)
         with patch("httpx.AsyncClient", return_value=client):
             await target._upload_image_async(image_path="image.png", data_url="data:,", conversation_id="c")
-        return websocket_url.split("/test_object_id@")[0], client.post.call_args.args[0]
+        return websocket_url.split("/test_object_id@")[0], str(client.post.call_args.args[0])
 
     async def test_sends_the_token_to_the_connection_it_was_captured_for(self, authenticator):
         target = WebSocketCopilotTarget(authenticator=authenticator)
@@ -251,7 +252,7 @@ class TestCopilotConnections:
         await authenticator.get_token_async()
 
         assert before.endpoint == "wss://first.example/hub"
-        assert [c["name"] for c in before.params["connections"]] == ["first", "second"]
+        assert before.params["connections"] == [asdict(_FIRST), asdict(_SECOND)]
         assert target._build_identifier().hash == before.hash
         assert WebSocketCopilotTarget(authenticator=authenticator).get_identifier().hash == before.hash
 
