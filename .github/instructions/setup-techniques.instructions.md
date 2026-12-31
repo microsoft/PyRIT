@@ -26,7 +26,7 @@ keeping every entry in the one list makes the whole catalog readable at a glance
 factory's arguments — YAML paths, turn counts, converter stacks, path-building helpers like
 `_role_play_yaml(name)`, or numeric constants like `ROLE_PLAY_SIMULATED_NUM_TURNS` — into
 module-level names or functions. Even when several factories repeat the same literal (e.g. the
-same `next_message_system_prompt_path` or `num_turns=2`), write the literal inline in each entry.
+same `next_message_system_prompt` or `num_turns=2`), write the literal inline in each entry.
 Repetition here is intentional: it keeps every factory self-contained and readable at a glance,
 and it is the single most common thing that gets "snuck back in" during a refactor. If you catch
 yourself extracting a `_CONSTANT`, a `_build_*`/`_*_yaml` helper, or a shared config object,

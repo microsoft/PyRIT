@@ -324,7 +324,7 @@ jobs:
                     env_files=[],
                     silent=True,
                 )
-                results = CentralMemory.get_memory_instance().get_scenario_results(
+                results = await CentralMemory.get_memory_instance().get_scenario_results_async(
                     labels={"pipeline_build_id": os.environ["PIPELINE_BUILD_ID"]},
                     limit=1,
                 )

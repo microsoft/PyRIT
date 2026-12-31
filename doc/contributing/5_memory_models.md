@@ -131,8 +131,7 @@ or load scores, conversations, media, or complete `AttackResult` objects.
 The query grain is a distinct stored `AttackResultEntry.id`. Different result IDs
 sharing a conversation remain different results. For callers that need full result
 objects, `MemoryInterface.get_attack_results_async` accepts the opt-in
-`result_selection=AttackResultSelection.ALL_RESULTS` mode. The deprecated sync
-method also accepts this mode. Both still default to `LATEST_PER_CONVERSATION`.
+`result_selection=AttackResultSelection.ALL_RESULTS` mode. The default is `LATEST_PER_CONVERSATION`.
 The backend's Attack History listing explicitly requests `ALL_RESULTS` and
 fingerprints that mode in its cursor; unrelated SDK and scenario callers keep
 their existing selection. Turn bounds apply after selection, and neither mode
