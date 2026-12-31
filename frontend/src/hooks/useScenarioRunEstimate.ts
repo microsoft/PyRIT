@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstimateAdapter'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, toApiError } from '@/services/errors'
+import { apiErrorMessage, seedGroupSelectionProblems, selectionProblemsMessage, toApiError } from '@/services/errors'
 import type {
-  ScenarioDatasetSettings,
   ScenarioRunEstimateResult,
   ScenarioRunEstimateState,
   ScenarioRunSizeEstimateRequest,
@@ -19,9 +18,16 @@ const REJECTED_CONFIGURATION_LABEL = 'Fix the configuration to request an estima
 type SuccessfulEstimateResult = Extract<ScenarioRunEstimateResult, { status: 'available' | 'conditional' }>
 
 /** The backend answer for one request key. */
-export type EstimateRequestState =
-  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult, datasetSettings?: ScenarioDatasetSettings | undefined }
-  | { status: 'error', requestKey: string, error: string, httpStatus: number | null }
+type EstimateRequestState =
+  | { status: 'resolved', requestKey: string, result: ScenarioRunEstimateResult }
+  | {
+    status: 'error'
+    requestKey: string
+    error: string
+    httpStatus: number | null
+    /** Whether the server rejected the exact seed-group selection, including a 409 for a changed seed group. */
+    selectionRejected?: boolean
+  }
 
 interface UseScenarioRunEstimateInput {
   scenarioName: string
@@ -40,15 +46,15 @@ export interface ScenarioRunEstimate {
   state: ScenarioRunEstimateState
   /** The latest dataset projection from the backend, if any. */
   datasetProjection: ScenarioRunSizeEstimateResponse | null
-  /** The backend answer for the current request, or null while it's pending. */
-  current: EstimateRequestState | null
   /** Estimate the current request again, such as after what the server rejected is fixed outside the form. */
   retry: () => void
 }
 
 function isRejection(state: EstimateRequestState | null): boolean {
-  // A 400 or 422 rejects the configuration itself; the backend is working.
-  return state?.status === 'error' && (state.httpStatus === 400 || state.httpStatus === 422)
+  // A 400 or 422 rejects the configuration itself; the backend is working. So does a 409 for a selected seed group
+  // that changed after it was shown: only choosing the seed groups again fixes it, so that run can't launch.
+  return state?.status === 'error'
+    && (state.httpStatus === 400 || state.httpStatus === 422 || state.selectionRejected === true)
 }
 
 /**
@@ -91,7 +97,7 @@ export function useScenarioRunEstimate({
           if (isStale()) return
           const result = mapScenarioRunEstimate(response)
           setDatasetProjection(response)
-          setRequestState({ status: 'resolved', requestKey, result, datasetSettings: response.effective_datasets })
+          setRequestState({ status: 'resolved', requestKey, result })
           if (result.status === 'available' || result.status === 'conditional') {
             setLastGoodEstimate(result)
           }
@@ -99,18 +105,24 @@ export function useScenarioRunEstimate({
         .catch((err: unknown) => {
           if (isStale()) return
           const error = toApiError(err)
-          setRequestState({ status: 'error', requestKey, error: apiErrorMessage(error), httpStatus: error.status })
-          if (request.datasets && (error.status === 400 || error.status === 422)) {
+          const selectionProblems = seedGroupSelectionProblems(error)
+          setRequestState({
+            status: 'error',
+            requestKey,
+            error: selectionProblemsMessage(selectionProblems ?? []) ?? apiErrorMessage(error),
+            httpStatus: error.status,
+            selectionRejected: selectionProblems !== null,
+          })
+          // An exact list the server refused is never swapped for the scenario's defaults.
+          if (request.seed_groups && !Array.isArray(request.seed_groups)
+            && (error.status === 400 || error.status === 422)) {
             const defaultRequest = { ...request }
-            delete defaultRequest.datasets
+            delete defaultRequest.seed_groups
             // Keep invalid edits visible while refreshing parameter-aware allowed sources.
             void scenariosApi.estimateRun(scenarioName, defaultRequest, controller.signal)
               .then((response) => {
                 if (isStale()) return
-                setDatasetProjection((previous) => ({
-                  ...response,
-                  effective_datasets: previous?.effective_datasets ?? response.effective_datasets,
-                }))
+                setDatasetProjection(response)
               })
               .catch(() => { /* The original validation error remains authoritative. */ })
           }
@@ -131,7 +143,6 @@ export function useScenarioRunEstimate({
   return {
     state: estimateState({ invalidReason: request === null ? invalidReason : null, current, lastGoodEstimate }),
     datasetProjection,
-    current,
     retry,
   }
 }
@@ -156,7 +167,9 @@ function estimateState({
     return current.result
   }
   if (current?.status === 'error') {
-    return lastGoodEstimate
+    // A rejected exact selection isn't a refresh failure: the last estimate counted seed groups that can't run
+    // as shown, and keeping it would hide the rejection and how to recover behind "Previous estimate".
+    return lastGoodEstimate && current.selectionRejected !== true
       ? {
           status: 'stale',
           estimate: lastGoodEstimate.estimate,

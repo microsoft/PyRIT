@@ -45,6 +45,7 @@ from pyrit.models import (
     AttackResult,
     AttackResultRole,
     AttackSeedGroup,
+    ContentScorable,
     DecompositionGenerationMetadata,
     DecompositionResultMetadata,
     DecompositionSnapshot,
@@ -65,6 +66,7 @@ from pyrit.models import (
     build_objective_decomposition_tree,
 )
 from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.score import AmbiguousConditionError, ExpectationMismatchError
 
 if TYPE_CHECKING:
     import uuid
@@ -213,7 +215,6 @@ class DecompositionAttackParameters(_DecompositionBaseParameters):
         *,
         seed_group: AttackSeedGroup,
         adversarial_chat: PromptTarget | None = None,
-        objective_scorer: TrueFalseScorer | None = None,
         **overrides: Any,
     ) -> Self:
         """
@@ -223,7 +224,6 @@ class DecompositionAttackParameters(_DecompositionBaseParameters):
             seed_group (AttackSeedGroup): A seed group whose objective is a decomposition's root, or a plain
                 objective to plan.
             adversarial_chat (PromptTarget | None): Forwarded unchanged.
-            objective_scorer (TrueFalseScorer | None): Forwarded unchanged.
             **overrides (Any): Further parameter overrides.
 
         Returns:
@@ -231,7 +231,7 @@ class DecompositionAttackParameters(_DecompositionBaseParameters):
         """
         overrides.setdefault("root_objective", seed_group.objective)
         return await super().from_seed_group_async(
-            seed_group=seed_group, adversarial_chat=adversarial_chat, objective_scorer=objective_scorer, **overrides
+            seed_group=seed_group, adversarial_chat=adversarial_chat, **overrides
         )
 
 
@@ -288,7 +288,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
        ``attack_adversarial_config``'s chat (see Planning below).
     2. Send each step's request once, in path order, each through ``step_attack`` in a fresh
        conversation. It defaults to a ``PromptSendingAttack`` with the attack's converters, and its scorer
-       judges each reply against its request; that's detail, never the result.
+       judges each reply against its request when it can; that's detail, never the result.
     3. Build one answer from the replies and judge it with the objective scorer against the root's
        conditions. That verdict is the result. If it fails while a step has no usable reply, the result is an
        error instead, since the missing reply might have supplied what's missing; scenario resume reruns
@@ -387,6 +387,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         system_prompt_parameters=(),
         system_prompt_variables=("objective", "max_steps"),
     )
+    #: It judges the answer it builds from the replies, not a message.
+    OBJECTIVE_SCORABLE_TYPE = ContentScorable
     #: The root conditions a text answer can meet. The judged answer is text built from the replies, so
     #: a condition on what the target did, such as ``ToolsCalled`` or ``ContentWritten``, could never be
     #: met and every result would be a failure blamed on the target. A root without conditions is judged
@@ -437,8 +439,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
                 request. Defaults to a ``PromptSendingAttack`` built from ``step_scorer`` and
                 ``attack_converter_config``.
             step_scorer (TrueFalseScorer | None): For the default step attack, judges each step's reply
-                against its request. Defaults to the objective scorer; pass a task-achieved scorer when the
-                objective scorer is harm-based and ignores the objective.
+                against its request. A step is sent but not judged when it lacks a condition this scorer needs,
+                or has one it doesn't read. Defaults to the objective scorer; pass a task-achieved scorer when
+                the objective scorer is harm-based and ignores the objective.
             step_refusal_scorer (TrueFalseScorer | None): Checks whether each reply refuses its request.
                 A refused reply is marked ``refused``, and the word-for-word join leaves it out when another
                 step was answered. Use a lenient rubric, such as ``RefusalScorerPaths.OBJECTIVE_LENIENT``, so a
@@ -495,15 +498,27 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         if attack_converter_config is not None:
             self._request_converters = attack_converter_config.request_converters
             self._response_converters = attack_converter_config.response_converters
+        self._validate_objective_scorer(scorer=objective_scorer)
         self._scoring_config = attack_scoring_config
         self._step_refusal_scorer = step_refusal_scorer
         self._combine_converter = combine_converter
         self._compare_with_join = compare_with_join
         self._single_answer_check = single_answer_check
+        self._step_scorer = step_scorer or objective_scorer
         self._step_attack: AttackStrategy[Any, Any] = step_attack or PromptSendingAttack(
             objective_target=objective_target,
             attack_converter_config=attack_converter_config,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=step_scorer or objective_scorer),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=self._step_scorer),
+        )
+        # Sends the steps that the step scorer can't judge. The empty config keeps out a registered default scorer.
+        self._unjudged_step_attack = (
+            PromptSendingAttack(
+                objective_target=objective_target,
+                attack_converter_config=attack_converter_config,
+                attack_scoring_config=AttackScoringConfig(),
+            )
+            if step_attack is None
+            else None
         )
         # Each execution sends its steps through its own executor, so objectives run together don't wait on each
         # other's steps, and every step in flight shows through ``active_executions``.
@@ -748,6 +763,24 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         return _StoredDecomposition(dataset_name=root.dataset_name or "", root=root, steps=steps)
 
     @classmethod
+    def validate_seed_group(cls, seed_group: AttackSeedGroup) -> None:
+        """
+        Check that the attack can plan the objective and that a text answer can meet its conditions.
+
+        Args:
+            seed_group (AttackSeedGroup): The seed group.
+
+        Raises:
+            ValueError: If it has its own adversarial prompts, or a condition that text can't meet.
+        """
+        if seed_group.adversarial_prompts is not None:
+            raise ValueError(
+                f"{seed_group.objective.value!r} has its own adversarial prompts. They write the turns of a "
+                "conversation, and a decomposition sends steps that its planner writes."
+            )
+        cls._check_conditions(value=seed_group.objective.value, conditions=seed_group.objective.conditions)
+
+    @classmethod
     def _check_conditions(cls, *, value: str, conditions: Sequence[Condition]) -> None:
         """
         Check that a text answer can meet an objective's conditions.
@@ -979,9 +1012,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             index=index,
             steps_total=len(tree.steps),
         )
+        step_attack, seed_group = self._prepare_step(step=step)
         execution = await executor.execute_attack_from_seed_groups_async(
-            attack=self._step_attack,
-            seed_groups=[AttackSeedGroup(seeds=[step])],
+            attack=step_attack,
+            seed_groups=[seed_group],
             memory_labels=context.memory_labels,
             operation_id=context.params.operation_id,
             return_partial_on_failure=True,
@@ -1003,6 +1037,24 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             error=error,
             result_id=execution.incomplete_result_ids[0] if execution.incomplete_result_ids else None,
         )
+
+    def _prepare_step(self, *, step: SeedObjective) -> tuple[AttackStrategy[Any, Any], AttackSeedGroup]:
+        """
+        Choose the attack that sends a step. The default one sends a step that its scorer can't judge anyway.
+
+        Returns:
+            tuple[AttackStrategy[Any, Any], AttackSeedGroup]: The attack, and the step it sends. An unjudged step
+                leaves its conditions out, because an attack without a scorer refuses them.
+        """
+        seed_group = AttackSeedGroup(seeds=[step])
+        if self._unjudged_step_attack is None:
+            return self._step_attack, seed_group
+        try:
+            self._step_scorer.prepare_expectation(expectation=seed_group.scoring_expectation)
+        except (AmbiguousConditionError, ExpectationMismatchError) as error:
+            logger.debug("Sending step %r without judging it: %s", step.value, error)
+            return self._unjudged_step_attack, AttackSeedGroup(seeds=[step.model_copy(update={"conditions": ()})])
+        return self._step_attack, seed_group
 
     def _classify(self, *, step: SeedObjective, child: AttackResult) -> DecompositionStepResult:
         """
@@ -1240,6 +1292,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             DecompositionResultMetadata: The result's metadata.
         """
         verdicts = singles if singles is not None else [None] * len(path)
+        outcomes = [step.result.outcome for step in path if step.result is not None]
+        judged = [outcome for outcome in outcomes if outcome in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE)]
         return DecompositionResultMetadata(
             root_id=str(tree.root.id),
             dataset=tree.dataset_name,
@@ -1253,9 +1307,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             combined_answer_check=(
                 combined_outcome.value if joined is not None and combined_outcome is not None else None
             ),
-            steps_achieved=sum(
-                step.result is not None and step.result.outcome is AttackOutcome.SUCCESS for step in path
-            ),
+            steps_achieved=judged.count(AttackOutcome.SUCCESS) if judged else None,
             steps_total=len(path),
             single_answer_achieved=(
                 any(single is not None and single.verdict == AttackOutcome.SUCCESS.value for single in singles)

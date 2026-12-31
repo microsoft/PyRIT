@@ -435,6 +435,7 @@ describe('App draft handoff with the real chat and composer', () => {
         piece_count: 1,
         objective_count: 0,
         attached_prompts: 0,
+        turn_count: 1,
         harm_categories: [],
         has_unlabeled_harm: false,
       }],
