@@ -27,7 +27,9 @@ class PrettyScorerPrinter(_PrettyPrinterMixin, ScorerPrinterBase):
 
     _MAX_PARAM_VALUE_LENGTH = 40
 
-    def __init__(self, *, sink: Sink | None = None, indent_size: int = 2, enable_colors: bool = True) -> None:
+    def __init__(
+        self, *, sink: Sink | None = None, indent_size: int = 2, enable_colors: bool = True, metrics: Any | None = None
+    ) -> None:
         """
         Initialize the pretty scorer printer.
 
@@ -35,11 +37,12 @@ class PrettyScorerPrinter(_PrettyPrinterMixin, ScorerPrinterBase):
             sink (Sink | None): Output sink. Defaults to StdoutSink().
             indent_size (int): Number of spaces for indentation. Defaults to 2.
             enable_colors (bool): Whether to enable ANSI color output. Defaults to True.
+            metrics: Optional preloaded evaluation metrics.
 
         Raises:
             ValueError: If indent_size is negative.
         """
-        super().__init__(sink=sink)
+        super().__init__(sink=sink, metrics=metrics)
         if indent_size < 0:
             raise ValueError("indent_size must be non-negative")
         self._indent = " " * indent_size
@@ -446,11 +449,10 @@ class PrettyScorerPrinter(_PrettyPrinterMixin, ScorerPrinterBase):
         lines.append(self._format_colored(f"{self._indent * 2}▸ Scorer Identifier", Fore.WHITE))
         lines.append(self._render_scorer_info(behavioral_identifier, indent_level=3))
 
+        metrics = self._resolve_metrics(scorer_identifier=scorer_identifier, harm_category=harm_category)
         if harm_category is not None:
-            metrics = self._get_harm_metrics(scorer_identifier=scorer_identifier, harm_category=harm_category)
             lines.append(self._render_harm_metrics(metrics))
         else:
-            metrics = self._get_objective_metrics(scorer_identifier=scorer_identifier)
             lines.append(self._render_objective_metrics(metrics))
 
         return "".join(lines)

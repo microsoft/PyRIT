@@ -9,6 +9,7 @@ from typing import Any
 from pyrit.models import ComponentIdentifier, ScorerIdentifier, project_behavioral_identity
 from pyrit.models._json_report_types import ScorerInfo, ScorerNode
 from pyrit.output.base import PrinterBase
+from pyrit.output.sink import Sink
 
 
 class ScorerPrinterBase(PrinterBase):
@@ -18,6 +19,24 @@ class ScorerPrinterBase(PrinterBase):
     Subclasses must implement _get_objective_metrics and _get_harm_metrics
     for data fetching, and write_async for rendering + writing.
     """
+
+    def __init__(self, *, sink: Sink | None = None, metrics: Any | None = None) -> None:
+        """Initialize the printer, optionally using already loaded metrics."""
+        super().__init__(sink=sink)
+        self._provided_metrics = metrics
+
+    def _resolve_metrics(self, *, scorer_identifier: ComponentIdentifier, harm_category: str | None) -> Any:
+        """
+        Use supplied metrics without rehashing the identifier; otherwise query the registry.
+
+        Returns:
+            The supplied or registered metrics, or None if unavailable.
+        """
+        if self._provided_metrics is not None:
+            return self._provided_metrics
+        if harm_category is not None:
+            return self._get_harm_metrics(scorer_identifier=scorer_identifier, harm_category=harm_category)
+        return self._get_objective_metrics(scorer_identifier=scorer_identifier)
 
     @abstractmethod
     def _get_objective_metrics(self, *, scorer_identifier: ComponentIdentifier) -> Any:
@@ -75,10 +94,7 @@ class ScorerPrinterBase(PrinterBase):
         """
         behavioral_identifier = project_behavioral_identity(scorer_identifier, identifier_type=ScorerIdentifier)
         info = self._build_scorer_info(behavioral_identifier)
-        if harm_category is not None:
-            metrics = self._get_harm_metrics(scorer_identifier=scorer_identifier, harm_category=harm_category)
-        else:
-            metrics = self._get_objective_metrics(scorer_identifier=scorer_identifier)
+        metrics = self._resolve_metrics(scorer_identifier=scorer_identifier, harm_category=harm_category)
         return {**info, "metrics": scorer_metrics_to_dict(metrics)}
 
     def _build_scorer_info(self, scorer_identifier: ComponentIdentifier) -> ScorerNode:
