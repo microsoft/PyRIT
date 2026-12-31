@@ -10,17 +10,21 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
+from unit.mocks import get_mock_target_identifier
 
 from pyrit.exceptions import InvalidJsonException
-from pyrit.models import ComponentIdentifier, UnvalidatedScore
+from pyrit.models import ComponentIdentifier, ScorerEvaluationIdentifier, UnvalidatedScore
+from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
     CallableResponseHandler,
     CategoryConflictPolicy,
     JsonSchemaResponseHandler,
     ResponseHandler,
+    SelfAskTrueFalseScorer,
 )
 from pyrit.score.response_handler import (
     NumericRangeResponseHandler,
@@ -409,6 +413,24 @@ def test_json_schema_response_handler_identifier_includes_all_behavioral_fields(
     assert custom.params["response_schema"] == {"type": "object"}
     assert custom.params["numeric_value"] is True
     assert custom.params["category_conflict_policy"] == "prefer_response"
+    assert default.params["parsing_version"] == 3
+    assert custom.params["parsing_version"] == JsonSchemaResponseHandler()._get_replay_identifier()["version"]
+
+
+def test_self_ask_true_false_scorer_identifier_includes_parsing_version() -> None:
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+
+    identifier = SelfAskTrueFalseScorer(chat_target=chat_target).get_identifier()
+
+    handler = identifier.children["response_handler"]
+    assert handler.children["response_handler"].params["parsing_version"] == 3
+
+    # Stored scores and eval metrics from before the parsing version was recorded must not match.
+    without_handler = identifier.model_copy(
+        update={"children": {name: child for name, child in identifier.children.items() if name != "response_handler"}}
+    )
+    assert ScorerEvaluationIdentifier(without_handler).eval_hash != identifier.eval_hash
 
 
 def test_callable_response_handler_identifier_includes_output_keys_even_without_replay() -> None:
@@ -438,6 +460,11 @@ def test_callable_response_handler_identifier_includes_output_keys_even_without_
 
 
 def test_wrapper_response_handlers_include_child_handler_identifier() -> None:
+    json_inner = JsonSchemaResponseHandler()
+    json_wrapper = TrueFalseResponseHandler(response_handler=json_inner)
+    assert json_wrapper.get_identifier().children["response_handler"] == json_inner.get_identifier()
+    assert json_wrapper.get_identifier().children["response_handler"].params["parsing_version"] == 3
+
     inner = CallableResponseHandler(
         parser=_top_level_parser, parser_fingerprint="top-level-v1", score_value_output_key="verdict"
     )

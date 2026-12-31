@@ -321,6 +321,8 @@ class JsonSchemaResponseHandler(ResponseHandler):
     rescored rather than replayed under changed semantics.
     """
 
+    _PARSING_VERSION = 3
+
     def __init__(
         self,
         *,
@@ -389,6 +391,7 @@ class JsonSchemaResponseHandler(ResponseHandler):
                 "response_schema": self._response_schema,
                 "numeric_value": self._numeric_value,
                 "category_conflict_policy": self._category_conflict_policy.value,
+                "parsing_version": self._PARSING_VERSION,
             },
         )
 
@@ -396,7 +399,7 @@ class JsonSchemaResponseHandler(ResponseHandler):
         """Return all configuration that changes JSON parsing."""
         return {
             "handler": f"{type(self).__module__}.{type(self).__qualname__}",
-            "version": 3,
+            "version": self._PARSING_VERSION,
             "score_value_output_key": self._score_value_output_key,
             "rationale_output_key": self._rationale_output_key,
             "description_output_key": self._description_output_key,

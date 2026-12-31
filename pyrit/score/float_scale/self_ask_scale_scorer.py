@@ -212,6 +212,7 @@ class SelfAskScaleScorer(MessageFloatScaleScorer):
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
             prompt_target=self._prompt_target.get_identifier(),
+            children={"response_handler": self._response_handler.get_identifier()},
         )
 
     async def _score_piece_with_expectation_async(
