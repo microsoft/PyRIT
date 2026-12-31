@@ -340,7 +340,9 @@ async def create_attack(request: CreateAttackRequest) -> CreateAttackResponse:  
     except ValueError as e:
         error_msg = str(e)
         lowered = error_msg.lower()
-        if any(
+        # A changed target exists, whatever words its name adds to the message.
+        is_changed_target = error_msg.endswith("' has changed")
+        if not is_changed_target and any(
             token in lowered
             for token in ("not found", "no longer registered", "not registered", "is missing or ambiguous")
         ):

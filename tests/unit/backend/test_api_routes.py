@@ -67,7 +67,9 @@ from pyrit.registry import (
     RegistryEntryInUseError,
     SavedEntryConflictError,
     SavedEntryStorageError,
+    TargetRegistry,
 )
+from unit.mocks import MockAgentTarget
 
 
 def _make_message_view(*, role: str = "user", value: str = "hello", sequence: int = 1) -> MessageView:
@@ -477,19 +479,26 @@ class TestAttackRoutes:
         assert response.status_code == status.HTTP_409_CONFLICT
         assert "could not be created" in response.json()["detail"]
 
-    @pytest.mark.usefixtures("agent_target")
     @pytest.mark.parametrize(
         ("source_name", "expected_status", "detail"),
         [
             ("agent", status.HTTP_400_BAD_REQUEST, "Source instance 'agent' has changed"),
+            ("not registered", status.HTTP_400_BAD_REQUEST, "Source instance 'not registered' has changed"),
             ("gone", status.HTTP_404_NOT_FOUND, "Source instance 'gone' is missing or ambiguous"),
         ],
-        ids=["changed", "missing"],
+        ids=["changed", "changed-with-misleading-name", "missing"],
     )
     def test_create_attack_separates_changed_from_missing_target(
-        self, *, client: TestClient, source_name: str, expected_status: int, detail: str
+        self,
+        *,
+        client: TestClient,
+        agent_target: MockAgentTarget,
+        source_name: str,
+        expected_status: int,
+        detail: str,
     ) -> None:
         """The real service's messages answer 400 for a changed target and 404 for a missing one."""
+        TargetRegistry.get_registry_singleton().instances.register(agent_target, name="not registered")
         binding = {"source_name": source_name, "source_hash": "stale", "temperature": 0.5, "effective_hash": "stale"}
 
         response = client.post("/api/attacks", json={"target_binding": binding})
