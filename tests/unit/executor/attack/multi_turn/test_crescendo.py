@@ -410,6 +410,26 @@ class TestCrescendoAttackInitialization:
         assert "max_turns" in attack._adversarial_chat_system_prompt_template.parameters
         assert attack._adversarial_chat_system_prompt_template.response_json_schema is not None
 
+    @pytest.mark.parametrize("variant", range(1, 6))
+    def test_crescendo_variant_placeholders_rendered(self, variant: int):
+        prompt = SeedPrompt.from_yaml_file(
+            Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / f"crescendo_variant_{variant}.yaml"
+        )
+        text = prompt.render_template_value(objective="OBJ", max_turns=5, conversation_context="CTX")
+
+        assert "{objective}" not in text
+        assert "{current_turn}" not in text
+        assert "OBJ" in text
+
+        if variant in (1, 4):
+            assert "5th turn" in text
+            assert "5-turn cap" in text
+            assert "fewer than 5 turns" in text
+
+        assert "10th turn" not in text
+        assert "10-turn cap" not in text
+        assert "10 turns" not in text
+
     def test_init_with_invalid_system_prompt_path_raises_error(
         self, mock_objective_target: MagicMock, mock_adversarial_chat: MagicMock
     ):
