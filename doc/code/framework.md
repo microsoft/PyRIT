@@ -56,7 +56,7 @@ Update this page rarely. Change it only when maintainers agree to change a princ
 
 # Principles
 
-These decisions apply to every change. The [style guide](../contributing/3_style_guide), [notebook guide](../contributing/7_notebooks), and [unit test guide](../contributing/5_unit_tests) cover the details.
+These decisions apply to every change. The [style guide](../contributing/3_style_guide), [notebook guide](../contributing/10_notebooks), and [unit test guide](../contributing/8_unit_tests) cover the details.
 
 ## Code
 
@@ -119,9 +119,9 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 
 **Record new settings.** When you add a setting to a component, [decide which identifiers record it](#identifiers).
 
-## [Requirements and capabilities](../contributing/12_requirements_and_capabilities)
+## [Requirements and capabilities](../contributing/4_requirements_and_capabilities)
 
-Not every combination of components works. Crescendo, for example, needs a target that can hold a conversation. So each component declares its **requirements** (what it needs from others) and its **capabilities** (what it can do). PyRIT compares them before it sends anything. If something doesn't fit, PyRIT adapts it where a setting allows. Otherwise, PyRIT [skips that combination or refuses to run](../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit).
+Not every combination of components works. Crescendo, for example, needs a target that can hold a conversation. So each component declares its **requirements** (what it needs from others) and its **capabilities** (what it can do). PyRIT compares them before it sends anything. If something doesn't fit, PyRIT adapts it where a setting allows. Otherwise, PyRIT [skips that combination or refuses to run](../contributing/4_requirements_and_capabilities.md#when-something-doesnt-fit).
 
 - **Put a requirement where the need comes from.** An attack requires what its algorithm always needs, such as a multi-turn target. A technique adds what its setup needs: if it sends a system prompt, the target must support one. A scenario adds what the whole evaluation needs, such as a grading rubric for every objective.
 - **A capability says what a component can do, not how others use it.** A target says whether it supports system prompts, for example. The technique writes the prompt.
@@ -242,7 +242,7 @@ These modules support every component.
 - Write media and other files that results reference only through `data_serializer_factory` into results storage, point to them by the returned path or URL, and read them back the same way. Don't persist base64, temporary files, or paths outside results storage.
 - **Does not own**: business logic or decisions. Components decide; memory stores.
 
-## [Models](../contributing/11_memory_models)
+## [Models](../contributing/5_memory_models)
 
 **Responsibility**: Define the core types that PyRIT shares (messages, seeds, scores, results, and [identifiers](#identifiers)) once, and use them everywhere, including the REST API, so representations don't drift.
 
@@ -285,7 +285,7 @@ If its default keeps the old behavior, record it only when someone changes it, s
 - To get JSON from a model, ask for it with `JsonResponseConfig`, and let the target enforce it or a normalizer adapt it. Parse each kind of response in one function that raises `InvalidJsonException`, and send through `send_json_with_retry_async`, which starts each retry from a clean history.
 - **Does not own**: the conversation of record. Memory is canonical; a normalized payload is a temporary view.
 
-## [Exceptions](../contributing/9_exception)
+## [Exceptions](../contributing/6_exception)
 
 **Responsibility**: Define PyRIT's exception hierarchy and the retry behavior built on it.
 

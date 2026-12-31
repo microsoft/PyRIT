@@ -1,4 +1,4 @@
-# 5. Unit Tests
+# 8. Unit Tests
 
 All new functionality needs unit tests in `tests/unit`. These rules apply the [test principles](../code/framework.md#tests).
 

@@ -6,6 +6,8 @@ import json
 import logging
 import pathlib
 import uuid
+from collections.abc import Sequence
+from dataclasses import asdict, replace
 from enum import IntEnum
 from typing import Any, ClassVar
 
@@ -16,8 +18,10 @@ from websockets.exceptions import InvalidStatus
 from pyrit.auth import (
     BrowserSessionCopilotAuthenticator,
     CopilotAuthenticator,
+    CopilotConnection,
     ManualCopilotAuthenticator,
 )
+from pyrit.auth.copilot_connection import DEFAULT_COPILOT_CONNECTIONS
 from pyrit.common import get_mime_type
 from pyrit.exceptions import (
     EmptyResponseException,
@@ -40,6 +44,59 @@ logger = logging.getLogger(__name__)
 # The WebSocket client's DEBUG handshake includes the authenticated request path.
 _websocket_logger = logging.getLogger("websockets.client.copilot")
 _websocket_logger.addFilter(lambda record: record.levelno > logging.DEBUG)
+
+# Feature flags that the current Copilot page sends. Without them, Copilot answers only the first message of a
+# conversation. The page's flags for the user's own memory, instructions, plugins, and agents are left out.
+_OPTIONS_SETS = (
+    "enterprise_flux_web",
+    "enterprise_flux_work",
+    "enable_request_response_interstitials",
+    "enterprise_toolbox_with_skdsstore",
+    "enable_confirmation_interstitial",
+    "enable_plugin_auth_interstitial",
+    "enable_response_action_processing",
+    "enterprise_flux_work_gptv",
+    "enterprise_flux_work_code_interpreter",
+    "enable_batch_token_processing",
+    "agt_bizchat_user_confirmation_required_source_attributions",
+    "async_client_interaction",
+    "cdxcwc_code_interpreter_hallucinated_url_filter",
+    "code_interpreter_interactive_charts",
+    "code_interpreter_matplotlib_patching",
+    "cwc_code_interpreter",
+    "cwc_code_interpreter_citation_fix",
+    "cwc_code_interpreter_citation_sourceannotations",
+    "cwc_code_interpreter_interactive_charts_inline_image",
+    "cwc_flux_v3",
+    "deepleo_networking_timeout_10minutes_canmore",
+    "disable_cea_message_listener",
+    "enable_deep_citations_lines",
+    "enable_gg_gpt",
+    "enable_search_result_progress_messages",
+    "enable_selective_url_redaction",
+    "enterprise_code_interpreter_citation_fix",
+    "enterprise_flux_image",
+    "enterprise_pagination_support",
+    "flux_v3_gptv_enable_upload_multi_image_in_turn_wo_ch",
+    "flux_v3_image_gen_enable_designer_dimensions_meta_prompting_in_system_prompts",
+    "flux_v3_image_gen_enable_dimensions",
+    "flux_v3_image_gen_enable_icon_dimensions",
+    "flux_v3_image_gen_enable_non_watermarked_storage",
+    "flux_v3_image_gen_enable_story",
+    "flux_v3_image_gen_enable_system_text_with_params",
+    "flux_v3_references",
+    "flux_v3_references_ci",
+    "flux_v3_references_entities",
+    "gptvnorm2048",
+    "image_gen_inpainting",
+    "image_gen_inpainting_coordinates",
+    "pages_citations",
+    "pages_citations_multiturn",
+    "rich_responses",
+    "rich_responses_references",
+    "search_result_progress_messages_with_search_queries",
+    "update_textdoc_response_after_streaming",
+)
 
 # Useful links:
 # https://github.com/mbrg/power-pwn/blob/main/src/powerpwn/copilot/copilot_connector/copilot_connector.py
@@ -75,6 +132,8 @@ class WebSocketCopilotTarget(PromptTarget):
 
     3. **Manual**: Via ``ManualCopilotAuthenticator``, which accepts a pre-obtained access token.
        This is useful for situations where browser automation is not possible.
+
+    The chat and image upload addresses come from the authenticator's ``CopilotConnection``.
 
     Once authenticated, the target supports multi-turn conversations through server-side
     state management. For each PyRIT conversation, it automatically generates consistent
@@ -114,7 +173,8 @@ class WebSocketCopilotTarget(PromptTarget):
     def __init__(
         self,
         *,
-        websocket_base_url: str = "wss://substrate.svc.cloud.microsoft/m365Copilot/Chathub",
+        websocket_base_url: str | None = None,
+        image_upload_url: str | None = None,
         max_requests_per_minute: int | None = None,
         model_name: str = "copilot",
         response_timeout_seconds: int = RESPONSE_TIMEOUT_SECONDS,
@@ -128,8 +188,11 @@ class WebSocketCopilotTarget(PromptTarget):
         Initialize the WebSocketCopilotTarget.
 
         Args:
-            websocket_base_url (str): Base URL for the Copilot WebSocket endpoint.
-                Defaults to ``wss://substrate.svc.cloud.microsoft/m365Copilot/Chathub``.
+            websocket_base_url (str | None): Base URL for the Copilot WebSocket endpoint. Overrides the
+                authenticator's connection, whose default is
+                ``wss://substrate.svc.cloud.microsoft/m365Copilot/Chathub``.
+            image_upload_url (str | None): URL that images are uploaded to. Overrides the authenticator's connection,
+                whose default is ``https://substrate.office.com/m365Copilot/UploadFile``.
             max_requests_per_minute (int | None): Maximum number of requests per minute.
             model_name (str): The model name. Defaults to "copilot".
             response_timeout_seconds (int): Timeout in seconds for each receive loop. The user-response
@@ -148,23 +211,24 @@ class WebSocketCopilotTarget(PromptTarget):
         Raises:
             ValueError: If ``response_timeout_seconds`` is not a positive integer.
             ValueError: If ``websocket_base_url`` does not start with "wss://".
+            ValueError: If ``image_upload_url`` does not start with "https://".
         """
         if response_timeout_seconds <= 0:
             raise ValueError("response_timeout_seconds must be a positive integer.")
 
-        if not websocket_base_url.startswith("wss://"):
-            raise ValueError("websocket_base_url must start with 'wss://'")
-
         self._authenticator = authenticator or CopilotAuthenticator()
         self._response_timeout_seconds = response_timeout_seconds
-        self._websocket_base_url = websocket_base_url
+        addresses = {"websocket_base_url": websocket_base_url, "image_upload_url": image_upload_url}
+        self._address_overrides = {name: address for name, address in addresses.items() if address is not None}
 
-        if self._websocket_base_url.endswith("/"):
-            self._websocket_base_url = self._websocket_base_url[:-1]
+        # The authenticator chooses among these later, so the identifier records what was configured.
+        self._configured_connections = self._apply_address_overrides(
+            getattr(self._authenticator, "connections", DEFAULT_COPILOT_CONNECTIONS)
+        )
 
         super().__init__(
             max_requests_per_minute=max_requests_per_minute,
-            endpoint=self._websocket_base_url,
+            endpoint=self._configured_connections[0].websocket_base_url.removesuffix("/"),
             model_name=model_name,
             custom_configuration=custom_configuration,
             trace_config=trace_config,
@@ -177,11 +241,38 @@ class WebSocketCopilotTarget(PromptTarget):
         Returns:
             ComponentIdentifier: The identifier for this target instance.
         """
-        return self._create_identifier(
-            params={
-                "response_timeout_seconds": self._response_timeout_seconds,
-            },
-        )
+        params: dict[str, Any] = {"response_timeout_seconds": self._response_timeout_seconds}
+        # The endpoint already records a chat address that all the default connections share
+        chat_address = self._configured_connections[0].websocket_base_url
+        if self._configured_connections != tuple(
+            replace(connection, websocket_base_url=chat_address) for connection in DEFAULT_COPILOT_CONNECTIONS
+        ):
+            params["connections"] = [asdict(connection) for connection in self._configured_connections]
+        return self._create_identifier(params=params)
+
+    def _apply_address_overrides(self, connections: Sequence[CopilotConnection]) -> tuple[CopilotConnection, ...]:
+        """
+        Apply this target's own addresses to connections.
+
+        Args:
+            connections (Sequence[CopilotConnection]): The authenticator's connections.
+
+        Returns:
+            tuple[CopilotConnection, ...]: The connections with the addresses this target uses.
+        """
+        return tuple(replace(connection, **self._address_overrides) for connection in connections)
+
+    def _get_connection(self) -> CopilotConnection:
+        """
+        Get the addresses for the authenticator's current token.
+
+        Call this after getting the token, because the authenticator chooses its connection while capturing it.
+
+        Returns:
+            CopilotConnection: The authenticator's connection, with this target's own addresses applied.
+        """
+        connection = getattr(self._authenticator, "connection", CopilotConnection.M365)
+        return self._apply_address_overrides([connection])[0]
 
     @staticmethod
     def _dict_to_websocket(data: dict[str, Any]) -> str:
@@ -200,6 +291,33 @@ class WebSocketCopilotTarget(PromptTarget):
             str: JSON string with record separator appended.
         """
         return json.dumps(data, separators=(",", ":")) + "\x1e"
+
+    @staticmethod
+    def _extract_final_text(item: dict[str, Any]) -> str:
+        """
+        Get the answer from the ``item`` of a FINAL_CONTENT message.
+
+        Copilot sends it as ``result.message`` or, in newer replies, as the turn's last bot chat message.
+
+        Args:
+            item (dict[str, Any]): The ``item`` of a FINAL_CONTENT message.
+
+        Returns:
+            str: The answer, or an empty string if the turn has none.
+        """
+        result = item.get("result", {})
+        if result_text := result.get("message"):
+            return str(result_text)
+        if result.get("value") != "Success":
+            return ""
+
+        for message in reversed(item.get("messages", [])):
+            message_type = message.get("messageType") or "Chat"  # Progress and suggestions have other types.
+            if message.get("author") == "user" or message_type == "Disengaged":
+                break
+            if message.get("author") == "bot" and message_type == "Chat" and message.get("text"):
+                return str(message["text"])
+        return ""
 
     @staticmethod
     def _parse_raw_message(raw_websocket_message: str) -> list[tuple[CopilotMessageType, str]]:
@@ -237,7 +355,7 @@ class WebSocketCopilotTarget(PromptTarget):
                     continue
 
                 if msg_type == CopilotMessageType.FINAL_CONTENT:
-                    bot_text = data.get("item", {}).get("result", {}).get("message", "")
+                    bot_text = WebSocketCopilotTarget._extract_final_text(data.get("item", {}))
                     if not bot_text:
                         # In this case, EmptyResponseException will be raised anyway
                         logger.warning("FINAL_CONTENT received but no parseable content found.")
@@ -277,7 +395,8 @@ class WebSocketCopilotTarget(PromptTarget):
 
         client_request_id = str(uuid.uuid4())
 
-        base_url = f"{self._websocket_base_url}/{object_id}@{tenant_id}"
+        websocket_base_url = self._get_connection().websocket_base_url.removesuffix("/")
+        base_url = f"{websocket_base_url}/{object_id}@{tenant_id}"
         query_params = [
             f"ClientRequestId={client_request_id}",
             f"X-SessionId={session_id}",
@@ -297,7 +416,7 @@ class WebSocketCopilotTarget(PromptTarget):
 
     async def _upload_image_async(self, *, image_path: str, data_url: str, conversation_id: str) -> str:
         """
-        Upload an image to Copilot's file upload endpoint (/m365Copilot/UploadFile).
+        Upload an image to Copilot's file upload endpoint.
 
         This method replicates the image upload process performed by the Copilot web interface.
         Images are uploaded to Copilot's API endpoint and returned with a docId, which is then
@@ -314,8 +433,8 @@ class WebSocketCopilotTarget(PromptTarget):
         Raises:
             RuntimeError: If the upload fails or returns an unexpected response.
         """
-        upload_url = "https://substrate.office.com/m365Copilot/UploadFile"
         access_token = await self._authenticator.get_token_async()
+        upload_url = self._get_connection().image_upload_url
 
         payload = {
             "scenario": "UploadImage",
@@ -455,22 +574,7 @@ class WebSocketCopilotTarget(PromptTarget):
                     "source": "officeweb",
                     "clientCorrelationId": uuid.uuid4().hex,
                     "sessionId": session_id,
-                    "optionsSets": [
-                        "enterprise_flux_web",
-                        "enterprise_flux_work",
-                        "enable_request_response_interstitials",
-                        "enterprise_flux_image_v1",
-                        "enterprise_toolbox_with_skdsstore",
-                        "enterprise_toolbox_with_skdsstore_search_message_extensions",
-                        "enable_ME_auth_interstitial",
-                        "skdsstorethirdparty",
-                        "enable_confirmation_interstitial",
-                        "enable_plugin_auth_interstitial",
-                        "enable_response_action_processing",
-                        "enterprise_flux_work_gptv",
-                        "enterprise_flux_work_code_interpreter",
-                        "enable_batch_token_processing",
-                    ],
+                    "optionsSets": list(_OPTIONS_SETS),
                     "options": {},
                     "allowedMessageTypes": [
                         "Chat",
@@ -753,7 +857,9 @@ class WebSocketCopilotTarget(PromptTarget):
 
         except InvalidStatus as e:
             logger.error(
-                f"WebSocket connection failed: {str(e)}\n For details about authentication, refer to the documentation."
+                f"Copilot refused the {self._get_connection().name} connection: {str(e)}\n"
+                "To try another one, put it first in the `connections` of an authenticator that takes them. "
+                "For details about authentication, refer to the documentation."
             )
             raise
 
