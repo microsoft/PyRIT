@@ -59,18 +59,18 @@ def _whole_token_pattern(*, text: str) -> str:
     it separates two digits as in "3-5".
 
     Returns:
-        str: The pattern for the text, with word-boundary guards on each end that starts
-            or ends with a word character, and number guards on each end that is a digit.
+        str: The escaped text with guards against partial word and number matches.
     """
     pattern = re.escape(text)
-    if re.match(r"\w", text):
+    if re.match(r"\w|\.\d", text):
         pattern = rf"(?<!\w){pattern}"
-    if re.match(r"\d", text):
+    if re.match(r"\.?\d", text):
         # A minus sign starts a negative number unless it follows a digit ("3-5").
         pattern = rf"(?:(?<!-)|(?<=\d-)){pattern}"
-        # Not the fraction of a decimal: "2.5", or ".5" after a space or at the start.
-        pattern = rf"(?<![\d\s]\.)(?<!^\.){pattern}"
-    elif re.match(r"-\d", text):
+        # A preceding dot is part of a decimal even after punctuation ("(.5)").
+        # An ellipsis in "The answer is...5" introduces 5, not .5.
+        pattern = rf"(?:(?<!\.)|(?<=\.\.\.)){pattern}"
+    elif re.match(r"-\.?\d", text):
         # A range ending in 5 is not the negative answer -5.
         pattern = rf"(?<!\d){pattern}"
     if re.match(r"\d{3}(?!\d)", text):
