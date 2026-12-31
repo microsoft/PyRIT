@@ -249,9 +249,9 @@ export default function ScenarioPresetRegistry({
           <MessageBarBody className={styles.messageBody}>{pageError}</MessageBarBody>
         </MessageBar>
       )}
-      {library.estimateError && (
+      {library.presetProblems && (
         <MessageBar intent="warning">
-          <MessageBarBody className={styles.messageBody}>{library.estimateError}</MessageBarBody>
+          <MessageBarBody className={styles.messageBody}>{library.presetProblems}</MessageBarBody>
         </MessageBar>
       )}
       {attentionNames.length > 0 && (
@@ -303,7 +303,7 @@ export default function ScenarioPresetRegistry({
               item={item}
               members={suiteMembers(item, library.presets, library.scenarios)}
               sharedWith={(presetName) => otherSuitesUsing(presetName, item.suite.name, library.suites)}
-              estimatesLoading={library.estimatesLoading}
+              estimatesLoading={library.presetChecksLoading}
               open={openNames.has(item.suite.name)}
               busy={mutations.busy}
               onOpenChange={(open) => setCardOpen(item.suite.name, open)}

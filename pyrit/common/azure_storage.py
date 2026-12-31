@@ -4,7 +4,9 @@
 """Lightweight Azure Storage URI helpers."""
 
 import re
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import ParseResult, parse_qs, urlparse
+
+from pyrit.common.azure_endpoint import parse_azure_endpoint
 
 # A scheme followed by "://" and everything up to whitespace, so a quote can't end a URL before its query.
 # A scheme starts only where one can't continue from the character before it, such as after "_" or a
@@ -12,6 +14,28 @@ from urllib.parse import parse_qs, urlparse
 _URL_IN_TEXT = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}://\S+")
 # The signature of a SAS token, which can also appear in text without a scheme.
 _SAS_SIGNATURE = re.compile(r"(?i)\bsig=[^&\s]+")
+
+
+def parse_azure_blob_uri(value: str) -> ParseResult | None:
+    """
+    Validate the Azure Blob authority, leaving path requirements to the caller.
+
+    Args:
+        value (str): URI to validate.
+
+    Returns:
+        ParseResult | None: The HTTPS URI for a known Blob host without user info or an explicit port, or None.
+    """
+    return parse_azure_endpoint(
+        endpoint=value,
+        hostname_suffixes=(
+            ".blob.core.windows.net",
+            ".blob.core.chinacloudapi.cn",
+            ".blob.core.usgovcloudapi.net",
+            ".blob.core.cloudapi.de",
+        ),
+        allow_explicit_https_port=False,
+    )
 
 
 def is_azure_blob_uri(value: str, *, min_path_segments: int = 1) -> bool:
@@ -23,25 +47,13 @@ def is_azure_blob_uri(value: str, *, min_path_segments: int = 1) -> bool:
         min_path_segments (int): Minimum number of non-empty path segments. Defaults to 1.
 
     Returns:
-        bool: True when the URI uses a known Azure Blob authority and has the required path.
+        bool: True for a known Azure Blob authority without user info or an explicit port and with the required path.
     """
-    parsed_uri = urlparse(value)
-    hostname = parsed_uri.hostname or ""
-    azure_blob_host_suffixes = (
-        ".blob.core.windows.net",
-        ".blob.core.chinacloudapi.cn",
-        ".blob.core.usgovcloudapi.net",
-        ".blob.core.cloudapi.de",
-    )
+    parsed_uri = parse_azure_blob_uri(value)
+    if parsed_uri is None:
+        return False
     path_segments = [segment for segment in parsed_uri.path.split("/") if segment]
-    return (
-        parsed_uri.scheme == "https"
-        and any(hostname.endswith(suffix) and hostname != suffix[1:] for suffix in azure_blob_host_suffixes)
-        and parsed_uri.username is None
-        and parsed_uri.password is None
-        and parsed_uri.port is None
-        and len(path_segments) >= min_path_segments
-    )
+    return len(path_segments) >= min_path_segments
 
 
 def has_sas_signature(value: str) -> bool:

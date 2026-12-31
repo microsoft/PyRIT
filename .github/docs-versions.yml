@@ -3,7 +3,7 @@
 # This file is the single source of truth consumed by:
 #   * .github/workflows/docs.yml   - builds each version listed below
 #   * the version picker injected into every doc page
-#   * doc/contributing/10_release_process.md - tells the releaser to edit this file
+#   * doc/maintainers/2_documentation_site.md - tells the releaser to edit this file
 #
 # To add a new release version: insert an entry at the top of `versions:`, immediately
 # after `latest`, and update `default:` / `stable:` if the new release should become the
