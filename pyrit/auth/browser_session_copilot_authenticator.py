@@ -2,33 +2,46 @@
 # Licensed under the MIT license.
 
 import asyncio
+import logging
 import sys
 import threading
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import Future
 from contextlib import AsyncExitStack
+from dataclasses import replace
+from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self, TypeVar, cast
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Self, TypeVar
+from urllib.parse import urlparse
 
 import jwt
 
 from pyrit.auth.authenticator import Authenticator
+from pyrit.auth.copilot_connection import CopilotConnection, resolve_copilot_connections
 from pyrit.common.path import CONFIGURATION_DIRECTORY_PATH
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 
 class BrowserSessionCopilotAuthenticator(Authenticator):
-    """Acquire Microsoft Copilot access token from a browser session."""
+    """
+    Acquire Microsoft Copilot access token from a browser session.
+
+    ``connections`` lists the kinds of Copilot to look for. The first one whose page sends a token is kept for the
+    life of the authenticator. The list falls back only while getting that first token, not when Copilot later
+    refuses a connection or gives an unwanted reply.
+    """
 
     DEFAULT_TOKEN_CAPTURE_TIMEOUT_SECONDS = 60
     DEFAULT_EXPIRY_BUFFER_SECONDS = 300
-    DEFAULT_WEBSOCKET_BASE_URL = "wss://substrate.svc.cloud.microsoft/m365Copilot"
+    DEFAULT_WEBSOCKET_BASE_URL = CopilotConnection.M365_LEGACY.token_base_url
     DEFAULT_BROWSER_CHANNEL = "msedge"
-    DEFAULT_COPILOT_URL = "https://m365.cloud.microsoft/chat"
+    DEFAULT_COPILOT_URL = CopilotConnection.M365.copilot_url
 
     def __init__(
         self,
@@ -36,28 +49,36 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
         profile_path: Path | None = None,
         token_capture_timeout_seconds: int = DEFAULT_TOKEN_CAPTURE_TIMEOUT_SECONDS,
         expiry_buffer_seconds: int = DEFAULT_EXPIRY_BUFFER_SECONDS,
-        websocket_base_url: str = DEFAULT_WEBSOCKET_BASE_URL,
+        websocket_base_url: str | None = None,
         browser_channel: str = DEFAULT_BROWSER_CHANNEL,
         headless: bool = False,
-        copilot_url: str = DEFAULT_COPILOT_URL,
+        copilot_url: str | None = None,
+        connections: Sequence[CopilotConnection] | None = None,
     ) -> None:
         """
         Initialize the authenticator with a persistent browser profile.
 
         Args:
             profile_path (Path | None): Path to the persistent browser profile. If None, a default path is used.
-            token_capture_timeout_seconds (int): Timeout in seconds for capturing the token. Must be a positive integer.
+            token_capture_timeout_seconds (int): Timeout in seconds for capturing the token from each page address.
+                Must be a positive integer.
             expiry_buffer_seconds (int): Buffer time in seconds before token expiry. Must be a positive integer.
-            websocket_base_url (str): Valid wss URL prefix for token capture. The path is matched case-insensitively
-                at a slash boundary. Defaults to ``wss://substrate.svc.cloud.microsoft/m365Copilot``,
-                covering both ChatHub and StreamHub connections.
+            websocket_base_url (str | None): Valid wss URL prefix for token capture on the older Copilot page. The
+                path is matched case-insensitively at a slash boundary. Changes ``M365_LEGACY`` in the default
+                connections. Defaults to ``wss://substrate.svc.cloud.microsoft/m365Copilot``, covering both ChatHub
+                and StreamHub connections.
             browser_channel (str): Browser channel to use for the session. Defaults to "msedge".
             headless (bool): Whether to run the browser in headless mode. Defaults to False.
-            copilot_url (str): URL for the Copilot chat interface. Must be a valid HTTPS URL.
+            copilot_url (str | None): URL for the Copilot chat interface. Must be a valid HTTPS URL. Changes every
+                default connection. Defaults to ``https://m365.cloud.microsoft/chat``.
+            connections (Sequence[CopilotConnection] | None): Copilot connections to try, in order. Neighbors with
+                the same ``copilot_url`` share one page load. Defaults to ``CopilotConnection.M365``, then
+                ``CopilotConnection.M365_LEGACY``.
 
         Raises:
             ValueError: If token_capture_timeout_seconds or expiry_buffer_seconds is not a positive integer.
             ValueError: If websocket_base_url is not a valid wss URL with a path.
+            ValueError: If connections is empty, or is combined with websocket_base_url or copilot_url.
         """
         self._access_token: str | None = None
         self._token_fetch_lock = asyncio.Lock()
@@ -67,23 +88,16 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
         if expiry_buffer_seconds <= 0:
             raise ValueError("expiry_buffer_seconds must be a positive integer.")
 
-        normalized_websocket_base_url = websocket_base_url.rstrip("/")
-        parsed_websocket_base_url = urlparse(normalized_websocket_base_url)
-
-        if (
-            parsed_websocket_base_url.scheme != "wss"
-            or not parsed_websocket_base_url.hostname
-            or not parsed_websocket_base_url.path.strip("/")
-        ):
-            raise ValueError("websocket_base_url must be a valid wss URL with a path.")
+        self._connections = self._resolve_connections(
+            connections=connections, websocket_base_url=websocket_base_url, copilot_url=copilot_url
+        )
+        self._chosen_connection: CopilotConnection | None = None
 
         self._profile_path = profile_path or (CONFIGURATION_DIRECTORY_PATH / "copilot_browser_profiles" / "default")
         self._token_capture_timeout_seconds = token_capture_timeout_seconds
         self._expiry_buffer_seconds = expiry_buffer_seconds
-        self._websocket_base_url = normalized_websocket_base_url
         self._browser_channel = browser_channel
         self._headless = headless
-        self._copilot_url = copilot_url
         self._browser_resources: AsyncExitStack | None = None
         self._browser_context: Any | None = None
         self._page: Any | None = None
@@ -91,6 +105,46 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
         self._browser_thread: threading.Thread | None = None
         self._browser_loop_started = threading.Event()
         self._browser_loop_start_error: Exception | None = None
+
+    @staticmethod
+    def _resolve_connections(
+        *,
+        connections: Sequence[CopilotConnection] | None,
+        websocket_base_url: str | None,
+        copilot_url: str | None,
+    ) -> tuple[CopilotConnection, ...]:
+        """
+        Get the connections to try, with the single settings applied to the default ones.
+
+        Returns:
+            tuple[CopilotConnection, ...]: The connections to try, in order.
+
+        Raises:
+            ValueError: If the arguments are invalid or cannot be combined.
+        """
+        if connections is not None and (websocket_base_url is not None or copilot_url is not None):
+            raise ValueError("Set websocket_base_url and copilot_url on the connections instead of passing both.")
+
+        resolved = resolve_copilot_connections(connections)
+        if websocket_base_url is not None:
+            parsed_url = urlparse(websocket_base_url)
+            if parsed_url.scheme != "wss" or not parsed_url.hostname or not parsed_url.path.strip("/"):
+                raise ValueError("websocket_base_url must be a valid wss URL with a path.")
+            legacy = CopilotConnection.M365_LEGACY
+            resolved = tuple(replace(c, token_base_url=websocket_base_url) if c is legacy else c for c in resolved)
+        if copilot_url is not None:
+            resolved = tuple(replace(c, copilot_url=copilot_url) for c in resolved)
+        return resolved
+
+    @property
+    def connections(self) -> tuple[CopilotConnection, ...]:
+        """Copilot connections to try, in order."""
+        return self._connections
+
+    @property
+    def connection(self) -> CopilotConnection:
+        """The connection that the token was captured for, or the first one to try before that."""
+        return self._chosen_connection or self._connections[0]
 
     @property
     def profile_path(self) -> Path:
@@ -351,24 +405,50 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
 
         Returns:
             The captured access token as a string.
+
+        Raises:
+            TimeoutError: If no connection's page sends a token in time.
         """
-        # This future is resolved only with a validated string access token.
-        token_future = cast("asyncio.Future[str]", asyncio.get_running_loop().create_future())
+        candidates = (self._chosen_connection,) if self._chosen_connection else self._connections
+        on_page: list[CopilotConnection] = []
+        tokens: dict[CopilotConnection, str] = {}
+        token_captured = asyncio.Event()
         page = await self._ensure_browser_session_async()
 
-        def handle_websocket(websocket: Any) -> None:
-            self._handle_websocket_url(
-                websocket_url=str(websocket.url),
-                token_future=token_future,
-            )
+        def capture(*, url: str, authorization: str = "") -> None:
+            for candidate in on_page:
+                if token := candidate.read_token(url=url, authorization=authorization):
+                    tokens[candidate] = token
+                    token_captured.set()
 
+        def handle_request(request: Any) -> None:
+            capture(url=str(request.url), authorization=request.headers.get("authorization", ""))
+
+        def handle_websocket(websocket: Any) -> None:
+            capture(url=str(websocket.url))
+
+        page.on("request", handle_request)
         page.on("websocket", handle_websocket)
 
         try:
-            await page.goto(self._copilot_url)
-            access_token = await self._wait_for_token_async(
-                token_future=token_future,
-            )
+            # Only neighbors share a page load, so a later connection never goes ahead of one on another page
+            for copilot_url, neighbors in groupby(candidates, key=attrgetter("copilot_url")):
+                on_page[:] = neighbors
+                await page.goto(copilot_url)
+                if await self._wait_for_token_async(token_captured=token_captured):
+                    break
+            else:
+                raise TimeoutError(
+                    "Timed out waiting for access token capture. Complete sign-in in the opened browser and try again. "
+                    "No token was sent for these connections: "
+                    + ", ".join(f"{candidate.name} (from {candidate.token_base_url})" for candidate in candidates)
+                )
+
+            connection = next(candidate for candidate in candidates if candidate in tokens)
+            access_token = tokens[connection]
+            if self._chosen_connection is None:
+                logger.info(f"Using the {connection.name} Copilot connection.")
+                self._chosen_connection = connection
 
             if not self._headless:
                 await self._minimize_browser_window_async(page=page)
@@ -379,6 +459,7 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
             raise
         finally:
             page.remove_listener("websocket", handle_websocket)
+            page.remove_listener("request", handle_request)
 
     async def _capture_and_store_token_async(self) -> str:
         """
@@ -423,69 +504,21 @@ class BrowserSessionCopilotAuthenticator(Authenticator):
 
         return captured_token
 
-    def _extract_access_token_from_websocket_url(self, *, websocket_url: str) -> str | None:
+    async def _wait_for_token_async(self, *, token_captured: asyncio.Event) -> bool:
         """
-        Extract the access token from a websocket URL under the configured Copilot prefix.
+        Wait for the open page to send a token.
 
         Args:
-            websocket_url: The full websocket URL containing the access token.
+            token_captured: The event that is set when a token is captured.
 
         Returns:
-            The access token if present, otherwise None.
-        """
-        parsed_url = urlparse(websocket_url)
-        expected_url = urlparse(self._websocket_base_url)
-
-        if (
-            parsed_url.scheme != expected_url.scheme
-            or parsed_url.hostname != expected_url.hostname
-            or not parsed_url.path.lower().startswith(f"{expected_url.path.lower()}/")
-        ):
-            return None
-
-        tokens = parse_qs(parsed_url.query).get("access_token")
-        return tokens[0] if tokens else None
-
-    def _handle_websocket_url(
-        self,
-        *,
-        websocket_url: str,
-        token_future: asyncio.Future[str],
-    ) -> None:
-        """Resolve the token future when a valid Copilot url is observed."""
-        if token_future.done():
-            return
-
-        access_token = self._extract_access_token_from_websocket_url(websocket_url=websocket_url)
-        if access_token:
-            token_future.set_result(access_token)
-
-    async def _wait_for_token_async(
-        self,
-        *,
-        token_future: asyncio.Future[str],
-    ) -> str:
-        """
-        Wait for the token to be captured or raise a timeout.
-
-        Args:
-            token_future: The future that will be resolved with the access token.
-
-        Returns:
-            The captured access token.
-
-        Raises:
-            TimeoutError: If the token is not captured within the specified timeout.
+            Whether a token was captured before the timeout.
         """
         try:
-            return await asyncio.wait_for(
-                token_future,
-                timeout=self._token_capture_timeout_seconds,
-            )
+            await asyncio.wait_for(token_captured.wait(), timeout=self._token_capture_timeout_seconds)
         except TimeoutError:
-            raise TimeoutError(
-                "Timed out waiting for access token capture. Complete sign-in in the opened browser and try again."
-            ) from None
+            return False
+        return True
 
     @staticmethod
     def _create_playwright_context_manager() -> Any:

@@ -8,7 +8,7 @@ import { ESTIMATE_DEBOUNCE_MS, useScenarioRunEstimate } from './useScenarioRunEs
 jest.mock('@/services/api', () => ({ scenariosApi: { estimateRun: jest.fn() } }))
 const estimateRun = jest.mocked(scenariosApi.estimateRun)
 
-function response(total: number, maxTotal: number | 'all' = 'all'): ScenarioRunSizeEstimateResponse {
+function response(total: number, maxSeedGroups: number | 'all' = 'all'): ScenarioRunSizeEstimateResponse {
   return {
     dataset_size: { kind: 'bounded', value: total },
     dataset_limit: { state: 'scenario_default' },
@@ -16,7 +16,9 @@ function response(total: number, maxTotal: number | 'all' = 'all'): ScenarioRunS
     components: [{ label: 'Attacks', count: total, is_baseline: false, note: null }],
     datasets: [],
     note: null,
-    effective_datasets: { sources: [], max_per_dataset: 'all', max_total: maxTotal, fetch: 'if_missing', filters: {} },
+    effective_datasets: {
+      required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: maxSeedGroups,
+    },
   } as unknown as ScenarioRunSizeEstimateResponse
 }
 
@@ -110,7 +112,6 @@ describe('useScenarioRunEstimate', () => {
 
     await act(async () => { slow.resolve(response(1)) })
 
-    expect(view.result.current.current?.status).toBe('resolved')
     expect(view.result.current.state.status === 'available' && view.result.current.state.estimate.total).toBe(9)
   })
 
@@ -128,47 +129,127 @@ describe('useScenarioRunEstimate', () => {
     expect(state.status === 'stale' && state.estimate.total).toBe(4)
   })
 
-  it('refreshes allowed datasets without the rejected edits and keeps the edited settings', async () => {
+  it('refreshes allowed datasets without the rejected edits', async () => {
     estimateRun
       .mockResolvedValueOnce(response(4, 7))
       .mockRejectedValueOnce({ isAxiosError: true, response: { status: 422, data: { detail: 'bad source' } } })
       .mockResolvedValueOnce(response(4, 'all'))
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
-    view.rerender({ request: { techniques: ['a'], datasets: { sources: [{ name: 'nope' }] } } })
+    view.rerender({ request: { techniques: ['a'], seed_groups: { dataset_names: ['nope'] } } })
     await settle()
 
     expect(estimateRun).toHaveBeenCalledTimes(3)
     expect(estimateRun.mock.calls[2][1]).toEqual({ techniques: ['a'] })
-    expect(view.result.current.datasetProjection?.effective_datasets?.max_total).toBe(7)
+    expect(view.result.current.datasetProjection?.effective_datasets?.max_seed_groups).toBe('all')
   })
 
   it.each([
-    [400, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [422, 'Fix the configuration to request an estimate.', 'Select a dataset.'],
-    [503, 'The backend estimate could not be refreshed.', null],
-  ])('labels a %i without an earlier estimate as %s', async (status, label, rejection) => {
+    [400, 'Fix the configuration to request an estimate.'],
+    [422, 'Fix the configuration to request an estimate.'],
+    [503, 'The backend estimate could not be refreshed.'],
+  ])('labels a %i without an earlier estimate as %s', async (status, label) => {
     estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status, data: { detail: 'Select a dataset.' } } })
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
 
     expect(view.result.current.state).toMatchObject({ status: 'unavailable', label, note: 'Select a dataset.' })
-    // Only a rejected configuration, not an unavailable backend, reports the server's rejection.
-    expect(view.result.current.rejection).toBe(rejection)
   })
 
-  it('reports a rejection only for the request the server rejected', async () => {
+  const STALE_SEED_GROUP = {
+    type: '/errors/seed-group-selection',
+    detail: "stale: dataset_name='harmbench' group_id=group-1 The stored seed group changed after it was added.",
+    code: 'stale',
+    problems: [{ index: 0, code: 'stale', group_id: 'group-1', detail: 'The stored seed group changed after it was added.' }],
+  }
+
+  it('treats a changed selected seed group as a rejection, not an unavailable backend', async () => {
+    estimateRun.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: STALE_SEED_GROUP,
+      },
+    })
+    const view = renderEstimate({ request: { techniques: ['a'], seed_groups: [] } })
+    await settle()
+
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'Fix the configuration to request an estimate.',
+      note: 'The stored seed group changed after it was added.',
+    })
+    expect(estimateRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not estimate the default datasets when the server refuses an exact list', async () => {
+    estimateRun.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: {
+          type: '/errors/seed-group-selection',
+          detail: "unsupported: This scenario can't run the seed group.",
+          code: 'unsupported',
+        },
+      },
+    })
+    const seed_groups = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) }]
+    renderEstimate({ request: { techniques: ['a'], seed_groups } })
+    await settle()
+
+    // A refused dataset query is estimated again without it; an exact list isn't.
+    expect(estimateRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the previous estimate when a changed setting finds a selected seed group stale', async () => {
     estimateRun
-      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 400, data: { detail: 'Select a dataset.' } } })
-      .mockResolvedValueOnce(response(3))
+      .mockResolvedValueOnce(response(4))
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: STALE_SEED_GROUP,
+        },
+      })
+    const seed_groups = [{ dataset_name: 'harmbench', group_id: 'group-1', fingerprint: 'a'.repeat(64) }]
+    const view = renderEstimate({ request: { techniques: ['a'], seed_groups } })
+    await settle()
+    expect(view.result.current.state.status).toBe('available')
+
+    view.rerender({ request: { techniques: ['b'], seed_groups } })
+    expect(view.result.current.state.status).toBe('refreshing')
+    await settle()
+
+    // Not stale: the preview renders the error only for an unavailable estimate.
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'Fix the configuration to request an estimate.',
+      note: expect.stringContaining('The stored seed group changed'),
+    })
+  })
+
+  it('keeps the previous estimate when a later refresh fails for another conflict', async () => {
+    estimateRun
+      .mockResolvedValueOnce(response(4))
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { detail: 'Busy.' } } })
     const view = renderEstimate({ request: { techniques: ['a'] } })
     await settle()
-    expect(view.result.current.rejection).toBe('Select a dataset.')
-
-    view.rerender({ request: { techniques: ['a'], datasets: { sources: [{ name: 'ds_a' }] } } })
-    expect(view.result.current.rejection).toBeNull()
+    view.rerender({ request: { techniques: ['b'] } })
     await settle()
-    expect(view.result.current.rejection).toBeNull()
+
+    expect(view.result.current.state.status).toBe('stale')
+  })
+
+  it('does not treat another conflict as a selection rejection', async () => {
+    estimateRun.mockRejectedValueOnce({ isAxiosError: true, response: { status: 409, data: { detail: 'Busy.' } } })
+    const view = renderEstimate({ request: { techniques: ['a'] } })
+    await settle()
+
+    expect(view.result.current.state).toMatchObject({
+      status: 'unavailable',
+      label: 'The backend estimate could not be refreshed.',
+    })
   })
 
   it('reports why no request could be built instead of calling the backend', async () => {
@@ -181,7 +262,6 @@ describe('useScenarioRunEstimate', () => {
       label: 'Complete the required configuration to request an estimate.',
       note: 'Select a target.',
     })
-    expect(view.result.current.rejection).toBeNull()
   })
 
   it.each([

@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 import aiofiles
 import httpx
 
+from pyrit.exceptions import pyrit_target_retry
 from pyrit.models import (
     ComponentIdentifier,
     Message,
@@ -205,9 +206,11 @@ class HTTPXAPITarget(HTTPTarget):
                 "follow_redirects": self.follow_redirects,
                 "callback_function": getattr(self.callback_function, "__name__", None),
                 "http2": self.http2,
+                "error_status_version": self._ERROR_STATUS_VERSION,
             },
         )
 
+    @pyrit_target_retry
     @limit_requests_per_minute
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         """
@@ -226,6 +229,8 @@ class HTTPXAPITarget(HTTPTarget):
             httpx.TimeoutException: If the request times out.
             httpx.RequestError: If the request fails.
             FileNotFoundError: If the specified file to upload is not found.
+            RateLimitException: If the target still returns 429 after retries.
+            httpx.HTTPStatusError: If the target returns any other error status.
         """
         message = normalized_conversation[-1]
         message_piece: MessagePiece = message.message_pieces[0]
@@ -256,7 +261,7 @@ class HTTPXAPITarget(HTTPTarget):
                         file_bytes = await fp.read()
 
                     files = {"file": (filename, file_bytes, mime_type)}
-                    logger.info(f"HTTPXApiTarget: uploading file={filename} via {self.method} to {self.http_url}")
+                    logger.info(f"HTTPXApiTarget: uploading file={filename} via {self.method} to {self._endpoint}")
 
                     http_request = client.build_request(
                         method=self.method,
@@ -267,7 +272,7 @@ class HTTPXAPITarget(HTTPTarget):
                     )
                 else:
                     # No file upload, handle based on HTTP method
-                    logger.info(f"HTTPXApiTarget: sending {self.method} to {self.http_url} with possible JSON/form.")
+                    logger.info(f"HTTPXApiTarget: sending {self.method} to {self._endpoint} with possible JSON/form.")
                     http_request = client.build_request(
                         method=self.method,
                         url=self.http_url,
@@ -279,7 +284,7 @@ class HTTPXAPITarget(HTTPTarget):
                 response = await self._send_following_redirects_async(client=client, request=http_request)
 
             except httpx.TimeoutException:
-                logger.error(f"Timeout error for URL: {self.http_url}")
+                logger.error(f"Timeout error for URL: {self._endpoint}")
                 raise
             except httpx.RequestError as e:
                 logger.error(f"Request failed: {e}")
@@ -287,6 +292,10 @@ class HTTPXAPITarget(HTTPTarget):
             except FileNotFoundError as e:
                 logger.error(f"File not found: {self.file_path}. Exception: {e}")
                 raise
+
+        blocked_response = self._handle_error_status(response=response, request_piece=message_piece)
+        if blocked_response:
+            return [blocked_response]
 
         response_content = response.text
 

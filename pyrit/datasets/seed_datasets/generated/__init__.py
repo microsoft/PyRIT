@@ -17,7 +17,7 @@ if TYPE_CHECKING:
         PromptfooPlugin,
         PromptfooPluginProvider,
     )
-    from pyrit.datasets.seed_datasets.generated.recorded_generation import get_recorded_generation_providers_async
+    from pyrit.datasets.seed_datasets.generated.seed_group_generator import SeedGroupGenerator
     from pyrit.datasets.seed_datasets.generated.target_objective_provider import TargetObjectiveProvider
 
 _LAZY_EXPORTS: dict[str, str] = {
@@ -25,8 +25,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ObjectiveDecompositionProvider": "pyrit.datasets.seed_datasets.generated.objective_decomposition_provider",
     "PromptfooPlugin": "pyrit.datasets.seed_datasets.generated.promptfoo_plugin_provider",
     "PromptfooPluginProvider": "pyrit.datasets.seed_datasets.generated.promptfoo_plugin_provider",
+    "SeedGroupGenerator": "pyrit.datasets.seed_datasets.generated.seed_group_generator",
     "TargetObjectiveProvider": "pyrit.datasets.seed_datasets.generated.target_objective_provider",
-    "get_recorded_generation_providers_async": "pyrit.datasets.seed_datasets.generated.recorded_generation",
 }
 
 __all__ = list(_LAZY_EXPORTS)

@@ -111,6 +111,24 @@ async def test_add_text_image_converter_convert_async(tmp_path, sqlite_instance)
     os.remove(converted_image.output_text)
 
 
+@pytest.mark.parametrize(
+    ("image_format", "expected_suffix"),
+    [("JPEG", ".jpg"), ("WEBP", ".webp"), ("GIF", ".gif")],
+)
+async def test_add_text_image_converter_keeps_output_extension(
+    tmp_path, sqlite_instance, image_format, expected_suffix
+) -> None:
+    image_path = tmp_path / f"input.{image_format.lower()}"
+    Image.new("RGB", (100, 100), (255, 255, 255)).save(image_path, format=image_format)
+    converter = AddTextImageConverter(text_to_add="test")
+
+    converted_image = await converter.convert_async(prompt=str(image_path), input_type="image_path")
+
+    assert converted_image.output_text.endswith(expected_suffix)
+    with Image.open(converted_image.output_text) as output_img:
+        assert output_img.format == image_format
+
+
 def test_text_image_converter_input_supported():
     converter = AddTextImageConverter(text_to_add="Sample text")
     assert converter.input_supported("image_path") is True

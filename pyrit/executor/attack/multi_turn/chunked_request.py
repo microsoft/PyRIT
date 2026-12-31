@@ -27,6 +27,7 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    ContentScorable,
     Message,
     Score,
     ScoringExpectation,
@@ -96,6 +97,9 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
     TARGET_REQUIREMENTS = TargetRequirements(
         native_required=frozenset({CapabilityName.MULTI_TURN, CapabilityName.RESPONSES}),
     )
+
+    #: It judges the text it puts together from the chunks, not a message.
+    OBJECTIVE_SCORABLE_TYPE = ContentScorable
 
     @apply_defaults
     def __init__(

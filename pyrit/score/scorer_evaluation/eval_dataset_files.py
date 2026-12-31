@@ -88,3 +88,17 @@ def harm_eval_dataset_files(harm_category: str) -> ScorerEvalDatasetFiles:
     return ScorerEvalDatasetFiles(
         human_labeled_datasets_files=list(datasets), result_file=result_file, harm_category=harm_category
     )
+
+
+def find_harm_eval_dataset_files(harm_category: str) -> ScorerEvalDatasetFiles | None:
+    """
+    Return the bundled evaluation files of a harm, if PyRIT bundles an evaluation for it.
+
+    Args:
+        harm_category (str): The harm's ``HarmCategory`` or ``HarmCategoryPillar`` name, e.g.
+            "VIOLENT_CONTENT".
+
+    Returns:
+        ScorerEvalDatasetFiles | None: The harm's files, or None when no bundled evaluation exists.
+    """
+    return harm_eval_dataset_files(harm_category) if harm_category in _HARM_EVAL_FILES else None

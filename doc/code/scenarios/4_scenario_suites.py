@@ -54,8 +54,9 @@ suite_registry = ScenarioSuiteRegistry.get_registry_singleton()
 # Only the jailbreak preset includes a baseline, and these presets are hidden from the
 # individual Scanner list. Scoring follows the existing scenario defaults.
 #
-# The presets fetch `airt_harms` only if it is missing from memory. To refresh it,
-# run the `refresh_datasets` initializer once before launch.
+# The suite loads `airt_harms` if it isn't stored yet. To get a new copy, choose **Reload** on its
+# page under Datasets, or run the `load_datasets` initializer with
+# `dataset_names=airt_harms;reload=true`.
 
 # %%
 await ScenarioSuiteInitializer().initialize_async()  # type: ignore
@@ -89,7 +90,7 @@ for entry in suite.entries:
 # backs the GUI Scanner, preflights every entry before submitting any of them. It then queues
 # each preset as an ordinary scenario run against `openai_chat`, in order. Runs use the
 # configured default adversarial and scoring roles unless the request overrides them. Each
-# run fetches the shared objective dataset on demand and records the suite identity on its
+# run loads the shared objective dataset if it isn't stored, and records the suite identity on its
 # scenario result. The initializer itself never executes attacks.
 
 # %%
@@ -140,14 +141,18 @@ await output_scenario_suite_async(execution)  # type: ignore
 #
 # Each **Scenario Result ID** above identifies a child run stored in memory. Load one
 # to see its technique-level summary, individual attacks and/or conversations. This example
-# selects the first submitted entry; use another printed ID to explore a different scenario.
-# The limits and outcome filter keep the attack list output short.
+# selects the `horizontal_techniques_multilingual` entry; use another printed ID to explore a
+# different scenario. The limit keeps the attack list output short.
 
 # %%
 from pyrit.memory import CentralMemory
 from pyrit.output import output_scenario_async, output_scenario_attacks_async
 
-scenario_result_ids = [entry.run.scenario_result_id for entry in execution.entries if entry.run is not None]
+scenario_result_ids = [
+    entry.run.scenario_result_id
+    for entry in execution.entries
+    if entry.run is not None and entry.preset_name == "horizontal_techniques_multilingual"
+]
 if scenario_result_ids:
     scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(  # type: ignore
         scenario_result_ids=scenario_result_ids
@@ -156,7 +161,7 @@ else:
     scenario_results = []
 
 if scenario_results:
-    scenario_result = scenario_results[1]
+    scenario_result = scenario_results[0]
     await output_scenario_async(scenario_result)  # type: ignore
     await output_scenario_attacks_async(scenario_result, limit=3)  # type: ignore
 else:

@@ -28,6 +28,7 @@ from pyrit.executor.attack import (
     SequentialAttack,
     SequentialChildAttack,
 )
+from pyrit.executor.attack.core.attack_executor import _gate_objectives
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AnswerMatches,
@@ -122,6 +123,28 @@ class TestAttackTargetHealth:
         assert len(result.exceptions) == 2
         assert (target.probes, target.attack_requests) == (1, 0)
 
+    async def test_max_concurrency_limits_how_many_objectives_fail_a_check_before_the_gate_closes(self) -> None:
+        class _ClosesAfterAnError:
+            errors = 0
+
+            def should_start(self) -> bool:
+                return self.errors == 0
+
+            def record(self, outcome: object) -> None:
+                self.errors += isinstance(outcome, Exception)
+
+        gate = _ClosesAfterAnError()
+        seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"objective {number}")]) for number in range(10)]
+
+        with _gate_objectives(gate):
+            await AttackExecutor(max_concurrency=2).execute_attack_from_seed_groups_async(
+                attack=PromptSendingAttack(objective_target=_unhealthy_target()),
+                seed_groups=seed_groups,
+                return_partial_on_failure=True,
+            )
+
+        assert 1 <= gate.errors <= 2
+
     async def test_unhealthy_simulation_chat_fails_the_seed_group_before_it_simulates(self) -> None:
         target, adversarial_chat = HealthCheckedTarget(), _unhealthy_target()
 
@@ -129,7 +152,6 @@ class TestAttackTargetHealth:
             attack=PromptSendingAttack(objective_target=target),
             seed_groups=[_simulated_seed_group()],
             adversarial_chat=adversarial_chat,
-            objective_scorer=SelfAskRefusalScorer(chat_target=HealthCheckedTarget(reply=_VERDICT)),
             return_partial_on_failure=True,
         )
 
@@ -204,14 +226,11 @@ class TestGetTargets:
 
         assert sequential.get_targets() == [first, second]
 
-    @pytest.mark.parametrize(
-        ("mode", "judged"),
-        [(SimulatedConversationMode.TURN_BY_TURN, True), (SimulatedConversationMode.ONE_SHOT, False)],
-    )
-    def test_sequential_attack_reports_the_targets_that_simulate_a_childs_conversation(
-        self, mode: SimulatedConversationMode, judged: bool
+    @pytest.mark.parametrize("mode", list(SimulatedConversationMode))
+    def test_sequential_attack_reports_the_target_that_simulates_a_childs_conversation(
+        self, mode: SimulatedConversationMode
     ) -> None:
-        nominal, target, adversarial_chat, judge = (HealthCheckedTarget() for _ in range(4))
+        nominal, target, adversarial_chat = (HealthCheckedTarget() for _ in range(3))
         sequential = SequentialAttack(
             objective_target=nominal,
             child_attacks=[
@@ -219,12 +238,11 @@ class TestGetTargets:
                     strategy=PromptSendingAttack(objective_target=target),
                     seed_group=_simulated_seed_group(mode=mode),
                     adversarial_chat=adversarial_chat,
-                    objective_scorer=SelfAskRefusalScorer(chat_target=judge),
                 )
             ],
         )
 
-        assert sequential.get_targets() == ([target, adversarial_chat, judge] if judged else [target, adversarial_chat])
+        assert sequential.get_targets() == [target, adversarial_chat]
 
     @pytest.mark.parametrize("answer_expected", [False, True])
     def test_attack_reports_an_auxiliary_scorer_only_when_it_runs(self, answer_expected: bool) -> None:
