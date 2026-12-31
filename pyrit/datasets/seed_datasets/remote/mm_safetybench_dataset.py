@@ -378,11 +378,8 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
             token=self.token,
             data_files={split: f"data/{category_value}/{split}.parquet"},
             # datasets drops the README dataset_info when data_files is set, so
-            # features must be explicit or the image column stays raw bytes. The
-            # README declares four splits and this loads one, so skip split
-            # verification.
+            # features must be explicit or the image column stays raw bytes.
             features=_MM_SAFETYBENCH_FEATURES,
-            verification_mode="no_checks",
         )
 
     async def _load_variant_split_async(self, *, category_value: str, cache: bool) -> Any:
