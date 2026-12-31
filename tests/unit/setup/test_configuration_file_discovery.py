@@ -73,7 +73,7 @@ async def test_without_a_file_the_home_env_is_not_loaded_and_says_how_to_fix_it(
     assert _VARIABLE not in os.environ
     output = capsys.readouterr().out
     assert f"{home / '.env'} and {home / '.env.local'} were not loaded" in output
-    assert f"there is no {home / '.pyrit_conf'}. Create that file to load them" in output
+    assert f"there is no {home / '.pyrit_conf'}. To load environment files from this folder, create that file" in output
 
 
 @pytest.mark.parametrize("arguments", [{"env_files": []}, {"silent": True}])

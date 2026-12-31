@@ -176,8 +176,9 @@ def describe_unread_environment_files() -> str | None:
     if not found:
         return None
     return (
-        f"WARNING: {' and '.join(found)} {'was' if len(found) == 1 else 'were'} not loaded, because there is no "
-        f"{folder / path.DEFAULT_CONFIG_FILENAME}. Create that file to load them. It can be empty."
+        f"{' and '.join(found)} {'was' if len(found) == 1 else 'were'} not loaded, because there is no "
+        f"{folder / path.DEFAULT_CONFIG_FILENAME}. To load environment files from this folder, create that file. "
+        "It can be empty."
     )
 
 

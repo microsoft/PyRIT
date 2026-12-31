@@ -832,7 +832,7 @@ class ServerLauncher:
             from pyrit.setup.environment_loading import describe_unread_environment_files
 
             if notice := await asyncio.to_thread(describe_unread_environment_files):
-                print(notice)
+                print(f"WARNING: {notice}")
         sys.stdout.flush()
 
         # The backend is detached and outlives this process, so it must not inherit

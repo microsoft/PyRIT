@@ -277,7 +277,7 @@ async def initialize_pyrit_async(
 
     if env_files is None and (notice := describe_unread_environment_files()):
         logger.warning(notice)
-        _print_msg(message=notice, quiet=bool(silent), log=False)
+        _print_msg(message=f"WARNING: {notice}", quiet=bool(silent), log=False)
     await _initialize_async(
         memory_db_type=memory_db_type,
         initialization_scripts=initialization_scripts,

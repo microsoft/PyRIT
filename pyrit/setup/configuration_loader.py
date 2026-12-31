@@ -705,7 +705,7 @@ class ConfigurationLoader(YamlLoadable):
             config_data["env_files"] = []
             if env_files is None and (notice := describe_unread_environment_files()):
                 logger.warning(notice)
-                console_messages.append(notice)
+                console_messages.append(f"WARNING: {notice}")
         # 3. Apply overrides (non-None values take precedence)
         # Convert Sequence to list to match dataclass field types
         if memory_db_type is not None:
