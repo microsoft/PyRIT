@@ -31,7 +31,7 @@ from pyrit.registry.file_document_storage import (
 from pyrit.registry.registry_recipe_storage import MAX_FAILURE_MESSAGE_LENGTH, RegistryRecipeStorage
 
 _TARGET = {
-    "schema_version": RECIPE_SCHEMA_VERSION,
+    "schema_version": 1,
     "class_module": "pyrit.prompt_target.openai.openai_chat_target",
     "class_name": "OpenAIChatTarget",
     "auth_mode": "identity",
@@ -215,11 +215,7 @@ class TestRegistryRecipeStorageListing:
         assert "description" in failure.message
 
     def test_reports_a_newer_schema_version_before_checking_fields(self, tmp_path: Path) -> None:
-        _write(
-            tmp_path / "targets",
-            "future",
-            json.dumps({"schema_version": RECIPE_SCHEMA_VERSION + 1, "unknown_field": True}),
-        )
+        _write(tmp_path / "targets", "future", json.dumps({"schema_version": 2, "unknown_field": True}))
 
         listing = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path)).list_recipes()
 
@@ -427,10 +423,10 @@ class TestRegistryRecipeStorageWrites:
         storage = RegistryRecipeStorage(kind=kind, source=str(tmp_path))
         version = storage.save_recipe(name="contoso", recipe=recipe, expected_version=None) if replace else None
 
-        storage.save_recipe(name="contoso", recipe=recipe, expected_version=version)
+        with patch("pyrit.registry.registry_recipe_storage.RECIPE_SCHEMA_VERSION", 2):
+            storage.save_recipe(name="contoso", recipe=recipe, expected_version=version)
 
-        saved = json.loads((tmp_path / kind.value / "contoso.json").read_text())
-        assert saved["schema_version"] == RECIPE_SCHEMA_VERSION
+        assert json.loads((tmp_path / kind.value / "contoso.json").read_text())["schema_version"] == 2
         assert recipe.schema_version == 1
 
     def test_refuses_to_create_a_recipe_that_is_already_saved(self, tmp_path: Path) -> None:

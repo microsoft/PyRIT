@@ -37,7 +37,6 @@ from pyrit.models.catalog import (
     RestoreFailureReason,
     SavedEntryOwner,
 )
-from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.prompt_target import TextTarget
 from pyrit.registry import (
@@ -595,7 +594,7 @@ async def test_saves_a_scorer_that_restore_rebuilds(tmp_path: Path) -> None:
 
     assert scorer.origin is RegistryEntryOrigin.SAVED
     assert _saved_scorer(tmp_path, "leak_substring") == {
-        "schema_version": RECIPE_SCHEMA_VERSION,
+        "schema_version": 1,
         "class_module": "pyrit.score.true_false.substring_scorer",
         "class_name": "SubStringScorer",
         "params": {"substring": "secret", "categories": ["leak"]},

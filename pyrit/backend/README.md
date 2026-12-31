@@ -174,10 +174,11 @@ their own sign-in.
 A saved target records the create request without its name: the target type, `auth_mode`, the parameters as the
 API accepted them, and the name of the server credential it uses, if any (never the key). Restore sends it through
 the same create, so it passes the same checks and follows the class's constructor. A class that moves within PyRIT
-still restores. Renaming or removing a class or a constructor parameter changes the saved format: such a change
-raises `schema_version` and adds a migration for older files, with a test that restores one. A file that still
-doesn't match fails to restore with the reason, and the backend stays not ready until the file is fixed or deleted,
-so nothing runs without the saved target.
+still restores. Renaming or removing a class or a constructor parameter breaks files saved before it, so such a
+change also reads those files under the new name, with a test that restores one. It raises `schema_version` only if
+an older PyRIT couldn't read what the new one saves, since the older one then refuses every file saved after that. A
+file that still doesn't match fails to restore with the reason, and the backend stays not ready until the file is
+fixed or deleted, so nothing runs without the saved target.
 
 #### Target health
 

@@ -34,7 +34,6 @@ from pyrit.models.catalog import (
     ServerCredential,
     TargetInstance,
 )
-from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_target import GitHubCopilotTarget, OpenAIChatTarget, PromptTarget, TargetCapabilities, TextTarget
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, TargetRegistry
@@ -2056,7 +2055,7 @@ class TestSaveTarget:
         release.assert_not_awaited()
         assert target.origin is RegistryEntryOrigin.SAVED
         assert _saved_document(tmp_path, "contoso_gpt4o") == {
-            "schema_version": RECIPE_SCHEMA_VERSION,
+            "schema_version": 1,
             "class_module": "pyrit.prompt_target.openai.openai_chat_target",
             "class_name": "OpenAIChatTarget",
             "auth_mode": "identity",
@@ -2356,7 +2355,7 @@ class TestServerCredentials:
 
         assert target.origin is RegistryEntryOrigin.SAVED
         assert _saved_document(tmp_path, "contoso_chat") == {
-            "schema_version": RECIPE_SCHEMA_VERSION,
+            "schema_version": 1,
             "class_module": "pyrit.prompt_target.openai.openai_chat_target",
             "class_name": "OpenAIChatTarget",
             "auth_mode": "api_key",

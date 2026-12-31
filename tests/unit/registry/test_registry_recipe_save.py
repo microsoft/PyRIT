@@ -27,7 +27,6 @@ from pyrit.models.catalog import (
     StoredRecipe,
     TechniqueRecipe,
 )
-from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget, RoundRobinTarget, TextTarget
 from pyrit.registry import (
     AttackRegistry,
@@ -126,7 +125,7 @@ async def test_save_then_register_async_saves_a_target_built_from_prepared_param
     )
 
     assert json.loads((tmp_path / "targets" / "contoso_gpt4o.json").read_text()) == {
-        "schema_version": RECIPE_SCHEMA_VERSION,
+        "schema_version": 1,
         "class_module": "pyrit.prompt_target.openai.openai_chat_target",
         "class_name": "OpenAIChatTarget",
         "auth_mode": "identity",

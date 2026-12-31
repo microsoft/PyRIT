@@ -13,8 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 from pyrit.common import AuthMode  # noqa: TC001 (runtime-required by Pydantic)
 from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, MAX_TEXT_LENGTH
 
-# Version 2 replaced TaskFramingConverter with PromptTemplateConverter. RegistryRecipeStorage migrates version 1.
-RECIPE_SCHEMA_VERSION = 2
+RECIPE_SCHEMA_VERSION = 1
 
 _Identifier = Annotated[str, Field(max_length=MAX_IDENTIFIER_LENGTH)]
 _TechniqueTag = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]

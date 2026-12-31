@@ -65,7 +65,6 @@ from pyrit.models.catalog import (
     RegistryRestoreReport,
     SavedEntryOwner,
 )
-from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
@@ -2663,7 +2662,7 @@ class TestPersistConverter:
 
         assert converter.origin is RegistryEntryOrigin.SAVED
         assert _saved_converter(tmp_path, "caesar_converter") == {
-            "schema_version": RECIPE_SCHEMA_VERSION,
+            "schema_version": 1,
             "class_module": "pyrit.converter.caesar_converter",
             "class_name": "CaesarConverter",
             "params": {"caesar_offset": 5},
@@ -2679,7 +2678,6 @@ class TestPersistConverter:
         assert restored is not None
         assert restored.get_identifier().hash == saved_hash
 
-    @pytest.mark.parametrize("labeled", [True, False])
     @pytest.mark.parametrize(
         ("params", "expected"),
         [
@@ -2688,12 +2686,12 @@ class TestPersistConverter:
         ],
     )
     async def test_restores_a_task_framing_converter_saved_by_an_older_pyrit(
-        self, tmp_path: Path, params: dict[str, Any], expected: str, labeled: bool
+        self, tmp_path: Path, params: dict[str, Any], expected: str
     ) -> None:
         folder = tmp_path / "converters"
         folder.mkdir()
         document = {
-            **({"schema_version": 1} if labeled else {}),
+            "schema_version": 1,
             "class_module": "pyrit.converter.task_framing_converter",
             "class_name": "TaskFramingConverter",
             "params": params,

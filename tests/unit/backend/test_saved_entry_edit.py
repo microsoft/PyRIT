@@ -207,7 +207,7 @@ async def test_anyone_signed_in_changes_a_saved_converter_and_a_restart_keeps_th
     old = ConverterRegistry.get_registry_singleton().instances.get("cat_replace")
     details = await _read(tmp_path, CONVERTERS, "cat_replace", running_only=True)
     assert details.recipe == {
-        "schema_version": RECIPE_SCHEMA_VERSION,
+        "schema_version": 1,
         "class_module": "pyrit.converter.search_replace_converter",
         "class_name": "SearchReplaceConverter",
         "params": {"pattern": "cat", "replace": "dog"},
@@ -224,7 +224,7 @@ async def test_anyone_signed_in_changes_a_saved_converter_and_a_restart_keeps_th
 
     content = _file(tmp_path, CONVERTERS, "cat_replace").read_bytes()
     assert json.loads(content) == {
-        "schema_version": RECIPE_SCHEMA_VERSION,
+        "schema_version": 1,
         "class_module": "pyrit.converter.search_replace_converter",
         "class_name": "SearchReplaceConverter",
         "params": {"pattern": "cat", "replace": "bird"},
@@ -404,7 +404,7 @@ async def test_anyone_signed_in_changes_a_saved_target_that_uses_a_server_creden
         )
 
     assert json.loads(_file(tmp_path, TARGETS, "contoso_chat").read_text()) == {
-        "schema_version": RECIPE_SCHEMA_VERSION,
+        "schema_version": 1,
         "class_module": "pyrit.prompt_target.openai.openai_chat_target",
         "class_name": "OpenAIChatTarget",
         "auth_mode": "api_key",

@@ -44,7 +44,6 @@ from pyrit.models.catalog import (
     SavedEntryOwner,
     TechniqueRecipe,
 )
-from pyrit.models.catalog.registry_recipe import RECIPE_SCHEMA_VERSION
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget
 from pyrit.registry import (
     AttackRegistry,
@@ -998,7 +997,7 @@ async def test_saves_a_technique_that_restore_rebuilds(saving_catalog: AttackTec
 
     assert created.origin is RegistryEntryOrigin.SAVED
     assert _saved_technique(tmp_path, "base64_send") == {
-        "schema_version": RECIPE_SCHEMA_VERSION,
+        "schema_version": 1,
         "type": "PromptSendingAttack",
         "params": {"max_attempts_on_failure": 2},
         "description": "Send the objective encoded.",
@@ -1077,7 +1076,7 @@ async def test_saves_a_technique_whose_adversarial_target_comes_back_after_a_res
 
     assert created.origin is RegistryEntryOrigin.SAVED
     assert _saved_technique(tmp_path, "red_team") == {
-        "schema_version": RECIPE_SCHEMA_VERSION,
+        "schema_version": 1,
         "type": "RedTeamingAttack",
         "params": {},
         "tags": [],

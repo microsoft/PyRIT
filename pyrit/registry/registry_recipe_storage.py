@@ -35,23 +35,22 @@ MAX_FAILURE_MESSAGE_LENGTH = 1_024
 _MAX_LOCATION_PART_LENGTH = 64
 
 
-def _migrate_recipe(payload: dict[str, Any]) -> dict[str, Any]:
+def _replace_removed_class(payload: dict[str, Any]) -> dict[str, Any]:
     """
-    Bring a document saved by an older PyRIT to the current format.
+    Read an entry saved under a removed class as the class that replaced it.
 
-    Version 1 could name ``TaskFramingConverter``, which was removed. ``PromptTemplateConverter`` does the same with
-    the template under another name and no default one.
+    ``TaskFramingConverter`` was replaced by ``PromptTemplateConverter``, which does the same with the template under
+    another name and no default one. PyRIT versions that have both can read either, so this isn't a new format.
 
     Args:
         payload (dict[str, Any]): The stored document, not yet checked.
 
     Returns:
-        dict[str, Any]: The document in the current format. One that needs no change is returned as it is.
+        dict[str, Any]: The document under the current class, or as it is if its class wasn't removed.
     """
     params = payload.get("params", {})
     if (
-        payload.get("schema_version", 1) != 1
-        or payload.get("class_module") != "pyrit.converter.task_framing_converter"
+        payload.get("class_module") != "pyrit.converter.task_framing_converter"
         or payload.get("class_name") != "TaskFramingConverter"
         or not isinstance(params, dict)
     ):
@@ -59,7 +58,6 @@ def _migrate_recipe(payload: dict[str, Any]) -> dict[str, Any]:
     kept = {name: value for name, value in params.items() if name != "task_template"}
     return {
         **payload,
-        "schema_version": 2,
         "class_module": "pyrit.converter.prompt_template_converter",
         "class_name": "PromptTemplateConverter",
         "params": {"template": params.get("task_template", "TASK is '{{ prompt }}'"), **kept},
@@ -346,7 +344,7 @@ class RegistryRecipeStorage(FileDocumentStorage):
                 name=name, version=version, reason=RestoreFailureReason.NEWER_SCHEMA_VERSION, message=message
             )
         try:
-            recipe = model.model_validate(_migrate_recipe(payload))
+            recipe = model.model_validate(_replace_removed_class(payload))
             return StoredRecipe(ref=SavedEntryRef(kind=self._kind, name=name), recipe=recipe, version=version)
         except ValidationError as error:
             # pydantic stops at a fixed depth and reports it as a recursion error, though a JSON file can't hold a
