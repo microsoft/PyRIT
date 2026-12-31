@@ -27,6 +27,7 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     ComponentIdentifier,
+    ContentScorable,
     Message,
     Score,
     ScoringExpectation,
@@ -96,6 +97,9 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
     TARGET_REQUIREMENTS = TargetRequirements(
         native_required=frozenset({CapabilityName.MULTI_TURN, CapabilityName.RESPONSES}),
     )
+
+    #: It judges the text it puts together from the chunks, not a message.
+    OBJECTIVE_SCORABLE_TYPE = ContentScorable
 
     @apply_defaults
     def __init__(
@@ -197,13 +201,18 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the chunked request identifier with the chunk size and total length that set its request count.
+        Build the chunked request identifier with its request count settings and any custom request wording.
 
         Returns:
             ComponentIdentifier: The chunked request identifier.
         """
         return self._create_identifier(
-            params=self._non_default_params(chunk_size=self._chunk_size, total_length=self._total_length)
+            params=self._non_default_params(
+                chunk_size=self._chunk_size,
+                total_length=self._total_length,
+                chunk_type=self._chunk_type,
+                request_template=self._request_template,
+            )
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:

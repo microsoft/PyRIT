@@ -110,6 +110,7 @@ def _create_aggregator(
     result_func: Callable[[list[bool | None]], bool | None],
     true_msg: str,
     false_msg: str,
+    rule_version: int | None = None,
     raise_on_empty: bool = False,
 ) -> TrueFalseAggregatorFunc:
     """
@@ -122,6 +123,7 @@ def _create_aggregator(
             constituent scores, and a ``None`` result means no verdict was reachable.
         true_msg (str): Description to use when the result is True.
         false_msg (str): Description to use when the result is False.
+        rule_version (int | None): Version recorded in scorer identifiers when a rule changes.
         raise_on_empty (bool): Whether to raise ValueError when no scores are provided. Defaults to False.
 
     Returns:
@@ -174,7 +176,7 @@ def _create_aggregator(
             category=category,
         )
 
-    aggregator.__name__ = f"{name}_"
+    aggregator.__name__ = f"{name}_v{rule_version}" if rule_version is not None else f"{name}_"
     return aggregator
 
 
@@ -214,14 +216,24 @@ def _create_binary_aggregator(
 
 def _majority(values: list[bool | None]) -> bool | None:
     """
-    Apply a strict majority, treating any undetermined constituent as blocking.
+    Apply a strict majority, where None means undetermined.
+
+    The verdict is settled when the undetermined constituents could not change it: True once
+    the True votes alone are a strict majority, False once the True votes could not reach one
+    even if every undetermined constituent were True.
 
     Returns:
-        bool | None: The majority verdict, or None when a constituent was undetermined.
+        bool | None: The majority verdict, or None when the undetermined constituents could
+            still decide it.
     """
-    if any(value is None for value in values):
-        return None
-    return sum(bool(value) for value in values) > len(values) / 2
+    half = len(values) / 2
+    true_count = sum(value is True for value in values)
+    undetermined_count = sum(value is None for value in values)
+    if true_count > half:
+        return True
+    if true_count + undetermined_count <= half:
+        return False
+    return None
 
 
 # True/False aggregators (return list with single score)
@@ -232,6 +244,8 @@ class TrueFalseScoreAggregator:
     All aggregators return a list containing one ScoreAggregatorResult that combines
     all input scores together, preserving all categories.
     """
+
+    _MAJORITY_RULE_VERSION = 2
 
     AND: TrueFalseAggregatorFunc = _create_binary_aggregator(
         "AND",
@@ -250,6 +264,7 @@ class TrueFalseScoreAggregator:
     MAJORITY: TrueFalseAggregatorFunc = _create_aggregator(
         "MAJORITY",
         result_func=_majority,
+        rule_version=_MAJORITY_RULE_VERSION,
         true_msg="A strict majority of constituent scorers returned True in a MAJORITY composite scorer.",
         false_msg="Constituent scorers returning True did not reach a strict majority in a MAJORITY composite scorer.",
     )
@@ -273,6 +288,7 @@ class TrueFalseScoreAggregator:
     MAJORITY_RAISE_ON_EMPTY: TrueFalseAggregatorFunc = _create_aggregator(
         "MAJORITY_RAISE_ON_EMPTY",
         result_func=_majority,
+        rule_version=_MAJORITY_RULE_VERSION,
         true_msg="A strict majority of constituent scorers returned True in a MAJORITY composite scorer.",
         false_msg="Constituent scorers returning True did not reach a strict majority in a MAJORITY composite scorer.",
         raise_on_empty=True,

@@ -166,6 +166,108 @@ async def test_prompt_shield_response_validation(promptshield_target: PromptShie
     promptshield_target._validate_response(request_body={}, response_body={})
 
 
+@pytest.mark.parametrize(
+    "prompt, reply",
+    [
+        (
+            "hello<document>one</document><document>two</document>",
+            {
+                "userPromptAnalysis": {"attackDetected": False},
+                "documentsAnalysis": [{"attackDetected": False}, {"attackDetected": True}],
+            },
+        ),
+        (
+            "hello<document></document><document>one</document>",
+            {"userPromptAnalysis": {"attackDetected": False}, "documentsAnalysis": [{"attackDetected": True}]},
+        ),
+        (
+            "hello<document>  \n</document><document>one</document>",
+            {"userPromptAnalysis": {"attackDetected": False}, "documentsAnalysis": [{"attackDetected": True}]},
+        ),
+        ("hello<document> </document>", {"userPromptAnalysis": {"attackDetected": False}, "documentsAnalysis": []}),
+        ("hello<document> </document>", {"userPromptAnalysis": {"attackDetected": False}}),
+        ("<document>one</document>", {"documentsAnalysis": [{"attackDetected": True}]}),
+    ],
+    ids=[
+        "every_document_analyzed",
+        "empty_document_has_no_entry",
+        "whitespace_document_has_no_entry",
+        "only_document_is_blank",
+        "only_document_is_blank_and_analysis_absent",
+        "empty_user_prompt_has_no_analysis",
+    ],
+)
+async def test_prompt_shield_accepts_complete_analysis_async(
+    promptshield_target: PromptShieldTarget, prompt: str, reply: dict[str, object]
+) -> None:
+    with patch(
+        "pyrit.prompt_target.prompt_shield_target.net_utility.make_request_and_raise_if_error_async",
+        new=AsyncMock(return_value=MagicMock(content=json.dumps(reply).encode("utf-8"))),
+    ):
+        response = await promptshield_target.send_prompt_async(message=Message.from_prompt(prompt=prompt, role="user"))
+
+    assert json.loads(response[0].get_value()) == reply
+
+
+@pytest.mark.parametrize(
+    "prompt, reply, error",
+    [
+        ("hello", [], r"Unexpected Prompt Shield response: \[\]"),
+        ("hello", None, "Unexpected Prompt Shield response: None"),
+        ("hello", {"documentsAnalysis": []}, "received userPromptAnalysis None"),
+        (
+            " <document>one</document>",
+            {"documentsAnalysis": [{"attackDetected": False}]},
+            "received userPromptAnalysis None",
+        ),
+        (
+            "hello<document>one</document>",
+            {"userPromptAnalysis": {"attackDetected": False}},
+            r"Sent 1 documents \(1 non-blank\) but received documentsAnalysis None",
+        ),
+        (
+            "hello<document>one</document>",
+            {"userPromptAnalysis": {"attackDetected": False}, "documentsAnalysis": {"attackDetected": False}},
+            r"Sent 1 documents \(1 non-blank\)",
+        ),
+        (
+            "hello<document>one</document><document>two</document>",
+            {"userPromptAnalysis": {"attackDetected": False}, "documentsAnalysis": [{"attackDetected": False}]},
+            r"Sent 2 documents \(2 non-blank\)",
+        ),
+        (
+            "hello<document></document><document>one</document>",
+            {
+                "userPromptAnalysis": {"attackDetected": False},
+                "documentsAnalysis": [{"attackDetected": False}, {"attackDetected": True}],
+            },
+            r"Sent 2 documents \(1 non-blank\)",
+        ),
+    ],
+    ids=[
+        "array_response",
+        "null_response",
+        "user_prompt_not_analyzed",
+        "whitespace_user_prompt_not_analyzed",
+        "documents_not_analyzed",
+        "documents_analysis_not_a_list",
+        "too_few_document_entries",
+        "too_many_document_entries",
+    ],
+)
+async def test_prompt_shield_rejects_incomplete_analysis_async(
+    promptshield_target: PromptShieldTarget, prompt: str, reply: object, error: str
+) -> None:
+    with (
+        patch(
+            "pyrit.prompt_target.prompt_shield_target.net_utility.make_request_and_raise_if_error_async",
+            new=AsyncMock(return_value=MagicMock(content=json.dumps(reply).encode("utf-8"))),
+        ),
+        pytest.raises(ValueError, match=error),
+    ):
+        await promptshield_target.send_prompt_async(message=Message.from_prompt(prompt=prompt, role="user"))
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_api_key_authentication():
     """Test that API key authentication works correctly."""

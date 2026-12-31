@@ -12,6 +12,8 @@
 # # HTTP Target
 # This notebook shows how to interact with the HTTP Target:
 #
+# An error status is not scored as the target's answer. A 429 is retried, a 400 from a content filter comes back
+# as a blocked response, and any other error status raises `httpx.HTTPStatusError`, so it is recorded as an error.
 #
 # %% [markdown]
 # ## AOAI Example

@@ -21,7 +21,7 @@
 # scorers, baseline). This guide is about parameters that scenario authors add
 # on their own classes.
 #
-# Metadata inspection below needs no model configuration. Recorded "fallback default objective scorer" logs are historical; execution now requires explicitly configured scoring and generation roles. The CLI examples deliberately run the target initializer with those role-specific environment settings.
+# Metadata inspection below needs no model configuration. Running a scenario requires explicitly configured scoring and generation roles, so the CLI examples run the target initializer with those role-specific environment settings.
 #
 # ## Declaring a parameter
 #
@@ -112,20 +112,20 @@ for p in example_declarations:
 # deep-copied on each run, so changes in one scenario instance don't leak
 # into another.
 #
-# Here's how Scam reads the parameter, in `_get_atomic_attack_from_technique`:
+# Here's how Scam reads the parameter, in `_get_technique_factories`:
 #
 # ```python
-# attack_strategy = RedTeamingAttack(
-#     objective_target=self._objective_target,
-#     attack_scoring_config=self._scorer_config,
-#     attack_adversarial_config=self._adversarial_config,
-#     max_turns=self.params["max_turns"],
+# AttackTechniqueFactory(
+#     name=ScamTechnique.PersuasiveRedTeamingAttack.value,
+#     attack_class=RedTeamingAttack,
+#     attack_kwargs={"max_turns": self.params["max_turns"]},
+#     adversarial_system_prompt=SeedPrompt.from_yaml_file(...),
 # )
 # ```
 #
 # Programmatic users (constructing the scenario in Python rather than going
-# through the CLI) get the same behavior: `initialize_async()` materializes
-# declared defaults the first time it runs, so `self.params["max_turns"]`
+# through the CLI) get the same behavior: PyRIT fills in declared defaults
+# when the run is first checked or prepared, so `self.params["max_turns"]`
 # is populated even when no explicit `set_params_from_args` call was made.
 
 # %% [markdown]
@@ -163,48 +163,46 @@ for p in example_declarations:
 from pyrit.backend.services import get_scenario_service
 from pyrit.cli._output import print_scenario_list
 
-# Show scam (declares a parameter) and red_team_agent (none), so the
-# Supported Parameters section is visible in one and absent in the other.
+# Show scam (declares a parameter of its own) and red_team_agent (declares none).
 demo_names = {"airt.scam", "foundry.red_team_agent"}
 response = await get_scenario_service().list_scenarios_async(limit=200)  # type: ignore
 print_scenario_list(items=[s for s in response.items if s.scenario_name in demo_names])
 
 # %% [markdown]
-# Notice the `Supported Parameters:` section under `airt.scam`. It's absent
-# from `foundry.red_team_agent` because that scenario doesn't declare any
-# custom parameters. Existing scenarios that don't opt in to this feature
-# render exactly as before.
+# Both scenarios list the built-in run parameters under `Supported Parameters:`.
+# Only `airt.scam` adds one of its own, `max_turns`.
 #
 # ## Resume validation
 #
-# When you ask to resume by passing `scenario_result_id` to a Scenario constructor,
+# When you ask to resume with `ScenarioRunner(scenario, scenario_result_id=...)`,
 # PyRIT verifies that the stored result is an exact match for the current
 # configuration. Any deviation aborts with a `ValueError` rather than silently
 # starting a fresh scenario, so original progress is never orphaned without the
 # caller noticing. Mismatch axes:
 #
 # - **Stored id not found** in memory (typo, wiped DB, never persisted)
-# - **Scenario name differs** (e.g., a Scam id passed to a Cyber constructor)
+# - **Scenario name differs** (e.g., a Scam id passed to a runner for Cyber)
 # - **Scenario version differs** (release drift between save and resume)
 # - **Effective parameters differ** from those persisted with the original run
 #
-# A typical param-mismatch error message:
+# A typical mismatch error message:
 #
 # ```text
-# Scenario result id '7c3f...' has mismatched parameters (changed: max_turns).
-# Drop scenario_result_id to start a new scenario, or pass matching parameters to resume.
+# Scenario result id '7c3f...' does not match the current 'Scam' configuration (a different scenario,
+# or its version, techniques, datasets, parameters, or objective target / scorer changed). Drop
+# scenario_result_id to start a new scenario, or pass matching configuration to resume.
 # ```
 #
-# The diff names changed/added/removed keys but never prints values, so sensitive
-# parameters don't leak into exception output. To start fresh, drop the
-# `scenario_result_id` argument; to resume, pass the same params used originally.
+# The message never prints parameter values, so sensitive parameters don't leak into
+# exception output. To start fresh, drop the `scenario_result_id` argument; to resume,
+# pass the same params used originally.
 #
 # A dedicated `pyrit_scan --resume` CLI flag that loads stored params for you
 # (so you can't supply mismatching ones in the first place) is tracked as a
 # separate follow-up.
 
 # %% [markdown]
-# `Scam.max_turns` was previously hardcoded to `5` in
-# `_get_atomic_attack_from_technique`. Replacing it with a `Parameter` of
-# `default=5` keeps the original behavior (no new flag is required to run
-# Scam as before) while making the value overridable for users who need it.
+# `Scam.max_turns` was previously hardcoded to `5`. Replacing it with a
+# `Parameter` of `default=5` keeps the original behavior (no new flag is
+# required to run Scam as before) while making the value overridable for
+# users who need it.

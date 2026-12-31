@@ -22,18 +22,18 @@ interface Loaded {
   readonly error: string | null
 }
 
-/** Looks up the generator request that made a stored dataset; pass null to skip the lookup. */
-export function useGenerationRequestFromDataset(selectionKey: string | null): GenerationRequestFromDatasetState {
+/** Looks up the generator request that made a stored named dataset; pass null to skip the lookup. */
+export function useGenerationRequestFromDataset(datasetName: string | null): GenerationRequestFromDatasetState {
   const [attempt, setAttempt] = useState(0)
   const [loaded, setLoaded] = useState<Loaded | null>(null)
-  const key = JSON.stringify([selectionKey, attempt])
+  const key = JSON.stringify([datasetName, attempt])
 
   useEffect(() => {
-    if (selectionKey === null) return
+    if (datasetName === null) return
     const controller = new AbortController()
     const loadAsync = async (): Promise<void> => {
       try {
-        const source = await promptGenerationsApi.getRequestFromDataset(selectionKey, controller.signal)
+        const source = await promptGenerationsApi.getRequestFromDataset(datasetName, controller.signal)
         if (!controller.signal.aborted) setLoaded({ key, source, notFound: false, error: null })
       } catch (error: unknown) {
         if (controller.signal.aborted) return
@@ -45,15 +45,15 @@ export function useGenerationRequestFromDataset(selectionKey: string | null): Ge
     }
     void loadAsync()
     return () => { controller.abort() }
-  }, [selectionKey, key])
+  }, [datasetName, key])
 
   const retry = useCallback((): void => {
     setAttempt((value) => value + 1)
   }, [])
 
-  const current = selectionKey !== null && loaded?.key === key ? loaded : null
+  const current = datasetName !== null && loaded?.key === key ? loaded : null
   return {
-    loading: selectionKey !== null && current === null,
+    loading: datasetName !== null && current === null,
     source: current?.source ?? null,
     notFound: current?.notFound ?? false,
     error: current?.error ?? null,

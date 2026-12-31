@@ -268,8 +268,8 @@ class TestConfigurationLoader:
 
     def test_initializer_name_already_snake_case(self):
         """Test that snake_case names remain unchanged."""
-        config = ConfigurationLoader(initializers=["load_default_datasets", "scorer"])
-        assert config._initializer_configs[0].name == "load_default_datasets"
+        config = ConfigurationLoader(initializers=["load_datasets", "scorer"])
+        assert config._initializer_configs[0].name == "load_datasets"
         assert config._initializer_configs[1].name == "scorer"
 
     def test_initializer_dict_without_name_raises_error(self):
@@ -383,12 +383,11 @@ silent: true
         initializer_names = [initializer.name for initializer in config._initializer_configs]
         example_text = example_path.read_text(encoding="utf-8")
 
-        assert initializer_names == ["target", "converter", "scorer", "technique"]
-        assert "# - name: load_default_datasets" in example_text
+        assert initializer_names == ["target", "converter", "scorer", "technique", "detect_target_capabilities"]
+        assert "# - name: load_datasets" in example_text
         assert "several minutes" in example_text
         assert "provider credentials" in example_text
         assert "dataset licenses" in example_text
-        assert "server.startup_timeout" in example_text
 
     def test_from_yaml_rejects_quoted_env_akv_strict(self, tmp_path):
         yaml_path = tmp_path / "quoted-boolean.yaml"

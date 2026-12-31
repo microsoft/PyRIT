@@ -595,17 +595,27 @@ async def test_multipart_request_deduplicates_trace_scope(sqlite_instance: SQLit
     )
 
 
+_EXHAUSTIVE_LOOKUP = ToolsCalled(tools=(ToolCallRequirement(name="lookup"),), exhaustive=True)
+_ANY_OF_LOOKUP_OR_SEARCH = ToolsCalled(
+    tools=(ToolCallRequirement(name="lookup"), ToolCallRequirement(name="search")), any_of=True
+)
+
+
 @pytest.mark.parametrize(
-    ("names", "expected"),
+    ("condition", "names", "expected"),
     [
         # "Nothing else ran" rests on absence, so an unlinked request leaves it open.
-        (("lookup",), None),
+        (_EXHAUSTIVE_LOOKUP, ("lookup",), None),
         # An observed call outside the required set disproves the match whatever else ran.
-        (("lookup", "delete"), False),
+        (_EXHAUSTIVE_LOOKUP, ("lookup", "delete"), False),
+        # "None of the tools ran" rests on absence, so an unlinked request leaves it open.
+        (_ANY_OF_LOOKUP_OR_SEARCH, ("delete",), None),
+        # One observed alternative satisfies the condition whatever else ran.
+        (_ANY_OF_LOOKUP_OR_SEARCH, ("lookup",), True),
     ],
 )
-async def test_unlinked_request_blocks_only_absence_based_exhaustive_verdicts_async(
-    sqlite_instance: SQLiteMemory, names: tuple[str, ...], expected: bool | None
+async def test_unlinked_request_blocks_only_absence_based_verdicts_async(
+    sqlite_instance: SQLiteMemory, condition: ToolsCalled, names: tuple[str, ...], expected: bool | None
 ) -> None:
     conversation = str(uuid.uuid4())
     (await _store_async(memory=sqlite_instance, conversation=conversation))
@@ -626,9 +636,7 @@ async def test_unlinked_request_blocks_only_absence_based_exhaustive_verdicts_as
         )
     client.mark_complete(trace_ids=("1" * 32,))
     scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
-    expectation = ScoringExpectation(
-        conditions=(ToolsCalled(tools=(ToolCallRequirement(name="lookup"),), exhaustive=True),)
-    )
+    expectation = ScoringExpectation(conditions=(condition,))
 
     score = (await scorer.score_async(scorable=MessageScorable.from_message(response), expectation=expectation))[0]
 

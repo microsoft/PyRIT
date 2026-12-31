@@ -20,14 +20,17 @@ import { SCANNER_CELL_PADDING_CLASS, useScenarioCatalogTableStyles } from './Sce
 
 const DESCRIPTION_OVERFLOW_TOLERANCE_PX = 2
 /** A collapsed row lists this many techniques; with more, it lists one fewer and counts the rest. */
-const COLLAPSED_TECHNIQUE_LIMIT = 3
+const COLLAPSED_TECHNIQUE_LIMIT = 5
 
 /** Column headings, repeated as labels when rows stack on narrow screens. */
 export interface ScannerColumnLabels {
   readonly scenario: string
+  /** Adds a requirements column with this heading; each row then passes its `requirements`. */
+  readonly requirements?: string
   readonly datasets: string
   readonly techniques: string
-  readonly runSize: string
+  /** Adds a run size column with this heading; each row then passes its `runSize`. */
+  readonly runSize?: string
   /** Adds an actions column with this heading; each row then passes its `actions`. */
   readonly actions?: string
 }
@@ -46,6 +49,24 @@ function formatSizeBound(size: ScenarioDatasetSizeEstimate): string {
     case 'indeterminate':
       return size.detail
   }
+}
+
+interface CellSummaryProps {
+  heading: string
+  detail: string
+  detailId?: string | undefined
+}
+
+/** A bold heading over its details, which wrap together as small secondary text. */
+export function CellSummary({ heading, detail, detailId }: CellSummaryProps) {
+  const styles = useScenarioCatalogTableStyles()
+
+  return (
+    <div className={styles.compactStack}>
+      <Text weight="semibold">{heading}</Text>
+      <Text id={detailId} size={200} className={styles.secondaryText}>{breakableName(detail)}</Text>
+    </div>
+  )
 }
 
 interface DatasetSummaryProps {
@@ -91,37 +112,22 @@ interface TechniqueSummaryProps {
   listId?: string
 }
 
-/** How many techniques run, each on its own line with the converters the run applies to it. */
+/** How many techniques run, then their names, each with the converters the run applies to it. */
 export function TechniqueSummary({ techniques, expanded, listId }: TechniqueSummaryProps) {
-  const styles = useScenarioCatalogTableStyles()
   const shown = expanded || techniques.length <= COLLAPSED_TECHNIQUE_LIMIT
     ? techniques
     : techniques.slice(0, COLLAPSED_TECHNIQUE_LIMIT - 1)
   const hiddenCount = techniques.length - shown.length
+  const names = shown.map(({ name, converters }) => (
+    converters.length > 0 ? `${name} with ${converters.join(', ')}` : name
+  ))
 
   return (
-    <div className={styles.compactStack}>
-      <Text weight="semibold">
-        {techniques.length} technique{techniques.length === 1 ? '' : 's'}
-      </Text>
-      <ul id={listId} className={styles.techniqueList}>
-        {shown.map((technique) => (
-          <li key={technique.name} className={styles.techniqueItem}>
-            <Text size={200}>{breakableName(technique.name)}</Text>
-            {technique.converters.length > 0 && (
-              <Text size={200} className={styles.secondaryText}>
-                {breakableName(`with ${technique.converters.join(', ')}`)}
-              </Text>
-            )}
-          </li>
-        ))}
-        {hiddenCount > 0 && (
-          <li className={styles.techniqueItem}>
-            <Text size={200} className={styles.secondaryText}>+{hiddenCount} more</Text>
-          </li>
-        )}
-      </ul>
-    </div>
+    <CellSummary
+      heading={`${techniques.length} technique${techniques.length === 1 ? '' : 's'}`}
+      detail={[...names, ...(hiddenCount > 0 ? [`+${hiddenCount} more`] : [])].join(' · ')}
+      detailId={listId}
+    />
   )
 }
 
@@ -186,16 +192,19 @@ interface ScannerRowProps {
   description: ReactNode | null
   /** Changes with the description content so its overflow is measured again. */
   descriptionKey: string
+  /** What the scenario needs, shown when `columns` has a requirements heading. */
+  requirements?: ReactNode
   datasets: ReactNode
   techniques: PresetTechnique[]
-  runSize: ReactNode
+  /** Shown when `columns` has a run size heading. */
+  runSize?: ReactNode
   /** Row actions, shown when `columns` has an actions heading. */
   actions?: ReactNode
   /** Marks a row with problems the operator should fix. */
   attention?: boolean
 }
 
-/** One scenario: its purpose, datasets, techniques, and run size, with long text collapsed. */
+/** One scenario: its purpose and a cell for each heading in `columns`, with long text collapsed. */
 export function ScannerRow({
   columns,
   testId,
@@ -206,6 +215,7 @@ export function ScannerRow({
   summary,
   description,
   descriptionKey,
+  requirements,
   datasets,
   techniques,
   runSize,
@@ -239,7 +249,6 @@ export function ScannerRow({
       className={mergeClasses(
         styles.summaryRow,
         path !== null && styles.linkedRow,
-        columns.actions !== undefined && styles.rowWithActions,
         attention && styles.attentionRow,
       )}
       data-testid={testId}
@@ -290,6 +299,14 @@ export function ScannerRow({
           )}
         </div>
       </TableCell>
+      {columns.requirements !== undefined && (
+        <TableCell className={cellClassName}>
+          <Text className={styles.mobileLabel} size={200} weight="semibold">
+            {columns.requirements}
+          </Text>
+          {requirements}
+        </TableCell>
+      )}
       <TableCell className={cellClassName}>
         <Text className={styles.mobileLabel} size={200} weight="semibold">
           {columns.datasets}
@@ -306,12 +323,14 @@ export function ScannerRow({
           <Text weight="semibold">No default techniques</Text>
         )}
       </TableCell>
-      <TableCell className={cellClassName}>
-        <Text className={styles.mobileLabel} size={200} weight="semibold">
-          {columns.runSize}
-        </Text>
-        {runSize}
-      </TableCell>
+      {columns.runSize !== undefined && (
+        <TableCell className={cellClassName}>
+          <Text className={styles.mobileLabel} size={200} weight="semibold">
+            {columns.runSize}
+          </Text>
+          {runSize}
+        </TableCell>
+      )}
       {columns.actions !== undefined && (
         <TableCell className={cellClassName}>
           <Text className={styles.mobileLabel} size={200} weight="semibold">
@@ -350,11 +369,14 @@ export default function ScenarioCatalogTable({ label, columns, children }: Scena
       >
         <TableHeader className={styles.tableHeader}>
           <TableRow>
-            <TableHeaderCell
-              className={headerCellClassName(withActions ? styles.scenarioColumnWithActions : styles.scenarioColumn)}
-            >
+            <TableHeaderCell className={headerCellClassName(styles.scenarioColumn)}>
               {columns.scenario}
             </TableHeaderCell>
+            {columns.requirements !== undefined && (
+              <TableHeaderCell className={headerCellClassName(styles.requirementsColumn)}>
+                {columns.requirements}
+              </TableHeaderCell>
+            )}
             <TableHeaderCell
               className={headerCellClassName(withActions ? styles.datasetColumnWithActions : styles.datasetColumn)}
             >
@@ -365,11 +387,13 @@ export default function ScenarioCatalogTable({ label, columns, children }: Scena
             >
               {columns.techniques}
             </TableHeaderCell>
-            <TableHeaderCell
-              className={headerCellClassName(withActions ? styles.sizeColumnWithActions : styles.sizeColumn)}
-            >
-              {columns.runSize}
-            </TableHeaderCell>
+            {columns.runSize !== undefined && (
+              <TableHeaderCell
+                className={headerCellClassName(withActions ? styles.sizeColumnWithActions : styles.sizeColumn)}
+              >
+                {columns.runSize}
+              </TableHeaderCell>
+            )}
             {withActions && (
               <TableHeaderCell className={headerCellClassName(styles.actionsColumn)}>
                 {columns.actions}

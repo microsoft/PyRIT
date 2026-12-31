@@ -4,7 +4,10 @@
 import html
 import re
 
+from pyrit.common.text_helper import escape_control_characters
+
 _BACKTICK_RUN = re.compile(r"`+")
+_MD_SPECIAL_RE = re.compile(r"([\\`*_\[\]()#!|])")
 
 
 def escape_markdown_text(text: str) -> str:
@@ -22,6 +25,43 @@ def escape_markdown_text(text: str) -> str:
         str: The text with ``&``, ``<``, and ``>`` replaced by HTML entities and image syntax shown literally.
     """
     return _escape_html(text).replace("![", "!\\[")
+
+
+def escape_markdown_table_cell(text: str) -> str:
+    """
+    Escape untrusted text placed into a Markdown table cell.
+
+    A raw pipe ends the cell and a line break ends the row, so line breaks collapse to spaces
+    and every Markdown metacharacter, including the pipe and existing backslashes, is
+    backslash-escaped. Terminal control characters are escaped because table output commonly
+    goes to stdout. Unlike ``escape_markdown_text``, no Markdown syntax still renders.
+
+    Notebooks read text between math delimiters, such as two dollar signs or ``\\(`` and ``\\)``, as a
+    formula, even across table rows. Backslash-escaping a delimiter doesn't stop them, so each dollar
+    sign and backslash gets its own element.
+
+    Args:
+        text (str): The untrusted text.
+
+    Returns:
+        str: The escaped single-line cell text with HTML characters replaced by entities.
+    """
+    normalized = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    safe_controls = escape_control_characters(normalized)
+    safe_md = _MD_SPECIAL_RE.sub(r"\\\1", safe_controls)
+    escaped = html.escape(safe_md, quote=True)
+    # Each backslash in the text is a pair by now; a single one escapes the character after it.
+    return escaped.replace("\\\\", "<span>&#92;</span>").replace("$", "<span>&#36;</span>")
+
+
+def md_cell(value: object) -> str:
+    """
+    Render one table cell: None shows as an em dash, everything else is escaped.
+
+    Returns:
+        str: The escaped table cell text.
+    """
+    return escape_markdown_table_cell(str(value)) if value is not None else "—"
 
 
 def fence_markdown_code(text: str, *, info: str = "") -> list[str]:
