@@ -165,7 +165,7 @@ A patch release ships an urgent fix, such as a security fix, without the other c
   git push origin releases/vX.Y.Z
   ```
 
-  If the fix changes the database schema, read [Memory Models](../contributing/11_memory_models.md) first.
+  If the fix changes the database schema, read [Memory Models](../contributing/5_memory_models.md) first.
 - **CoPyRIT in production:** deploy `main` instead of the release branch, so production gets the fix without going back to older code.
 - **Release notes:** say why the patch exists, so users can tell whether they need it.
 - **Update `main`:** it keeps its version. On the documentation site, replace the release you patched.

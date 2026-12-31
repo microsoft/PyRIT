@@ -1,4 +1,4 @@
-# 4. Running Tests
+# 7. Running Tests
 
 Testing plays a crucial role in PyRIT development. Ensuring robust tests in PyRIT is crucial for verifying that functionalities are implemented correctly and for preventing unintended alterations to these functionalities when changes are made to PyRIT.
 
@@ -38,7 +38,7 @@ shows the stack of every thread (only the name if the test had already failed).
 LiteLLM unit tests mock the SDK and do not need tokenizer data or a local HTTP
 server, including when the `litellm` or `all` extra is installed. Real adapter
 and outgoing-header checks run separately as
-[loopback integration tests](./6_integration_tests.md#litellm-loopback-integration-tests).
+[loopback integration tests](./9_integration_tests.md#litellm-loopback-integration-tests).
 
 Backend tests that use `sqlite_instance` dispose its async pools on each
 `TestClient` portal's owning event loop before that portal closes. Context-managed
@@ -270,7 +270,7 @@ make partner-integration-test
 ```
 
 Integration tests additionally require `RUN_ALL_TESTS=true` and real credentials. See
-[Unit Tests](./5_unit_tests.md) and [Integration Tests](./6_integration_tests.md) for details.
+[Unit Tests](./8_unit_tests.md) and [Integration Tests](./9_integration_tests.md) for details.
 
 ## Coverage checks
 
