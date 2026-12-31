@@ -115,7 +115,8 @@ class PromptShieldScorer(MessageTrueFalseScorer):
         Raises:
             ValueError: If the response is not an object, ``userPromptAnalysis`` is neither
                 absent/false nor an object, ``documentsAnalysis`` is neither absent/false nor
-                an array of objects, or an analysis object has no boolean ``attackDetected``.
+                an array of objects, both hold no analysis, or an analysis object has no
+                boolean ``attackDetected``.
         """
         response_json: Any = json.loads(response)
         if not isinstance(response_json, dict):
@@ -129,6 +130,8 @@ class PromptShieldScorer(MessageTrueFalseScorer):
             isinstance(documents_attack, list) and all(isinstance(document, dict) for document in documents_attack)
         ):
             raise ValueError(f"Unexpected 'documentsAnalysis' in Prompt Shield response: {documents_attack!r}")
+        if user_prompt_attack is False and not documents_attack:
+            raise ValueError(f"No analysis in Prompt Shield response: {response_json!r}")
 
         def detection(analysis: dict[str, Any], *, field: str) -> bool:
             value = analysis.get("attackDetected")

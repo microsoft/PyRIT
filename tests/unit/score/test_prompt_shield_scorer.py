@@ -80,6 +80,8 @@ def test_prompt_shield_scorer_parsing_without_documents_analysis(promptshield_sc
         ('{"userPromptAnalysis":{"attackDetected":false},"documentsAnalysis":[{}]}', "attackDetected"),
         ("[]", "Unexpected Prompt Shield response"),
         ("null", "Unexpected Prompt Shield response"),
+        ("{}", "No analysis in Prompt Shield response"),
+        ('{"documentsAnalysis":[]}', "No analysis in Prompt Shield response"),
     ],
 )
 async def test_prompt_shield_scorer_rejects_malformed_response_async(
