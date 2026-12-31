@@ -29,7 +29,7 @@ if TYPE_CHECKING:
         reset_default_values,
         set_default_value,
     )
-    from pyrit.common.auth_mode import AUTH_MODES, AuthMode
+    from pyrit.common.auth_mode import AUTH_MODES, AuthMode, resolve_auth_mode
     from pyrit.common.brick_contract import enforce_keyword_only_init, forward_init_parameters
     from pyrit.common.default_values import get_non_required_value, get_required_value
     from pyrit.common.deprecation import print_deprecation_message
@@ -69,6 +69,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "print_deprecation_message": "pyrit.common.deprecation",
     "REQUIRED_VALUE": "pyrit.common.apply_defaults",
     "reset_default_values": "pyrit.common.apply_defaults",
+    "resolve_auth_mode": "pyrit.common.auth_mode",
     "set_default_value": "pyrit.common.apply_defaults",
     "Singleton": "pyrit.common.singleton",
     "verify_and_resolve_path": "pyrit.common.utils",

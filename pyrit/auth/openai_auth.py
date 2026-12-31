@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, assert_never, cast
 
 from pyrit.auth.azure_auth import ensure_async_token_provider, get_azure_openai_auth, is_azure_openai_endpoint
 from pyrit.auth.credential_values import validate_api_key_header
-from pyrit.common import AuthMode, default_values, print_deprecation_message
+from pyrit.common import AuthMode, default_values
 
 # The SDK requires a key even when it doesn't handle authentication.
 OPENAI_KEY_PLACEHOLDER = "not-needed"
@@ -19,6 +19,7 @@ def resolve_openai_auth(
     api_key_environment_variable: str,
     auth_mode: AuthMode = "api_key",
     api_key_header: str | None = None,
+    auth_mode_environment_variable: str | None = None,
 ) -> str | Callable[[], Awaitable[str]]:
     """
     Resolve OpenAI authentication from an explicit identity choice, a key, or an environment variable.
@@ -32,11 +33,10 @@ def resolve_openai_auth(
             ``api_key``. ``"none"`` is for endpoints that need no key: it reads no key, rejects an
             explicit ``api_key`` and returns a fixed, non-secret placeholder because the OpenAI SDK
             requires one. ``"api_key"`` (the default) resolves a token-provider callable, then an
-            explicit key, then the environment variable, and finally falls back to Entra ID on a
-            recognized Azure OpenAI endpoint. That last fallback is deprecated and is removed in
-            1.4.0, after which identity auth must be requested explicitly.
-        api_key_header (str | None): Custom header for an API key or explicit token provider. Disables
-            the implicit Entra ID fallback.
+            explicit key, then the environment variable.
+        api_key_header (str | None): Custom header for an API key or explicit token provider.
+        auth_mode_environment_variable (str | None): The variable that sets the caller's ``auth_mode``,
+            named in the error for a missing key. This function doesn't read it.
 
     Returns:
         str | Callable[[], Awaitable[str]]: API key string or async-compatible token provider.
@@ -44,8 +44,8 @@ def resolve_openai_auth(
     Raises:
         ValueError: If identity or no-key auth is requested alongside an explicit ``api_key``, if
             identity auth is requested for an endpoint that is not a recognized Azure OpenAI
-            endpoint, if no key or applicable fallback is available, or if the custom key header is
-            invalid or incompatible with the authentication mode.
+            endpoint, if no key is available, or if the custom key header is invalid or incompatible
+            with the authentication mode.
     """
     if api_key_header is not None:
         if auth_mode != "api_key":
@@ -92,21 +92,11 @@ def resolve_openai_auth(
     if api_key_header is not None:
         raise ValueError(f"api_key_header requires an API key. Set {api_key_environment_variable} or pass api_key.")
 
-    # Keyless configurations against a recognized Azure endpoint predate explicit auth modes, so the
-    # implicit Entra fallback stays until 1.4.0 rather than breaking them at the next minor release.
-    if is_azure_openai_endpoint(endpoint):
-        print_deprecation_message(
-            old_item=(
-                "Falling back to Microsoft Entra ID authentication for Azure OpenAI endpoints when no API key "
-                "is configured"
-            ),
-            new_item='auth_mode="identity"',
-            removed_in="1.4.0",
-        )
-        return get_azure_openai_auth(endpoint)
-
+    identity_choice = 'pass auth_mode="identity"'
+    if auth_mode_environment_variable:
+        identity_choice = f'set {auth_mode_environment_variable}="identity" or {identity_choice}'
     raise ValueError(
         f"No API key available for endpoint '{endpoint}'. Set the {api_key_environment_variable} environment "
-        'variable, pass api_key explicitly, or pass auth_mode="identity" to authenticate with Microsoft '
-        "Entra ID on a recognized Azure OpenAI / AI Foundry endpoint."
+        f"variable or pass api_key. To authenticate with Microsoft Entra ID on a recognized Azure OpenAI / AI "
+        f"Foundry endpoint instead, {identity_choice}."
     )

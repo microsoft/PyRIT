@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from openai.types import VideoSeconds, VideoSize
 
-from pyrit.common import forward_init_parameters, get_mime_type
+from pyrit.common import apply_defaults, forward_init_parameters, get_mime_type
 from pyrit.exceptions import (
     pyrit_target_retry,
 )
@@ -61,6 +61,7 @@ class OpenAIVideoTarget(OpenAITarget):
         )
     )
 
+    @apply_defaults
     @forward_init_parameters
     def __init__(
         self,
@@ -113,6 +114,7 @@ class OpenAIVideoTarget(OpenAITarget):
         self.model_name_environment_variable = "OPENAI_VIDEO_MODEL"
         self.endpoint_environment_variable = "OPENAI_VIDEO_ENDPOINT"
         self.api_key_environment_variable = "OPENAI_VIDEO_KEY"
+        self.auth_mode_environment_variable = "OPENAI_VIDEO_AUTH_MODE"
 
     def _get_target_api_paths(self) -> list[str]:
         """Return API paths that should not be in the URL."""

@@ -33,6 +33,7 @@ import traceback
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_checkable
 
+from pyrit.common.apply_defaults import keep_unset
 from pyrit.models.catalog import RegistryEntryOrigin
 from pyrit.registry.instance_registry import (
     DefaultInstanceRegistry,
@@ -1191,7 +1192,10 @@ class InstanceHoldingRegistry(Registry[InstanceT, MetadataT]):
             names = sorted(name for name, cls in self._classes.items() if cls is type(source))
         if not names:
             raise ValueError("The source component's class is no longer registered")
-        instance = self.create_instance(names[0], **{**inputs, **raw_params})
+        # A default registered after the source was built must not change what the source left unset.
+        unset = {name for name, value in inputs.items() if value is None} - set(raw_params)
+        with keep_unset(class_type=type(source), parameter_names=unset):
+            instance = self.create_instance(names[0], **{**inputs, **raw_params})
         if isinstance(instance, ReconstructionContext):
             instance.attach_reconstruction_source(source)
         return instance

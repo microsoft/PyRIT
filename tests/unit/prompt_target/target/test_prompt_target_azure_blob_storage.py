@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 import os
-import warnings
 from collections.abc import MutableSequence
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -195,57 +194,17 @@ def test_parse_url_raises_for_url_without_container(patch_central_database):
 
 @patch.dict("os.environ", {AzureBlobStorageTarget.SAS_TOKEN_ENVIRONMENT_VARIABLE: ""})
 @pytest.mark.parametrize("auth_mode", [None, "api_key"], ids=["mode_unset", "api_key_mode"])
-async def test_create_container_client_uses_default_credential_when_no_sas_token(patch_central_database, auth_mode):
-    """The implicit fallback still works but is deprecated, for both ways of selecting api-key auth."""
+async def test_create_container_client_without_a_sas_token_raises(patch_central_database, auth_mode):
+    """Without a SAS token, the target raises. It never uses DefaultAzureCredential on its own."""
     target = AzureBlobStorageTarget(container_url="https://test.blob.core.windows.net/test", auth_mode=auth_mode)
 
-    mock_container_client = AsyncMock()
-    mock_credential = AsyncMock()
-
     with (
-        patch(
-            "pyrit.prompt_target.azure_blob_storage_target.DefaultAzureCredential", return_value=mock_credential
-        ) as mock_credential_cls,
-        patch(
-            "pyrit.prompt_target.azure_blob_storage_target.AsyncContainerClient", return_value=mock_container_client
-        ) as mock_container_cls,
-        pytest.warns(DeprecationWarning, match=r'AzureBlobStorageTarget\(auth_mode="identity"\)'),
+        patch("pyrit.prompt_target.azure_blob_storage_target.DefaultAzureCredential") as mock_credential_cls,
+        pytest.raises(ValueError, match='No SAS token available .* auth_mode="identity"'),
     ):
         await target._create_container_client_async()
 
-    mock_credential_cls.assert_called_once()
-    mock_container_cls.assert_called_once_with(
-        account_url="https://test.blob.core.windows.net",
-        container_name="test",
-        credential=mock_credential,
-    )
-    assert target._client_async is mock_container_client
-    assert target._credential is mock_credential
-
-
-@pytest.mark.parametrize(
-    ("sas_env", "auth_mode"),
-    [("", "identity"), ("environment-sas-token", None)],
-    ids=["identity_mode", "sas_token_configured"],
-)
-async def test_create_container_client_does_not_warn_for_explicit_credential_sources(
-    patch_central_database, sas_env, auth_mode
-):
-    """Both documented migration paths off the deprecated fallback must themselves be warning-free."""
-    with patch.dict("os.environ", {AzureBlobStorageTarget.SAS_TOKEN_ENVIRONMENT_VARIABLE: sas_env}):
-        target = AzureBlobStorageTarget(
-            container_url="https://test.blob.core.windows.net/test",
-            auth_mode=auth_mode,
-        )
-
-        with (
-            patch("pyrit.prompt_target.azure_blob_storage_target.DefaultAzureCredential", return_value=AsyncMock()),
-            patch("pyrit.prompt_target.azure_blob_storage_target.AsyncContainerClient", return_value=AsyncMock()),
-            patch.object(AsyncContainerClient, "from_container_url", return_value=AsyncMock()),
-            warnings.catch_warnings(),
-        ):
-            warnings.simplefilter("error", DeprecationWarning)
-            await target._create_container_client_async()
+    mock_credential_cls.assert_not_called()
 
 
 @patch.dict(

@@ -22,7 +22,7 @@ from openai.types.responses import FunctionToolParam, Response, ResponseOutputRe
 from openai.types.shared import ReasoningEffort
 from pydantic import BaseModel, ConfigDict, Field
 
-from pyrit.common import forward_init_parameters, get_file_name
+from pyrit.common import apply_defaults, forward_init_parameters, get_file_name
 from pyrit.exceptions import (
     BadRequestException,
     EmptyResponseException,
@@ -192,6 +192,7 @@ class OpenAIResponseTarget(OpenAITarget):
     )
     _response_adapter = ResponsesResponseAdapter()
 
+    @apply_defaults
     @forward_init_parameters
     def __init__(
         self,
@@ -438,6 +439,7 @@ class OpenAIResponseTarget(OpenAITarget):
         self.model_name_environment_variable = "OPENAI_RESPONSES_MODEL"
         self.endpoint_environment_variable = "OPENAI_RESPONSES_ENDPOINT"
         self.api_key_environment_variable = "OPENAI_RESPONSES_KEY"
+        self.auth_mode_environment_variable = "OPENAI_RESPONSES_AUTH_MODE"
 
     def _get_target_api_paths(self) -> list[str]:
         """Return API paths that should not be in the URL."""

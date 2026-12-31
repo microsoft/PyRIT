@@ -76,11 +76,26 @@ def test_deferred_defaults_reject_unresolved_required_placeholder() -> None:
 
 
 def test_deferred_defaults_do_not_apply_to_undecorated_constructor() -> None:
-    set_default_value(class_type=_Undecorated, parameter_name="count", value=42)
+    set_default_value(class_type=_Base, parameter_name="count", value=42)
     resolved = resolve_constructor_defaults(
         class_type=_Undecorated, arguments={"count": None}, excluded_parameters=set()
     )
     assert resolved == {"count": _Undecorated(count=None).count}
+
+
+def test_set_default_value_rejects_a_class_that_would_ignore_it() -> None:
+    with pytest.raises(ValueError, match="_Undecorated doesn't accept default values.*Pass 'count' to its constructor"):
+        set_default_value(class_type=_Undecorated, parameter_name="count", value=42)
+    assert get_global_default_values().all_defaults == {}
+
+
+def test_set_default_value_accepts_a_subclass_that_inherits_the_constructor() -> None:
+    class Inherits(_Base):
+        pass
+
+    set_default_value(class_type=Inherits, parameter_name="name", value="inherited")
+
+    assert Inherits().name == "inherited"
 
 
 # --- _RequiredValueSentinel ---

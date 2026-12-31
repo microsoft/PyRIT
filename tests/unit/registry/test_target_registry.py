@@ -9,16 +9,20 @@ and its introspection helpers.
 import asyncio
 import re
 import threading
+from collections.abc import Callable, Generator
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from pyrit.common import reset_default_values, set_default_value
 from pyrit.models import ComponentIdentifier, ComponentType, Message, MessagePiece
 from pyrit.models.catalog import RegistryEntryOrigin
 from pyrit.prompt_target import (
     CopilotType,
     HuggingFaceChatTarget,
+    OpenAIChatTarget,
     PlaywrightCopilotTarget,
     PromptTarget,
     RoundRobinTarget,
@@ -544,3 +548,46 @@ class TestCreateInstanceAsync:
         assert target.use_cuda is asks_for_cuda
         assert target.load_model_and_tokenizer_task.get_loop() is asyncio.get_running_loop()
         assert registry.instances.get_names() == []
+
+
+@pytest.fixture
+def temperature_default() -> Generator[Callable[[], None], None, None]:
+    """Register the temperature default from the initializers page for one test."""
+
+    def register() -> None:
+        set_default_value(class_type=OpenAIChatTarget, parameter_name="temperature", value=0.9)
+
+    try:
+        yield register
+    finally:
+        reset_default_values()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestOpenAITargetDefaults:
+    """Initializer defaults reach new OpenAI targets, and copies keep what their source has."""
+
+    _SETTINGS: ClassVar[dict[str, str]] = {
+        "endpoint": "https://api.openai.com/v1",
+        "model_name": "gpt-4o",
+        "api_key": "key",
+    }
+
+    def test_a_default_fills_only_what_the_caller_leaves_unset(self, temperature_default: Callable[[], None]) -> None:
+        temperature_default()
+
+        assert OpenAIChatTarget(**self._SETTINGS)._temperature == 0.9
+        assert OpenAIChatTarget(**self._SETTINGS, temperature=0.2)._temperature == 0.2
+
+    def test_a_copy_keeps_what_its_source_left_unset(
+        self, registry: TargetRegistry, temperature_default: Callable[[], None]
+    ) -> None:
+        source = OpenAIChatTarget(**self._SETTINGS)
+        temperature_default()
+
+        copy = registry.recreate_instance(source=source, params={})
+        changed = registry.recreate_instance(source=source, params={"top_p": 0.5})
+
+        assert copy.get_identifier().hash == source.get_identifier().hash
+        assert changed._temperature is None
+        assert changed._top_p == 0.5

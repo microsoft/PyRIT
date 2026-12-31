@@ -13,7 +13,7 @@ from pyrit.auth import (
     get_azure_async_token_provider,
     is_azure_ml_endpoint,
 )
-from pyrit.common import default_values, net_utility, print_deprecation_message
+from pyrit.common import apply_defaults, default_values, net_utility, resolve_auth_mode
 from pyrit.exceptions import (
     EmptyResponseException,
     RateLimitException,
@@ -48,6 +48,7 @@ class AzureMLChatTarget(PromptTarget):
 
     endpoint_uri_environment_variable: str = "AZURE_ML_MANAGED_ENDPOINT"
     api_key_environment_variable: str = "AZURE_ML_KEY"
+    auth_mode_environment_variable: str = "AZURE_ML_AUTH_MODE"
 
     # AML managed online endpoints can authenticate with a Microsoft Entra ID
     # token scoped to AML, so this target supports both auth modes.
@@ -71,12 +72,13 @@ class AzureMLChatTarget(PromptTarget):
         )
     )
 
+    @apply_defaults
     def __init__(
         self,
         *,
         endpoint: str | None = None,
         api_key: str | Callable[[], str | Awaitable[str]] | None = None,
-        auth_mode: AuthMode = "api_key",
+        auth_mode: AuthMode | None = None,
         model_name: str = "",
         max_new_tokens: int = 400,
         temperature: float = 1.0,
@@ -98,10 +100,13 @@ class AzureMLChatTarget(PromptTarget):
                 to authenticate with Microsoft Entra ID against an AML managed online endpoint.
                 Synchronous providers are automatically wrapped via ``ensure_async_token_provider``.
                 Defaults to the value of the ``AZURE_ML_KEY`` environment variable.
-            auth_mode (AuthMode): Explicitly selects how to authenticate. ``"identity"`` mints a
+            auth_mode (AuthMode | None): Selects how to authenticate. ``"identity"`` mints a
                 Microsoft Entra ID token for the endpoint and ignores ``api_key`` and the
                 ``AZURE_ML_KEY`` environment variable entirely; it requires a recognized AML managed
-                online endpoint. Defaults to ``"api_key"``, which resolves the key as described above.
+                online endpoint. ``"api_key"`` resolves the key as described above. Defaults to None: the
+                configured default, or ``"api_key"`` if there is none. That default comes from an
+                initializer or, when no ``api_key`` is passed, from the ``AZURE_ML_AUTH_MODE``
+                environment variable.
             model_name (str): The name of the model being used (e.g., "Llama-3.2-3B-Instruct").
                 Used for identification purposes. Defaults to empty string.
             max_new_tokens (int): The maximum number of tokens to generate in the response.
@@ -127,7 +132,12 @@ class AzureMLChatTarget(PromptTarget):
         Raises:
             ValueError: If ``auth_mode`` is not one of ``supported_auth_modes``.
         """
-        self._validate_auth_mode(auth_mode)
+        auth_mode = resolve_auth_mode(
+            auth_mode=auth_mode,
+            credential=api_key,
+            environment_variable=self.auth_mode_environment_variable,
+            supported_auth_modes=self.supported_auth_modes,
+        )
         endpoint_value = default_values.get_required_value(
             env_var_name=self.endpoint_uri_environment_variable, passed_value=endpoint
         )
@@ -210,15 +220,12 @@ class AzureMLChatTarget(PromptTarget):
             auth_mode (AuthMode): ``"identity"`` mints a Microsoft Entra ID token for the endpoint;
                 it ignores the ``AZURE_ML_KEY`` environment variable and rejects an explicit
                 ``api_key``. ``"api_key"`` (the default) resolves a token-provider callable, then an
-                explicit key, then the environment variable, and finally falls back to Entra ID on a
-                recognized AML managed online endpoint. That last fallback is deprecated and is
-                removed in 1.4.0, after which identity auth must be requested explicitly.
+                explicit key, then the environment variable.
 
         Raises:
             ValueError: If identity auth is requested alongside an explicit ``api_key``, if identity
                 auth is requested for an endpoint that is not a recognized Azure ML managed online
-                endpoint, or if ``"api_key"`` auth is requested and no key is available for an
-                endpoint that is not a recognized Azure ML managed online endpoint.
+                endpoint, or if ``"api_key"`` auth is requested and no key is available.
         """
         self._endpoint = default_values.get_required_value(
             env_var_name=self.endpoint_uri_environment_variable, passed_value=endpoint
@@ -260,26 +267,12 @@ class AzureMLChatTarget(PromptTarget):
             self._api_key = api_key_value
             return
 
-        # Keyless configurations against a recognized AML endpoint predate explicit auth modes, so the
-        # implicit Entra fallback stays until 1.4.0 rather than breaking them at the next minor release.
-        if is_azure_ml_endpoint(self._endpoint):
-            print_deprecation_message(
-                old_item=(
-                    "Falling back to Microsoft Entra ID authentication in AzureMLChatTarget when no API key "
-                    "is configured"
-                ),
-                new_item='AzureMLChatTarget(auth_mode="identity")',
-                removed_in="1.4.0",
-            )
-            self._api_key_provider = self._build_azure_ml_token_provider()
-            self._api_key = ""
-            return
-
         raise ValueError(
             f"No API key available for endpoint '{self._endpoint}'. Set the "
-            f"{self.api_key_environment_variable} environment variable, pass api_key (a key or a token "
-            'provider callable), or pass auth_mode="identity" to authenticate with Microsoft Entra ID on a '
-            "recognized Azure ML managed online endpoint (*.inference.ml.azure.com)."
+            f"{self.api_key_environment_variable} environment variable or pass api_key (a key or a token "
+            "provider callable). To authenticate with Microsoft Entra ID on a recognized Azure ML managed online "
+            f'endpoint (*.inference.ml.azure.com) instead, set {self.auth_mode_environment_variable}="identity" '
+            'or pass auth_mode="identity".'
         )
 
     def _build_azure_ml_token_provider(self) -> Callable[[], Awaitable[str]]:

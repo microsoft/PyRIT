@@ -8,7 +8,7 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from pyrit.auth import resolve_openai_auth
-from pyrit.common import AuthMode, default_values
+from pyrit.common import AuthMode, apply_defaults, default_values, resolve_auth_mode
 from pyrit.exceptions import pyrit_target_retry
 from pyrit.models import (
     EmbeddingData,
@@ -27,14 +27,16 @@ class OpenAITextEmbedding(EmbeddingSupport):
     API_KEY_ENVIRONMENT_VARIABLE: str = "OPENAI_EMBEDDING_KEY"
     ENDPOINT_URI_ENVIRONMENT_VARIABLE: str = "OPENAI_EMBEDDING_ENDPOINT"
     MODEL_ENVIRONMENT_VARIABLE: str = "OPENAI_EMBEDDING_MODEL"
+    AUTH_MODE_ENVIRONMENT_VARIABLE: str = "OPENAI_EMBEDDING_AUTH_MODE"
 
+    @apply_defaults
     def __init__(
         self,
         *,
         api_key: str | Callable[[], str | Awaitable[str]] | None = None,
         endpoint: str | None = None,
         model_name: str | None = None,
-        auth_mode: AuthMode = "api_key",
+        auth_mode: AuthMode | None = None,
     ) -> None:
         """
         Initialize text embedding client for Azure OpenAI or platform OpenAI.
@@ -54,8 +56,10 @@ class OpenAITextEmbedding(EmbeddingSupport):
                 endpoint; it ignores the API key environment variable and rejects an explicit
                 ``api_key``. ``"none"`` is for OpenAI-compatible endpoints that need no key: it reads no
                 key, rejects an explicit ``api_key`` and sends the placeholder ``not-needed``.
-                ``"api_key"`` (the default) resolves a token-provider callable, then an
-                explicit key, then the environment variable.
+                ``"api_key"`` resolves a token-provider callable, then an explicit key, then the
+                environment variable. Defaults to None: the configured default, or ``"api_key"`` if
+                there is none. That default comes from an initializer or, when no ``api_key`` is
+                passed, from the OPENAI_EMBEDDING_AUTH_MODE environment variable.
 
         Raises:
             ValueError: If identity or no-key auth is requested alongside an explicit ``api_key``, if
@@ -84,7 +88,12 @@ class OpenAITextEmbedding(EmbeddingSupport):
             endpoint=endpoint,
             api_key=api_key,
             api_key_environment_variable=self.API_KEY_ENVIRONMENT_VARIABLE,
-            auth_mode=auth_mode,
+            auth_mode=resolve_auth_mode(
+                auth_mode=auth_mode,
+                credential=api_key,
+                environment_variable=self.AUTH_MODE_ENVIRONMENT_VARIABLE,
+            ),
+            auth_mode_environment_variable=self.AUTH_MODE_ENVIRONMENT_VARIABLE,
         )
         self._async_client = AsyncOpenAI(
             api_key=async_api_key,

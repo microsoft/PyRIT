@@ -72,25 +72,14 @@ class TestOpenAITargetAuthResolution:
         target = _build_target(api_key=None, env_vars={"TEST_API_KEY": "env-key"})
         assert target._api_key == "env-key"
 
-    def test_non_azure_endpoint_without_key_raises(self):
-        """Non-Azure endpoints must have an API key; otherwise ValueError is raised."""
-        with pytest.raises(ValueError, match="No API key available"):
-            _build_target(
-                endpoint="https://api.openai.com/v1",
-                api_key=None,
-            )
+    @pytest.mark.parametrize("endpoint", ["https://api.openai.com/v1", "https://myresource.openai.azure.com/openai/v1"])
+    def test_endpoint_without_key_raises(self, endpoint: str):
+        """Without a key, a target raises. It never signs in with Entra ID on its own."""
+        with patch("pyrit.auth.openai_auth.get_azure_openai_auth") as mock_auth:
+            with pytest.raises(ValueError, match="No API key available"):
+                _build_target(endpoint=endpoint, api_key=None)
 
-    def test_azure_endpoint_without_key_falls_back_with_deprecation_warning(self):
-        """The implicit Azure fallback survives to 1.4.0 so keyless configurations keep working."""
-        with patch("pyrit.auth.openai_auth.get_azure_openai_auth", return_value="minted-token") as mock_auth:
-            with pytest.warns(DeprecationWarning, match="1.4.0"):
-                target = _build_target(
-                    endpoint="https://myresource.openai.azure.com/openai/v1",
-                    api_key=None,
-                )
-
-        mock_auth.assert_called_once()
-        assert target._api_key == "minted-token"
+        mock_auth.assert_not_called()
 
     def test_callable_token_provider_bypasses_env_lookup(self):
         """A callable api_key is used directly without checking env vars."""

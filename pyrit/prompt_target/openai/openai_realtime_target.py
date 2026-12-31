@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from openai import AsyncOpenAI, Omit
 
 from pyrit.auth.openai_auth import OPENAI_KEY_PLACEHOLDER
-from pyrit.common import forward_init_parameters
+from pyrit.common import apply_defaults, forward_init_parameters
 from pyrit.exceptions import (
     handle_bad_request_exception,
     pyrit_target_retry,
@@ -196,6 +196,7 @@ class RealtimeTarget(OpenAITarget):
         """Realtime sessions keep their connections, and the credentials they opened with, so they can't be updated."""
         return False
 
+    @apply_defaults
     @forward_init_parameters
     def __init__(
         self,
@@ -293,6 +294,7 @@ class RealtimeTarget(OpenAITarget):
         self.model_name_environment_variable = "OPENAI_REALTIME_MODEL"
         self.endpoint_environment_variable = "OPENAI_REALTIME_ENDPOINT"
         self.api_key_environment_variable = "OPENAI_REALTIME_API_KEY"
+        self.auth_mode_environment_variable = "OPENAI_REALTIME_AUTH_MODE"
 
     def _get_target_api_paths(self) -> list[str]:
         """Return API paths that should not be in the URL."""

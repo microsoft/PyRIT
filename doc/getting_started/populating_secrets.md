@@ -41,6 +41,14 @@ OPENAI_CHAT_MODEL="your-deployment-name"
 ```
 
 Find these values in Azure Portal: `Azure AI Services > Azure OpenAI > Your Resource > Keys and Endpoint`.
+
+To sign in with Microsoft Entra ID instead of a key, run `az login` and replace the key with an auth mode:
+
+```bash
+OPENAI_CHAT_ENDPOINT="https://your-resource.openai.azure.com/openai/v1"
+OPENAI_CHAT_AUTH_MODE="identity"
+OPENAI_CHAT_MODEL="your-deployment-name"
+```
 :::
 
 :::{tab-item} Ollama (Local)

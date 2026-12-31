@@ -355,23 +355,6 @@ class PromptTarget(Identifiable):
         """
         return cls(**kwargs)
 
-    @classmethod
-    def _validate_auth_mode(cls, auth_mode: AuthMode | None) -> None:
-        """
-        Reject an authentication mode this target type does not support.
-
-        Args:
-            auth_mode (AuthMode | None): Authentication mode selected by the caller, or None for the default.
-
-        Raises:
-            ValueError: If ``auth_mode`` is set and is not one of ``supported_auth_modes``.
-        """
-        if auth_mode is not None and auth_mode not in cls.supported_auth_modes:
-            raise ValueError(
-                f"{cls.__name__} does not support auth_mode={auth_mode!r}. "
-                f"Use one of: {', '.join(cls.supported_auth_modes)}."
-            )
-
     def __init__(
         self,
         *,
