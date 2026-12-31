@@ -58,10 +58,12 @@ class WordDocConverter(Converter):
        .. important::
           Placeholders must be fully contained within a single run. If a
           placeholder spans multiple runs (for example due to mixed formatting),
-          this converter will not replace it, and conversion raises ``ValueError``
-          instead of returning the document without the prompt. This limitation is
-          intentional to avoid collapsing mixed formatting or rewriting complex
-          run structures.
+          this converter will not replace that occurrence. Conversion raises
+          ``ValueError`` only when no placeholder occurrence is replaced, instead
+          of returning the document without the prompt. If another occurrence is
+          replaced, conversion succeeds and the split occurrence is left as is.
+          This limitation is intentional to avoid collapsing mixed formatting or
+          rewriting complex run structures.
 
     Security note:
         This converter does **not** render Jinja2 templates from arbitrary
