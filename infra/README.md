@@ -417,22 +417,18 @@ az deployment group show -g <rg> -n <application-deployment-name> --query proper
 
 > This section documents the repository maintainers' internal pipeline. It depends on Microsoft team-owned ADO service connections, environments, and variable groups. It is not required or expected for community deployments; use direct Bicep or `deploy_instance.py` instead.
 
-`gui-deploy.yml` is an **update-only** workflow for the pre-created test-v2 and prod-v2 stacks. `deployInfra`, `deployToTest`, and `deployToProd` all default to `true`:
+`gui-deploy.yml` is an **update-only** workflow for the pre-created test-v2 and prod-v2 stacks. `deployInfra` and `deployToProd` both default to `true`:
 
-| `deployInfra` | `deployToTest` | `deployToProd` | Workflow |
-| --- | --- | --- | --- |
-| `false` | `true` | `false` | Build, deploy app to test |
-| `true` | `true` | `false` | Build, reconcile test infrastructure without changing the app, deploy app to test |
-| `false` | `true` | `true` | Build, deploy app to test, production approval, deploy the same image to production |
-| `true` | `true` | `true` | Build, test infrastructure, test app, production approval, production infrastructure, production app |
-| `false` | `false` | `true` | Build, production approval, production app (test is skipped) |
-| `true` | `false` | `true` | Build, production approval, production infrastructure, production app (test is skipped) |
+| `deployInfra` | `deployToProd` | Workflow |
+| --- | --- | --- |
+| `false` | `false` | Build, deploy app to test |
+| `true` | `false` | Build, reconcile test infrastructure without changing the app, deploy app to test |
+| `false` | `true` | Build, deploy app to test, production approval, deploy the same image to production |
+| `true` | `true` | Build, test infrastructure, test app, production approval, production infrastructure, production app |
 
-A daily schedule at 15:00 UTC reconciles test infrastructure and deploys `main` to test, even when nothing changed, and then requests production approval to do the same for production with the same image; merges no longer deploy. Each run restarts test, and production once approved, so targets created in the GUI (Saved ones too, unless the deployment's `.pyrit_conf` sets `registry_recipes_source` to Blob storage), components added only to the live registry, and running scenarios are lost; `.env` edits in Key Vault and results in Azure SQL remain. To deploy sooner, queue a run by hand; clear `deployToProd` for a test-only run, or `deployInfra` for an app-only run. Production deployment requires `main` or a `releases/v*` branch; a run on another branch with `deployToProd=true` is rejected before the build. Approval rejects after 24 hours, so a run that nobody approves fails without changing production. Several runs can wait for approval at once: approve only the newest, because approving an older run after a newer one has deployed puts the older build back on production. The requester cannot self-approve. All stages remain in the run graph: infrastructure stages show **Skipped** when `deployInfra=false`, just as production stages do when production is disabled. App deployment accepts that intentional skip, but an infrastructure failure or cancellation blocks it.
+A daily schedule at 15:00 UTC reconciles test infrastructure and deploys `main` to test, even when nothing changed, and then requests production approval to do the same for production with the same image; merges no longer deploy. Each run restarts test, and production once approved, so targets created in the GUI (Saved ones too, unless the deployment's `.pyrit_conf` sets `registry_recipes_source` to Blob storage), components added only to the live registry, and running scenarios are lost; `.env` edits in Key Vault and results in Azure SQL remain. To deploy sooner, queue a run by hand; clear `deployToProd` for a test-only run, or `deployInfra` for an app-only run. Approval rejects after 24 hours, so a run that nobody approves fails without changing production. Several runs can wait for approval at once: approve only the newest, because approving an older run after a newer one has deployed puts the older build back on production. The requester cannot self-approve. All stages remain in the run graph: infrastructure stages show **Skipped** when `deployInfra=false`, just as production stages do when production is disabled. App deployment accepts that intentional skip, but an infrastructure failure or cancellation blocks it.
 
-Set `deployToTest=false` only with `deployToProd=true`, for example to deploy a release branch to production. The test database follows `main`, so a release branch that is older than `main` would fail its test schema check. Skipped test stages do not block production approval, but a failed or canceled test stage does. The approver must confirm the release was validated elsewhere.
-
-The pipeline reads `gui-deploy.yml` and the deployment scripts from the queued commit. A release branch cut before this policy existed still enforces the `main`-only rule; cherry-pick the pipeline change into it before deploying it. Branch checks configured on the `copyrit-prod` ADO environment also apply and must allow `releases/v*`.
+The pipeline deploys the branch it runs on. To limit which branches can deploy, add branch control checks to the ADO environments, service connection, and variable groups it uses.
 
 The Build job logs disk usage and prunes unused local Docker images and build cache before and after building, even on failure, to leave space for Component Governance scanning. Pushed ACR images are unaffected. This cleanup is only for disposable hosted agents, not shared self-hosted agents.
 
