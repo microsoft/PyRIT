@@ -324,14 +324,6 @@ If its default keeps the old behavior, record it only when someone changes it, s
 
 **Responsibility**: Authenticate to the external services PyRIT calls, behind a common `Authenticator`. Components get credentials through these helpers instead of handling tokens themselves.
 
-## Code Execution (Experimental)
-
-**Responsibility**: Run programs through caller-configured execution backends and return typed results. The API (`pyrit._code_execution`) is private and may change without deprecation.
-
-- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `ExecutionClient`. Select a runtime profile by name; the client owns its configuration.
-- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image. Isolation is a property of the environment, which a client cannot guarantee.
-- **Does not own**: interpreting results, scoring criteria, or persistence. The consumer does.
-
 # Application Surfaces
 
 Surfaces put PyRIT in front of people. Keep them thin: they expose and present the library and own no domain logic.

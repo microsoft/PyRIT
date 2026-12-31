@@ -80,7 +80,7 @@ print(f"Generated {len(simulated_result.seed_prompts)} messages")
 # The function returns a `SimulatedConversationResult`. Its `seed_prompts` contain alternating
 # user/assistant messages, while `related_conversations` identifies the source conversations.
 # Wrapping the prompts in a `SeedGroup` gives you convenient access to `prepended_conversation`
-# (all turns except the last) and `next_message` (the final user message to continue from).
+# (the messages to replay) and `next_message` (the final user message to continue from).
 # Note that `next_message` is only populated when the last generated message has role `"user"` —
 # if you need a final user turn, pass `next_message_system_prompt` to the function.
 #
@@ -90,7 +90,8 @@ print(f"Generated {len(simulated_result.seed_prompts)} messages")
 # %%
 simulated_conversation = SeedGroup(seeds=simulated_result.seed_prompts)
 
-# View the conversation prefix (N-1 turns)
+# View the conversation prefix. The conversation ends with an assistant message, so the prefix is
+# all of it and there is no next message.
 # For direct message printing, use: from pyrit.output import output_conversation_async
 
 print(f"\nPrepended conversation messages: {len(simulated_conversation.prepended_conversation)}")
@@ -105,8 +106,8 @@ print(
 # target. The `CrescendoAttack` accepts `prepended_conversation` and `next_message` so the
 # conversation continues from where the simulation left off.
 #
-# Notice in the output below that the first N-1 turns match the simulated conversation, but the
-# final turn is a fresh exchange with the new target.
+# Notice in the output below that the first three turns match the simulated conversation, and the
+# turns after them are fresh exchanges with the new target.
 
 # %%
 from pyrit.executor.attack import AttackAdversarialConfig, AttackScoringConfig, CrescendoAttack

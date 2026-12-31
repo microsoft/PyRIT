@@ -304,13 +304,17 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the Crescendo identifier with its turn and backtrack limits.
+        Build the Crescendo identifier with its media rule version and its turn and backtrack limits.
 
         Returns:
             ComponentIdentifier: The Crescendo identifier.
         """
+        limits = self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks)
         return self._create_identifier(
-            params=self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks)
+            params={
+                "objective_media_rule_version": _ModalityFeedbackRouter.OBJECTIVE_MEDIA_RULE_VERSION,
+                **(limits or {}),
+            }
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
