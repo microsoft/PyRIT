@@ -53,8 +53,6 @@ if TYPE_CHECKING:
     from pyrit.scenario import (
         AttackTechniqueFactory,
         ScenarioTechnique,
-    )
-    from pyrit.scenario.core import (
         ScorerOverridePolicy,
     )
 
@@ -247,12 +245,16 @@ def _registered_clash_message(clash: SelectorClash) -> str:
 class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"]):
     """Factory storage with an atomic runtime-admission path."""
 
-    def check_runtime_available(self, factory: AttackTechniqueFactory) -> None:
+    def check_runtime_available(
+        self, factory: AttackTechniqueFactory, *, ignore: RegistryEntry[AttackTechniqueFactory] | None = None
+    ) -> None:
         """
         Check that a technique could be registered now, without registering it.
 
         Args:
             factory (AttackTechniqueFactory): The technique to check.
+            ignore (RegistryEntry[AttackTechniqueFactory] | None): A registered technique the new one would replace,
+                which it doesn't conflict with. Defaults to None.
 
         Raises:
             TechniqueSelectorConflictError: If the name or a tag conflicts with another technique's name or tag.
@@ -263,7 +265,7 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
 
         ScenarioRegistry.get_registry_singleton().get_class_names()
         with self._lock:
-            self._check_available(factory)
+            self._check_available(factory, ignore=ignore)
 
     def register_runtime(self, factory: AttackTechniqueFactory, *, metadata: dict[str, Any] | None = None) -> None:
         """
@@ -285,6 +287,45 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
         with self._lock:
             self._check_available(factory)
             self.register(factory, name=factory.name, tags=factory.technique_tags, metadata=metadata)
+
+    def replace_expected(
+        self,
+        instance: AttackTechniqueFactory,
+        *,
+        name: str,
+        expected: RegistryEntry[AttackTechniqueFactory],
+        tags: dict[str, str] | list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> RegistryEntry[AttackTechniqueFactory]:
+        """
+        Replace a registered technique with a new one in one step, checking selectors as registering does.
+
+        The new technique's name and tags are checked against every other technique, not the one it replaces.
+
+        Args:
+            instance (AttackTechniqueFactory): The new technique.
+            name (str): The technique's name.
+            expected (RegistryEntry[AttackTechniqueFactory]): The registered technique it replaces.
+            tags (dict[str, str] | list[str] | None): Ignored; a technique's tags are its own. Defaults to None.
+            metadata (dict[str, Any] | None): Metadata for the new entry. Defaults to None.
+
+        Returns:
+            RegistryEntry[AttackTechniqueFactory]: The new entry.
+
+        Raises:
+            RegistryNameTakenError: If the name no longer refers to the expected technique.
+            TechniqueSelectorConflictError: If the name or a tag conflicts with another technique's name or tag.
+            TechniqueAdmissionError: If a tag repeats the technique's own name, a selector can't become a scenario
+                member, or the factory doesn't fit the scenarios it would join.
+        """
+        from pyrit.registry.components.scenario_registry import ScenarioRegistry
+
+        ScenarioRegistry.get_registry_singleton().get_class_names()
+        with self._lock:
+            self._check_available(instance, ignore=expected)
+            return super().replace_expected(
+                instance, name=name, expected=expected, tags=instance.technique_tags, metadata=metadata
+            )
 
     def startup_clash(self, name: str, *, tags: Sequence[str] = ()) -> SelectorClash | None:
         """
@@ -317,19 +358,21 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
         """
         return tuple(entry.instance.technique_tags)
 
-    def _check_available(self, factory: AttackTechniqueFactory) -> None:
+    def _check_available(
+        self, factory: AttackTechniqueFactory, *, ignore: RegistryEntry[AttackTechniqueFactory] | None = None
+    ) -> None:
         """
-        Check a technique against the registered ones; the caller holds the instance lock.
+        Check a technique against the registered ones, except one it replaces; the caller holds the instance lock.
 
         Raises:
             TechniqueSelectorConflictError: If the name or a tag conflicts with another technique's name or tag.
             TechniqueAdmissionError: If a tag repeats the technique's own name, a selector can't become a scenario
                 member, or the factory doesn't fit the scenarios it would join.
         """
-        entries = self.get_all_instances()
+        entries = [entry for entry in self.get_all_instances() if entry is not ignore]
         # Names are global, so a technique can't take a name, or a tag spelled like one, that another caller's
         # private technique uses. A tag groups techniques, so the exact same tag can be used by every caller.
-        every_entry = self.get_all_instances_of_every_owner()
+        every_entry = [entry for entry in self.get_all_instances_of_every_owner() if entry is not ignore]
         names = {entry.name.casefold(): entry.name for entry in every_entry}
         tags = {tag.casefold(): tag for entry in every_entry for tag in entry.instance.technique_tags}
         visible_names = {entry.name.casefold() for entry in entries}
@@ -433,7 +476,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
                 is empty either way; the flag is accepted for parity with other
                 registries.
         """
-        from pyrit.scenario.core import ScorerOverridePolicy
+        from pyrit.scenario import ScorerOverridePolicy
 
         super().__init__(lazy_discovery=lazy_discovery)
         self.instances = TechniqueInstanceRegistry(instance_type=_attack_technique_factory_type)
@@ -626,7 +669,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             ValueError: If a supplied field is read-only, invalid, or no longer registered.
         """
         from pyrit.registry.resolution import resolve_constructor_args, resolve_reference_value
-        from pyrit.scenario.core.attack_technique_factory import TechniquePromptError
+        from pyrit.scenario.attack_techniques.attack_technique_factory import TechniquePromptError
 
         supplied = changes.model_fields_set - {"params"}
         if unsupported := supplied - self.get_editable_settings(source).keys():
@@ -944,8 +987,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
 
         The catalog's *default* — what runs when the caller selects nothing — is defined
         by exactly one of ``default_tags`` or ``default_names`` (or neither). Both build
-        the synthetic ``DEFAULT`` aggregate and are recorded on the class, returned by
-        ``ScenarioTechnique.default()``. When neither is given, or the chosen set matches
+        the synthetic ``DEFAULT`` aggregate. When neither is given, or the chosen set matches
         no pool technique (e.g. a custom initializer registers no ``light``-tagged
         factory), the default falls back to ``ALL``. The default is chosen per-scenario,
         so the same technique can be the default for one scenario and not another.
@@ -1033,12 +1075,6 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             return set(all_aggregate_tag_names)
 
         technique_cls.get_aggregate_tags = _get_aggregate_tags  # type: ignore[ty:invalid-assignment]
-
-        # Record the catalog's default only when a DEFAULT aggregate was actually built.
-        # When it wasn't, the attribute is left unset and ScenarioTechnique.default() owns
-        # the single ALL fallback — so the "no default -> ALL" rule lives in one place.
-        if default_member_names:
-            technique_cls._default_technique_value = "default"  # type: ignore[ty:missing-attribute]
 
         return technique_cls
 

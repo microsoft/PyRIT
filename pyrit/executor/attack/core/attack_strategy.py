@@ -23,7 +23,7 @@ from pyrit.exceptions import (
     get_retry_collector,
 )
 from pyrit.executor.attack.core.attack_parameters import AttackParameters, AttackParamsT
-from pyrit.executor.attack.core.attack_scoring import prepare_attack_scoring
+from pyrit.executor.attack.core.attack_scoring import auxiliary_scorer_applies, prepare_attack_scoring
 from pyrit.executor.core import (
     Strategy,
     StrategyContext,
@@ -46,6 +46,8 @@ from pyrit.models import (
     ConverterIdentifier,
     Identifiable,
     Message,
+    MessageScorable,
+    Scorable,
     Score,
     ScorerCapabilityName,
     ScorerIdentifier,
@@ -54,7 +56,12 @@ from pyrit.models import (
     TargetIdentifier,
     UndeterminedScoreError,
 )
-from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.prompt_target import (
+    CapabilityName,
+    TargetRequirements,
+    ensure_targets_healthy_async,
+    target_health_checks_enabled,
+)
 from pyrit.score import AttemptObserver, ScorerRequirements
 
 if TYPE_CHECKING:
@@ -75,6 +82,7 @@ if TYPE_CHECKING:
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
     from pyrit.message_normalizer import MessageListNormalizer
+    from pyrit.models import AttackSeedGroup
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import Scorer
 
@@ -754,6 +762,9 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
     OBJECTIVE_SCORER_REQUIREMENTS: ClassVar[ScorerRequirements] = ScorerRequirements(
         required=frozenset({ScorerCapabilityName.TRUE_FALSE})
     )
+    #: What the attack gives its objective scorer to judge. Scenarios check it before a run; the attack itself checks
+    #: anything but a message, because it has always taken scorers that don't list messages.
+    OBJECTIVE_SCORABLE_TYPE: ClassVar[type[Scorable]] = MessageScorable
     #: A fixed execution-input contract for attacks that do not expose ``params_type``.
     FIXED_PARAMS_TYPE: ClassVar[type[AttackParameters] | None] = None
 
@@ -786,6 +797,20 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         if requirements is None:
             raise ValueError(f"{cls.__name__} does not declare named adversarial prompt support.")
         return requirements
+
+    @classmethod
+    def validate_seed_group(cls, seed_group: AttackSeedGroup) -> None:
+        """
+        Check that the attack can use a seed group, whichever technique sends it. By default, it can use any.
+
+        Override it for what the attack's algorithm can't take. Scenarios call it before a run.
+
+        Args:
+            seed_group (AttackSeedGroup): The seed group, with the technique's own seeds merged in.
+
+        Raises:
+            ValueError: If the attack can't use it, saying why.
+        """
 
     @classmethod
     def validate_constructor_parameters(cls, params: dict[str, Any]) -> None:
@@ -857,18 +882,21 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
 
     def _validate_objective_scorer(self, *, scorer: Scorer | None) -> None:
         """
-        Require the objective scorer to meet ``OBJECTIVE_SCORER_REQUIREMENTS``.
+        Require the objective scorer to meet ``OBJECTIVE_SCORER_REQUIREMENTS`` and judge what isn't a message.
 
         Args:
             scorer (Scorer | None): The resolved objective scorer; ``None`` is not checked.
 
         Raises:
-            ValueError: Naming every capability the scorer lacks.
+            ValueError: Naming everything the scorer lacks.
         """
         if scorer is None:
             return
+        scorable_type = type(self).OBJECTIVE_SCORABLE_TYPE
         try:
-            type(self).OBJECTIVE_SCORER_REQUIREMENTS.validate(scorer=scorer)
+            type(self).OBJECTIVE_SCORER_REQUIREMENTS.validate(
+                scorer=scorer, scorable_type=None if scorable_type is MessageScorable else scorable_type
+            )
         except ValueError as exc:
             raise ValueError(f"{type(self).__name__} objective scorer: {exc}") from exc
 
@@ -1114,9 +1142,62 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         return self._request_converters
 
+    def get_prepended_conversation_config(self) -> PrependedConversationConfig:
+        """
+        Get how this strategy converts and formats prepended conversations.
+
+        Returns:
+            PrependedConversationConfig: The configuration, supplied or default.
+        """
+        return self._prepended_conversation_config
+
+    def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
+        """
+        Get every target an execution of this attack sends to.
+
+        These are the objective target, the adversarial chat, the targets of the request and response converters
+        (see ``Converter.get_converter_target``), and the chat targets of the objective and refusal scorers and of
+        the auxiliary scorers that run for ``expectation``: an auxiliary scorer runs only when the expectation has
+        the conditions it requires (see ``prepare_attack_scoring``). Compound attacks return the targets of their
+        child attacks instead.
+
+        Args:
+            expectation (ScoringExpectation | None): The execution's scoring question, as its parameters give it.
+                None is one without conditions.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        targets = [self.get_objective_target()]
+        adversarial_config = self.get_attack_adversarial_config()
+        if adversarial_config is not None and getattr(adversarial_config, "target", None) is not None:
+            targets.append(adversarial_config.target)
+        targets.extend(
+            converter_target
+            for configuration in (*self._request_converters, *self._response_converters)
+            for converter in configuration.converters
+            if (converter_target := converter.get_converter_target()) is not None
+        )
+        scoring_config = self.get_attack_scoring_config()
+        if scoring_config is not None:
+            # An execution scores an input without conditions as one about its objective, as its context builds it.
+            scoring_input = expectation if expectation is not None else ScoringExpectation()
+            auxiliary_scorers = [
+                scorer
+                for scorer in scoring_config.auxiliary_scorers
+                if auxiliary_scorer_applies(scorer=scorer, expectation=scoring_input)
+            ]
+            scorers = [scoring_config.objective_scorer, scoring_config.refusal_scorer, *auxiliary_scorers]
+            targets.extend(target for scorer in scorers if scorer is not None for target in scorer.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
+
     async def execute_with_context_async(self, *, context: AttackStrategyContextT) -> AttackStrategyResultT:
         """
         Execute an attack and persist its completed result after teardown.
+
+        Before the attack sends anything, every target the execution uses is health checked (see
+        ``ensure_targets_healthy_async``). A target's recent health is reused, so executing many objectives, or attacks
+        inside a scenario that already checked its targets, doesn't probe again.
 
         Args:
             context (AttackStrategyContextT): The attack execution context.
@@ -1127,11 +1208,17 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         Raises:
             ValueError: If the context was already executed. Contexts are single-use.
             ExceptionGroup: If attack execution and recording its error result both fail.
+            TargetUnhealthyError: If a target the attack uses can't be used. No result is recorded, so the
+                objective stays pending.
         """
         if context.attack_result_id is not None:
             raise ValueError(f"{type(context).__name__} is single-use; create a new context for each execution.")
         await self._resolve_operation_async(context=context)
         self._validate_scoring_expectation(context=context)
+        if target_health_checks_enabled():
+            # The parameters' expectation, not the context's, is what a compound attack forwards to its children.
+            expectation = getattr(context.params, "expectation", None)
+            await ensure_targets_healthy_async(targets=self.get_targets(expectation=expectation))
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(
             attack_identifier=self.get_identifier()
         )

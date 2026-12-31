@@ -36,7 +36,6 @@ class _RunDefaults(TypedDict, total=False):
     """Optional ordinary-run defaults supplied by a launch."""
 
     max_concurrency: int
-    max_retries: int
 
 
 class ScenarioSuiteExecutionNotFoundError(LookupError):
@@ -203,12 +202,10 @@ def _build_run_request(
     run_defaults = _RunDefaults()
     if launch.max_concurrency is not None:
         run_defaults["max_concurrency"] = launch.max_concurrency
-    if launch.max_retries is not None:
-        run_defaults["max_retries"] = launch.max_retries
     return RunScenarioRequest(
         scenario_name=preset.scenario_name,
         techniques=preset.techniques,
-        datasets=preset.datasets,
+        seed_groups=preset.seed_groups,
         include_baseline=preset.include_baseline,
         scenario_params=preset.scenario_params,
         target_name=launch.target_name,
@@ -219,6 +216,8 @@ def _build_run_request(
         initializer_args=launch.initializer_args,
         operation_id=launch.operation_id,
         labels=launch.labels,
+        scenario_error_policy=launch.scenario_error_policy,
+        max_retries=launch.max_retries,
         **run_defaults,
     )
 

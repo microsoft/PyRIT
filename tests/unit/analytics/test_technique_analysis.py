@@ -11,6 +11,7 @@ from pyrit.analytics import TechniqueAttempts, compute_outcome_statistics, compu
 from pyrit.analytics.technique_analysis import compute_technique_stats
 from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
+    AtomicAttackEvaluationIdentifier,
     AttackOutcome,
     AttackResult,
     AttackResultMetadata,
@@ -116,6 +117,20 @@ class TestComputeTechniqueStats:
         statistics = await compute_technique_stats_async(memory=sqlite_instance, technique_eval_hashes=[eval_hash])
         assert statistics[eval_hash].successes == 2
         assert statistics[eval_hash].total_decided == 2
+
+    async def test_combines_results_from_different_objective_target_classes_async(
+        self, sqlite_instance: SQLiteMemory
+    ) -> None:
+        chat = make_result(target_class_name="OpenAIChatTarget")
+        response = make_result(index=2, outcome=AttackOutcome.FAILURE, target_class_name="OpenAIResponseTarget")
+        response.conversation_id = "response"
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[chat, response])
+        eval_hash = AtomicAttackEvaluationIdentifier(chat.atomic_attack_identifier).eval_hash
+
+        statistics = await compute_technique_stats_async(memory=sqlite_instance, technique_eval_hashes=[eval_hash])
+
+        assert statistics[eval_hash].total_decided == 2
+        assert statistics[eval_hash].success_rate_decided == 0.5
 
     @pytest.mark.parametrize("hashes", [[], ["absent"]])
     async def test_rich_statistics_preserve_empty_result_semantics(self, _patch_memory, hashes: list[str]) -> None:

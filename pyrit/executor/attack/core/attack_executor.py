@@ -12,7 +12,7 @@ import copy
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
@@ -22,6 +22,7 @@ from typing import (
     TypeVar,
 )
 
+from pyrit.common import print_deprecation_message
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
 from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
 from pyrit.executor.attack.core.attack_strategy import (
@@ -30,7 +31,11 @@ from pyrit.executor.attack.core.attack_strategy import (
     AttackStrategyContextT,
     AttackStrategyResultT,
 )
-from pyrit.models import AtomicAttackIdentifier, AttackSeedGroup
+from pyrit.models import (
+    AtomicAttackIdentifier,
+    AttackSeedGroup,
+)
+from pyrit.prompt_target import ensure_targets_healthy_async, target_health_checks_enabled
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -58,6 +63,56 @@ def _observe_interrupted_executions(
         yield
     finally:
         _interrupted_observer.reset(token)
+
+
+class _ObjectiveGate(Protocol):
+    """Decides whether each objective may start, and hears how it ended."""
+
+    def should_start(self) -> bool: ...
+
+    def record(self, outcome: object) -> None: ...
+
+
+class _ObjectiveNotStarted(Exception):  # noqa: N818
+    """Returned for an objective that the gate didn't let start. Nothing was sent, so it isn't an error."""
+
+
+_objective_gate: ContextVar[_ObjectiveGate | None] = ContextVar("objective_gate", default=None)
+
+
+@contextmanager
+def _gate_objectives(gate: _ObjectiveGate | None) -> Generator[None, None, None]:
+    """Ask ``gate`` before each objective that starts in this scope. None asks nobody."""
+    token = _objective_gate.set(gate)
+    try:
+        yield
+    finally:
+        _objective_gate.reset(token)
+
+
+@contextmanager
+def _pass_objective_gate() -> Generator[_ObjectiveGate | None, None, None]:
+    """
+    Admit one objective through the gate, and report the exception if it raises.
+
+    The attacks that a compound attack starts for this objective are part of it, so they have no gate.
+
+    Yields:
+        _ObjectiveGate | None: The gate to report the objective's result to, or None without one.
+
+    Raises:
+        _ObjectiveNotStarted: If the gate doesn't let the objective start.
+    """
+    gate = _objective_gate.get()
+    if gate is not None and not gate.should_start():
+        raise _ObjectiveNotStarted("The run stopped before this objective started.")
+    try:
+        with _gate_objectives(None):
+            yield gate
+    except Exception as error:
+        if gate is not None:
+            gate.record(error)
+        raise
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +301,43 @@ class AttackExecutor:
             self._semaphore_loop = loop
         return self._semaphore
 
+    @staticmethod
+    def get_seed_group_targets(
+        *,
+        attack: AttackStrategy[Any, Any],
+        seed_groups: Sequence[AttackSeedGroup],
+        adversarial_chat: "PromptTarget | None" = None,
+        overrides: Mapping[str, Any] | None = None,
+    ) -> "list[PromptTarget]":
+        """
+        Get every target that executing an attack on seed groups sends to.
+
+        These are the attack's targets for each seed group's scoring expectation (see
+        ``AttackStrategy.get_targets``) and, for a seed group with a simulated conversation, the adversarial chat
+        that writes it and plays the simulated target.
+
+        Args:
+            attack: The attack to execute.
+            seed_groups: The seed groups to execute it on.
+            adversarial_chat: The chat target that generates simulated conversations.
+            overrides: Fields applied to every seed group, as ``execute_attack_from_seed_groups_async`` takes them.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the attack's objective target first.
+        """
+        takes_expectation = "expectation" in {param.name for param in fields(attack.params_type)}
+        targets: list[PromptTarget] = []
+        for seed_group in seed_groups:
+            expectation = (
+                AttackParameters._resolve_seed_expectation(seed_group=seed_group, overrides=dict(overrides or {}))
+                if takes_expectation
+                else None
+            )
+            targets.extend(attack.get_targets(expectation=expectation))
+            if seed_group.has_simulated_conversation and adversarial_chat is not None:
+                targets.append(adversarial_chat)
+        return list({id(target): target for target in targets}.values())
+
     async def execute_attack_from_seed_groups_async(
         self,
         *,
@@ -273,8 +365,7 @@ class AttackExecutor:
             adversarial_chat: Optional chat target for generating adversarial prompts
                 or simulated conversations. Required when seed groups contain
                 SeedSimulatedConversation configurations.
-            objective_scorer: Optional scorer for evaluating simulated conversations.
-                Required when seed groups contain SeedSimulatedConversation configurations.
+            objective_scorer: Deprecated and unused. The attack's own scoring configuration judges it.
             field_overrides: Optional per-seed-group field overrides. If provided,
                 must match the length of seed_groups. Each dict is passed to
                 from_seed_group() as overrides.
@@ -304,6 +395,12 @@ class AttackExecutor:
                 match, or shared and per-task attribution are both provided.
             BaseException: If return_partial_on_failure=False and any objective fails.
         """
+        if objective_scorer is not None:
+            print_deprecation_message(
+                old_item="AttackExecutor.execute_attack_from_seed_groups_async(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
         if not seed_groups:
             raise ValueError("At least one seed_group must be provided")
 
@@ -338,17 +435,27 @@ class AttackExecutor:
         semaphore = self._get_semaphore()
 
         async def build_params_async(*, i: int, sg: AttackSeedGroup) -> AttackParameters:
+            combined_overrides = dict(broadcast_fields)
+            if field_overrides is not None:
+                combined_overrides.update(field_overrides[i])
             async with semaphore:
-                combined_overrides = dict(broadcast_fields)
-                if field_overrides is not None:
-                    combined_overrides.update(field_overrides[i])
-                return await params_type.from_seed_group_async(
-                    seed_group=sg,
-                    adversarial_chat=adversarial_chat,
-                    objective_scorer=objective_scorer,
-                    objective_target=attack.get_objective_target(),
-                    **combined_overrides,
-                )
+                with _pass_objective_gate():
+                    # A target that can't be used fails this seed group before its simulated conversation is generated.
+                    if target_health_checks_enabled():
+                        await ensure_targets_healthy_async(
+                            targets=self.get_seed_group_targets(
+                                attack=attack,
+                                seed_groups=[sg],
+                                adversarial_chat=adversarial_chat,
+                                overrides=combined_overrides,
+                            )
+                        )
+                    return await params_type.from_seed_group_async(
+                        seed_group=sg,
+                        adversarial_chat=adversarial_chat,
+                        objective_target=attack.get_objective_target(),
+                        **combined_overrides,
+                    )
 
         build_results = list(
             await asyncio.gather(
@@ -514,28 +621,35 @@ class AttackExecutor:
 
         async def run_one_async(*, index: int, params: AttackParameters) -> AttackStrategyResultT:
             async with semaphore:
-                context = attack._context_type(params=params)
-                if atomic_attack_identifiers is not None:
-                    context._atomic_attack_identifier = atomic_attack_identifiers[index].model_copy(deep=True)
-                context._result_metadata = (
-                    copy.deepcopy(dict(result_metadata[index])) if result_metadata is not None else {}
-                )
-                task_attribution = attributions[index] if attributions is not None else None
-                if task_attribution is not None:
-                    context._attribution = task_attribution
-                context_key = id(context)
-                started_at = datetime.now(UTC)
-                self._active_contexts[context_key] = (context, started_at, attack)
-                try:
-                    return await attack.execute_with_context_async(context=context)
-                except asyncio.CancelledError:
-                    observer = _interrupted_observer.get()
-                    if observer is not None and context.attack_result_id is not None:
-                        observer(context, started_at=started_at)
-                    raise
-                finally:
-                    persisted_result_ids[index] = context._persisted_attack_result_id
-                    self._active_contexts.pop(context_key, None)
+                with _pass_objective_gate() as gate:
+                    result = await execute_async(index=index, params=params)
+                if gate is not None:
+                    gate.record(result)
+                return result
+
+        async def execute_async(*, index: int, params: AttackParameters) -> AttackStrategyResultT:
+            context = attack._context_type(params=params)
+            if atomic_attack_identifiers is not None:
+                context._atomic_attack_identifier = atomic_attack_identifiers[index].model_copy(deep=True)
+            context._result_metadata = (
+                copy.deepcopy(dict(result_metadata[index])) if result_metadata is not None else {}
+            )
+            task_attribution = attributions[index] if attributions is not None else None
+            if task_attribution is not None:
+                context._attribution = task_attribution
+            context_key = id(context)
+            started_at = datetime.now(UTC)
+            self._active_contexts[context_key] = (context, started_at, attack)
+            try:
+                return await attack.execute_with_context_async(context=context)
+            except asyncio.CancelledError:
+                observer = _interrupted_observer.get()
+                if observer is not None and context.attack_result_id is not None:
+                    observer(context, started_at=started_at)
+                raise
+            finally:
+                persisted_result_ids[index] = context._persisted_attack_result_id
+                self._active_contexts.pop(context_key, None)
 
         tasks = [run_one_async(index=i, params=p) for i, p in enumerate(params_list)]
         # Admitting the batch's Operations once lets every objective finish if one is deleted midway.

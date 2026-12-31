@@ -367,14 +367,9 @@ class PromptNormalizer:
         """
         for converter_configuration in converter_configurations:
             for piece_index, piece in enumerate(message.message_pieces):
-                indexes = converter_configuration.indexes_to_apply
-                data_types = converter_configuration.prompt_data_types_to_apply
-
-                if indexes and piece_index not in indexes:
-                    continue
-                if data_types and piece.converted_value_data_type not in data_types:
-                    continue
-                if piece.has_error() or piece.converted_value_data_type in ("error", "reasoning"):
+                if piece.has_error() or not converter_configuration.applies_to(
+                    index=piece_index, data_type=piece.converted_value_data_type
+                ):
                     continue
 
                 piece.converter_identifiers.extend(

@@ -18,6 +18,7 @@ export const GENERATION_FIELDS: ReadonlyArray<{
 export function generationFieldRange(
   name: keyof RequestGenerationConfig, target?: Pick<TargetInstance, 'generation_ranges'> | null,
 ): readonly [number, number] | undefined {
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- always true while temperature is the only field; the lookup is load-bearing once more fields exist
   const field = GENERATION_FIELDS.find((entry) => entry.name === name)
   if (!field) throw new Error(`Unknown generation option: ${name}`)
   return target?.generation_ranges?.[field.name]
@@ -28,6 +29,7 @@ export function generationFieldError(
   target?: Pick<TargetInstance, 'capabilities' | 'generation_ranges'> | null,
 ): string | undefined {
   if (input === undefined) return undefined
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- always true while temperature is the only field; the lookup is load-bearing once more fields exist
   const field = GENERATION_FIELDS.find((entry) => entry.name === name)
   if (!field) throw new Error(`Unknown generation option: ${name}`)
   if (!target?.capabilities?.[field.capability]) return `This target does not support runtime ${name}.`

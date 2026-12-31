@@ -75,6 +75,8 @@ def _mock_prompt_target(*, identifier: ComponentIdentifier | None = None) -> Mag
     mock_target.get_identifier.return_value = identifier if identifier is not None else _mock_target_identifier()
     mock_target.capabilities = TargetCapabilities()
     mock_target.generation_ranges = {}
+    mock_target.health = None
+    mock_target.capability_detection_error = None
     return mock_target
 
 
@@ -215,7 +217,7 @@ class TestGetTarget:
         assert result.identifier.class_name == "MockTarget"
 
     async def test_list_targets_includes_extra_params_in_target_specific(self) -> None:
-        """Test that extra identifier params (reasoning_effort etc.) appear in target_specific_params."""
+        """Test that extra identifier params (reasoning_summary etc.) appear in target_specific_params."""
         service = TargetService()
 
         identifier = ComponentIdentifier(
@@ -238,8 +240,8 @@ class TestGetTarget:
         assert len(result.items) == 1
         target = result.items[0]
         assert target.identifier.temperature == 1.0
+        assert target.identifier.reasoning_effort == "high"
         assert target.target_specific_params is not None
-        assert target.target_specific_params["reasoning_effort"] == "high"
         assert target.target_specific_params["reasoning_summary"] == "auto"
         assert target.target_specific_params["max_output_tokens"] == 4096
 
@@ -1871,7 +1873,7 @@ class TestFrontendBackendCompatibilitySync:
     """
 
     def test_target_eval_params_match_frontend_iscompatible(self) -> None:
-        """TARGET_EVAL_PARAMS must be exactly {underlying_model_name, temperature, top_p}.
+        """TARGET_EVAL_PARAMS must be exactly the params the frontend compares.
 
         If this fails, someone added or removed a param from TARGET_EVAL_PARAMS.
         Update the frontend isCompatible() function in CreateTargetDialog.tsx
@@ -1879,7 +1881,14 @@ class TestFrontendBackendCompatibilitySync:
         """
         from pyrit.models import TARGET_EVAL_PARAMS
 
-        expected = {"underlying_model_name", "temperature", "top_p"}
+        expected = {
+            "underlying_model_name",
+            "temperature",
+            "top_p",
+            "reasoning_effort",
+            "http_request_fingerprint",
+            "error_status_version",
+        }
         assert expected == TARGET_EVAL_PARAMS, (
             f"TARGET_EVAL_PARAMS changed to {TARGET_EVAL_PARAMS}. "
             f"Update the frontend isCompatible() in CreateTargetDialog.tsx to match, "
@@ -2037,8 +2046,13 @@ class TestSaveTarget:
         service = TargetService()
         owner = SavedEntryOwner(oid="00000000-0000-0000-0000-000000000001", name="Ada")
 
-        target = await service.create_target_async(request=_save_request(), owner=owner, recipes_source=str(tmp_path))
+        with patch("pyrit.backend.services.target_service.release_component_async", new_callable=AsyncMock) as release:
+            target = await service.create_target_async(
+                request=_save_request(), owner=owner, recipes_source=str(tmp_path)
+            )
 
+        # The registry holds the saved target now, so saving it mustn't release it.
+        release.assert_not_awaited()
         assert target.origin is RegistryEntryOrigin.SAVED
         assert _saved_document(tmp_path, "contoso_gpt4o") == {
             "schema_version": 1,
@@ -2127,7 +2141,11 @@ class TestSaveTarget:
     async def test_a_saved_file_with_the_name_is_a_conflict_that_leaves_the_file(self, tmp_path: Path) -> None:
         service = TargetService()
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.TARGETS, source=str(tmp_path))
-        storage.create_recipe(name="contoso_gpt4o", recipe=ComponentRecipe(class_module="m", class_name="TextTarget"))
+        storage.save_recipe(
+            name="contoso_gpt4o",
+            recipe=ComponentRecipe(class_module="m", class_name="TextTarget"),
+            expected_version=None,
+        )
         before = (tmp_path / "targets" / "contoso_gpt4o.json").read_bytes()
 
         with (

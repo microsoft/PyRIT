@@ -3,7 +3,12 @@
 
 """Tests for scorer API routes."""
 
+import abc
+import functools
+import inspect
 import json
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -86,6 +91,157 @@ class _RoutePythonOnlyScorer(_RouteLeafScorer):
         self.dependency = dependency
 
 
+class _RouteStaleSignatureScorer(_RouteLeafScorer):
+    # The published signature says label is required, but the constructor has a default for it.
+    __signature__ = inspect.Signature([inspect.Parameter("label", inspect.Parameter.KEYWORD_ONLY)])
+
+
+def _default_label(init: Callable[..., None]) -> Callable[..., None]:
+    @functools.wraps(init)
+    def wrapper(self: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("label", "from-decorator")
+        inspect.signature(init).bind(self, **kwargs)
+        init(self, **kwargs)
+
+    return wrapper
+
+
+def _default_label_then_fail(init: Callable[..., None]) -> Callable[..., None]:
+    @functools.wraps(init)
+    def wrapper(self: Any, **kwargs: Any) -> None:
+        _default_label(init)(self, **kwargs)
+        raise TypeError("intentional type error")
+
+    return wrapper
+
+
+class _RouteWrappedDefaultScorer(_RouteLeafScorer):
+    @_default_label
+    def __init__(self, *, label: str) -> None:
+        super().__init__(label=label)
+
+
+class _RouteWrappedTypeErrorScorer(_RouteLeafScorer):
+    @_default_label
+    def __init__(self, *, label: str) -> None:
+        raise TypeError("intentional type error")
+
+
+class _RouteWrappedPostInitTypeErrorScorer(_RouteLeafScorer):
+    @_default_label_then_fail
+    def __init__(self, *, label: str) -> None:
+        super().__init__(label=label)
+
+
+class _RouteWrappedMissingModeScorer(_RouteLeafScorer):
+    @_default_label
+    def __init__(self, *, label: str, mode: str) -> None:
+        super().__init__(label=label)
+
+
+class _RouteStaleSignatureModeScorer(_RouteStaleSignatureScorer):
+    def __init__(self, *, mode: str) -> None:
+        super().__init__()
+
+
+class _RouteStaleInitSignatureScorer(_RouteLeafScorer):
+    def __init__(self, *, mode: str) -> None:
+        super().__init__()
+
+    # The signature set on __init__ says label, but Python binds to the code, which takes mode.
+    __init__.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+        [
+            inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+            inspect.Parameter("label", inspect.Parameter.KEYWORD_ONLY),
+        ]
+    )
+
+
+class _RouteKwargsScorer(_RouteLeafScorer):
+    def __init__(self, *, label: str, **kwargs: Any) -> None:
+        super().__init__(label=label)
+
+
+class _RouteNewArgumentScorer(_RouteKwargsScorer):
+    def __new__(cls, *, mode: str, **kwargs: Any) -> "_RouteNewArgumentScorer":
+        return super().__new__(cls)
+
+
+def _supply_label(init: Callable[..., None]) -> Callable[..., None]:
+    # The wrapper takes mode itself, so Python rejects a call without it before the wrapper runs.
+    @functools.wraps(init)
+    def wrapper(self: Any, *, mode: str, **kwargs: Any) -> None:
+        kwargs.setdefault("label", "from-decorator")
+        init(self, mode=mode, **kwargs)
+
+    return wrapper
+
+
+class _RouteWrapperSignatureScorer(_RouteLeafScorer):
+    @_supply_label
+    def __init__(self, *, label: str, mode: str) -> None:
+        super().__init__(label=label)
+
+
+class _SupplyLabelMeta(abc.ABCMeta):
+    def __call__(cls, *, mode: str, **kwargs: Any) -> Any:
+        kwargs.setdefault("label", "from-metaclass")
+        return super().__call__(mode=mode, **kwargs)
+
+
+class _RouteMetaclassScorer(_RouteLeafScorer, metaclass=_SupplyLabelMeta):
+    def __init__(self, *, label: str, mode: str) -> None:
+        super().__init__(label=label)
+
+
+class _RouteAbstractScorer(_RouteLeafScorer):
+    def __init__(self, *, mode: str) -> None:
+        super().__init__()
+
+    @abc.abstractmethod
+    def _extra(self) -> None: ...
+
+
+class _RouteStaticInitScorer(_RouteLeafScorer):
+    @staticmethod
+    def __init__(self: Any, *, label: str, mode: str) -> None:
+        pass
+
+
+def _no_receiver_init(*, label: str, mode: str) -> None:
+    pass
+
+
+class _RouteNoReceiverScorer(_RouteLeafScorer):
+    # No slot for the instance, so Python rejects the call whatever is supplied.
+    __init__ = _no_receiver_init
+
+
+class _ShowOtherInitMeta(abc.ABCMeta):
+    # Attribute lookup shows a different __init__ from the one Python calls.
+    def __getattribute__(cls, name: str) -> Any:
+        if name == "__init__":
+            return vars(_RouteKwargsScorer)["__init__"]
+        return super().__getattribute__(name)
+
+
+class _RouteShownInitScorer(_RouteLeafScorer, metaclass=_ShowOtherInitMeta):
+    def __init__(self, *, mode: str) -> None:
+        super().__init__()
+
+
+class _ShadowDictMeta(abc.ABCMeta):
+    # A metaclass __dict__ makes inspect.getattr_static skip the class and read a base's __init__ instead.
+    @property
+    def __dict__(cls) -> Any:  # ty: ignore[override-of-final-variable]
+        return type.__dict__["__dict__"].__get__(cls)
+
+
+class _RouteShadowDictScorer(_RouteKwargsScorer, metaclass=_ShadowDictMeta):
+    def __init__(self, *, mode: str) -> None:
+        super().__init__(label="from-child")
+
+
 @pytest.fixture(autouse=True)
 def reset_scorer_registries():
     """Reset registry state and the service cache between API tests."""
@@ -104,6 +260,22 @@ def _register_test_scorers() -> ScorerRegistry:
     registry.register_class(_RouteCompositeScorer)
     registry.register_class(_RouteFailingScorer)
     registry.register_class(_RoutePythonOnlyScorer)
+    registry.register_class(_RouteStaleSignatureScorer)
+    registry.register_class(_RouteWrappedDefaultScorer)
+    registry.register_class(_RouteWrappedTypeErrorScorer)
+    registry.register_class(_RouteWrappedPostInitTypeErrorScorer)
+    registry.register_class(_RouteWrappedMissingModeScorer)
+    registry.register_class(_RouteStaleSignatureModeScorer)
+    registry.register_class(_RouteNewArgumentScorer)
+    registry.register_class(_RouteWrapperSignatureScorer)
+    registry.register_class(_RouteMetaclassScorer)
+    registry.register_class(_RouteAbstractScorer)
+    registry.register_class(_RouteStaticInitScorer)
+    registry.register_class(_RouteStaleInitSignatureScorer)
+    registry.register_class(_RouteNoReceiverScorer)
+    registry.register_class(_RouteShownInitScorer)
+    registry.register_class(_RouteShadowDictScorer)
+    registry.register_class(_RouteKwargsScorer)
     return registry
 
 
@@ -189,6 +361,86 @@ def test_failed_scorer_creation_never_registers_instance(
     assert response.status_code == expected_status
     assert registry.instances.get(name) is None
     assert client.get(f"/api/scorers/{name}").status_code == 404
+
+
+@pytest.mark.parametrize("register", [True, False])
+@pytest.mark.parametrize(
+    ("type_name", "label"),
+    [
+        ("_RouteStaleSignatureScorer", "leaf"),
+        ("_RouteWrappedDefaultScorer", "from-decorator"),
+    ],
+)
+def test_scorer_creation_accepts_what_the_constructor_accepts(
+    compatibility_headers: dict[str, str], *, type_name: str, label: str, register: bool
+) -> None:
+    """Parameters are only reported missing after the constructor call fails, whatever the signature says."""
+    registry = _register_test_scorers()
+    client = TestClient(app, headers=compatibility_headers)
+    body: dict[str, Any] = {"type": type_name, "params": {}, "register": register}
+    if register:
+        body["name"] = "custom"
+
+    response = client.post("/api/scorers", json=body)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["identifier"]["label"] == label
+    assert registry.instances.get_names() == (["custom"] if register else [])
+
+
+@pytest.mark.parametrize("register", [True, False])
+@pytest.mark.parametrize(
+    ("type_name", "expected_status", "detail_end"),
+    [
+        # **kwargs isn't a missing parameter.
+        ("_RouteKwargsScorer", 400, "'_RouteKwargsScorer' is missing required parameter(s): label"),
+        # The names come from the __init__ that failed to bind, not from the class's published signature.
+        (
+            "_RouteStaleSignatureModeScorer",
+            400,
+            "'_RouteStaleSignatureModeScorer' is missing required parameter(s): mode",
+        ),
+        # The names come from the __init__ Python calls, not from attribute lookup.
+        ("_RouteShownInitScorer", 400, "'_RouteShownInitScorer' is missing required parameter(s): mode"),
+        ("_RouteShadowDictScorer", 400, "'_RouteShadowDictScorer' is missing required parameter(s): mode"),
+        # The original error is kept when something other than __init__ may have rejected the arguments:
+        # a __new__, a decorator's wrapper or a metaclass __call__ with its own signature, the abstract-class
+        # check, an __init__ that isn't called with the instance, or one with a signature set on it.
+        ("_RouteNewArgumentScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
+        ("_RouteWrapperSignatureScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
+        ("_RouteMetaclassScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
+        # Python 3.12 started quoting the method name in the abstract-class error.
+        (
+            "_RouteAbstractScorer",
+            500,
+            "abstract method '_extra'" if sys.version_info >= (3, 12) else "abstract method _extra",
+        ),
+        ("_RouteStaticInitScorer", 500, "missing 1 required positional argument: 'self'"),
+        ("_RouteStaleInitSignatureScorer", 500, "missing 1 required keyword-only argument: 'mode'"),
+        # So is an error that isn't only about missing arguments, even when one is also missing.
+        ("_RouteNoReceiverScorer", 500, "takes 0 positional arguments but 1 was given"),
+        # So is any TypeError that passed through other code, such as a decorator, even one that came
+        # from Signature.bind or names a parameter the class requires.
+        ("_RouteWrappedTypeErrorScorer", 500, ": intentional type error"),
+        ("_RouteWrappedPostInitTypeErrorScorer", 500, ": intentional type error"),
+        ("_RouteWrappedMissingModeScorer", 500, "argument: 'mode'"),
+    ],
+)
+def test_scorer_creation_reports_missing_parameters_only_when_they_are_missing(
+    compatibility_headers: dict[str, str], *, type_name: str, expected_status: int, detail_end: str, register: bool
+) -> None:
+    """A TypeError from the constructor becomes a 400 only when required parameters were not supplied."""
+    registry = _register_test_scorers()
+    client = TestClient(app, headers=compatibility_headers)
+    body: dict[str, Any] = {"type": type_name, "params": {}, "register": register}
+    if register:
+        body["name"] = "custom"
+
+    response = client.post("/api/scorers", json=body)
+
+    assert response.status_code == expected_status, response.text
+    assert response.json()["detail"].endswith(detail_end)
+    assert registry.instances.get_names() == []
 
 
 @pytest.mark.parametrize("register", [True, False])

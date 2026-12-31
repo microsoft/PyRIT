@@ -28,7 +28,7 @@ export function formatEffectiveParameterPreview(
 }
 
 export function formatCarriedParameterPreview(value: unknown): string {
-  return typeof value === 'string' ? value : JSON.stringify(value) ?? 'Not set'
+  return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
 export function estimateFromState(state: ScenarioRunEstimateState): ScenarioRunEstimate | undefined {

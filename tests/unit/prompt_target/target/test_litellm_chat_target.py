@@ -27,6 +27,7 @@ from pyrit.exceptions import (
     RateLimitException,
     get_retry_max_num_attempts,
 )
+from pyrit.exceptions.exception_classes import retry_attempt_limit
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
@@ -958,6 +959,14 @@ def test_identifier_excludes_passthrough_credentials() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_retry_attempt_limit_caps_litellms_retries(target):
+    messages = [{"role": "user", "content": "hi"}]
+    with retry_attempt_limit(1):
+        body = target._construct_request_body(messages=messages, json_config=_disabled_json_config())
+    assert target._num_retries > 0
+    assert body["num_retries"] == 0
+
+
 def test_construct_request_body_basics(target):
     messages = [{"role": "user", "content": "hi"}]
     body = target._construct_request_body(messages=messages, json_config=_disabled_json_config())
@@ -1223,6 +1232,18 @@ async def test_send_prompt_parses_audio_response(patch_central_database, litellm
     assert transcript_piece.prompt_metadata.get("transcription") == "audio"
     audio_piece = next(p for p in pieces if p.converted_value_data_type == "audio_path")
     assert audio_piece.converted_value == "/path/to/audio.wav"
+
+
+async def test_replay_skips_reasoning_only_history_async(
+    target: LiteLLMChatTarget, litellm_stub: Any, sqlite_instance: SQLiteMemory
+) -> None:
+    history = MessagePiece(
+        role="assistant", original_value="reasoning", original_value_data_type="reasoning", conversation_id="convo"
+    )
+    await sqlite_instance.add_message_to_memory_async(request=history.to_message())
+    litellm_stub.acompletion = AsyncMock(return_value=_mock_response())
+    await target.send_prompt_async(message=_user_message("Continue"))
+    assert litellm_stub.acompletion.await_args.kwargs["messages"] == [{"role": "user", "content": "Continue"}]
 
 
 async def test_send_prompt_replays_audio_response_as_transcript_without_audio_input(patch_central_database, tmp_path):

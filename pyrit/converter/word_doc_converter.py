@@ -7,6 +7,7 @@ import ast
 import asyncio
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path  # noqa: TC003 - registry annotation resolution
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
 
     from pyrit.memory import DataTypeSerializer
     from pyrit.models import ComponentIdentifier, PromptDataType, SeedPrompt
+
+
+_UNSTORABLE_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 @dataclass
@@ -154,12 +158,14 @@ class WordDocConverter(Converter):
             ``output_text`` and ``output_type="binary_path"``.
 
         Raises:
-            ValueError: If the input type is not supported.
+            ValueError: If the input type is not supported, or the content holds a character
+                that a Word document cannot store.
         """
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
         content = self._prepare_content(prompt)
+        self._reject_unstorable_characters(content)
 
         if self._injection_config.existing_docx:
             doc_bytes = await asyncio.to_thread(self._inject_into_existing_docx, content)
@@ -169,6 +175,27 @@ class WordDocConverter(Converter):
         serializer = await self._serialize_docx_async(doc_bytes)
 
         return ConverterResult(output_text=serializer.value, output_type="binary_path")
+
+    @staticmethod
+    def _reject_unstorable_characters(content: str) -> None:
+        """
+        Reject content holding a character that the Word XML format cannot carry.
+
+        Args:
+            content (str): The rendered content bound for the document.
+
+        Raises:
+            ValueError: If the content holds such a character.
+        """
+        found = sorted({match.group() for match in _UNSTORABLE_CHARACTERS.finditer(content)})
+        if not found:
+            return
+        listed = ", ".join(f"U+{ord(character):04X}" for character in found)
+        raise ValueError(
+            f"A Word document cannot store {listed}. Of the C0 control characters it keeps only tab (U+0009), "
+            "newline (U+000A) and carriage return (U+000D), and it cannot store a surrogate, U+FFFE or "
+            "U+FFFF. Remove these characters from the prompt, or drop the converter that inserts them."
+        )
 
     @staticmethod
     def _parse_template_mapping(*, prompt: str) -> dict[str, Any]:
