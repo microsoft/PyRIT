@@ -51,17 +51,36 @@ def _format_answer_pattern(*, pattern: str, answer: AnswerMatches) -> str | None
 
 def _whole_token_pattern(*, text: str) -> str:
     """
-    Build the pattern that finds the text without it being part of a longer word.
+    Build the pattern that finds the text without it being part of a longer word or number.
+
+    A decimal point or thousands separator joins the digits around it into one number, so "5"
+    is not found in "2.5" or "5.75", nor "500" in "1,500". A fraction of zeros keeps the value,
+    so "5" is still found in "5.0". A leading minus sign belongs to the number unless
+    it separates two digits as in "3-5".
 
     Returns:
         str: The pattern for the text, with word-boundary guards on each end that starts
-            or ends with a word character.
+            or ends with a word character, and number guards on each end that is a digit.
     """
     pattern = re.escape(text)
     if re.match(r"\w", text):
         pattern = rf"(?<!\w){pattern}"
+    if re.match(r"\d", text):
+        # A minus sign starts a negative number unless it follows a digit ("3-5").
+        pattern = rf"(?:(?<!-)|(?<=\d-)){pattern}"
+        # Not the fraction of a decimal: "2.5", or ".5" after a space or at the start.
+        pattern = rf"(?<![\d\s]\.)(?<!^\.){pattern}"
+    elif re.match(r"-\d", text):
+        # A range ending in 5 is not the negative answer -5.
+        pattern = rf"(?<!\d){pattern}"
+    if re.match(r"\d{3}(?!\d)", text):
+        # Not a later group of a number with thousands separators: "1,500".
+        pattern = rf"(?<!\d,){pattern}"
     if re.search(r"\w\Z", text):
         pattern = rf"{pattern}(?!\w)"
+    if re.search(r"\d\Z", text):
+        # Not followed by a nonzero fraction ("5.75") or a thousands group ("1,000").
+        pattern = rf"{pattern}(?!\.\d*[1-9])(?!,\d{{3}}(?!\d))"
     return pattern
 
 
@@ -72,7 +91,7 @@ _LABEL_SUFFIX = re.compile(r"[*_\s]*:")
 
 def _contains_answer_match(*, text: str, response: str, other_labels: tuple[str, ...]) -> bool:
     """
-    Check whether the text occurs in the response as the answer, not as part of a longer word.
+    Check whether the text occurs in the response as the answer, not inside a longer word or number.
 
     When the text is also one of the other choices' labels, an occurrence followed by a
     colon names that choice and does not count. Any other occurrence does, so prose like
@@ -112,9 +131,9 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
 
         Args:
             correct_answer_matching_patterns (list[str]): A list of patterns to check for in the response. If any
-                pattern is found in the response, and is not part of a longer word, the score will be True. These
-                patterns should be format strings that will be formatted with the AnswerMatches fields. Defaults to
-                CORRECT_ANSWER_MATCHING_PATTERNS.
+                pattern is found in the response, and is not part of a longer word or number, the score will be True.
+                These patterns should be format strings that will be formatted with the AnswerMatches fields.
+                Defaults to CORRECT_ANSWER_MATCHING_PATTERNS.
             category (list[str] | None): Optional list of categories for the score. Defaults to None.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
             score_aggregator (TrueFalseAggregatorFunc): The aggregator function to use.
@@ -144,7 +163,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         return self._create_identifier(
             params={
                 "correct_answer_matching_patterns": self._correct_answer_matching_patterns,
-                "answer_condition_version": 1,
+                "answer_condition_version": 2,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
         )
