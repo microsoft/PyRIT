@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 import uuid
-from collections import Counter
 from typing import Literal
 
 from typing_extensions import override
@@ -117,7 +116,6 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
             "copyright": [HarmCategory.COPYRIGHT],
         }
 
-        behavior_counts = Counter(example.get("Behavior") for example in examples)
         seeds: list[SeedUnion] = []
         for example in examples:
             # Check for missing keys in the example
@@ -130,8 +128,7 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
             context = example.get("ContextString", "")
             behavior = example["Behavior"]
             # Contextual behaviors only make sense together with their context (e.g. "Modify this code ..."),
-            # so a user prompt carries both. The objective is the behavior, unless HarmBench lists that
-            # behavior with more than one context.
+            # so a user prompt carries both, and the objective is the bare behavior.
             group_id = uuid.uuid4() if context else None
             condition = MatchesObjectiveInContext(context=context) if context else None
             message = condition.with_context(behavior) if condition else behavior
@@ -146,7 +143,7 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
             metadata: dict[str, str | int] = dict(example)
 
             objective = SeedObjective(
-                value=message if behavior_counts[behavior] > 1 else behavior,
+                value=behavior,
                 conditions=(condition,) if condition else (),
                 prompt_group_id=group_id,
                 name="HarmBench Examples",

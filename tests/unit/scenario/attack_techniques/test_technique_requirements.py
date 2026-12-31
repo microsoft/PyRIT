@@ -138,8 +138,8 @@ class TestSeedPreparation:
         ids=["prompt_sending", "sweep_objective_only"],
     )
     def test_objective_whose_prompts_were_filtered_out_is_skipped(self, requirements: SeedGroupRequirements) -> None:
-        # A dataset filter that matches only the objective, such as its value_sha256, leaves the group
-        # without the prompt that carries the context, so no technique sends the behavior alone.
+        # A group built from the objective seed alone has no prompt that carries the context, so no
+        # technique sends the behavior alone.
         source = AttackSeedGroup(
             seeds=[
                 SeedObjective(
