@@ -76,6 +76,20 @@ def test_explicit_mapping_with_case_only_duplicate_values_is_rejected():
         LetterBijectionConverter(mapping={"a": "x", "b": "X"})
 
 
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        {"a": "σ", "b": "ς"},  # both upper-case to Σ
+        {"a": "ß", "b": "ss"},  # both upper-case to SS
+        {"a": "ﬀ", "b": "ff"},  # both upper-case to FF
+        {"a": "SS", "b": "ß"},  # one value is the other's upper-case form
+    ],
+)
+def test_explicit_mapping_with_uppercase_colliding_values_is_rejected(mapping: dict[str, str]):
+    with pytest.raises(ValueError, match="must be one-to-one"):
+        LetterBijectionConverter(mapping=mapping)
+
+
 def test_explicit_mapping_with_empty_value_is_rejected():
     with pytest.raises(ValueError, match="must not be empty"):
         LetterBijectionConverter(mapping={"a": "", "b": "y"})
@@ -771,6 +785,17 @@ def test_token_converter_rejects_code_words_decode_cannot_read(invalid_code_word
             tokenizer=_mock_tokenizer({word: i for i, word in enumerate(_PLAIN_VOCAB_WORDS)}),
             mapping=dict(zip(string.ascii_lowercase, [invalid_code_word, *_PLAIN_VOCAB_WORDS[:25]], strict=True)),
         )
+
+
+def test_token_converter_generated_mapping_never_contains_uppercase_colliding_words():
+    # "straße" and "strasse" both upper-case to "STRASSE", so a generated
+    # mapping containing both would encode two letters identically.
+    words = [*_PLAIN_VOCAB_WORDS[:25], "straße", "strasse"]
+    converter = TokenBijectionConverter(
+        tokenizer=_mock_tokenizer({word: i for i, word in enumerate(words)}),
+        seed=3,
+    )
+    assert not {"straße", "strasse"} <= set(converter.mapping.values())
 
 
 async def test_token_converter_literal_hyphen_is_distinct_from_delimiter():

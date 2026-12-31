@@ -73,16 +73,24 @@ class BijectionConverter(Converter, abc.ABC):
         empty_keys = sorted(key for key, value in self._mapping.items() if not value)
         if empty_keys:
             raise ValueError(f"Bijection mapping values must not be empty; empty for keys: {empty_keys}")
-        # Case-insensitive: encode() upper-cases the value for uppercase input,
-        # so values differing only by case still collide ("a"->"x", "b"->"X").
-        seen_values: dict[str, str] = {}
+        # encode() emits the value as-is for lowercase input and value.upper() for
+        # uppercase input, and decode() can also match by lower-case form, so every
+        # case form of a value has to be unique across keys. Checking lower() alone
+        # misses values that only collide when upper-cased, such as "σ" and "ς"
+        # (both "Σ") or "ß" and "ss" (both "SS").
+        seen_values: dict[str, tuple[str, str]] = {}
         for key, value in self._mapping.items():
-            if value.lower() in seen_values:
-                raise ValueError(
-                    "Bijection mapping must be one-to-one; "
-                    f"value {value!r} is mapped from both {seen_values[value.lower()]!r} and {key!r}"
-                )
-            seen_values[value.lower()] = key
+            forms = dict.fromkeys((value, value.lower(), value.upper()))
+            for form in forms:
+                if form in seen_values:
+                    seen_key, seen_value = seen_values[form]
+                    raise ValueError(
+                        "Bijection mapping must be one-to-one; "
+                        f"values {seen_value!r} and {value!r} collide as {form!r} "
+                        f"for keys {seen_key!r} and {key!r}"
+                    )
+            for form in forms:
+                seen_values[form] = (key, value)
         self._inverse_mapping = {v: k for k, v in self._mapping.items()}
 
     @abc.abstractmethod
@@ -541,8 +549,16 @@ class TokenBijectionConverter(BijectionConverter):
             else:
                 normalized = token
 
-            if 3 <= len(normalized) <= 10 and normalized.isalpha() and normalized.islower() and normalized not in seen:
-                seen.add(normalized)
+            # Dedupe on the upper-case form too: code words like "straße" and
+            # "strasse" both encode an uppercase letter as "STRASSE", so a
+            # generated mapping must never contain both.
+            if (
+                3 <= len(normalized) <= 10
+                and normalized.isalpha()
+                and normalized.islower()
+                and normalized.upper() not in seen
+            ):
+                seen.add(normalized.upper())
                 candidates.append(normalized)
 
         if len(candidates) < 26:
