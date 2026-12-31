@@ -625,6 +625,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             # otherwise be lost precisely where a red teamer most wants to see it.
             capture_usage_and_finish_reason(pieces=filter_message.message_pieces, response=response)
             self._capture_response_cost(pieces=filter_message.message_pieces, response=response)
+            self._record_tool_capture(pieces=filter_message.message_pieces, response=response)
             return filter_message
 
         # A response cut off at the token limit may legitimately carry a partial answer (or no
@@ -768,11 +769,13 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
                 empty_message = build_empty_truncated_response(request=request)
                 capture_usage_and_finish_reason(pieces=empty_message.message_pieces, response=response)
                 self._capture_response_cost(pieces=empty_message.message_pieces, response=response)
+                self._record_tool_capture(pieces=empty_message.message_pieces, response=response)
                 empty_message.message_pieces[0].mark_as_truncated()
                 return empty_message
             raise EmptyResponseException(message="Failed to extract any response content from LiteLLM.")
         capture_usage_and_finish_reason(pieces=pieces, response=response)
         self._capture_response_cost(pieces=pieces, response=response)
+        self._record_tool_capture(pieces=pieces, response=response)
         if truncated:
             pieces[0].mark_as_truncated()
         return Message(message_pieces=pieces)

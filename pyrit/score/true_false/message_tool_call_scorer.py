@@ -192,9 +192,9 @@ class MessageToolCallScorer(TrueFalseScorer):
 
     Absence counts only when the stored messages are complete: every outbound request through the
     scored message has a stored response, and the target recorded complete ``ToolCaptureCoverage``
-    on every model response. ``OpenAIResponseTarget`` records it when it runs the model's function
-    calls itself and the provider ran no tool of its own. Then a required tool with no stored
-    execution makes the score false.
+    on every model response. ``OpenAIResponseTarget``, and the Chat Completions targets when they have
+    tools, record it when they run the model's function calls themselves and the provider ran no tool
+    of its own. Then a required tool with no stored execution makes the score false.
 
     An exhaustive condition is false when a stored execution of a tool the condition does not name
     exists. It is true only from complete stored messages, and otherwise undetermined.

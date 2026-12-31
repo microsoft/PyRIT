@@ -155,4 +155,5 @@ class ClaudeChatTarget(LiteLLMChatTarget):
         capture_usage_and_finish_reason(pieces=pieces, response=response)
         if cost is not None:
             pieces[0].prompt_metadata["token_usage_cost"] = cost
+        self._record_tool_capture(pieces=pieces, response=response)
         return Message(message_pieces=pieces)

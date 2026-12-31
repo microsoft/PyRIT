@@ -407,6 +407,17 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             return "text"
         return message_piece.converted_value_data_type
 
+    def _handle_content_filter_response(self, *, response: Any, request: MessagePiece) -> Message:
+        """
+        Build the blocked response, recording tool coverage as for any other completion.
+
+        Returns:
+            Message: The error message for the filtered response.
+        """
+        message = super()._handle_content_filter_response(response=response, request=request)
+        self._record_tool_capture(pieces=message.message_pieces, response=response)
+        return message
+
     async def _construct_message_from_response_async(self, response: ChatCompletion, request: MessagePiece) -> Message:
         """
         Construct a Message from a ChatCompletion response.
@@ -440,12 +451,14 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             if truncated:
                 empty_message = build_empty_truncated_response(request=request)
                 self._capture_response_metadata(response=response, pieces=empty_message.message_pieces)
+                self._record_tool_capture(pieces=empty_message.message_pieces, response=response)
                 empty_message.message_pieces[0].mark_as_truncated()
                 return empty_message
             raise EmptyResponseException(message="Failed to extract any response content.")
 
         # Capture token usage and the stop reason from the API response into the first piece.
         self._capture_response_metadata(response=response, pieces=pieces)
+        self._record_tool_capture(pieces=pieces, response=response)
         if truncated:
             pieces[0].mark_as_truncated()
 

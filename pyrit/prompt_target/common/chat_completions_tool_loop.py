@@ -10,8 +10,17 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from typing import Any, ClassVar
 
-from pyrit.models import Message, PromptDataType, ProviderTraceReference, ToolDefinition
+from pyrit.models import (
+    Message,
+    MessagePiece,
+    PromptDataType,
+    ProviderTraceReference,
+    ToolCaptureCoverage,
+    ToolCaptureGap,
+    ToolDefinition,
+)
 from pyrit.models.messages.chat_message import FunctionCall
+from pyrit.prompt_target.common.chat_completions_tool_capture import chat_tool_capture_coverage
 from pyrit.prompt_target.common.tool_call_history import (
     TOOL_CALL_INPUT_MODALITIES,
     parse_function_call,
@@ -191,6 +200,33 @@ class _ChatCompletionsToolLoopMixin(ABC):
         """
         if tools:
             body["tools"] = [*body.get("tools", []), *(_chat_tool_definition(tool) for tool in tools)]
+
+    def _record_tool_capture(self, *, pieces: Sequence[MessagePiece], response: Any) -> None:
+        """
+        Record on a model response whether the stored messages will show every tool that ran for it.
+
+        Only a target with configured tools records this. Without them PyRIT runs no tools, and the
+        endpoint may be an agent that runs its own, so absence stays unknown.
+
+        Args:
+            pieces: The response pieces. The coverage goes on the first one.
+            response: The Chat Completions response they were built from.
+        """
+        for piece in pieces:
+            piece.prompt_metadata.pop(ToolCaptureCoverage.METADATA_KEY, None)
+        if not pieces or self._suppress_tools or not (self._direct_tools or self._tool_providers):
+            return
+        if not getattr(response, "choices", None):
+            # The SDK raised on a content filter, so there is no completion to read.
+            return
+        coverage = chat_tool_capture_coverage(response=response, request_parameters=self._extra_body_parameters)
+        if (
+            not self._execute_tools
+            and ToolCaptureGap.CALLS_NOT_EXECUTED not in coverage.gaps
+            and any(piece.converted_value_data_type == "function_call" for piece in pieces)
+        ):
+            coverage = ToolCaptureCoverage(gaps=(*coverage.gaps, ToolCaptureGap.CALLS_NOT_EXECUTED))
+        pieces[0].prompt_metadata.update(coverage.to_metadata())
 
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         """
