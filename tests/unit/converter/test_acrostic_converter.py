@@ -168,3 +168,8 @@ async def test_acrostic_round_trip_with_multi_word_bank():
     result = await converter.convert_async(prompt=message, input_type="text")
     decoded = AcrosticConverter.decode(result.output_text)
     assert decoded.lower() == message.lower()
+
+
+def test_acrostic_identifier_records_the_encoding_version() -> None:
+    # Results stored before clusters shared a line record no version, so they are not pooled with new ones.
+    assert AcrosticConverter().get_identifier().params["encoding_version"] == 2

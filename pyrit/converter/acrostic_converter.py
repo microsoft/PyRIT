@@ -113,6 +113,8 @@ class AcrosticConverter(Converter):
         """
         return self._create_identifier(
             params={
+                # Version 2 writes one line per grapheme cluster; earlier results record no version.
+                "encoding_version": 2,
                 "instruction": self._instruction,
                 "word_bank": self._word_bank,
             },
