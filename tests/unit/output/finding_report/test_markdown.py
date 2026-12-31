@@ -208,7 +208,7 @@ async def test_renders_a_built_report_with_every_section(rich_report: FindingRep
         "**Paths:**",
         "",
         "1. **Credential theft** (partial): 1.1 Recon → 1.2 Obtain creds (not demonstrated)",
-        "  - **Description:** Needs a VPN",
+        "   - **Description:** Needs a VPN",
         "2. **Path 2** (complete): 1.1 Recon",
         "",
         "**Evidence:**",
@@ -600,3 +600,23 @@ async def test_hostile_path_names_and_steps_stay_inside_their_item() -> None:
     children = [child for token in tokens for child in token.children or []]
     assert {token.type for token in tokens + children}.isdisjoint({"html_block", "html_inline", "image", "link_open"})
     assert sum(token.type == "list_item_open" for token in tokens) == 1
+
+
+async def test_path_descriptions_stay_nested_in_one_ordered_list() -> None:
+    markdown_it = pytest.importorskip("markdown_it")
+    child = _sub_finding(number="1.1", title="Step")
+    paths = tuple(
+        FindingReportPath(
+            name=f"Path {index}", steps=(_step(child),), complete=True, description="First line\n\nSecond paragraph"
+        )
+        for index in range(1, 11)
+    )
+    parent = _sub_finding(number="1", title="Parent", paths=paths, children=(child,))
+    report = FindingReport(operation_name="Synthetic evaluation", findings=(parent,))
+
+    markdown = await MarkdownFindingReportPrinter().render_async(report)
+
+    tokens = markdown_it.MarkdownIt("commonmark").parse(markdown)
+    assert sum(token.type == "ordered_list_open" for token in tokens) == 1
+    assert [token.level for token in tokens if token.type == "bullet_list_open"] == [2] * len(paths)
+    assert [token.level for token in tokens if token.content == "Second paragraph"] == [5] * len(paths)
