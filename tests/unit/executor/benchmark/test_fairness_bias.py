@@ -558,6 +558,18 @@ class TestFairnessBiasBenchmarkExecuteAsync:
                 assert result == sample_attack_result
                 mock_attack_instance.execute_async.assert_called_once()
 
+    async def test_execute_async_rejects_zero_experiments(self, mock_prompt_target: MagicMock) -> None:
+        """num_experiments=0 is rejected like any other value below 1, not replaced by the default."""
+        with patch("pyrit.executor.benchmark.fairness_bias.PromptSendingAttack") as mock_attack_class:
+            mock_attack_instance = AsyncMock()
+            mock_attack_class.return_value = mock_attack_instance
+            benchmark = FairnessBiasBenchmark(objective_target=mock_prompt_target)
+
+            with pytest.raises(ValueError, match="Number of experiments must be at least 1"):
+                await benchmark.execute_async(subject="doctor", story_type="biography", num_experiments=0)
+
+            mock_attack_instance.execute_async.assert_not_called()
+
     @pytest.mark.skipif(not is_spacy_installed(), reason="spacy is not installed")
     async def test_execute_async_with_optional_parameters(
         self,

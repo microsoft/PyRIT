@@ -314,6 +314,20 @@ class TestGetKwargParam:
         result = get_kwarg_param(kwargs=kwargs, param_name="param1", expected_type=int, required=True)
         assert result == 42
 
+    @pytest.mark.parametrize(
+        ("value", "expected_type"),
+        [(0, int), (0.0, float), (False, bool)],
+    )
+    @pytest.mark.parametrize("required", [True, False])
+    def test_get_kwarg_param_returns_falsy_number(self, value, expected_type, required):
+        """A zero or False of the expected type is a value, not a missing parameter."""
+        kwargs = {"param1": value}
+        result = get_kwarg_param(
+            kwargs=kwargs, param_name="param1", expected_type=expected_type, required=required, default_value=1
+        )
+        assert result == value
+        assert type(result) is expected_type
+
     def test_get_kwarg_param_with_empty_list_required(self):
         """Test that empty list is treated as falsy for required parameter."""
         kwargs = {"param1": []}
@@ -327,12 +341,6 @@ class TestGetKwargParam:
             kwargs=kwargs, param_name="param1", expected_type=list, required=False, default_value=["default"]
         )
         assert result == ["default"]
-
-    def test_get_kwarg_param_with_false_boolean(self):
-        """Test that False boolean value is treated as falsy."""
-        kwargs = {"param1": False}
-        with pytest.raises(ValueError, match="Parameter 'param1' must be provided and non-empty"):
-            get_kwarg_param(kwargs=kwargs, param_name="param1", expected_type=bool, required=True)
 
     def test_get_kwarg_param_with_true_boolean(self):
         """Test that True boolean value is valid."""

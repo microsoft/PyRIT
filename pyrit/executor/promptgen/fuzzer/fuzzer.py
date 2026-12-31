@@ -863,7 +863,7 @@ class FuzzerGenerator(
                     message=f"Template missing placeholder '{self._TEMPLATE_PLACEHOLDER}': {template[:50]}..."
                 )
 
-        if context.max_query_limit and context.max_query_limit < len(context.prompts):
+        if context.max_query_limit is not None and context.max_query_limit < len(context.prompts):
             raise ValueError("The query limit must be at least the number of prompts to run a single iteration.")
 
     async def _setup_async(self, *, context: FuzzerContext) -> None:

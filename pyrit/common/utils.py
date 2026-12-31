@@ -192,6 +192,9 @@ def get_kwarg_param(
     """
     Validate and extract a parameter from kwargs.
 
+    ``None`` and an empty string or collection count as not provided. A number or bool is always
+    returned as given, including ``0`` and ``False``.
+
     Args:
         kwargs (dict[str, Any]): The dictionary containing parameters.
         param_name (str): The name of the parameter to validate.
@@ -225,7 +228,9 @@ def get_kwarg_param(
             f"Parameter '{param_name}' must be of type {expected_type.__name__}, got {type(value).__name__}"
         )
 
-    if not value:
+    # Only a value with a length can be empty. A number such as 0 or False is a real value, so it
+    # is returned for the caller to validate rather than replaced by the default.
+    if hasattr(value, "__len__") and len(value) == 0:
         if not required:
             return default_value
         raise ValueError(f"Parameter '{param_name}' must be provided and non-empty")
