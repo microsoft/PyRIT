@@ -186,23 +186,25 @@ class GlobalDefaultValues:
 # Global instance
 _global_default_values = GlobalDefaultValues()
 
-# The class being built and the parameters that take no default.
-_kept_unset: ContextVar[tuple[type[object], frozenset[str]] | None] = ContextVar("kept_unset", default=None)
+# The class being built and the parameters that take no default, or None for all of them.
+_kept_unset: ContextVar[tuple[type[object], frozenset[str] | None] | None] = ContextVar("kept_unset", default=None)
 
 
 @contextmanager
-def keep_unset(*, class_type: type[object], parameter_names: Collection[str]) -> Generator[None, None, None]:
+def keep_unset(
+    *, class_type: type[object], parameter_names: Collection[str] | None = None
+) -> Generator[None, None, None]:
     """
-    Build an instance without defaults for the named parameters, so one left unset stays unset.
+    Build an instance without defaults for the named parameters, so those left unset stay unset.
 
     Args:
         class_type (type[object]): The class being built.
-        parameter_names (Collection[str]): The parameters that take no default.
+        parameter_names (Collection[str] | None): The parameters that take no default. Defaults to None: all.
 
     Yields:
         None: Control while the instance is built.
     """
-    token = _kept_unset.set((class_type, frozenset(parameter_names)))
+    token = _kept_unset.set((class_type, None if parameter_names is None else frozenset(parameter_names)))
     try:
         yield
     finally:
@@ -386,10 +388,10 @@ def _apply_default_arguments(
     kept_unset = _kept_unset.get()
     kept = kept_unset[1] if kept_unset and kept_unset[0] is class_type else frozenset()
     for name, value in arguments.items():
-        if name == "self" or name in kept or (value is not None and not isinstance(value, _RequiredValueSentinel)):
+        if name == "self" or (value is not None and not isinstance(value, _RequiredValueSentinel)):
             continue
         found, default = _global_default_values.get_default_value(class_type=class_type, parameter_name=name)
-        if found:
+        if found and kept is not None and name not in kept:
             arguments[name] = default
             logger.debug("Applied default value for %s.%s", class_type.__name__, name)
         elif isinstance(value, _RequiredValueSentinel):

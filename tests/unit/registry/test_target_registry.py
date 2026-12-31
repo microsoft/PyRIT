@@ -607,7 +607,7 @@ class TestOpenAITargetDefaults:
         assert copy._extra_body_parameters is None
 
     @pytest.mark.parametrize("external_input", [True, False])
-    async def test_external_input_takes_no_connection_settings_from_defaults(
+    async def test_external_input_takes_no_defaults(
         self, registry: TargetRegistry, temperature_default: Callable[[], None], external_input: bool
     ) -> None:
         temperature_default()
@@ -621,6 +621,6 @@ class TestOpenAITargetDefaults:
             name="OpenAIChatTarget", params=self._SETTINGS, external_input=external_input
         )
 
-        assert target._temperature == 0.9
+        assert target._temperature == (None if external_input else 0.9)
         assert target._headers == ({} if external_input else secret)
         assert target._httpx_client_kwargs == ({} if external_input else {"default_headers": secret})

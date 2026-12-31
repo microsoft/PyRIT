@@ -174,9 +174,9 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         The arguments are resolved as ``create_instance`` resolves them or, with ``external_input``, as
         ``create_instance_from_external_input`` does, so the target gets the values its constructor will.
 
-        External input can choose where the target sends requests, and a default can hold a credential from this
-        server. So connection settings the input leaves out never come from a default registered with
-        ``set_default_value``.
+        A target built from external input takes no defaults registered with ``set_default_value``. A default can
+        hold a secret of this server, and the input can choose where the target sends requests. A default would also
+        change what a saved target is when it is restored.
 
         Args:
             name (str): The catalog name to build.
@@ -204,8 +204,7 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         )
         if not external_input:
             return await cls.create_async(**resolved)
-        connection_settings = cls.COPY_LOCKED_PARAMETER_NAMES | cls.server_fallback_parameters.keys()
-        with keep_unset(class_type=cls, parameter_names=connection_settings):
+        with keep_unset(class_type=cls):
             return await cls.create_async(**resolved)
 
     def start_capability_detection(self, *, name: str) -> RegistryEntry[PromptTarget]:
