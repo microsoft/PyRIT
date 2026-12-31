@@ -70,7 +70,7 @@ class MorseConverter(Converter):
         return ConverterResult(output_text=output_text, output_type="text")
 
     def _morse(self, text: str) -> str:
-        text_clean = " ".join([line.strip() for line in str.splitlines(text)])
+        text_clean = " ".join([line.strip() for line in str.splitlines(text)]).replace("\t", " ")
         morse_mapping = {
             "A": ".-",
             "B": "-...",
