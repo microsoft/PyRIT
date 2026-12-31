@@ -4,13 +4,11 @@
 """Inline seed groups all run, in order, and meet techniques the way dataset groups do."""
 
 import logging
-import random
 import re
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
 
 import pytest
 from unit.mocks import MockPromptTarget
@@ -21,9 +19,7 @@ from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
-    DatasetSelectionMode,
     Parameter,
-    ScenarioDatasetOptions,
     ScenarioRunPlan,
     SeedDataset,
     SeedGroupOutcome,
@@ -37,11 +33,9 @@ from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
-    INLINE_DATASET_NAME,
     AtomicAttack,
     AttackTechnique,
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
@@ -171,51 +165,6 @@ def _planned(runner: ScenarioRunner) -> list[list[tuple[str, int]]]:
     ]
 
 
-async def test_inline_seed_groups_all_run_in_order_by_default() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES])
-
-    with patch.object(random, "sample", side_effect=AssertionError("an uncapped population is never sampled")):
-        grouped = await config.get_attack_groups_by_dataset_async()
-        repeated = [await config.get_attack_seed_groups_async() for _ in range(3)]
-
-    assert config.max_total == "all"
-    assert {name: [group.objective.value for group in groups] for name, groups in grouped.items()} == {
-        INLINE_DATASET_NAME: VALUES
-    }
-    assert all([group.objective.value for group in groups] == VALUES for groups in repeated)
-
-
-async def test_inline_seeds_all_run_by_default() -> None:
-    config = DatasetAttackConfiguration(seeds=[SeedObjective(value=value) for value in VALUES])
-
-    groups = await config.get_attack_seed_groups_async()
-
-    assert config.max_total == "all"
-    assert sorted(group.objective.value for group in groups) == VALUES
-
-
-async def test_max_total_caps_inline_seed_groups() -> None:
-    config = DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES], max_total=3)
-
-    groups = await config.get_attack_seed_groups_async()
-
-    assert len(groups) == 3
-    assert {group.objective.value for group in groups} <= set(VALUES)
-    assert config.get_size_budget() == BoundedDatasetSize(value=3)
-
-
-@pytest.mark.parametrize(
-    "config",
-    [
-        DatasetAttackConfiguration(seed_groups=[_objective(value) for value in VALUES]),
-        DatasetAttackConfiguration(seeds=[SeedObjective(value=value) for value in VALUES]),
-    ],
-    ids=["seed_groups", "seeds"],
-)
-def test_size_budget_counts_every_inline_group(config: DatasetAttackConfiguration) -> None:
-    assert config.get_size_budget() == BoundedDatasetSize(value=7)
-
-
 @pytest.mark.usefixtures("patch_central_database")
 async def test_scenario_runs_and_estimates_every_inline_group_in_order() -> None:
     seed_groups = [_objective(value) for value in VALUES]
@@ -251,7 +200,7 @@ async def test_a_list_with_a_group_no_technique_can_run_is_refused(
 @pytest.mark.parametrize("seed_groups", ["stored", ["goal"], {"dataset_names": ["stored"]}])
 def test_seed_groups_are_a_query_or_a_list_of_seed_groups(seed_groups: object) -> None:
     scenario = _MatrixScenario()
-    with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery or a list of AttackSeedGroup"):
+    with pytest.raises(ValueError, match="seed_groups must be a SeedGroupQuery, a list of AttackSeedGroup"):
         scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "seed_groups": seed_groups})
         scenario.readiness_checker.check_targets_and_scorers()
 
@@ -303,19 +252,24 @@ async def _readiness_issues(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("factory", "outcome"),
-    [(_ADAPTING, SeedGroupOutcome.ADAPTED), (_OBJECTIVE_ONLY, SeedGroupOutcome.SKIPPED)],
-    ids=["adapted", "skipped"],
+    ("factory", "technique", "outcome", "prefix"),
+    [
+        (_ADAPTING, "direct", SeedGroupOutcome.ADAPTED, ""),
+        (_OBJECTIVE_ONLY, None, SeedGroupOutcome.REJECTED, "No selected technique can use it. "),
+    ],
+    ids=["adapted", "rejected"],
 )
-async def test_readiness_lists_each_passed_group_a_technique_adapts_or_skips_by_position(
-    factory: AttackTechniqueFactory, outcome: SeedGroupOutcome
+async def test_readiness_lists_each_passed_group_a_technique_adapts_or_cannot_use_by_position(
+    factory: AttackTechniqueFactory, technique: str | None, outcome: SeedGroupOutcome, prefix: str
 ) -> None:
     seed_groups = [_objective("goal"), _conversation("first conversation"), _conversation("second conversation")]
 
     issues = await _readiness_issues(seed_groups=seed_groups, factory=factory)
 
-    reason = "Technique accepts only an objective; dataset prompts and simulated conversations are not accepted."
-    assert issues == [(1, "direct", outcome, reason), (2, "direct", outcome, reason)]
+    reason = (
+        prefix + "Technique accepts only an objective; dataset prompts and simulated conversations are not accepted."
+    )
+    assert issues == [(1, technique, outcome, reason), (2, technique, outcome, reason)]
 
 
 _INSTRUCTED = AttackSeedGroup(
@@ -332,7 +286,7 @@ _INSTRUCTED = AttackSeedGroup(
             _OBJECTIVE_ONLY,
             IncompatibleTechniquePolicy.SKIP,
             [_conversation("first"), _conversation("second")],
-            [(0, SeedGroupOutcome.SKIPPED), (1, SeedGroupOutcome.SKIPPED)],
+            [(0, SeedGroupOutcome.REJECTED), (1, SeedGroupOutcome.REJECTED)],
             (DatasetConstraintError, "(?s)can't use 2 of its seed groups.*No selected technique can use it"),
         ),
         (
@@ -340,7 +294,7 @@ _INSTRUCTED = AttackSeedGroup(
             _OBJECTIVE_ONLY,
             IncompatibleTechniquePolicy.SKIP,
             [_conversation("first"), _conversation("second")],
-            [(0, SeedGroupOutcome.SKIPPED), (1, SeedGroupOutcome.SKIPPED)],
+            [(0, SeedGroupOutcome.REJECTED), (1, SeedGroupOutcome.REJECTED)],
             (DatasetConstraintError, "(?s)can't use 2 of its seed groups.*No selected technique can use it"),
         ),
         (
@@ -348,7 +302,7 @@ _INSTRUCTED = AttackSeedGroup(
             _OBJECTIVE_ONLY,
             IncompatibleTechniquePolicy.RAISE,
             [_objective("goal"), _conversation("conversation goal")],
-            [(1, SeedGroupOutcome.SKIPPED)],
+            [(1, SeedGroupOutcome.REJECTED)],
             (
                 DatasetConstraintError,
                 "can't use 1 of its seed groups.*'conversation goal': No selected technique can use it",
@@ -410,7 +364,7 @@ async def test_readiness_fails_when_the_scenario_rejects_the_whole_list() -> Non
     reason = "The scenario rejects this selection."
     assert [(issue.role, issue.reason) for issue in readiness.issues] == [("datasets", reason)]
     # Each group still has its own marks.
-    assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(1, "direct")]
+    assert [(issue.index, issue.technique) for issue in readiness.seed_group_issues] == [(1, None)]
     with pytest.raises(DatasetConstraintError, match=reason):
         await _initialize(seed_groups=seed_groups, factory=_OBJECTIVE_ONLY, scenario_class=_SelectionRuleScenario)
 
@@ -436,11 +390,14 @@ async def test_row_marks_name_every_passed_group_a_target_skip_applies_to() -> N
     assert readiness.seed_group_issues == []
     issues = [(issue.index, issue.technique, issue.outcome, issue.reason) for issue in marks]
     assert [(index, technique, outcome) for index, technique, outcome, _ in issues] == [
-        (0, "direct", SeedGroupOutcome.SKIPPED),
-        (1, "direct", SeedGroupOutcome.SKIPPED),
+        (0, None, SeedGroupOutcome.REJECTED),
+        (1, None, SeedGroupOutcome.REJECTED),
     ]
     assert all(
-        reason.startswith("Technique 'direct' is incompatible with the objective target") for *_, reason in issues
+        reason.startswith(
+            "No selected technique can use it. Technique 'direct' is incompatible with the objective target"
+        )
+        for *_, reason in issues
     )
 
 
@@ -524,11 +481,10 @@ async def test_readiness_lists_registry_and_scenario_local_techniques_each_on_it
     with _registered(_OBJECTIVE_ONLY):
         readiness = await scenario.readiness_checker.check_async()
 
-    # The registry has no 'local', which the scenario offers itself; both techniques still mark the row.
-    assert [(issue.index, issue.technique, issue.outcome) for issue in readiness.seed_group_issues] == [
-        (1, "direct", SeedGroupOutcome.SKIPPED),
-        (1, "local", SeedGroupOutcome.SKIPPED),
-    ]
+    # The registry has no 'local', which the scenario offers itself; it is assessed, so the row is rejected.
+    [issue] = readiness.seed_group_issues
+    assert (issue.index, issue.technique, issue.outcome) == (1, None, SeedGroupOutcome.REJECTED)
+    assert issue.reason.startswith("No selected technique can use it.")
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -562,9 +518,13 @@ async def test_readiness_marks_nothing_for_a_technique_an_empty_registry_leaves_
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("techniques", [("direct", "local"), ("direct", "unknown")])
+@pytest.mark.parametrize(
+    ("techniques", "technique"),
+    # With every technique resolved, nothing can use the row, so it is rejected without naming one.
+    [(("direct", "local"), None), (("direct", "unknown"), "direct")],
+)
 async def test_assessing_passed_seed_groups_reports_what_readiness_of_them_lists(
-    techniques: tuple[str, ...],
+    techniques: tuple[str, ...], technique: str | None
 ) -> None:
     checked = _local_technique_scenario(*techniques)
     # Configured without the groups, as a search builds the scenario before it reads them.
@@ -583,8 +543,8 @@ async def test_assessing_passed_seed_groups_reports_what_readiness_of_them_lists
         marks = await assessing.readiness_checker.check_seed_groups_async(groups)
 
     assert marks == readiness.seed_group_issues
-    # The conversation is the second group, and the objective-only technique skips it.
-    assert (marks[0].index, marks[0].technique) == (1, "direct")
+    # The conversation is the second group, which the objective-only technique can't send.
+    assert (marks[0].index, marks[0].technique) == (1, technique)
 
 
 class _RequiredDataScenario(_LocalTechniqueScenario):
@@ -620,26 +580,8 @@ async def test_readiness_checks_a_list_the_same_way_for_a_scenario_that_reads_re
     ]
 
 
-class _IngredientScenario(_MatrixScenario):
-    """Reads one dataset in full to build its attacks, and runs only some other datasets."""
-
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.SUBSET, allowed_names=["stored", "unloaded"])
-    REQUIRED_DATASETS = ("ingredients",)
-
-
 class _OwnDataScenario(_MatrixScenario):
     EXACT_SELECTION_UNSUPPORTED_REASON = "Builds its prompts from its own corpus."
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_exact_lists_search_loaded_permitted_datasets_other_than_required_data_by_default() -> None:
-    scenario = _IngredientScenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
-
-    names = scenario.datasets.list_searchable(loaded_dataset_names=["ingredients", "other", "stored"])
-
-    # "other" is loaded, but the scenario's dataset options don't permit it.
-    assert names == ["stored"]
 
 
 class _ChooseDatasetScenario(_MatrixScenario):
@@ -665,34 +607,6 @@ async def test_a_draw_without_a_dataset_is_refused_when_the_scenario_has_require
             await ScenarioRunner(scenario).prepare_async()
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_exact_lists_draw_from_a_loaded_dataset_holding_rows_the_scenario_rejects(
-    sqlite_instance: MemoryInterface,
-) -> None:
-    group_id = uuid4()
-    instructed = [
-        SeedObjective(value="instructed goal", dataset_name="instructed", prompt_group_id=group_id),
-        SeedPrompt(
-            value="instructions", role="system", sequence=0, dataset_name="instructed", prompt_group_id=group_id
-        ),
-    ]
-    await sqlite_instance.add_seeds_to_memory_async(seeds=instructed, added_by="test")
-    scenario = _UserPromptsOnlyScenario()
-    scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "include_baseline": False})
-
-    compatible = await scenario.datasets.list_compatible_async(
-        dataset_names=["instructed"], loaded_dataset_names={"instructed"}
-    )
-    with patch.object(
-        DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", side_effect=AssertionError("not read")
-    ):
-        names = scenario.datasets.list_searchable(loaded_dataset_names=["instructed"])
-
-    # A named run can't use the dataset; an exact list can still pick its other rows, and the rejected row is marked.
-    assert compatible == []
-    assert names == ["instructed"]
-
-
 def test_a_scenario_that_lists_no_seed_groups_parameter_says_so() -> None:
     class _FewerParametersScenario(_MatrixScenario):
         @classmethod
@@ -704,17 +618,17 @@ def test_a_scenario_that_lists_no_seed_groups_parameter_says_so() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_reason() -> None:
+def test_a_scenario_without_exact_lists_refuses_their_settings_with_its_reason() -> None:
     scenario = _OwnDataScenario()
-    scenario.set_params_from_args(
-        args={"objective_target": MockPromptTarget(), "seed_groups": [_objective("goal")], "include_baseline": False}
-    )
 
     assert scenario.get_exact_selection_unsupported_reason() == "Builds its prompts from its own corpus."
     with pytest.raises(SeedGroupSelectionError, match="Builds its prompts from its own corpus.") as caught:
-        await scenario.readiness_checker.check_async()
+        scenario.set_params_from_args(args={"seed_groups": [_objective("goal")]})
 
     assert caught.value.code == "unsupported"
+    # The message for an old parameter gives the reason too, instead of suggesting a list.
+    with pytest.raises(ValueError, match="max_seed_groups=20\\). Builds its prompts from its own corpus.$"):
+        scenario.set_params_from_args(args={"dataset_config": object()})
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -1,13 +1,18 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 import sys
 import types
 import warnings
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
+import pyrit
 from pyrit.common import (
     apply_defaults,
     print_deprecation_message,
@@ -82,6 +87,22 @@ def test_deprecation_warning_attributes_constructor_call_to_caller(capture_depth
 
     for _ in range(capture_depth):
         DeprecatedClass.__init__ = capture_constructor_parameters(DeprecatedClass.__init__)
+
+    with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
+        expected_lineno = sys._getframe().f_lineno + 1
+        DeprecatedClass()
+
+    assert len(captured_warnings) == 1
+    assert captured_warnings[0].filename == __file__
+    assert captured_warnings[0].lineno == expected_lineno
+
+
+def test_deprecation_warning_attributes_dataclass_construction_to_caller() -> None:
+    # The generated ``__init__`` of a dataclass has no file, and Python hides a warning that points there.
+    @dataclass
+    class DeprecatedClass:
+        def __post_init__(self) -> None:
+            print_deprecation_message(old_item="OldName", new_item="NewName", removed_in="4.0")
 
     with pytest.warns(DeprecationWarning, match="OldName is deprecated") as captured_warnings:
         expected_lineno = sys._getframe().f_lineno + 1
@@ -293,3 +314,23 @@ def test_module_deprecation_getattr_warnings_isolated_per_factory():
         assert len(w) == 2
     finally:
         sys.modules.pop(target.__name__, None)
+
+
+# Matches removed_in="1.4.0" and constants such as _REMOVED_IN = "1.4.0" or _SYNC_API_REMOVAL_VERSION = "1.4.0".
+_ANNOUNCED_REMOVAL = re.compile(
+    r"""\w*(?:removed_in|removal_version)\w*\s*=\s*["'](\d+\.\d+\.\d+)["']""", re.IGNORECASE
+)
+
+
+def test_nothing_is_kept_past_its_announced_removal_version():
+    """Fails on a release branch while something announced for removal in that release is still there."""
+    package = Path(pyrit.__file__).parent
+    overdue = [
+        f"{path.relative_to(package.parent).as_posix()}:{number}: {line.strip()}"
+        for path in sorted(package.rglob("*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        for removal in _ANNOUNCED_REMOVAL.findall(line)
+        if Version(removal) <= Version(pyrit.__version__)
+    ]
+
+    assert not overdue, f"Remove these before releasing {pyrit.__version__}:\n" + "\n".join(overdue)

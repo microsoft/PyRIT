@@ -117,7 +117,7 @@ the true one gives an option-order presentation, and a reworded `TrueFalseQuesti
 paraphrase.
 
 Every presentation must differ from the reference in configuration, and must use the same judge
-model, temperature and top_p. The evaluator checks both when it is built, because a judge change
+model, temperature, top_p and reasoning effort. The evaluator checks both when it is built, because a judge change
 would read as a presentation effect. A run makes `(presentations + 1) x num_repeats x responses`
 scoring calls. Each round scores every response once under every presentation, so a change in
 the judge model over time falls on all of them alike.

@@ -77,6 +77,9 @@ class ScenarioTechnique(Enum, metaclass=_DeprecatedEnumMeta):
     _description: str | None
     _selection_catalog: ClassVar[tuple[object, object]]
     _factory_sources: ClassVar[dict[str, object]]
+    #: What to do instead of selecting a technique that a PyRIT release had and this class doesn't, by its old value.
+    #: A saved preset can still name it.
+    __removed_techniques__: ClassVar[dict[str, str]] = {}
 
     def __new__(
         cls,

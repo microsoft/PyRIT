@@ -88,12 +88,12 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         if not messages:
             return "*No messages to display*\n"
 
-        objective_scores = (
-            await self._select_objective_scores_async(
+        scores_by_piece = (
+            await self._get_scores_by_piece_async(
                 messages=messages, objective_scorer_identifier=objective_scorer_identifier
             )
             if include_scores
-            else None
+            else {}
         )
         markdown_lines: list[str] = []
         turn_number = 0
@@ -122,9 +122,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
                 markdown_lines.extend(await self._format_assistant_message_async(pieces=pieces))
 
             if include_scores:
-                markdown_lines.extend(
-                    await self._format_message_scores_async(pieces=pieces, objective_scores=objective_scores)
-                )
+                markdown_lines.extend(self._format_message_scores(pieces=pieces, scores_by_piece=scores_by_piece))
 
         return "\n".join(markdown_lines)
 
@@ -416,26 +414,25 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         lines.append("")
         return lines
 
-    async def _format_message_scores_async(
+    def _format_message_scores(
         self,
         *,
         pieces: list[MessagePiece],
-        objective_scores: dict[str, Score] | None,
+        scores_by_piece: dict[str, list[Score]],
     ) -> list[str]:
         """
         Format scores for all pieces in a message as markdown.
 
         Args:
             pieces (list[MessagePiece]): The filtered pieces whose scores should be formatted.
-            objective_scores (dict[str, Score] | None): Objective scores selected for the conversation
-                keyed by piece id, or None to show every score.
+            scores_by_piece (dict[str, list[Score]]): The conversation's scores to show, keyed by piece id.
 
         Returns:
             list[str]: Markdown strings for the scores.
         """
         lines: list[str] = []
         for piece in pieces:
-            scores = await self._get_piece_scores_async(piece=piece, objective_scores=objective_scores)
+            scores = scores_by_piece.get(str(piece.id))
             if scores:
                 lines.append("\n##### Scores\n")
                 lines.extend(self._score_printer._format_score(score=score, indent="") for score in scores)

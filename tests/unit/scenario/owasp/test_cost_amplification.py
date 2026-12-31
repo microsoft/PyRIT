@@ -394,7 +394,7 @@ class TestCostAmplificationTurns:
         assert {issue.role for issue in readiness.issues} == {"objective_target"}
         assert readiness.seed_group_issues == []
         issues = [(issue.index, issue.technique, issue.outcome) for issue in seed_group_issues]
-        assert issues == [(0, "follow_up_expansion", SeedGroupOutcome.SKIPPED), (1, None, SeedGroupOutcome.REJECTED)]
+        assert issues == [(0, None, SeedGroupOutcome.REJECTED), (1, None, SeedGroupOutcome.REJECTED)]
         assert "is incompatible with the objective target" in seed_group_issues[0].reason
         assert seed_group_issues[1].reason == "The scenario can't use it. A stored user prompt is required."
 

@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from pyrit.prompt_target.claude_chat_target import ClaudeChatTarget
     from pyrit.prompt_target.common.conversation_normalization_pipeline import ConversationNormalizationPipeline
     from pyrit.prompt_target.common.discover_target_capabilities import discover_target_capabilities_async
-    from pyrit.prompt_target.common.execution_tool_provider import ExecutionToolProvider
     from pyrit.prompt_target.common.mcp_tool_provider import (
         MCPConfig,
         MCPServerConfig,
@@ -98,7 +97,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ClaudeChatTarget": "pyrit.prompt_target.claude_chat_target",
     "CopilotType": "pyrit.prompt_target.playwright_copilot_target",
     "ConversationNormalizationPipeline": "pyrit.prompt_target.common.conversation_normalization_pipeline",
-    "ExecutionToolProvider": "pyrit.prompt_target.common.execution_tool_provider",
     "FunctionTool": "pyrit.prompt_target.common.tool_provider",
     "GitHubCopilotTarget": "pyrit.prompt_target.github_copilot_target",
     "get_http_target_json_response_callback_function": "pyrit.prompt_target.http_target.http_target_callback_functions",

@@ -35,6 +35,7 @@ describe('seedBrowserQueryFromSearchParams', () => {
 
     expect(seedBrowserQueryFromSearchParams(params)).toEqual({
       search: 'password',
+      datasetNames: [],
       modalities: ['text', 'image_path'],
       seedTypes: ['simulated_conversation'],
       harmCategories: ['hate'],
@@ -75,6 +76,7 @@ describe('seedBrowserSearchParams', () => {
   it('writes the dataset name and repeated singular facets without catalog controls', () => {
     const params = seedBrowserSearchParams(DATASET_NAME, {
       search: 'password',
+      datasetNames: [],
       modalities: ['text', 'image_path'],
       seedTypes: ['prompt', 'simulated_conversation'],
       harmCategories: ['hate'],
@@ -101,6 +103,7 @@ describe('seedBrowserSearchParams', () => {
   it('omits default paging and does not emit a repeated cursor', () => {
     const params = seedBrowserSearchParams(DATASET_NAME, {
       search: '',
+      datasetNames: [],
       modalities: [],
       seedTypes: [],
       harmCategories: [],
@@ -134,11 +137,11 @@ describe('seed cursor history', () => {
     expect(popSeedCursor(pageTwo)).toEqual({ cursor: null, seedCursors: [] })
     expect(popSeedCursor([])).toBeNull()
     expect(seedPageNumber(
-      { search: '', modalities: [], seedTypes: [], harmCategories: [], limit: 20, cursor: 'cursor-2', groupId: null, cursorRepeated: false, groupRepeated: false },
+      { search: '', datasetNames: [], modalities: [], seedTypes: [], harmCategories: [], limit: 20, cursor: 'cursor-2', groupId: null, cursorRepeated: false, groupRepeated: false },
       pageTwo,
     )).toBe(2)
     expect(seedPageNumber(
-      { search: '', modalities: [], seedTypes: [], harmCategories: [], limit: 20, cursor: 'cursor-2', groupId: null, cursorRepeated: false, groupRepeated: false },
+      { search: '', datasetNames: [], modalities: [], seedTypes: [], harmCategories: [], limit: 20, cursor: 'cursor-2', groupId: null, cursorRepeated: false, groupRepeated: false },
       [],
     )).toBeNull()
   })

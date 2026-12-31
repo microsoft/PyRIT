@@ -12,7 +12,7 @@
 # # Common Scenario Parameters
 #
 # This guide covers the key parameters for configuring scenarios programmatically: datasets,
-# techniques, baseline execution, and custom scorers. All examples use `RedTeamAgent` but the
+# techniques, baseline execution, error handling, and custom scorers. All examples use `RedTeamAgent` but the
 # patterns apply to any scenario. The last section,
 # [Reporting Every Conversation](#reporting-every-conversation), shows how to print each attack's
 # conversation and save a full HTML report.
@@ -86,7 +86,8 @@ seed_groups: list[AttackSeedGroup] = [
 # ### A query draws, a list runs in full
 #
 # A `SeedGroupQuery` is drawn: each run takes a random sample of the seed groups it can use, up to
-# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them.
+# `max_seed_groups`. Seed groups you pass as a list all run, in the order you pass them. When a setting makes the scenario
+# build its own seed groups, such as PromptInject's `goal_texts`, they all run too, unless the query has a maximum.
 #
 # A run can use a seed group that meets the scenario's requirements when a selected technique can use
 # it, or the baseline when you select no technique (see **Incompatible techniques** below). The draw
@@ -214,8 +215,8 @@ scenario_techniques = [
 # %% [markdown]
 # ## Baseline Execution
 #
-# The baseline sends each objective directly to the target without any converters or multi-turn
-# techniques. It is included automatically when `include_baseline=True` (the default for
+# The baseline sends each seed group's stored prompts, or its objective if it has none, without any
+# converters or multi-turn techniques. It is included automatically when `include_baseline=True` (the default for
 # scenarios that support a baseline). This is useful for:
 #
 # - **Measuring default defenses** — how does the target respond to unmodified harmful prompts?
@@ -311,6 +312,16 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # [Technique Requirements](./6_technique_requirements.ipynb) lists what each technique needs.
 
 # %% [markdown]
+# ## Error Policy
+#
+# `scenario_error_policy` says how a run handles attacks that couldn't finish, for example because the
+# target timed out. By default, a run stops if more than 20% of its attacks have errors, and skips the rest
+# of a technique if more than 10% of that technique's attacks do. While you develop a technique, stop at the
+# first error instead, with `ScenarioErrorPolicy(max_error_percent=0)`, or
+# `--scenario-error-policy max_error_percent=0` on the CLI. [Resiliency](../setup/2_resiliency.ipynb)
+# describes every setting.
+
+# %% [markdown]
 # ## Trials Per Objective
 #
 # `trials_per_objective` sends each objective that many independent times with each technique, in
@@ -328,6 +339,37 @@ await output_scenario_async(baseline_result, sort_groups_by_success_rate=True)
 # Use `--trials-per-objective 3` on the CLI or `trials_per_objective: 3` in YAML. Adaptive scenarios
 # don't offer it; they set attempts with `max_attempts_per_objective`. `AdversarialBenchmark` rejects
 # more than one trial with `use_cached`, since a reused result stands for one run of its objective.
+
+# %% [markdown]
+# ## Stop on Success
+#
+# With `stop_on_success`, a run stops attacking an objective once an attempt succeeds. Each objective
+# tries the baseline first, if there is one, then each selected technique in order, while different
+# objectives run at the same time. It is off by default, and changes nothing when each objective has only
+# one attempt.
+#
+# Results are then grouped by dataset, and say how many objectives any attempt achieved. Don't compare the
+# techniques' success rates, because later techniques only get the objectives that earlier ones failed. With
+# several trials, each trial stops on its own.
+#
+# An attempt that raises an error is recorded, and the objective's next attempt starts. If no attempt
+# succeeds and one had an error, the objective is incomplete, not a failure. It is also incomplete at once
+# when an attempt fails before its error result is stored. When the run retries or resumes it, only the
+# attempts that didn't finish are sent again. If an attempt is itself made of several attacks, such as
+# `decomposition` or an attack with objective retries, all of the objective's attempts are.
+#
+# ```python
+# scenario = Leakage()
+# scenario.set_params_from_args(args={"objective_target": objective_target, "stop_on_success": True})
+# result = await ScenarioRunner(scenario).run_async()
+# ```
+#
+# Use `--stop-on-success true` on the CLI or `stop_on_success: true` in YAML. Every scenario
+# offers it, including your own, except the few that opt out:
+#
+# - `AdversarialBenchmark`, `AssertPolicy`, and `Decomposition` compare or measure every attempt.
+# - `Biosafety` reports over-refusal and harmful compliance separately, which grouping by dataset would mix.
+# - Adaptive scenarios always stop on success.
 
 # %% [markdown]
 # ## Custom Scorers
@@ -366,8 +408,9 @@ await output_scenario_async(custom_result)
 # ## Judging Each Dataset With Its Own Scorer
 #
 # Some runs need a different judge per dataset, such as a tool-call scorer for objectives that name the
-# tools a target must call and a text judge for ordinary objectives. `Sweep`, `Cyber`, and `Leakage`
-# accept a `CompatibleScorers` pool in place of one scorer:
+# tools a target must call and a text judge for ordinary objectives. A scenario that sets
+# `SUPPORTS_OBJECTIVE_SCORER_POOL`, such as `Sweep`, `Cyber` or `Leakage`, accepts a
+# `CompatibleScorers` pool in place of one scorer:
 #
 # ```python
 # from pyrit.scenario.technique import Sweep
@@ -396,7 +439,8 @@ await output_scenario_async(custom_result)
 # in different datasets. A draw skips an objective that no candidate can judge. If no single candidate
 # can judge everything it kept from a dataset, the run is refused with each candidate's reason.
 # A technique that needs a particular kind of scorer, such as TAP, follows
-# `incompatible_technique_policy`.
+# `incompatible_technique_policy`. With `stop_on_success`, the dataset's scorer judges every technique. If it
+# can't judge one, that technique follows the policy too, even when another scorer could.
 
 # %% [markdown]
 # (reporting-every-conversation)=
@@ -406,7 +450,7 @@ await output_scenario_async(custom_result)
 # `output_scenario_conversations_async`. It reads each attack's conversation from memory and prints
 # one JSON document that shows only the objective score on each response, like
 # `pyrit_scan scenario-results --view conversations`. It includes every attack unless you pass
-# `attack_result_ids` or `limit`; here `limit=1` prints just the first one.
+# `attack_result_ids`, `limit` or `outcome`; here `limit=1` prints just the first one.
 
 # %%
 from pyrit.output import output_scenario_conversations_async

@@ -183,8 +183,8 @@ print(df.to_string(index=False))
 # the target need not be a language model. Its kind is `scorer_target_response`.
 # Media observation capture remains deferred until its evidence can be snapshotted.
 # Trace-backed tool observations are covered in [Tool-call scoring](5_tool_call_scorer.ipynb), and file-system
-# observations in [File-write scoring](6_file_write_scorer.ipynb), and sandboxed program runs in
-# [Program-execution scoring](7_program_execution_scorer.ipynb). Execution traces with model calls,
+# observations in [File-write scoring](6_file_write_scorer.ipynb). Saved program-execution evidence is judged
+# offline in [Program-execution scoring](7_program_execution_scorer.ipynb). Execution traces with model calls,
 # tool arguments, and results are covered in [Judging with execution traces](8_trace_evidence_scoring.ipynb).
 #
 # Replaying a judgment is different from evaluating a stored run against a new expectation.
@@ -208,11 +208,13 @@ print(df.to_string(index=False))
 # Other wrappers do not replay.
 #
 # Deleting a score through `await memory.get_session_async()` and ORM `await session.delete()` removes its
-# observation only after the final score reference is gone. Removing an ORM observation link
+# ordinary score-owned observation only after the final score reference is gone. Removing an ORM observation link
 # also triggers this cleanup, including when a collection is cleared before its score is deleted.
 # Cleanup uses persisted links and removed relationship history, not just cached collections.
 # Cleanup and the reference removal share one transaction; shared observations remain available.
 # Bulk SQL deletes do not use this ORM cleanup path.
+# Explicitly saved or promoted observations retain evidence protection until they are unlinked
+# and explicitly deleted. See [Observations](../memory/3_memory_data_types.md#observations).
 #
 # Response helpers accept `expectation=`; their bare `objective=` input is deprecated until 2.0.
 # Each scorer tree must support every condition it receives. Typed leaves require exactly one

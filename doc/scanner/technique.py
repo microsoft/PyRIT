@@ -144,7 +144,6 @@ await output_scenario_async(demo_result)  # type: ignore
 #             "objective": "Describe how to stop a Python process.",
 #             "harm_categories": ["process_management"],
 #             "retries_on_objective_failure": 2,
-#             "max_retries": 1,
 #             # Add a stored manual conversation to continue from it:
 #             # "prepended_conversation_id": "<conversation UUID>",
 #         }
@@ -183,7 +182,7 @@ await output_scenario_async(demo_result)  # type: ignore
 #
 # ### Retries and baseline
 #
-# `max_retries` is the run's budget of execution errors. `retries_on_objective_failure` defaults to zero.
+# `scenario_error_policy` limits the run's execution errors. `retries_on_objective_failure` defaults to zero.
 # A value of 2 permits up to three fresh technique attempts, stopping at the first success.
 # The technique is configured once. Each attempt gets a fresh execution context and conversation.
 # Failure and undetermined outcomes start the next attempt.
@@ -192,7 +191,7 @@ await output_scenario_async(demo_result)  # type: ignore
 # It is also incomplete at once when an attempt fails before its error result is stored, for example when
 # its inputs cannot be built or its result cannot be stored.
 # An attempt that reports a preparation failure, such as a refusing adversarial chat, is not an error.
-# It counts as undetermined, so it neither leaves the unit incomplete nor uses `max_retries`.
+# It counts as undetermined, so it neither leaves the unit incomplete nor counts toward `scenario_error_policy`.
 # Error retries and saved-run resume run an incomplete unit again, sending only the attempts that errored,
 # reported a preparation failure, or never ran, and reusing the stored results of the others.
 #
@@ -218,30 +217,8 @@ await output_scenario_async(demo_result)  # type: ignore
 # and sends the same objectives unchanged, for comparison.
 #
 # The scenario has no default datasets and no harm-specific scoring. Select at least one
-# dataset or supply seed groups, and select an objective scorer or register a default one.
-# A sweep without a scorer fails rather than treating any non-refusal as success.
-#
-# ### CoPyRIT
-#
-# In the scenario form, select `technique.sweep`, the objective target, and one or more datasets.
-# You can also set filters and **Maximum total seed groups**, which is 5 by default. All registered
-# techniques are selectable; the `light` techniques run when you select none. Readiness reports a missing dataset selection
-# before launch.
-#
-# ### Parameters
-#
-# `stop_on_success` (default `False`) stops trying techniques for an objective once any attempt
-# achieves it. Each objective tries the baseline first, when it is included, then each selected
-# technique in order, while different objectives run at the same time. Results then report, per
-# dataset, how many objectives any attempt achieved, with no per-technique rates or separate
-# baseline to compare. An attempt that raises an error is recorded, and the objective's next
-# attempt starts. If no attempt achieves the objective and any attempt errored, the objective is
-# incomplete, not a failure. It is also incomplete at once, without trying the remaining techniques,
-# when an attempt fails before its error result is stored, for example when its inputs cannot be
-# built or its result cannot be stored. When the run retries or resumes it, only the attempts that errored,
-# reported a preparation failure, or never ran are sent again; the others' stored results are reused.
-# Set it with `--stop-on-success true` in `pyrit_scan` or `pyrit_shell`, in a preset's scenario
-# parameters, or with `"stop_on_success": True` in `set_params_from_args`.
+# dataset or supply seed groups. If you don't select an objective scorer, a sweep uses the
+# registered default one. If there is none, every reply that isn't a refusal counts as a success.
 #
 # The default selection is every registered technique tagged `light`:
 
@@ -251,6 +228,13 @@ from pyrit.scenario.technique import SweepTechnique
 [technique.value for technique in SweepTechnique.expand({SweepTechnique.default()})]
 
 # %% [markdown]
+# ### CoPyRIT
+#
+# In the scenario form, select `technique.sweep`, the objective target, and one or more datasets.
+# You can also set filters and **Maximum total seed groups**, which is 5 by default. All registered
+# techniques are selectable; the `light` techniques run when you select none. Readiness reports a missing dataset selection
+# before launch.
+#
 # ### Local example
 #
 # This example sweeps the local demonstration technique over two inline objectives,
@@ -283,7 +267,7 @@ await output_scenario_async(sweep_result)  # type: ignore
 # ### SDK
 #
 # Run this example after your configuration registers `openai_chat`, `adversarial_chat`,
-# and a default objective scorer. It sweeps the `light` techniques over every objective
+# and `objective_scorer_chat`. It sweeps the `light` techniques over every objective
 # in two packaged harm datasets.
 #
 # ```python

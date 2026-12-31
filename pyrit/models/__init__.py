@@ -182,6 +182,7 @@ if TYPE_CHECKING:
         PromptGenerationProgress,
         PromptGenerationRecord,
         PromptGenerationStatus,
+        TargetObjectiveCreateRequest,
         TargetObjectiveGenerationRequest,
     )
     from pyrit.models.prompt_generation_estimate import PromptGenerationEstimate, PromptGenerationStageEstimate
@@ -209,6 +210,7 @@ if TYPE_CHECKING:
         SeedGroupDrawDatasetReport,
         SeedGroupDrawReport,
         SeedGroupDrawSkipReason,
+        SeedGroupGenerationRequest,
         SeedGroupInput,
         SeedGroupInputMedia,
         SeedGroupInputTurn,
@@ -231,6 +233,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSizeEstimateKind,
         scenario_dataset_size_from_limit,
     )
+    from pyrit.models.scenario_error_policy import ScenarioErrorPolicy
     from pyrit.models.scenario_hierarchy import (
         ScenarioHierarchyDiagnostics,
         ScenarioHierarchyGroup,
@@ -316,6 +319,7 @@ if TYPE_CHECKING:
         InvalidFloatFeedbackError,
         InvalidNemotronSafetyGuardVerdictsError,
         InvalidStrongRejectAnswersError,
+        LlamaGuardVerdict,
         MatchesObjective,
         MessageScorable,
         NemotronSafetyGuardVerdicts,
@@ -559,6 +563,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "PromptGenerationProgress": "pyrit.models.prompt_generation",
     "PromptGenerationRecord": "pyrit.models.prompt_generation",
     "PromptGenerationStatus": "pyrit.models.prompt_generation",
+    "TargetObjectiveCreateRequest": "pyrit.models.prompt_generation",
     "TargetObjectiveGenerationRequest": "pyrit.models.prompt_generation",
     "PromptGenerationEstimate": "pyrit.models.prompt_generation_estimate",
     "PromptGenerationStageEstimate": "pyrit.models.prompt_generation_estimate",
@@ -592,6 +597,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SeedGroupDrawReport": "pyrit.models.scenario_dataset",
     "SeedGroupDrawSkipReason": "pyrit.models.scenario_dataset",
     "SeedGroupLimit": "pyrit.models.scenario_dataset",
+    "SeedGroupGenerationRequest": "pyrit.models.scenario_dataset",
     "SeedGroupQuery": "pyrit.models.scenario_dataset",
     "SeedGroupInput": "pyrit.models.scenario_dataset",
     "SeedGroupInputMedia": "pyrit.models.scenario_dataset",
@@ -687,6 +693,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingEvidence": "pyrit.models.finding",
     "is_finding_path_complete": "pyrit.models.finding",
     "ResolvedFindingEvidence": "pyrit.models.resolved_finding_evidence",
+    "ScenarioErrorPolicy": "pyrit.models.scenario_error_policy",
     "DEFAULT_FINDING_FIELDS": "pyrit.models.finding_fields",
     "FindingField": "pyrit.models.finding_fields",
     "FindingFields": "pyrit.models.finding_fields",
@@ -794,6 +801,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "StrongRejectAnswers": "pyrit.models.score",
     "CyberSecEvalMitreVerdict": "pyrit.models.score",
     "InvalidCyberSecEvalMitreVerdictError": "pyrit.models.score",
+    "LlamaGuardVerdict": "pyrit.models.score",
     "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score",
     "NemotronSafetyGuardVerdicts": "pyrit.models.score",
     "ScoringExpectation": "pyrit.models.score",

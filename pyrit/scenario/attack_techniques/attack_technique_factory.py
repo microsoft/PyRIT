@@ -39,7 +39,6 @@ from pyrit.executor.attack import (
     AttackScoringConfig,
     PrependedConversationConfig,
     PromptSendingAttack,
-    RedTeamingAttack,
 )
 from pyrit.models import (
     AttackSeedGroup,
@@ -71,6 +70,7 @@ from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.technique_requirements import (
     IncompatibleTechniqueError,
     TechniqueRequirements,
+    check_simulated_conversation_chat,
     validate_request_converters,
 )
 from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
@@ -562,16 +562,7 @@ class AttackTechniqueFactory(Identifiable):
             errors.extend(self.attack_class.ADVERSARIAL_TARGET_REQUIREMENTS.check(target=target))
         simulation = self.seed_technique.simulated_conversation_config if self.seed_technique is not None else None
         if simulation is not None:
-            errors.extend(RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS.check(target=target))
-            if (
-                simulation.mode is SimulatedConversationMode.TURN_BY_TURN
-                and simulation.use_target_tools
-                and not target.RUNS_TOOLS_LOCALLY
-            ):
-                errors.append(
-                    "A simulated conversation with tools needs an adversarial chat that runs tool calls "
-                    f"(RUNS_TOOLS_LOCALLY) to stand in for the target; {type(target).__name__} does not."
-                )
+            errors.extend(check_simulated_conversation_chat(simulation, target=target))
         return list(dict.fromkeys(errors))
 
     def _derive_uses_adversarial(self) -> bool:
@@ -1267,7 +1258,8 @@ class AttackTechniqueFactory(Identifiable):
         if reason is not None:
             errors.append(reason)
         if scorer is not None:
-            errors.extend(self._requirements.objective_scorer_for(attack_class=self._attack_class).check(scorer=scorer))
+            needs = self._requirements.objective_scorer_for(attack_class=self._attack_class)
+            errors.extend(needs.check(scorer=scorer, scorable_type=self._attack_class.OBJECTIVE_SCORABLE_TYPE))
         return errors
 
     @_capture_creation
@@ -1358,8 +1350,8 @@ class AttackTechniqueFactory(Identifiable):
         """
         Check that this technique can send a group prepared for it, without constructing an attack.
 
-        The group's adversarial prompts must suit the technique, and its request converters must accept
-        the data type of every prompt they convert.
+        The attack must be able to use the group, its adversarial prompts must suit the technique, and the
+        technique's request converters must accept the data type of every prompt they convert.
 
         Args:
             seed_group (AttackSeedGroup): The group prepared for this technique, with its own seeds merged in.
@@ -1389,6 +1381,10 @@ class AttackTechniqueFactory(Identifiable):
         history_roles = (config or PrependedConversationConfig()).apply_converters_to_roles
 
         def validate(seed_group: AttackSeedGroup) -> None:
+            try:
+                self._attack_class.validate_seed_group(seed_group)
+            except ValueError as exc:
+                raise IncompatibleTechniqueError(str(exc)) from exc
             self._validate_group_adversarial_prompts(seed_group)
             validate_request_converters(
                 configurations=configurations, seed_group=seed_group, history_roles=history_roles
