@@ -151,3 +151,16 @@ def test_identifier_includes_style_and_is_stable() -> None:
     assert bold_first.hash == bold_second.hash
     # Different styles must produce distinct identifiers.
     assert bold_first.hash != fraktur.hash
+
+
+@pytest.mark.parametrize("prompt", ["caf\u00e9", "cafe\u0301"])
+async def test_keeps_a_letter_with_a_combining_mark_whole_async(prompt: str) -> None:
+    result = await MathematicalAlphanumericConverter().convert_async(prompt=prompt, input_type="text")
+
+    assert result.output_text == "\U0001d41c\U0001d41a\U0001d41f" + prompt[3:]
+
+
+async def test_keeps_a_keycap_emoji_whole_async() -> None:
+    result = await MathematicalAlphanumericConverter().convert_async(prompt="1\ufe0f\u20e3", input_type="text")
+
+    assert result.output_text == "1\ufe0f\u20e3"

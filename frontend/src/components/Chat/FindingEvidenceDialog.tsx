@@ -95,7 +95,7 @@ export default function FindingEvidenceDialog({
     const resolve = async (): Promise<void> => {
       try {
         const attack = await attacksApi.getAttack(attackResultId)
-        const operationId = attack?.operation_id ?? defaultOperationId
+        const operationId = attack.operation_id ?? defaultOperationId
         const operation = operationId ? await operationsApi.get(operationId) : null
         if (!ignore) setDefaultLookup({ key: viewKey, operation })
       } catch {
@@ -144,7 +144,7 @@ export default function FindingEvidenceDialog({
 
   // One request saves the finding and its evidence together, and a retry with the same id cannot duplicate it.
   const createAndAttach = async (draft: FindingCreate, attempt: FindingSaveAttempt): Promise<void> => {
-    if (!draftEligible || !creationSource) {
+    if (!draftEligible) {
       throw new Error('The viewed attack changed. Return to the original attack before saving.')
     }
     const finding = await operationsApi.createFinding(creationSource.operation.id, {
@@ -241,7 +241,7 @@ export default function FindingEvidenceDialog({
             ) : page?.items.length === 0 ? (
               <Text>{title ? 'No matching findings.' : fields === null ? 'No findings in this Operation yet.'
                 : 'No findings in this Operation yet. Choose New finding to create and attach.'}{' '}
-                <Link to={`/operations/${encodeURIComponent(operation?.id ?? '')}`}>Open Operation</Link>
+                <Link to={`/operations/${encodeURIComponent(operation.id)}`}>Open Operation</Link>
               </Text>
             ) : (
               <RadioGroup className={styles.list} value={selection?.id ?? ''} onChange={(_, data) => {

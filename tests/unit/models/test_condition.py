@@ -43,6 +43,16 @@ def test_explicit_discriminator_is_registered():
     assert _CONDITION_TYPES["test_keyword_condition"] is _KeywordCondition
 
 
+@pytest.mark.parametrize("condition_type", [MatchesObjective, SatisfiesRubric, _KeywordCondition])
+def test_a_condition_type_reports_its_discriminator_without_an_instance(condition_type: type[Condition]):
+    assert _CONDITION_TYPES[condition_type.get_discriminator()] is condition_type
+
+
+def test_the_condition_root_has_no_discriminator():
+    with pytest.raises(TypeError, match="abstract registry root"):
+        Condition.get_discriminator()
+
+
 def test_condition_subclass_requires_discriminator_field():
     with pytest.raises(TypeError, match="single non-empty string Literal"):
 

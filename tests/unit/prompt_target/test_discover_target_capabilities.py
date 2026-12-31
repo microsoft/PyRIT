@@ -4,7 +4,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +31,7 @@ from pyrit.prompt_target import (
     OpenAIChatTarget,
     OpenAIResponseTarget,
     PromptTarget,
+    RoundRobinTarget,
     TargetCapabilities,
     TargetConfiguration,
     TargetTraceConfig,
@@ -124,6 +125,93 @@ async def test_strict_discovery_does_not_apply_inconclusive_results(error: Excep
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_cancelling_as_a_response_arrives_stops_the_checks_async() -> None:
+    target = MockPromptTarget()
+    requests = 0
+
+    async def respond_async(**_: object) -> list[Message]:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            asyncio.get_running_loop().call_soon(discovery.cancel)
+        else:
+            await asyncio.sleep(0)
+        return _ok_response()
+
+    with patch.object(target, "send_prompt_async", side_effect=respond_async):
+        discovery = asyncio.create_task(discover_target_capabilities_async(target=target))
+        with pytest.raises(asyncio.CancelledError):
+            await discovery
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("apply", [False, True])
+async def test_round_robin_discovery_checks_every_inner_target_async(apply: bool) -> None:
+    capabilities = MockPromptTarget().capabilities.model_copy(update={"supports_json_output": True})
+    inner_targets = [
+        MockPromptTarget(custom_configuration=TargetConfiguration(capabilities=capabilities)) for _ in range(2)
+    ]
+    accepting, rejecting = inner_targets
+    round_robin = RoundRobinTarget(targets=inner_targets)
+    declared = round_robin.configuration
+    inner_configurations = [target.configuration for target in inner_targets]
+
+    async def send_async(*, message: Message) -> list[Message]:
+        if message.get_piece().prompt_metadata.get("response_format"):
+            raise ValueError("JSON isn't supported")
+        return _ok_response()
+
+    with (
+        patch.object(accepting, "send_prompt_async", AsyncMock(return_value=_ok_response())) as accept,
+        patch.object(rejecting, "send_prompt_async", AsyncMock(side_effect=send_async)) as reject,
+    ):
+        discovered = await discover_target_capabilities_async(
+            target=round_robin,
+            capabilities=[CapabilityName.JSON_OUTPUT, CapabilityName.SYSTEM_PROMPT],
+            test_modalities=set(),
+            apply=apply,
+        )
+
+    accept.assert_awaited()
+    reject.assert_awaited()
+    assert discovered.supports_system_prompt
+    # A request sent through the round robin would succeed, because the accepting target answers it.
+    assert not discovered.supports_json_output
+    assert (round_robin.capabilities == discovered) is apply
+    assert (round_robin.configuration is declared) is not apply
+    assert round_robin.declared_configuration is declared
+    assert [target.configuration for target in inner_targets] == inner_configurations
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_applied_discovery_does_not_change_which_targets_can_be_combined_async() -> None:
+    checked, unchecked = MockPromptTarget(), MockPromptTarget()
+    with patch.object(checked, "send_prompt_async", AsyncMock(side_effect=ValueError("rejected"))):
+        await discover_target_capabilities_async(
+            target=checked, capabilities=[CapabilityName.SYSTEM_PROMPT], test_modalities=set(), apply=True, retries=0
+        )
+    assert not checked.capabilities.supports_system_prompt
+
+    assert not RoundRobinTarget(targets=[checked, unchecked]).capabilities.supports_system_prompt
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("strict", [True, False])
+async def test_applying_discovery_rejects_a_result_from_replaced_credentials_async(strict: bool) -> None:
+    target = MockPromptTarget()
+    original = target.configuration
+    # The conversations are released after the last request, which is the latest the credentials can change.
+    with patch.object(
+        target, "reset_conversation_async", side_effect=lambda **_: target._reset_credential_status()
+    ) as release:
+        with pytest.raises(CapabilityDiscoveryError, match="credentials changed"):
+            await discover_target_capabilities_async(target=target, raise_on_error=strict, apply=True, retries=0)
+
+    release.assert_awaited()
+    assert target.configuration is original
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_strict_discovery_preserves_declared_input_when_asset_is_missing() -> None:
     target = MockPromptTarget(
         custom_configuration=TargetConfiguration(
@@ -179,7 +267,7 @@ async def test_strict_discovery_treats_request_rejection_as_unsupported(status_c
 
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         result = await discover_target_capabilities_async(
             target=target,
@@ -222,7 +310,7 @@ async def _discover_with_image_error_async(*, target: PromptTarget, error: Excep
 
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         result = await discover_target_capabilities_async(
             target=target,
@@ -347,6 +435,33 @@ async def test_strict_discovery_reports_the_http_failure() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_strict_discovery_leaves_the_targets_credentials_out_of_the_failure() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    # httpx quotes the header it refused, which here holds the key.
+    error = httpx.LocalProtocolError("Illegal header value " + repr(b"Bearer secret-key\n"))
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error):
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert "LocalProtocolError: Illegal header value" in str(raised.value)
+    assert "secret-key" not in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_rejected_control_request_leaves_the_targets_credentials_out_of_the_failure() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    request = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
+    # A rejected control request is recorded as a failure, which the error reports, rather than raised.
+    error = openai.BadRequestError(
+        "Invalid header 'Bearer secret-key'", response=httpx.Response(400, request=request), body=None
+    )
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error):
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert "BadRequestError (HTTP 400): Invalid header" in str(raised.value)
+    assert "secret-key" not in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
@@ -369,6 +484,35 @@ async def test_strict_discovery_reports_why_no_control_request_passed(error: Exc
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_refused_probes_are_not_logged_as_warnings(caplog: pytest.LogCaptureFixture) -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    error = openai.BadRequestError(
+        "Unsupported",
+        response=httpx.Response(400, request=httpx.Request("POST", "https://api.example.test/v1")),
+        body=None,
+    )
+    with patch.object(target._client.chat.completions, "create", AsyncMock(side_effect=error)) as create:
+        with patch.object(target._async_client.chat.completions, "create", create), caplog.at_level("DEBUG"):
+            await discover_target_capabilities_async(target=target, retries=0)
+    refusals = [record for record in caplog.records if "BadRequestError request_id" in record.getMessage()]
+    assert refusals
+    assert {record.levelname for record in refusals} == {"DEBUG"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_strict_discovery_reports_a_reason_shared_by_several_inputs_once() -> None:
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="secret-key")
+    error = _openai_status_error(openai.NotFoundError, 404, "No endpoints found")
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error) as send:
+        with pytest.raises(CapabilityDiscoveryError) as raised:
+            await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+    assert send.await_count > 1
+    assert str(raised.value).count("No endpoints found") == 1
+    assert "function_call" not in str(raised.value)
+    assert "Control request ['text'], [" in str(raised.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_strict_discovery_names_the_capability_and_the_failed_turn() -> None:
     target = MockPromptTarget()
     sends = 0
@@ -383,7 +527,7 @@ async def test_strict_discovery_names_the_capability_and_the_failed_turn() -> No
 
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         with pytest.raises(CapabilityDiscoveryError) as raised:
             await discover_target_capabilities_async(
@@ -410,7 +554,7 @@ async def test_strict_discovery_reports_the_database_error_that_blocked_a_probe(
     with (
         patch.object(target, "send_prompt_async", new_callable=AsyncMock, return_value=_ok_response()),
         patch.object(target._memory, "add_conversation_to_memory_async", new_callable=AsyncMock, side_effect=error),
-        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        patch("pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True),
     ):
         with pytest.raises(CapabilityDiscoveryError) as raised:
             await discover_target_capabilities_async(
@@ -686,7 +830,9 @@ class TestFileTypeDiscovery:
         _, send_async = _accept_file_suffixes(".pdf", ".txt")
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
         ):
             result = await discover_target_capabilities_async(
                 target=target,
@@ -716,7 +862,9 @@ class TestFileTypeDiscovery:
         _, send_async = _accept_file_suffixes(*accepted_suffixes)
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
         ):
             result = await discover_target_capabilities_async(
                 target=target, capabilities=[], raise_on_error=raise_on_error, retries=0
@@ -747,7 +895,9 @@ class TestFileTypeDiscovery:
 
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
-            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
         ):
             if raise_on_error:
                 with pytest.raises(CapabilityDiscoveryError):
@@ -1600,7 +1750,7 @@ async def test_responses_probes_suppress_provider_io_and_preserve_state(
         original_value_data_type="function_call",
     ).to_message()
 
-    requested = asyncio.Event()
+    deadline = asyncio.timeout(TEST_WATCHDOG_SECONDS)
     cancelled = asyncio.Event()
 
     async def finish_async(**kwargs: object) -> Message:
@@ -1609,24 +1759,12 @@ async def test_responses_probes_suppress_provider_io_and_preserve_state(
         if outcome == "cancel":
             raise asyncio.CancelledError
         if outcome == "timeout":
-            requested.set()
+            deadline.reschedule(asyncio.get_running_loop().time())
             try:
                 await asyncio.Event().wait()
             finally:
                 cancelled.set()
         return response
-
-    original_wait_for = asyncio.wait_for
-
-    async def expire_once_requested_async(awaitable: Awaitable[list[Message]], *, timeout: float) -> list[Message]:
-        probe = asyncio.ensure_future(awaitable)
-        try:
-            await original_wait_for(requested.wait(), timeout=TEST_WATCHDOG_SECONDS)
-            return await original_wait_for(probe, timeout=0)
-        finally:
-            if not probe.done():
-                probe.cancel()
-            await asyncio.gather(probe, return_exceptions=True)
 
     with (
         patch.object(provider, "execution_scope_async") as scope,
@@ -1650,9 +1788,9 @@ async def test_responses_probes_suppress_provider_io_and_preserve_state(
             with pytest.raises(asyncio.CancelledError):
                 await probe_async()
         elif outcome == "timeout":
-            with patch.object(asyncio, "wait_for", side_effect=expire_once_requested_async) as deadline:
+            # The second one is for releasing the probe's conversation.
+            with patch.object(asyncio, "timeout", side_effect=[deadline, asyncio.timeout(TEST_WATCHDOG_SECONDS)]):
                 result = await probe_async()
-            deadline.assert_awaited_once()
             assert cancelled.is_set()
             assert not result.supports_json_output
         else:
@@ -2274,6 +2412,114 @@ class TestVerifyTargetAsync:
         # Result reflects probe; target capabilities remain at declared values.
         assert result.supports_multi_turn is True
         assert target.capabilities.supports_multi_turn is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestRepeatedDiscovery:
+    """A discovery that was applied must not limit what a later one finds."""
+
+    @staticmethod
+    def _target() -> MockPromptTarget:
+        return MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_editable_history=True,
+                    input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "image_path"}), _FILE_INPUT}),
+                    input_file_types=frozenset({"text/*"}),
+                )
+            )
+        )
+
+    @staticmethod
+    def _accept_text_files(conversation: list[Message]) -> bool:
+        return set(_file_suffixes(conversation[-1])) <= {".txt", ".md", ".csv", ".html"}
+
+    @staticmethod
+    def _accept_one_message_of_text_or_txt_file(conversation: list[Message]) -> bool:
+        types = {piece.converted_value_data_type for piece in conversation[-1].message_pieces}
+        return (
+            len(conversation) == 1 and "image_path" not in types and set(_file_suffixes(conversation[-1])) <= {".txt"}
+        )
+
+    @staticmethod
+    async def _discover_async(
+        *,
+        target: PromptTarget,
+        accept: Callable[[list[Message]], bool],
+        capabilities: Iterable[CapabilityName] | None = None,
+        test_modalities: set[frozenset[PromptDataType]] | None = None,
+        raise_on_error: bool = True,
+    ) -> TargetCapabilities:
+        """Discover and apply what a deployment supports that rejects every other conversation."""
+
+        async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            if not accept(normalized_conversation):
+                raise _openai_status_error(openai.BadRequestError, 400, "not supported")
+            return _ok_response()
+
+        with (
+            patch.object(target, "_send_prompt_to_target_async", send_async),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities.supports_capability_probes", return_value=True
+            ),
+        ):
+            return await discover_target_capabilities_async(
+                target=target,
+                capabilities=capabilities,
+                test_modalities=test_modalities,
+                raise_on_error=raise_on_error,
+                retries=0,
+                apply=True,
+            )
+
+    async def test_restores_what_an_earlier_one_turned_off_async(self) -> None:
+        target = self._target()
+        narrowed = await self._discover_async(target=target, accept=self._accept_one_message_of_text_or_txt_file)
+        assert not narrowed.supports_multi_turn
+        assert not narrowed.supports_editable_history
+        assert narrowed.input_modalities == frozenset({frozenset({"text"}), _FILE_INPUT})
+        assert narrowed.input_file_types == frozenset({"text/plain"})
+
+        restored = await self._discover_async(target=target, accept=self._accept_text_files)
+
+        assert restored == await self._discover_async(target=self._target(), accept=self._accept_text_files)
+
+    async def test_best_effort_does_not_restore_an_input_that_is_still_rejected_async(self) -> None:
+        target, accept = self._target(), self._accept_one_message_of_text_or_txt_file
+        narrowed = await self._discover_async(target=target, accept=accept)
+
+        assert await self._discover_async(target=target, accept=accept, raise_on_error=False) == narrowed
+
+    async def test_keeps_what_an_earlier_one_found_where_it_does_not_check_async(self) -> None:
+        target = self._target()
+        narrowed = await self._discover_async(target=target, accept=self._accept_one_message_of_text_or_txt_file)
+
+        result = await self._discover_async(
+            target=target,
+            accept=self._accept_text_files,
+            capabilities=[CapabilityName.SYSTEM_PROMPT],
+            test_modalities=set(),
+        )
+
+        assert result == narrowed.model_copy(update={"supports_system_prompt": True})
+
+    async def test_control_request_tries_an_input_that_an_earlier_one_turned_off_async(self) -> None:
+        text, text_and_image = frozenset({"text"}), frozenset({"text", "image_path"})
+        target = _RealValidationTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(input_modalities=frozenset({text, text_and_image}))
+            )
+        )
+
+        for accepted in (text, text_and_image):
+            result = await self._discover_async(
+                target=target,
+                accept=lambda conversation, accepted=accepted: (
+                    {piece.converted_value_data_type for piece in conversation[-1].message_pieces} == accepted
+                ),
+            )
+            assert result.input_modalities == frozenset({accepted})
 
 
 @pytest.mark.usefixtures("patch_central_database")

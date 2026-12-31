@@ -55,7 +55,7 @@ dependencies = [
     "confusables>=1.2.0",
     "confusable-homoglyphs>=3.3.1",
     "ecoji>=0.1.1",
-    "datasets>=4.8.0",
+    "datasets>=5.2.0",
     "fastapi>=0.143.1",
     "httpx[http2]>=0.27.2",
     "httpx2>=2.5.0,<3",
@@ -88,7 +88,7 @@ dependencies = [
     "tenacity>=9.1.2",
     "tinytag>=2.2.1",
     "tqdm>=4.67.1",
-    "transformers>=5.0.0rc3",
+    "transformers>=5.25.0",
     "treelib>=1.7.1",
     "uvicorn[standard]>=0.53.0",
     "websockets>=14.0",
@@ -105,6 +105,7 @@ dev = [
     "anyio>=4.15.0",
     "feedgen>=1.0.0",
     "griffe>=2.0.0",
+    "grpcio-tools>=1.76,<2",
     "ipykernel>=6.29.5",
     "jupyter>=1.1.1",
     "jupyter-book>=2.0.0",
@@ -231,6 +232,12 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
+    # Built-in scenarios pass requirements to MatrixAtomicAttackBuilder; compatibility tests capture the warning.
+    "error:MatrixAtomicAttackBuilder without:DeprecationWarning",
+    # ScenarioRunner runs a scenario; the test of the PyRIT 1.2 calls captures the warnings.
+    "error:Scenario\\.(initialize_async|run_async|atomic_attack_count) is deprecated:DeprecationWarning",
+    "error:ScenarioRegistry\\.create_and_initialize_async is deprecated:DeprecationWarning",
+    "error:\\w+\\(scenario_result_id=:DeprecationWarning",
     # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
     "error:The n argument of \\w+ is deprecated:DeprecationWarning",
     # VariationConverter uses the {"variation": ...} object contract; shim tests capture the warnings.
@@ -374,6 +381,7 @@ pyrit = [
     "backend/frontend/**/*",
     "memory/alembic/**/*",
     "memory/alembic.ini",
+    "proto/**/*.proto",
     "py.typed"
 ]
 

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from pyrit.auth.azure_auth import AsyncAzureAuth
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.memory import AzureSQLMemory, MemoryInterface, SQLiteMemory
-from pyrit.models import Conversation, Message, MessagePiece, SeedPrompt
+from pyrit.models import Conversation, EmbeddingData, EmbeddingSupport, Message, MessagePiece, SeedPrompt
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     drain_tasks_async,
@@ -184,9 +184,10 @@ async def test_async_memory_uses_async_driver(sqlite_instance: SQLiteMemory) -> 
     assert messages[0].message_pieces[0].original_value == "hello"
 
 
-async def test_failed_first_initialization_can_retry() -> None:
+@pytest.mark.parametrize("in_memory", [True, False])
+async def test_failed_first_initialization_can_retry(*, tmp_path: Path, in_memory: bool) -> None:
     memory = SQLiteMemory.__new__(SQLiteMemory)
-    memory.__init__(db_path=":memory:", _defer_initialization=True)
+    memory.__init__(db_path=":memory:" if in_memory else tmp_path / "retry.db", _defer_initialization=True)
     try:
         with (
             patch.object(memory, "_run_schema_migration", side_effect=RuntimeError("schema check failed")),
@@ -589,6 +590,48 @@ async def test_in_memory_transactions_are_serialized_across_loops(sqlite_instanc
         assert await session.scalar(text("SELECT COUNT(*) FROM LockProbe")) == 2
 
 
+async def test_waiting_sessions_on_one_loop_do_not_poll(sqlite_instance: SQLiteMemory) -> None:
+    transaction_lock = sqlite_instance._transaction_lock
+    waiters: list[asyncio.Task[Sequence[MessagePiece]]] = []
+    with patch.object(sqlite_instance, "_transaction_lock", wraps=transaction_lock) as observed_lock:
+        try:
+            async with await sqlite_instance.get_session_async():
+                for _ in range(3):
+                    waiters.append(asyncio.create_task(sqlite_instance.get_message_pieces_async()))
+                    await asyncio.sleep(0)
+                assert not any(waiter.done() for waiter in waiters)
+                assert observed_lock.acquire.call_count == 1
+        finally:
+            await drain_tasks_async(*waiters)
+    assert [waiter.result() for waiter in waiters] == [[], [], []]
+    # The holder and each waiter took the lock on their first attempt.
+    assert observed_lock.acquire.call_count == 4
+
+
+@pytest.mark.parametrize("cancelled", [0, 1], ids=["polling", "queued"])
+async def test_cancelled_waiter_lets_the_next_session_open(sqlite_instance: SQLiteMemory, cancelled: int) -> None:
+    transaction_lock = sqlite_instance._transaction_lock
+    assert transaction_lock is not None
+    # Stand in for a session that another loop or a synchronous caller holds.
+    assert transaction_lock.acquire(blocking=False)
+    waiters = []
+    try:
+        for _ in range(3):
+            waiters.append(asyncio.create_task(sqlite_instance.get_message_pieces_async()))
+            await asyncio.sleep(0)
+        waiters[cancelled].cancel()
+        await asyncio.wait({waiters[cancelled]})
+        assert [waiter.done() for waiter in waiters] == [index == cancelled for index in range(3)]
+    finally:
+        transaction_lock.release()
+        done, pending = await asyncio.wait(waiters, timeout=TEST_WATCHDOG_SECONDS)
+        for waiter in pending:
+            waiter.cancel()
+    assert not pending
+    assert waiters[cancelled].cancelled()
+    assert [waiter.result() for waiter in waiters if not waiter.cancelled()] == [[], []]
+
+
 async def test_async_sessions_are_task_local(sqlite_instance: SQLiteMemory) -> None:
     sessions = []
 
@@ -689,8 +732,9 @@ async def test_inherited_read_dispatches_nested_legacy_override(sqlite_instance:
 
 
 @pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("with_embedding", [False, True])
 async def test_inherited_write_dispatches_nested_legacy_override_with_super(
-    sqlite_instance: SQLiteMemory, use_async: bool
+    sqlite_instance: SQLiteMemory, use_async: bool, with_embedding: bool
 ) -> None:
     threads = []
 
@@ -701,6 +745,12 @@ async def test_inherited_write_dispatches_nested_legacy_override_with_super(
 
     memory = LegacyMemory.__new__(LegacyMemory)
     memory.__dict__.update(sqlite_instance.__dict__)
+    if with_embedding:
+        provider = MagicMock(spec=EmbeddingSupport)
+        provider.generate_text_embedding.return_value.data = [
+            EmbeddingData(embedding=[0.5], index=0, object="embedding")
+        ]
+        memory.enable_embedding(embedding_model=provider)
     piece = MessagePiece(role="user", original_value="persisted through override", conversation_id="legacy-write")
     with pytest.warns(DeprecationWarning):
         if use_async:
@@ -710,6 +760,9 @@ async def test_inherited_write_dispatches_nested_legacy_override_with_super(
     assert len(threads) == 1
     assert (threads[0] != threading.get_ident()) == use_async
     assert [row.id for row in await sqlite_instance.get_message_pieces_async()] == [piece.id]
+    assert [row.id for row in await sqlite_instance.get_all_embeddings_async()] == (
+        [piece.id] if with_embedding else []
+    )
 
 
 async def test_legacy_session_override_is_not_bypassed(sqlite_instance: SQLiteMemory) -> None:

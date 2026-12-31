@@ -89,6 +89,21 @@ class Condition(BaseModel):
             )
         _CONDITION_TYPES[discriminator] = cls
 
+    @classmethod
+    def get_discriminator(cls) -> str:
+        """
+        Return the stable discriminator a concrete condition type is persisted under.
+
+        Returns:
+            str: The ``condition_type`` value, such as ``"output_matches"``.
+
+        Raises:
+            TypeError: If called on the abstract ``Condition`` root.
+        """
+        if cls is Condition:
+            raise TypeError("Condition is an abstract registry root and has no discriminator.")
+        return cast("str", cls.model_fields["condition_type"].default)
+
     @model_validator(mode="after")
     def _reject_base_condition(self) -> Self:
         """

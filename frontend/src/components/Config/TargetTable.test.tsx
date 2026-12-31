@@ -5,14 +5,15 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { useTargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import { targetsApi } from '@/services/api'
-import { makeTarget } from '@/test-utils/targetFixtures'
-import type { TargetCapabilities, TargetInstance } from '@/types'
+import { CREDENTIALS_REJECTED, HEALTHY, makeTarget, NOT_FOUND, UNREACHABLE } from '@/test-utils/targetFixtures'
+import type { TargetCapabilities, TargetHealth, TargetInstance } from '@/types'
 import {
   DEFAULT_USER_PREFERENCES,
   readUserPreferences,
   userPreferencesStorageKey,
   writeUserPreferences,
 } from '@/utils/userPreferences'
+import { CAPABILITIES } from './targetFilters'
 import TargetTableView from './TargetTable'
 
 function TargetTable({
@@ -28,10 +29,11 @@ function TargetTable({
 }
 
 jest.mock('@/services/api', () => ({
-  targetsApi: { detectCapabilities: jest.fn() },
+  targetsApi: { detectCapabilities: jest.fn(), listTargets: jest.fn() },
 }))
 
 const detectCapabilities = jest.mocked(targetsApi.detectCapabilities)
+const listTargets = jest.mocked(targetsApi.listTargets)
 
 jest.mock('./TargetTable.styles', () => ({
   useTargetTableStyles: () => new Proxy({}, { get: () => '' }),
@@ -108,6 +110,9 @@ const sampleTargets: TargetInstance[] = [
   }),
 ]
 
+/** The target as the server returns it once it has been checked. */
+const detected = (target: TargetInstance): TargetInstance => ({ ...target, capabilities_detected: true })
+
 /** Open a filter and toggle one of its choices, as a user would. */
 async function pickFilterOption(user: ReturnType<typeof userEvent.setup>, filterName: string, optionName: string) {
   await user.click(screen.getByRole('combobox', { name: filterName }))
@@ -155,7 +160,7 @@ describe('TargetTable', () => {
 
   it('should use the header checkbox for all, none, and a subset without a selected-count label', async () => {
     const user = userEvent.setup()
-    detectCapabilities.mockResolvedValue(sampleTargets[1])
+    detectCapabilities.mockResolvedValue(detected(sampleTargets[1]))
     const onTargetDetected = jest.fn()
     render(<TestWrapper><TargetTable {...defaultProps} onTargetDetected={onTargetDetected} /></TestWrapper>)
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
@@ -177,12 +182,12 @@ describe('TargetTable', () => {
     expect(await screen.findByText('Saved')).toBeInTheDocument()
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
     expect(detectCapabilities).toHaveBeenCalledWith(sampleTargets[1])
-    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1])
+    expect(onTargetDetected).toHaveBeenCalledWith(detected(sampleTargets[1]), sampleTargets[1], true)
   })
 
   it('should detect only selected shown targets after hiding and filtering rows', async () => {
     const user = userEvent.setup()
-    detectCapabilities.mockResolvedValue(sampleTargets[1])
+    detectCapabilities.mockResolvedValue(detected(sampleTargets[1]))
     render(<TestWrapper><TargetTable {...defaultProps} /></TestWrapper>)
     await user.click(screen.getByRole('button', { name: 'Hide openai_chat_gpt4' }))
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
@@ -198,7 +203,7 @@ describe('TargetTable', () => {
     let rejectFirst: (error: Error) => void = () => {}
     detectCapabilities
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject }))
-      .mockResolvedValue(sampleTargets[1])
+      .mockImplementation((target) => Promise.resolve(detected(target)))
     const onTargetDetected = jest.fn()
     render(
       <TestWrapper>
@@ -207,10 +212,9 @@ describe('TargetTable', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
     await user.click(screen.getByRole('button', { name: 'Begin capability detection' }))
-    expect(await screen.findByText('Checking...')).toBeInTheDocument()
+    expect(await screen.findAllByText('Waiting')).toHaveLength(3)
     expect(screen.getByRole('button', { name: 'Detecting capabilities...' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
-    expect(screen.getAllByText('Waiting')).toHaveLength(2)
     await pickFilterOption(user, 'Filter by type:', 'AzureImageTarget')
     await act(async () => { rejectFirst(new Error('Endpoint unavailable')) })
     expect(await screen.findByText(/openai_chat_gpt4: Endpoint unavailable/)).toBeInTheDocument()
@@ -234,15 +238,18 @@ describe('TargetTable', () => {
     await user.click(screen.getByRole('button', { name: 'Auto-detect capabilities' }))
     await user.click(screen.getByRole('button', { name: 'Begin capability detection' }))
     rerender(<TestWrapper><TargetTable {...props} onTargetDetected={latestCallback} /></TestWrapper>)
-    await act(async () => { finish(sampleTargets[0]) })
+    await act(async () => { finish(detected(sampleTargets[0])) })
     expect(firstCallback).not.toHaveBeenCalled()
-    expect(latestCallback).toHaveBeenCalledWith(sampleTargets[0], sampleTargets[0])
+    expect(latestCallback).toHaveBeenCalledWith(detected(sampleTargets[0]), sampleTargets[0], true)
   })
 
   it('should restore progress and the original selection when the table remounts during detection', async () => {
     const user = userEvent.setup()
     let finish!: (target: TargetInstance) => void
-    detectCapabilities.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    detectCapabilities.mockResolvedValueOnce({ ...sampleTargets[1], capability_detection_state: 'checking' })
+    listTargets.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = (target) => resolve({ items: [target], pagination: { limit: 200, has_more: false } })
+    }))
     const onTargetDetected = jest.fn()
     const props = { ...defaultProps, onTargetDetected }
     const { rerender } = render(<TestWrapper><TargetTable {...props} /></TestWrapper>)
@@ -260,10 +267,50 @@ describe('TargetTable', () => {
     for (const target of [sampleTargets[0], sampleTargets[2]]) {
       expect(screen.getByRole('checkbox', { name: `Select ${target.target_registry_name}` })).not.toBeChecked()
     }
-    await act(async () => finish(sampleTargets[1]))
+    await act(async () => finish(detected(sampleTargets[1])))
     expect(screen.getByText('Saved')).toBeInTheDocument()
-    expect(onTargetDetected).toHaveBeenCalledWith(sampleTargets[1], sampleTargets[1])
+    expect(onTargetDetected).toHaveBeenCalledWith(detected(sampleTargets[1]), sampleTargets[1], true)
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
+  })
+
+  it('should show a detection that startup runs without locking the table', async () => {
+    const running: TargetInstance = { ...sampleTargets[0], capability_detection_state: 'checking' }
+    const detection = {
+      running: false,
+      results: {
+        openai_chat_gpt4: { state: 'Checking...' as const, requested: false },
+      },
+      detectedTargets: {},
+      start: jest.fn(),
+      follow: jest.fn(),
+    }
+    render(
+      <TestWrapper>
+        <TargetTableView {...defaultProps} targets={[running, ...sampleTargets.slice(1)]} detection={detection} />
+      </TestWrapper>,
+    )
+
+    expect(screen.getByText('Checking...')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Auto-detect capabilities' })).toBeEnabled()
+    expect(screen.queryByRole('checkbox', { name: 'Select all shown targets' })).not.toBeInTheDocument()
+  })
+
+  it('should check only the boxes of targets whose detection was started here', () => {
+    const detection = {
+      running: true,
+      results: {
+        openai_chat_gpt4: { state: 'Checking...' as const, requested: false },
+        azure_image_dalle: { state: 'Waiting' as const, requested: true },
+      },
+      detectedTargets: {},
+      start: jest.fn(),
+      follow: jest.fn(),
+    }
+    render(<TestWrapper><TargetTableView {...defaultProps} detection={detection} /></TestWrapper>)
+
+    expect(screen.getByRole('checkbox', { name: 'Select azure_image_dalle' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select openai_chat_gpt4' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select text_target_basic' })).not.toBeChecked()
   })
 
   it('should discard an old runtime batch without resetting table filters', async () => {
@@ -280,7 +327,7 @@ describe('TargetTable', () => {
     rerender(
       <TestWrapper><TargetTable {...defaultProps} generation="second" onTargetDetected={onTargetDetected} /></TestWrapper>,
     )
-    await act(async () => { finish(sampleTargets[0]) })
+    await act(async () => { finish(detected(sampleTargets[0])) })
     expect(onTargetDetected).not.toHaveBeenCalled()
     expect(detectCapabilities).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Auto-detect capabilities' })).toBeEnabled()
@@ -413,7 +460,7 @@ describe('TargetTable', () => {
     expect(screen.queryByText('https://a.example.test')).not.toBeInTheDocument()
   })
 
-  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Actions last', () => {
+  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, Capabilities and Actions last', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} />
@@ -427,12 +474,7 @@ describe('TargetTable', () => {
     expect(screen.getByText('Endpoint')).toBeInTheDocument()
     expect(screen.getByText('Inputs')).toBeInTheDocument()
     expect(screen.getByText('Outputs')).toBeInTheDocument()
-    expect(screen.getByText('Multi-turn')).toBeInTheDocument()
-    expect(screen.getByText('Multi-piece')).toBeInTheDocument()
-    expect(screen.getByText('JSON Schema')).toBeInTheDocument()
-    expect(screen.getByText('JSON Output')).toBeInTheDocument()
-    expect(screen.getByText('Edit History')).toBeInTheDocument()
-    expect(screen.getByText('System Prompt')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Capabilities' })).toBeInTheDocument()
     // Parameters stay in each target's identity JSON, so they have no column; Hide is the last column.
     expect(screen.queryByText('Parameters')).not.toBeInTheDocument()
     const headers = screen.getAllByRole('columnheader')
@@ -608,6 +650,22 @@ describe('TargetTable', () => {
     expect(defaultProps.onSetDefaultAdversarialTarget).toHaveBeenCalledWith(sampleTargets[0])
   })
 
+  it.each([
+    ['a target that answers', HEALTHY, true],
+    ['a target with no health', null, true],
+    ['a target whose credentials are rejected', CREDENTIALS_REJECTED, false],
+    ['a target that is unhealthy for another reason', NOT_FOUND, false],
+  ])('should mark failed capability detection for %s only when its health does not explain it', (_, health, shown) => {
+    const target = makeTarget({ target_registry_name: 'broken', target_type: 'OpenAIChatTarget', health })
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[{ ...target, capability_detection_error: 'HTTP 500' }]} />
+      </TestWrapper>
+    )
+
+    expect(screen.queryAllByRole('img', { name: 'Capability detection failed: HTTP 500' })).toHaveLength(shown ? 1 : 0)
+  })
+
   it('should show dash when model_name or endpoint is null', () => {
     render(
       <TestWrapper>
@@ -615,22 +673,135 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    // Dashes for model, endpoint, inputs, outputs, and 6 capability columns (all unknown)
+    // Dashes for model, endpoint, inputs, outputs, and capabilities (all unknown)
     const dashes = screen.getAllByText('—')
-    expect(dashes).toHaveLength(10)
+    expect(dashes).toHaveLength(5)
   })
 
-  it('should show dash for capability columns when capabilities is absent', () => {
+  it('should tag the four most important capabilities the target supports and count the rest', () => {
+    const none = Object.fromEntries(CAPABILITIES.map(({ key }) => [key, false]))
     render(
       <TestWrapper>
-        <TargetTable {...defaultProps} targets={[sampleTargets[2]]} />
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], {
+            ...none,
+            supports_responses: true,
+            supports_web_search: true,
+            supports_function_tools: true,
+            supports_system_prompt: true,
+            supports_multi_turn: true,
+          }),
+        ]} />
       </TestWrapper>
     )
 
-    // TextTarget has no capabilities — all 6 should be dashes
-    const dashes = screen.getAllByText('—')
-    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) = 10
-    expect(dashes).toHaveLength(10)
+    const tags = screen.getAllByRole('img', { name: /: supports / })
+    expect(tags.map((tag) => tag.textContent)).toEqual(['Multi-turn', 'System Prompt', 'Tools', 'Web Search'])
+    expect(screen.getByRole('button', { name: '+1 more: Replies' })).toBeInTheDocument()
+  })
+
+  it('should list every capability by name when the pointer reaches the button, and keep the list open on click', async () => {
+    const user = userEvent.setup()
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], { supports_responses: true, supports_logprobs: false }),
+        ]} />
+      </TestWrapper>
+    )
+
+    const button = screen.getByRole('button', { name: /^(\+\d+ more: |Capability details)/ })
+    await user.hover(button)
+    const list = await screen.findByLabelText('All capabilities')
+    await user.click(button)
+
+    expect(list).toBeInTheDocument()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(CAPABILITIES.length)
+    const [supported, unsupported] = within(list).getAllByRole('list')
+    expect(supported).toHaveTextContent('Replies:')
+    expect(unsupported).toHaveTextContent('Log Probabilities:')
+  })
+
+  it('should open the capability list with the keyboard and close it with Escape or by moving on', async () => {
+    const user = userEvent.setup()
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeModalityTarget('chat', ['text'], ['text'], { supports_web_search: true }),
+        ]} />
+      </TestWrapper>
+    )
+    const button = screen.getByRole('button', { name: /^(\+\d+ more: |Capability details)/ })
+    act(() => button.focus())
+
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('All capabilities')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument())
+    expect(button).toHaveFocus()
+
+    await user.keyboard('{Enter}')
+    expect(await screen.findByLabelText('All capabilities')).toBeInTheDocument()
+    await user.tab()
+    await waitFor(() => expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument())
+  })
+
+  describe('capability list with a pointer', () => {
+    const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation()
+
+    /** Render one target on a touch screen or a screen that can hover, and return the button that opens its list. */
+    function renderListButton({ touch }: { touch: boolean }): HTMLElement {
+      jest.mocked(window.matchMedia).mockImplementation((query: string) => (
+        { ...defaultMatchMedia?.(query), matches: touch && query === '(hover: none)' } as MediaQueryList
+      ))
+      render(
+        <TestWrapper>
+          <TargetTable {...defaultProps} targets={[makeModalityTarget('chat', ['text'], ['text'])]} />
+        </TestWrapper>
+      )
+      return screen.getByRole('button', { name: 'Capability details' })
+    }
+
+    /** Wait longer than the list stays open after the pointer leaves. */
+    async function waitPastHoverClose(): Promise<void> {
+      await act(async () => { await jest.advanceTimersByTimeAsync(2000) })
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      if (defaultMatchMedia) jest.mocked(window.matchMedia).mockImplementation(defaultMatchMedia)
+    })
+
+    it('should close the list after a mouse pointer leaves it', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const button = renderListButton({ touch: false })
+
+      await user.hover(button)
+      expect(screen.getByLabelText('All capabilities')).toBeInTheDocument()
+      await user.unhover(button)
+      await waitPastHoverClose()
+
+      expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument()
+    })
+
+    it('should keep the list open after a tap on a touch screen until a second tap', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const button = renderListButton({ touch: true })
+
+      // A tap also sends the events of a mouse that reaches, clicks, and leaves the button.
+      await user.click(button)
+      await user.unhover(button)
+      await waitPastHoverClose()
+      expect(screen.getByLabelText('All capabilities')).toBeInTheDocument()
+
+      await user.click(button)
+      await waitPastHoverClose()
+      expect(screen.queryByLabelText('All capabilities')).not.toBeInTheDocument()
+    })
   })
 
   it('should render modality icons with tooltips for inputs and outputs', () => {
@@ -1289,16 +1460,21 @@ describe('TargetTable', () => {
   })
 
   describe('account', () => {
-    const REJECTED_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    // Labels say when the check ran, in the viewer's local time, so an old result doesn't look current.
+    const checkedAt = (health: TargetHealth) =>
+      new Date(health.observed_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    const REJECTED_REASON = `Credentials rejected (checked ${checkedAt(CREDENTIALS_REJECTED)}): `
+      + CREDENTIALS_REJECTED.reason
+    const REJECTED_MESSAGE = `${REJECTED_REASON} `
       + 'Update them through the API (PUT /api/targets/my_rejected/credentials) '
       + 'or with pyrit_scan set-target-credential my_rejected.'
     const acceptedTarget = makeTarget({
-      target_registry_name: 'my_accepted', private: true, credentials_rejected: false,
+      target_registry_name: 'my_accepted', private: true, health: HEALTHY,
     })
-    const NOT_UPDATABLE_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+    const NOT_UPDATABLE_MESSAGE = `${REJECTED_REASON} `
       + "This target doesn't allow credential updates, so ask whoever set it up to update them."
     const rejectedTarget = makeTarget({
-      target_registry_name: 'my_rejected', private: true, credentials_rejected: true, allow_credential_updates: true,
+      target_registry_name: 'my_rejected', private: true, health: CREDENTIALS_REJECTED, allow_credential_updates: true,
     })
     const accountTargets = [sampleTargets[0], acceptedTarget, rejectedTarget]
     const rowFor = (name: string) => within(screen.getByTestId(`target-row-${name}`))
@@ -1310,9 +1486,9 @@ describe('TargetTable', () => {
       expect(screen.getByRole('columnheader', { name: 'Account' })).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: /Account.*information/i }))
       expect(await screen.findByRole('note')).toHaveTextContent(
-        'Shared targets are available to everyone. Yours are available only to you. '
-          + "The icon shows whether the provider accepted the target's credentials on the last request; "
-          + 'there is none until the target is used.',
+        'Shared targets are available to everyone; yours only to you. The icon shows the last check: a key if it '
+          + "worked, a lock if the credentials were rejected, an error if the target can't be used. "
+          + 'Point to it for the reason.',
       )
     })
 
@@ -1328,7 +1504,7 @@ describe('TargetTable', () => {
       const target = makeTarget({
         target_registry_name: 'my_rejected',
         private: isPrivate,
-        credentials_rejected: credentialsRejected,
+        health: credentialsRejected ? CREDENTIALS_REJECTED : HEALTHY,
         allow_credential_updates: updatable,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
@@ -1339,7 +1515,7 @@ describe('TargetTable', () => {
     })
     it('should show a key labeled Credentials accepted once a request succeeded', async () => {
       const user = userEvent.setup()
-      const target = makeTarget({ target_registry_name: 'my_target', private: true, credentials_rejected: false })
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: HEALTHY })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
       const row = rowFor('my_target')
@@ -1351,11 +1527,9 @@ describe('TargetTable', () => {
     })
 
     it.each([null, undefined])(
-      'should show no credential icon before the target is used (credentials_rejected: %s)',
-      (credentialsRejected: null | undefined) => {
-        const target = makeTarget({
-          target_registry_name: 'my_target', private: true, credentials_rejected: credentialsRejected,
-        })
+      'should show no credential icon before anything checks the target (health: %s)',
+      (health: null | undefined) => {
+        const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
         render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
         const row = rowFor('my_target')
@@ -1365,10 +1539,93 @@ describe('TargetTable', () => {
       },
     )
 
+    const unhealthyLabel = (health: TargetHealth) => `Unhealthy (checked ${checkedAt(health)}): ${health.reason}`
+
+    const MIXED_PROBLEMS: TargetHealth = {
+      status: 'unhealthy',
+      reason: "Inner target 1: The provider rejected the target's credentials (HTTP 401). "
+        + "Inner target 2: The provider has no such model or deployment at the target's endpoint (HTTP 404).",
+      observed_at: '2026-01-01T00:00:00Z',
+    }
+
+    it.each([
+      ['a missing deployment', NOT_FOUND],
+      ['an unreachable endpoint', UNREACHABLE],
+      ['inner targets with different problems', MIXED_PROBLEMS],
+    ])('should show an unhealthy icon labeled with the reason for %s', async (_: string, health: TargetHealth) => {
+      const user = userEvent.setup()
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health, allow_credential_updates: true,
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const row = rowFor('my_target')
+      expect(row.getByText('Yours')).toBeInTheDocument()
+      const icon = row.getByRole('img', { name: unhealthyLabel(health) })
+      expect(row.queryByRole('img', { name: 'Credentials accepted' })).not.toBeInTheDocument()
+      expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+      await user.hover(icon)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(health))
+    })
+
+    it('should show the unhealthy reason to a keyboard user who tabs to the icon', async () => {
+      const user = userEvent.setup()
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: NOT_FOUND })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: unhealthyLabel(NOT_FOUND) })
+      // Tab through the row's earlier controls until focus reaches the icon.
+      for (let step = 0; step < 10 && document.activeElement !== icon; step++) {
+        await user.tab()
+      }
+      expect(icon).toHaveFocus()
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(unhealthyLabel(NOT_FOUND))
+    })
+
+    it('should say when the unhealthy result was observed', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target', private: true, health: { ...NOT_FOUND, observed_at: '2026-03-04T15:30:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const icon = rowFor('my_target').getByRole('img', { name: /^Unhealthy \(checked / })
+      expect(icon).toHaveAccessibleName(expect.stringMatching(/^Unhealthy \(checked [^)]*2026[^)]*\): The provider has no such/))
+    })
+
+    it('should say when and why the credentials were rejected on the lock', () => {
+      const health: TargetHealth = {
+        ...CREDENTIALS_REJECTED,
+        reason: "The provider rejected the target's credentials: PermissionDeniedError (HTTP 403): The principal "
+          + 'does not have access to API/Operation.',
+        status_code: 403,
+        observed_at: '2026-03-04T15:30:00Z',
+      }
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const lock = rowFor('my_target').getByRole('button', { name: /^Credentials rejected \(checked / })
+      expect(lock).toHaveAccessibleName(expect.stringMatching(
+        /^Credentials rejected \(checked [^)]*2026[^)]*\): The provider rejected .*HTTP 403\): The principal does not have access/,
+      ))
+    })
+
+    it('should show no icon for an inconclusive check', () => {
+      const target = makeTarget({
+        target_registry_name: 'my_target',
+        private: true,
+        health: { status: 'inconclusive', reason: 'The provider is rate limiting requests (HTTP 429).',
+          status_code: 429, source: 'probe', observed_at: '2026-01-01T00:00:00Z' },
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      expect(rowFor('my_target').queryByRole('img', { name: /Unhealthy|Credentials accepted/ })).not.toBeInTheDocument()
+      expect(rowFor('my_target').queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+    })
+
     it('should explain that a target without credential updates needs its owner when the lock is clicked', async () => {
       const user = userEvent.setup()
       const target = makeTarget({
-        target_registry_name: 'team_target', credentials_rejected: true, allow_credential_updates: false,
+        target_registry_name: 'team_target', health: CREDENTIALS_REJECTED, allow_credential_updates: false,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
@@ -1424,7 +1681,7 @@ describe('TargetTable', () => {
           { target_registry_name: 'inner_shared', target_type: 'OpenAIChatTarget' },
           {
             target_registry_name: 'inner_mine', target_type: 'OpenAIChatTarget',
-            private: true, credentials_rejected: true,
+            private: true, health: CREDENTIALS_REJECTED,
           },
         ],
       })

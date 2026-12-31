@@ -71,6 +71,8 @@ def target_mock_factory() -> Callable[[type[PromptTarget]], MagicMock]:
     def _create_target(target_type: type[PromptTarget]) -> MagicMock:
         target = MagicMock(spec=target_type)
         target.generation_ranges = {}
+        target.health = None
+        target.capability_detection_error = None
         return target
 
     return _create_target
@@ -1848,7 +1850,7 @@ class TestTargetObjectToInstance:
         assert result.capabilities.supports_system_prompt is False
 
     def test_extra_params_in_target_specific_params(self, *, target_obj: MagicMock) -> None:
-        """Test that non-extracted params like reasoning_effort appear in target_specific_params."""
+        """Test that params the identifier does not declare appear in target_specific_params."""
         target_obj.capabilities = TargetCapabilities(supports_multi_turn=True)
         mock_identifier = ComponentIdentifier(
             class_name="OpenAIResponseTarget",
@@ -1867,10 +1869,8 @@ class TestTargetObjectToInstance:
         result = target_object_to_instance("t-1", target_obj)
 
         assert result.identifier.temperature == 1.0
-        assert result.target_specific_params is not None
-        assert result.target_specific_params["reasoning_effort"] == "high"
-        assert result.target_specific_params["reasoning_summary"] == "auto"
-        assert result.target_specific_params["max_output_tokens"] == 4096
+        assert result.identifier.reasoning_effort == "high"
+        assert result.target_specific_params == {"reasoning_summary": "auto", "max_output_tokens": 4096}
 
     def test_no_extra_params_returns_none_target_specific(self, *, target_obj: MagicMock) -> None:
         """Test that when only extracted params exist, target_specific_params is None."""
@@ -1902,8 +1902,7 @@ class TestTargetObjectToInstance:
             params={
                 "endpoint": "https://api.openai.com",
                 "model_name": "o3",
-                "reasoning_effort": "high",
-                "reasoning_summary": None,
+                "reasoning_summary": "auto",
                 "max_output_tokens": None,
             },
         )
@@ -1911,8 +1910,7 @@ class TestTargetObjectToInstance:
 
         result = target_object_to_instance("t-1", target_obj)
 
-        assert result.target_specific_params is not None
-        assert result.target_specific_params == {"reasoning_effort": "high"}
+        assert result.target_specific_params == {"reasoning_summary": "auto"}
 
     def test_explicit_target_specific_params_merged_with_extras(self, *, target_obj: MagicMock) -> None:
         """Test that explicit target_specific_params from identifier merge with extra params."""
@@ -2065,7 +2063,7 @@ class TestTargetObjectToInstance:
                 "endpoint": "https://api.openai.com",
                 "model_name": "gpt-4",
                 "target_configuration": {"capabilities": {"supports_multi_turn": True}},
-                "reasoning_effort": "high",
+                "reasoning_summary": "auto",
             },
         )
         target_obj.get_identifier.return_value = mock_identifier
@@ -2074,7 +2072,7 @@ class TestTargetObjectToInstance:
 
         assert result.target_specific_params is not None
         assert "target_configuration" not in result.target_specific_params
-        assert result.target_specific_params["reasoning_effort"] == "high"
+        assert result.target_specific_params["reasoning_summary"] == "auto"
 
 
 class TestTargetObjectToInstanceRoundRobin:

@@ -25,10 +25,13 @@ from pydantic import (
 
 from pyrit.common.yaml_helper import load_yaml_file
 from pyrit.models.identifiers import TargetIdentifier  # noqa: TC001  (runtime-required by Pydantic field annotations)
+from pyrit.models.seeds.seed_group_requirements import SeedGroupCheck
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+
+    from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
 
 _Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -426,6 +429,43 @@ class AssertGroupMetadata(_AssertModel):
         if metadata is None or cls.METADATA_KEY not in metadata:
             raise ValueError("The seed has no metadata for ASSERT generation.")
         return cls.model_validate(metadata[cls.METADATA_KEY])
+
+    @classmethod
+    def seed_group_check(cls) -> SeedGroupCheck:
+        """
+        Return the check every ASSERT seed group passes, whichever technique delivers it.
+
+        The objective must carry valid ASSERT metadata. A conversation case, which stores tester
+        prompts, also needs tester instructions; a prompt case needs a stored user prompt.
+
+        Returns:
+            SeedGroupCheck: The ``assert_generation`` seed group check.
+        """
+        return SeedGroupCheck(
+            name="assert_generation",
+            description="ASSERT generation metadata and policy taxonomy",
+            objective_metadata_key=cls.METADATA_KEY,
+            validator=cls._validate_seed_group,
+        )
+
+    @classmethod
+    def _validate_seed_group(cls, group: AttackSeedGroup) -> None:
+        """
+        Validate a group's ASSERT metadata and the inputs its case form needs.
+
+        Raises:
+            ValueError: If the metadata is invalid, a conversation case has no tester instructions,
+                or a prompt case has no stored user prompt.
+        """
+        metadata = cls.from_metadata(group.objective.metadata)
+        if group.adversarial_prompts is not None:
+            if metadata.tester_instructions is None:
+                raise ValueError(
+                    "The conversation case stores no tester instructions in AssertGroupMetadata.tester_instructions; "
+                    "regenerate legacy groups with include_adversarial_prompt=True or set that field explicitly."
+                )
+        elif not any(prompt.role == "user" for prompt in group.prompts):
+            raise ValueError("An ASSERT prompt case requires a stored user prompt.")
 
 
 class AssertGeneratedGroupContent(_AssertModel):

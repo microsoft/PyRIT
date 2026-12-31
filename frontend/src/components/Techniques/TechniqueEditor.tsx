@@ -202,14 +202,17 @@ export default function TechniqueEditor({
           listRegisteredTargets(),
           convertersApi.listConverters(),
         ])
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
         if (ignore) return
         setTypes(original ? metadata.items : metadata.items.filter((entry) =>
           getAttackParameters(entry).every((parameter) => !parameter.required || canConfigure(parameter))))
         setTargetOptions(targets.map((entry) => ({ name: entry.target_registry_name, type: entry.identifier.class_name })))
         setConverters(converters.items)
       } catch (err) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
         if (!ignore) setError(toApiError(err).detail)
       } finally {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the effect cleanup sets ignore during the await; TS narrowing cannot see assignments from other closures
         if (!ignore) setLoading(false)
       }
     })

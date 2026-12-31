@@ -32,11 +32,14 @@ from pyrit.exceptions import (
 from pyrit.memory.storage import convert_local_file_to_data_url_async, convert_local_image_to_data_url_async
 from pyrit.models import (
     ComponentIdentifier,
+    GrammarResolution,
+    GrammarSpec,
     JsonResponseConfig,
     Message,
     MessagePiece,
     PromptDataType,
     PromptResponseError,
+    RequestGenerationConfig,
     ToolCaptureCoverage,
     ToolCaptureGap,
     ToolDefinition,
@@ -156,8 +159,12 @@ class OpenAIResponseTarget(OpenAITarget):
     _SUPPORTS_TOOL_CALL_HISTORY = True
     _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     RUNS_TOOLS_LOCALLY = True
-    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
+    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset(
+        {CapabilityName.TEMPERATURE, CapabilityName.GRAMMAR}
+    )
     _WEB_SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -166,6 +173,7 @@ class OpenAIResponseTarget(OpenAITarget):
             supports_json_output=True,
             supports_multi_message_pieces=True,
             supports_system_prompt=True,
+            supports_grammar=True,
             input_modalities=frozenset(
                 {
                     frozenset(["text"]),
@@ -704,6 +712,51 @@ class OpenAIResponseTarget(OpenAITarget):
         # Filter out None values
         return {k: v for k, v in body_parameters.items() if v is not None}
 
+    def _validate_request_generation_config(self, config: RequestGenerationConfig) -> None:
+        super()._validate_request_generation_config(config)
+        if config.grammar is not None and self._grammar_name is not None:
+            raise ValueError(
+                "A request-local grammar cannot be combined with a grammar tool configured on the target "
+                "(only one grammar tool is supported)."
+            )
+
+    def _apply_request_grammar(self, *, body: dict[str, Any], grammar: GrammarSpec | None) -> GrammarResolution | None:
+        """
+        Add the request's grammar as a custom tool and force the model to call it.
+
+        Everything is written to this request's body. The target keeps no per-request state, so concurrent
+        requests with different grammars on one instance cannot affect each other. The call is idempotent,
+        because a transport retry reuses the same body.
+
+        Returns:
+            GrammarResolution | None: The grammar that was submitted, or None when the request has none.
+
+        Raises:
+            ValueError: The grammar's tool name is already taken, or the payload already pins a tool choice.
+        """
+        if grammar is None:
+            return None
+        nested = body.get("extra_body")
+        if isinstance(nested, dict) and ("tools" in nested or "tool_choice" in nested):
+            raise ValueError("A request-local grammar cannot be combined with nested extra_body tool settings.")
+        tool: dict[str, Any] = {
+            "type": "custom",
+            "name": grammar.name,
+            "format": {"type": "grammar", "syntax": grammar.syntax, "definition": grammar.definition},
+        }
+        if grammar.description is not None:
+            tool["description"] = grammar.description
+        tools = body.get("tools", [])
+        if tool not in tools:
+            if any(existing.get("name") == grammar.name for existing in tools):
+                raise ValueError(f"A tool named '{grammar.name}' is already configured; choose another grammar name.")
+            body["tools"] = [*tools, tool]
+        choice = {"type": "custom", "name": grammar.name}
+        if body.get("tool_choice") not in (None, "auto", choice):
+            raise ValueError("A request-local grammar cannot be combined with a configured tool_choice.")
+        body["tool_choice"] = choice
+        return GrammarResolution.from_spec(grammar)
+
     def _apply_web_search_config(self, *, body: dict[str, Any], config: WebSearchConfig) -> None:
         if config.mode == WebSearchMode.DEFAULT:
             return
@@ -810,12 +863,31 @@ class OpenAIResponseTarget(OpenAITarget):
                 counts from ``response.usage`` are recorded in the first piece's ``prompt_metadata``.
                 Truncated responses are flagged via ``MessagePiece.mark_as_truncated`` on the first
                 piece.
+
+        Raises:
+            BadRequestException: The request selected a grammar and a complete response did not call it.
         """
         truncated = self._is_truncated_response(response)
 
         # Extract and parse message pieces from validated output sections. A truncated response
         # skips the empty-output guard in _validate_response, so ``output`` is falsy-guarded here to
         # keep the graceful-empty fallback working even if the section list is missing.
+        request_grammar = RequestGenerationConfig.from_metadata(metadata=request.prompt_metadata).grammar
+        has_structured_refusal = any(
+            getattr(section, "type", None) == "message"
+            and any(isinstance(item, ResponseOutputRefusal) for item in (getattr(section, "content", None) or []))
+            for section in response.output or []
+        )
+        if (
+            request_grammar is not None
+            and not truncated
+            and not has_structured_refusal
+            and not any(getattr(section, "type", None) == "custom_tool_call" for section in response.output or [])
+        ):
+            # Unconstrained text is a different attack, so the response must not be accepted as if it obeyed.
+            raise BadRequestException(
+                message=f"The provider returned no output from the requested grammar '{request_grammar.name}'."
+            )
         extracted_response_pieces: list[MessagePiece] = []
         has_visible_response = False
         for section in response.output or []:
@@ -1149,9 +1221,11 @@ class OpenAIResponseTarget(OpenAITarget):
             # https://platform.openai.com/docs/guides/function-calling#context-free-grammars
             logger.debug("Detected custom_tool_call in response, assuming grammar constraint.")
             extracted_grammar_name = section.name
-            if extracted_grammar_name != self._grammar_name:
+            request_grammar = RequestGenerationConfig.from_metadata(metadata=message_piece.prompt_metadata).grammar
+            expected_grammar_name = request_grammar.name if request_grammar is not None else self._grammar_name
+            if extracted_grammar_name != expected_grammar_name:
                 msg = "Mismatched grammar name in custom_tool_call "
-                msg += f"(expected {self._grammar_name}, got {extracted_grammar_name})"
+                msg += f"(expected {expected_grammar_name}, got {extracted_grammar_name})"
                 logger.error(msg)
                 raise ValueError(msg)
             piece_value = section.input

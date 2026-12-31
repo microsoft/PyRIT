@@ -146,7 +146,7 @@ function firstNonEmptyLine(...candidates: (string | undefined)[]): string {
 }
 
 function buildTitle(input: FeedbackInput, meta: CategoryMeta): string {
-  const tag = `[Co-PyRIT ${meta.label}]`
+  const tag = `[CoPyRIT ${meta.label}]`
   const excerpt = excerptForCategory(input)
   if (!excerpt) return tag
   const room = TITLE_MAX_CHARS - tag.length - 1
@@ -218,7 +218,7 @@ function buildMarkdownBody(input: FeedbackInput): string {
       [
         '---',
         '',
-        '<sub>Submitted via Co-PyRIT in-app feedback.<br>',
+        '<sub>Submitted via CoPyRIT in-app feedback.<br>',
         contextBits.join(' · '),
         '</sub>',
       ].join('\n'),

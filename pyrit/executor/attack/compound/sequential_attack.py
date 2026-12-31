@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from pydantic import Field
 
+from pyrit.common import print_deprecation_message
 from pyrit.common.utils import to_sha256
 from pyrit.exceptions import PyritException
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
@@ -212,8 +213,8 @@ class SequentialChildAttack:
             for inner attacks that need an adversarial chat target (e.g.
             multi-turn attacks, or seed groups with simulated-conversation
             configs).
-        objective_scorer (TrueFalseScorer | None): Forwarded to the
-            executor for inner attacks that need an objective scorer.
+        objective_scorer (TrueFalseScorer | None): Deprecated and unused. The inner
+            attack's own scoring configuration judges it.
         memory_labels (Mapping[str, str]): Per-entry labels merged on top
             of the compound's ``context.memory_labels`` for this call.
         atomic_attack_identifier (AtomicAttackIdentifier | None): Caller-prepared source
@@ -224,6 +225,8 @@ class SequentialChildAttack:
             ``atomic_attack_identifier`` is supplied, persisted child results.
         identity_seed_group (AttackSeedGroup | None): Source seeds before technique merging.
             Defaults to ``seed_group`` when no separate source group is supplied.
+        execute_params (Mapping[str, Any]): More inputs for the executor, which win over the seed
+            group's, such as ``next_message``.
     """
 
     strategy: AttackStrategy[Any, AttackResult]
@@ -235,6 +238,16 @@ class SequentialChildAttack:
     result_metadata: Mapping[str, Any] = field(default_factory=dict)
     technique_identifier: ComponentIdentifier | None = None
     identity_seed_group: AttackSeedGroup | None = None
+    execute_params: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Warn when the deprecated ``objective_scorer`` is given."""
+        if self.objective_scorer is not None:
+            print_deprecation_message(
+                old_item="SequentialChildAttack(objective_scorer=...)",
+                new_item="the attack's AttackScoringConfig",
+                removed_in="1.5.0",
+            )
 
 
 class SequentialAttackResult(AttackResult):
@@ -377,6 +390,34 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
         """Expose active child attempts through the executor that owns them."""
         return self._executor.active_executions
+
+    def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
+        """
+        Get every target the child attacks send to.
+
+        The sequence's own objective target is only nominal, so it isn't included. Each child adds the targets its
+        attack uses for its seed group and, when the seed group has a simulated conversation, the targets that
+        generate it.
+
+        Args:
+            expectation (ScoringExpectation | None): The scoring question the sequence forwards to every child, or
+                None to leave it to each child's seed group.
+
+        Returns:
+            list[PromptTarget]: The distinct targets.
+        """
+        overrides = {"expectation": expectation} if expectation is not None else {}
+        targets = [
+            target
+            for child in self._child_attacks
+            for target in AttackExecutor.get_seed_group_targets(
+                attack=child.strategy,
+                seed_groups=[child.seed_group],
+                adversarial_chat=child.adversarial_chat,
+                overrides={**overrides, **child.execute_params},
+            )
+        ]
+        return list({id(target): target for target in targets}.values())
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -714,11 +755,11 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             executor_kwargs["expectation"] = expectation
         if child_attack.result_metadata:
             executor_kwargs["result_metadata"] = [child_attack.result_metadata]
+        executor_kwargs.update(child_attack.execute_params)
         executor_result = await self._executor.execute_attack_from_seed_groups_async(
             attack=child_attack.strategy,
             seed_groups=[child_attack.seed_group],
             adversarial_chat=child_attack.adversarial_chat,
-            objective_scorer=child_attack.objective_scorer,
             memory_labels=memory_labels,
             operation_id=operation_id,
             return_partial_on_failure=True,

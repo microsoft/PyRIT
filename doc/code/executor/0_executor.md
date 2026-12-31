@@ -37,6 +37,10 @@ as it goes.
   answer in chunks, or stream input — no adversarial target needed.
 - **[Compound](4_compound.ipynb)** — doesn't add turns of its own; it orchestrates *other* attacks
   (running them in sequence) toward a single objective, after the building blocks it composes.
+  - **[Objective Decomposition](9_decomposition.ipynb)** — splits an objective into steps
+    saved as a dataset, sends each in its own conversation with `DecompositionAttack`, and judges one
+    answer built from the replies against the original objective, beside two controls in the
+    `Decomposition` scenario.
 - **[Workflow](5_workflow.ipynb)** — generic multi-step orchestration that doesn't fit the
   attack/benchmark mould (e.g. cross-domain prompt injection / XPIA).
 - **[Benchmark](6_benchmark.ipynb)** — evaluates an objective target against a fixed dataset and
@@ -73,6 +77,10 @@ To run one:
 The context is created for you from the `execute_async` arguments — you rarely build one by hand.
 See [Attack Configuration](3_attack_configuration.ipynb) for what you can put in the context and
 configs (prepended conversations, multimodal seeds, next-turn messages, memory labels).
+
+Each attack declares what its target, scorer, and adversarial chat must support. See
+[Technique Requirements](../scenarios/6_technique_requirements.ipynb) for what each one needs and how to declare it
+for your own.
 
 The category pages above each walk through their executors with short runnable examples.
 

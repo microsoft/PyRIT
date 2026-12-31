@@ -113,6 +113,7 @@ export function UserPreferencesProvider({
     }
     // Serialize cross-tab read/modify/write on HTTPS and localhost. Older or
     // insecure browsers still merge with the latest stored values on each edit.
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- navigator.locks is unavailable in insecure contexts and older browsers despite the lib type
     if (accountKey !== null && navigator.locks) {
       void navigator.locks.request(userPreferencesStorageKey(accountKey), persist).catch(reportSaveFailure)
     } else {
@@ -148,7 +149,7 @@ export function UserPreferencesProvider({
   ): MessageSendObservation => observeMessageSend(
     attackId, acceptance,
     (_progress: MessageSendStatus, attack: AttackSummary): void => {
-      const scorerUsed = !attack.chat_scorer_inherited && (attack.objective?.trim() || scorerExplicit)
+      const scorerUsed = !attack.chat_scorer_inherited && (attack.objective.trim() || scorerExplicit)
         ? attack.chat_scorer
           ? resolveChatScorerReference(attack.chat_scorer, scorers)
           : scorerChoice === null ? null : undefined

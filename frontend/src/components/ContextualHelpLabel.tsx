@@ -12,9 +12,11 @@ interface ContextualHelpLabelProps {
   readonly term: string
   readonly children: ReactNode
   readonly labelProps?: LabelProps
+  /** Keeps the term for screen readers only; the help button stays visible. */
+  readonly termHidden?: boolean
 }
 
-export default function ContextualHelpLabel({ term, children, labelProps }: ContextualHelpLabelProps) {
+export default function ContextualHelpLabel({ term, children, labelProps, termHidden = false }: ContextualHelpLabelProps) {
   const styles = useContextualHelpLabelStyles()
   const [hoverVisible, setHoverVisible] = useState(false)
   const [infoOpen, setInfoOpen] = useState(false)
@@ -47,7 +49,7 @@ export default function ContextualHelpLabel({ term, children, labelProps }: Cont
           onVisibleChange={(_: unknown, data: { visible: boolean }) => {
             setHoverVisible(!infoOpen && data.visible)
           }}>
-          <Label {...props} className={mergeClasses(styles.label, props.className)}>{term}</Label>
+          <Label {...props} className={mergeClasses(styles.label, termHidden && styles.srOnly, props.className)}>{term}</Label>
         </Tooltip>
       ) }}>
       {term}

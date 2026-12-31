@@ -64,7 +64,7 @@ export default function AttackTable({ attacks, targets = [], onOpenAttack, forma
             ? target.target_registry_name || target.binding?.source_name
               || registeredTarget?.target_registry_name || 'Unnamed target'
             : '—'
-          const otherLabels = Object.entries(attack.labels ?? {}).filter(([key]: [string, string]) => key !== 'source')
+          const otherLabels = Object.entries(attack.labels).filter(([key]: [string, string]) => key !== 'source')
 
           return (
             <RegistryIdentityRow
