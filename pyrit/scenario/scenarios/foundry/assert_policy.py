@@ -11,7 +11,6 @@ from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import EXECUTOR_RED_TEAM_PATH
 from pyrit.converter import TranslationConverter
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RedTeamingAttack
@@ -193,7 +192,6 @@ class AssertPolicy(Scenario):
         adversarial_chat=TranslationConverter.TARGET_REQUIREMENTS,
     )
 
-    @apply_defaults
     def __init__(
         self,
         *,

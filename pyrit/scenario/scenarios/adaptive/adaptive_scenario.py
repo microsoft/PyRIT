@@ -21,7 +21,6 @@ import logging
 from abc import abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig
 from pyrit.models import (
     ScenarioRunPlanGroupKind,
@@ -81,7 +80,6 @@ class AdaptiveScenario(Scenario):
         """
         raise NotImplementedError
 
-    @apply_defaults
     def __init__(
         self,
         *,

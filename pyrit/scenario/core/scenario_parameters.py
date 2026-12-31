@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pyrit.common import get_global_default_values, print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.models import ComponentType, Parameter, RegistryReference, ScenarioErrorPolicy
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry.resolution import resolve_reference_value
@@ -132,30 +132,24 @@ def _resolve_objective_target(value: Any, *, scenario_class: type[Scenario]) -> 
     Find the target a run attacks.
 
     Args:
-        value (Any): The ``objective_target`` parameter: a target, a registered target's name, or None for the
-            default that an initializer set with ``set_default_value``.
-        scenario_class (type[Scenario]): The scenario's class, which the default is set for.
+        value (Any): The ``objective_target`` parameter: a target, a registered target's name, or or None.
+        scenario_class (type[Scenario]): The scenario's class.
 
     Returns:
-        PromptTarget | None: The target, or None when there is no default either.
+        PromptTarget | None: The target, or None when no value is given.
 
     Raises:
         TypeError: If the default or the registered object isn't a ``PromptTarget``.
         ValueError: If no target is registered under the name.
     """
     if value is None:
-        _, target = get_global_default_values().get_default_value(
-            class_type=scenario_class, parameter_name="objective_target"
-        )
-        if target is None:
-            return None
-    else:
-        target = resolve_reference_value(
-            component_type=ComponentType.TARGET,
-            value=value,
-            owner=scenario_class.__name__,
-            name="objective_target",
-        )
+        return None
+    target = resolve_reference_value(
+        component_type=ComponentType.TARGET,
+        value=value,
+        owner=scenario_class.__name__,
+        name="objective_target",
+    )
     if not isinstance(target, PromptTarget):
         raise TypeError(f"objective_target must be a PromptTarget, got {type(target).__name__}")
     return target
@@ -166,9 +160,9 @@ def _resolve_scenario_error_policy(params: Mapping[str, Any], *, scenario_class:
     Find a run's error policy.
 
     Args:
-        params (Mapping[str, Any]): The scenario's parameters. Without a policy, this uses the default that an
-            initializer set with ``set_default_value``, or else ``ScenarioErrorPolicy()``.
-        scenario_class (type[Scenario]): The scenario's class, which the default is set for.
+        params (Mapping[str, Any]): The scenario's parameters. Without a policy, this uses
+            ``ScenarioErrorPolicy()``.
+        scenario_class (type[Scenario]): The scenario's class.
 
     Returns:
         ScenarioErrorPolicy: The policy. With the deprecated ``max_retries``, the runner replaces it once it knows how
@@ -183,8 +177,4 @@ def _resolve_scenario_error_policy(params: Mapping[str, Any], *, scenario_class:
             raise ValueError("Set scenario_error_policy or max_retries, not both. max_retries is deprecated.")
         print_deprecation_message(old_item="max_retries", new_item="scenario_error_policy", removed_in="1.5.0")
         return ScenarioErrorPolicy()
-    if policy is None:
-        _, policy = get_global_default_values().get_default_value(
-            class_type=scenario_class, parameter_name="scenario_error_policy"
-        )
     return ScenarioErrorPolicy() if policy is None else ScenarioErrorPolicy.model_validate(policy)

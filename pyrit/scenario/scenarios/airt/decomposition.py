@@ -15,7 +15,6 @@ import uuid
 from functools import cache
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.executor.attack import (
     AttackScoringConfig,
@@ -178,7 +177,6 @@ class Decomposition(Scenario):
     #: The one-prompt control's message, a template with ``numbered_requests``.
     ONE_PROMPT_TEMPLATE_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "steps_in_one_prompt.yaml"
 
-    @apply_defaults
     def __init__(
         self,
         *,

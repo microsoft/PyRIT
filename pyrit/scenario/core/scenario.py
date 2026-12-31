@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
-from pyrit.common import apply_defaults, print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.datasets import SeedGroupGenerator
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -211,7 +211,6 @@ class Scenario(ABC):
         refuse_missing_methods(cls)
         return super().__new__(cls)
 
-    @apply_defaults
     def __init__(
         self,
         *,

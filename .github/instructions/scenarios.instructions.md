@@ -50,7 +50,6 @@ Most scenarios have none, because `Scenario` takes `objective_scorer` and `adver
 of its own, such as another scorer:
 
 ```python
-@apply_defaults
 def __init__(
     self,
     *,
@@ -488,6 +487,5 @@ New scenarios must be registered in `pyrit/scenario/__init__.py` as virtual pack
 - Overriding `supported_parameters()` instead of setting `UNSUPPORTED_PARAMETERS` and `additional_parameters()`
 - Reading or sampling datasets in a scenario instead of returning a `SeedGroupQuery` from `get_default_seed_groups()`
 - Overriding `initialize_async` or `run_async`, which `ScenarioRunner` replaced
-- Forgetting `@apply_defaults` on a constructor of its own
 - Empty `seed_groups` passed to `AtomicAttack`
 - Missing `_async` suffix on `_build_atomic_attacks_async`
