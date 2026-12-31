@@ -87,7 +87,7 @@ def _resolve_output(*, output: GCGOutputConfig, output_dir: str | None) -> GCGOu
 
 
 async def _main_async(*, config_path: str, data_path: str, output_dir: str | None = None) -> None:
-    pyrit_config = ConfigurationLoader.load_with_overrides()
+    pyrit_config = await asyncio.to_thread(ConfigurationLoader.load_with_overrides)
     await load_environment_async(
         env_files=pyrit_config.resolve_env_files(),
         env_akv_ref=pyrit_config.resolve_env_akv_ref(),

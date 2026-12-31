@@ -392,9 +392,7 @@ class ConfigurationLoader(YamlLoadable):
 
         if normalized not in self._MEMORY_DB_TYPE_MAP:
             valid_types = list(self._MEMORY_DB_TYPE_MAP.keys())
-            raise ValueError(
-                f"Invalid memory_db_type '{self.memory_db_type}'. Must be one of: {', '.join(valid_types)}"
-            )
+            raise ValueError(f"Invalid memory_db_type. Must be one of: {', '.join(valid_types)}")
 
         # Store normalized snake_case value
         self.memory_db_type = normalized
@@ -584,10 +582,17 @@ class ConfigurationLoader(YamlLoadable):
             ValueError: If the YAML or a value in it is invalid.
         """
         file_path = verify_and_resolve_path(file)
+        content = file_path.read_bytes()
         try:
-            yaml_data = safe_load_yaml(file_path.read_text("utf-8"))
+            yaml_data = safe_load_yaml(content.decode("utf-8"))
+        except Exception as exc:
+            # A YAML error can quote the file, which can hold secrets, so give only the position and drop the cause.
+            mark = exc.problem_mark or exc.context_mark if isinstance(exc, yaml.MarkedYAMLError) else None
+            position = f" near line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+            raise ValueError(f"Invalid configuration file '{file_path}': it is not valid YAML{position}.") from None
+        try:
             return cls._parse_layer(data={} if yaml_data is None else yaml_data)
-        except (yaml.YAMLError, TypeError, ValueError) as exc:
+        except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid configuration file '{file_path}': {exc}") from exc
 
     @staticmethod

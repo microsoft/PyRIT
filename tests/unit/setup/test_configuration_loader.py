@@ -1,13 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import functools
 import pathlib
 import tempfile
+import traceback
 from collections.abc import Iterator
 from unittest import mock
 
 import pytest
+import yaml
 
+from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.prompt_target import configure_target_health_checks, target_health_checks_enabled
 from pyrit.registry import InitializerRegistry, Registry
 from pyrit.setup import (
@@ -1128,6 +1132,11 @@ extensions: {}
         "initializers: [{args: {api_key: contoso-secret}}]",
         "server_credentials: [{name: contoso, env_var: KEY, endpoint: 'https://contoso.com', key: contoso-secret}]",
         "server_credentials: [{name: contoso, env_var: contoso-secret, endpoint: 'https://contoso.com'}]",
+        "memory_db_type: contoso-secret",
+        "api_key: !contoso-secret",
+        "api_key: !!int contoso-secret",
+        "api_key: !!bool contoso-secret",
+        "contoso-secret: 1\ncontoso-secret: 2",
     ],
 )
 def test_an_error_never_shows_a_secret_from_the_file(tmp_path: pathlib.Path, content: str) -> None:
@@ -1137,7 +1146,23 @@ def test_an_error_never_shows_a_secret_from_the_file(tmp_path: pathlib.Path, con
     with pytest.raises(ValueError, match="Invalid configuration file .*config.yaml") as error:
         ConfigurationLoader.from_yaml_file(config_path)
 
-    assert "contoso-secret" not in str(error.value)
+    assert "contoso-secret" not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.parametrize("loader", [yaml.SafeLoader, None], ids=["python", "installed"])
+def test_a_yaml_error_gives_the_position_without_the_line(tmp_path: pathlib.Path, loader: type | None) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("silent: true\napi_key: contoso-secret: more", encoding="utf-8")
+    # Without libyaml, PyYAML's own parser quotes the line in its errors.
+    load = functools.partial(yaml.load, Loader=loader) if loader else safe_load_yaml
+
+    with (
+        mock.patch("pyrit.setup.configuration_loader.safe_load_yaml", side_effect=load),
+        pytest.raises(ValueError, match="not valid YAML near line 2, column") as error,
+    ):
+        ConfigurationLoader.from_yaml_file(config_path)
+
+    assert "contoso-secret" not in "".join(traceback.format_exception(error.value))
 
 
 @pytest.mark.parametrize("scenario_config", [None, {"name": "scam"}])
