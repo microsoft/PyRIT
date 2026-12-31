@@ -3,6 +3,7 @@
 
 """Revision b8e2d4f6a0c3 links every inline identifier before dropping the inline columns."""
 
+import functools
 import importlib
 import json
 import os
@@ -11,12 +12,13 @@ import uuid
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -25,7 +27,7 @@ from pyrit.common import Singleton
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import SQLiteMemory
 from pyrit.memory.memory_models import LEGACY_PYRIT_VERSION, _load_identifier
-from pyrit.memory.migration import run_schema_migrations
+from pyrit.memory.migration import check_schema_migrations, run_schema_migrations
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
@@ -46,6 +48,7 @@ from pyrit.models import (
 
 _PREVIOUS_REVISION = "4a7c2e9f1b36"
 _REVISION = "b8e2d4f6a0c3"
+_MIGRATION = "pyrit.memory.alembic.versions.b8e2d4f6a0c3_store_identifiers_only_in_identifier_tables"
 _V1_IDENTIFIERS = "pyrit.memory.alembic.versions.e5f7a9c1b3d2_add_identifiers_tables"
 _CURRENT_EVAL_HASH = "c" * 64
 _OLDER_EVAL_HASH = "b" * 64
@@ -81,10 +84,30 @@ def _config(connection: Connection) -> Config:
 _DIALECTS = ["sqlite", "sqlserver"]
 
 
+def _upgrade_to_previous_revision(engine: Engine) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), _PREVIOUS_REVISION)
+
+
+@functools.cache
+def _previous_revision_file() -> bytes:
+    """An empty SQLite database at the previous revision, which each test copies instead of replaying the history."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db_path = Path(temp_dir, "previous.db")
+        engine = create_engine(f"sqlite:///{db_path}")
+        try:
+            _upgrade_to_previous_revision(engine)
+        finally:
+            engine.dispose()
+        return db_path.read_bytes()
+
+
 @contextmanager
 def _sqlite_database(file_name: str) -> Generator[tuple[Engine, str], None, None]:
+    """An empty SQLite database at the previous revision."""
     with tempfile.TemporaryDirectory() as temp_dir:
         db_path = os.path.join(temp_dir, file_name)
+        Path(db_path).write_bytes(_previous_revision_file())
         engine = create_engine(f"sqlite:///{db_path}")
         try:
             yield engine, db_path
@@ -94,11 +117,12 @@ def _sqlite_database(file_name: str) -> Generator[tuple[Engine, str], None, None
 
 @contextmanager
 def _database(dialect: str, file_name: str) -> Generator[Engine, None, None]:
-    """An empty database on ``dialect``; SQL Server tests skip without a disposable server."""
+    """An empty database at the previous revision on ``dialect``; SQL Server tests skip without a disposable server."""
     if dialect == "sqlserver":
         if not os.environ.get("PYRIT_TEST_SQLSERVER_URL"):
             pytest.skip("Requires a disposable SQL Server, not Azure production access")
         with _temporary_database() as engine:
+            _upgrade_to_previous_revision(engine)
             yield engine
         return
     with _sqlite_database(file_name) as (engine, _):
@@ -112,10 +136,10 @@ def _row_key(row_id: object) -> str:
 
 @asynccontextmanager
 async def _memory(db_path: str) -> AsyncGenerator[SQLiteMemory, None]:
-    """A fresh SQLiteMemory on ``db_path``. SQLiteMemory is a singleton, so any shared one is left alone."""
+    """A fresh SQLiteMemory on the upgraded ``db_path``. SQLiteMemory is a singleton, so a shared one is left alone."""
     with patch.dict(Singleton._instances):
         Singleton._instances.pop(SQLiteMemory, None)
-        memory = SQLiteMemory(db_path=db_path)
+        memory = SQLiteMemory(db_path=db_path, skip_schema_migration=True)
         assert isinstance(memory, SQLiteMemory)
         try:
             yield memory
@@ -173,7 +197,6 @@ def _seed(connection: Connection) -> dict[str, str]:
 
 def _seed_scores_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, str]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         score_ids = _seed(connection)
         inline_values: dict[str, str] = {
             _row_key(score_id): inline
@@ -274,7 +297,6 @@ async def test_upgrade_of_rows_linked_by_a_plain_hash_keeps_the_identifier_listi
     assert (typed_target.hash, typed_scorer.hash) != (target.hash, scorer.hash)
     with _sqlite_database("plain-links.db") as (engine, db_path):
         with engine.begin() as connection:
-            command.upgrade(_config(connection), _PREVIOUS_REVISION)
             connection.execute(
                 text(
                     'INSERT INTO "TargetIdentifiers" (hash, class_name, class_module, identifier_json, '
@@ -584,7 +606,6 @@ def _triggers(connection: Connection) -> set[tuple[str, str]]:
 
 def _seed_observations_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         observation_ids = _seed_observations(connection)
         inline_values: dict[str, tuple[str, str]] = {
             _row_key(row_id): (inline, version)
@@ -795,7 +816,6 @@ def _seed_conversations_at_previous_revision(
     engine: Engine,
 ) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         conversation_ids = _seed_conversations(connection)
         inline_values: dict[str, tuple[str | None, str | None]] = {
             conversation_id: (inline, version)
@@ -1062,6 +1082,21 @@ _PRE_V1_CONVERTER = {"__type__": "ROT13Converter", "__module__": "pyrit.prompt_c
 _NOT_A_LIST = json.dumps(_stored(_BASE64))
 
 
+def _insert_piece(
+    connection: Connection, *, piece_id: str, conversation_id: str, inline: str | None, pyrit_version: str | None
+) -> None:
+    connection.execute(
+        text(
+            'INSERT INTO "PromptMemoryEntries" (id, role, conversation_id, sequence, timestamp, prompt_metadata, '
+            "converter_identifiers, original_value_data_type, original_value, converted_value_data_type, "
+            "converted_value, original_prompt_id, pyrit_version) "
+            "VALUES (:id, 'user', :conversation_id, 0, '2026-12-01', '{}', :inline, 'text', 'hello', 'text', "
+            "'hello', :id, :pyrit_version)"
+        ),
+        {"id": piece_id, "conversation_id": conversation_id, "inline": inline, "pyrit_version": pyrit_version},
+    )
+
+
 def _seed_pieces(connection: Connection) -> dict[str, str]:
     """Seed pieces linked in order, linked out of order by the v1.0 backfill, never linked, and unreadable."""
     connection.execute(
@@ -1092,20 +1127,12 @@ def _seed_pieces(connection: Connection) -> dict[str, str]:
     # Fixed ids order the pieces, so the migration reads them in this order.
     piece_ids = {name: str(uuid.UUID(int=position)) for position, name in enumerate(rows, start=1)}
     for name, (inline, link_hashes, pyrit_version) in rows.items():
-        connection.execute(
-            text(
-                'INSERT INTO "PromptMemoryEntries" (id, role, conversation_id, sequence, timestamp, prompt_metadata, '
-                "converter_identifiers, original_value_data_type, original_value, converted_value_data_type, "
-                "converted_value, original_prompt_id, pyrit_version) "
-                "VALUES (:id, 'user', :conversation_id, 0, '2026-12-01', '{}', :inline, 'text', 'hello', 'text', "
-                "'hello', :id, :pyrit_version)"
-            ),
-            {
-                "id": piece_ids[name],
-                "conversation_id": f"conversation-{name}",
-                "inline": inline,
-                "pyrit_version": pyrit_version,
-            },
+        _insert_piece(
+            connection,
+            piece_id=piece_ids[name],
+            conversation_id=f"conversation-{name}",
+            inline=inline,
+            pyrit_version=pyrit_version,
         )
         for position, link_hash in enumerate(link_hashes):
             connection.execute(
@@ -1122,7 +1149,6 @@ def _seed_pieces_at_previous_revision(
     engine: Engine,
 ) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         piece_ids = _seed_pieces(connection)
         inline_values: dict[str, tuple[str | None, str | None]] = {
             _row_key(piece_id): (inline, version)
@@ -1561,7 +1587,6 @@ _SCENARIO_INLINE_COLUMNS = ("scenario_identifier", "objective_target_identifier"
 
 def _seed_scenario_results_at_previous_revision(engine: Engine) -> tuple[dict[str, str], dict[str, dict[str, object]]]:
     with engine.begin() as connection:
-        command.upgrade(_config(connection), _PREVIOUS_REVISION)
         result_ids = _seed_scenario_results(connection)
         inline_values: dict[str, dict[str, object]] = {
             _row_key(row.id): row._asdict()
@@ -1956,12 +1981,21 @@ def every_seeded_identifier() -> Iterator[tuple[Engine, str]]:
     """A SQLite database at the previous head seeded with every inline identifier kind the identifier tables list."""
     with _sqlite_database("inline-identifier-listings.db") as (engine, db_path):
         with engine.begin() as connection:
-            command.upgrade(_config(connection), _PREVIOUS_REVISION)
             _seed(connection)
             _seed_conversations(connection)
             _seed_pieces(connection)
             _seed_scenario_results(connection)
         yield engine, db_path
+
+
+def test_upgraded_database_matches_the_models(every_seeded_identifier):
+    engine, _ = every_seeded_identifier
+    with engine.begin() as connection:
+        _seed_observations(connection)
+
+    run_schema_migrations(engine=engine, silent=True)
+
+    check_schema_migrations(engine=engine, silent=True)
 
 
 def _rows_by_hash(connection: Connection, *, table: str) -> dict[str, dict]:
@@ -2000,3 +2034,76 @@ async def test_upgraded_identifier_listings_skip_the_rows_kept_for_legacy_values
     assert legacy_hashes
     assert [identifier.hash for identifier in listed] == sorted(identifier_hashes)
     assert legacy_lookup == []
+
+
+#: A converter whose target holds other targets, as LLM converters over a round-robin adversarial chat are.
+_ROUND_ROBIN_TRANSLATION = _converter(
+    "TranslationConverter", params={"language": "french"}, children={"converter_target": _MULTI_TARGET}
+)
+
+
+def _seed_rows_sharing_values(connection: Connection, *, copies: int) -> None:
+    """Seed ``copies`` rows of each legacy value the upgrade looks up, each converter it stores, and each stamp."""
+    for copy in range(copies):
+        _insert_score(connection, inline=json.dumps(_PRE_V1_SCORER))
+        _insert_score(connection, inline=json.dumps(_UNLINKED_SCORER.with_eval_hash(_CURRENT_EVAL_HASH).model_dump()))
+        # The backfilled conversation records its writer's version only in its inline target.
+        conversations = {"pre-v1": json.dumps(_PRE_V1_TARGET), "backfilled": _CHAT_TARGET.model_dump_json()}
+        for name, inline in conversations.items():
+            connection.execute(
+                text('INSERT INTO "Conversations" (conversation_id, target_identifier) VALUES (:id, :inline)'),
+                {"id": f"conversation-{name}-{copy}", "inline": inline},
+            )
+        _insert_piece(
+            connection,
+            piece_id=str(uuid.uuid4()),
+            conversation_id=f"conversation-piece-{copy}",
+            inline=json.dumps([_PRE_V1_CONVERTER, _stored(_ROUND_ROBIN_TRANSLATION)]),
+            pyrit_version="1.0.0",
+        )
+
+
+def _round_trips_to_upgrade(*, copies: int) -> int:
+    """
+    Count the round trips the upgrade makes when ``copies`` rows share each value.
+
+    Returns:
+        int: The statements the upgrade sent, counting each parameter set of an executemany, which pyodbc sends
+            one at a time.
+    """
+    with _sqlite_database("inline-identifier-round-trips.db") as (engine, _):
+        with engine.begin() as connection:
+            _seed_rows_sharing_values(connection, copies=copies)
+        round_trips = 0
+
+        def count(*, parameters: Any, executemany: bool, **kwargs: Any) -> None:
+            nonlocal round_trips
+            round_trips += len(parameters) if executemany else 1
+
+        event.listen(engine, "before_cursor_execute", count, named=True)
+        with engine.begin() as connection:
+            command.upgrade(_config(connection), _REVISION)
+        return round_trips
+
+
+def test_upgrade_round_trips_do_not_grow_with_the_rows_that_share_a_value():
+    # Large databases repeat a few legacy identifiers, converters, and stamps across tens of thousands of rows, where
+    # one round trip per row outlasted a deployment's migration timeout.
+    assert _round_trips_to_upgrade(copies=10) == _round_trips_to_upgrade(copies=2)
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_upgrade_copies_every_stamp_past_the_first_batch(dialect):
+    # The upgrade writes each stamp to its rows in batches, then drops the inline column that holds the only other copy.
+    rows = importlib.import_module(_MIGRATION)._BATCH_SIZE + 1
+    inline = json.dumps(_UNLINKED_SCORER.with_eval_hash(_CURRENT_EVAL_HASH).model_dump())
+    with _database(dialect, "inline-identifier-stamp-batches.db") as engine:
+        with engine.begin() as connection:
+            for _ in range(rows):
+                _insert_score(connection, inline=inline)
+
+        run_schema_migrations(engine=engine, silent=True)
+
+        with engine.connect() as connection:
+            stamps = connection.execute(text('SELECT scorer_eval_hash FROM "ScoreEntries"')).scalars().all()
+    assert stamps == [_CURRENT_EVAL_HASH] * rows

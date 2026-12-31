@@ -299,3 +299,4 @@ class TestPAIRAdversarialIdentity:
         identifier = attack.get_identifier()
         assert "adversarial_chat" in identifier.children
         assert identifier.children["adversarial_chat"] == adversarial_config.target.get_identifier.return_value
+        assert identifier.params["objective_media_rule_version"] == 2

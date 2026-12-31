@@ -497,8 +497,9 @@ assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria
 # %% [markdown]
 # #### Fenced code selection
 #
-# `FencedCodeConverter` returns the one fenced code block in an accepted language, for example to run a
-# model's reply with [program execution scoring](../scoring/7_program_execution_scorer.ipynb). Text without
+# `FencedCodeConverter` returns the one fenced code block in an accepted language. Use it as
+# `message_program_converter` on `SavedObservationSource` to verify a stored message's program digest for
+# [offline program-execution scoring](../scoring/7_program_execution_scorer.ipynb). It never runs code. Text without
 # a code fence is returned unchanged. Other text without exactly one closed, non-empty accepted block raises
 # `ProgramSelectionError`.
 
