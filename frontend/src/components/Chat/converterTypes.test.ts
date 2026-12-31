@@ -3,7 +3,8 @@ import {
   applyConvertedValues, buildConverterInputs, buildDraftPieceIds, buildRequestConverterConfigurations,
   hasConverterValue, withDraftIdentity,
 } from '@/components/Chat/converterTypes'
-import type { ConverterInputPiece, MessageAttachment } from '@/types'
+import type { ConversationDraftMessage, ConverterInputPiece, MessageAttachment } from '@/types'
+import { draftConverterInputs } from '@/utils/conversationDraft'
 import { buildMessagePieces } from '@/utils/messageMapper'
 
 describe('withDraftIdentity', () => {
@@ -163,6 +164,18 @@ describe('converter draft mapping', () => {
     }
     expect(hasConverterValue(editorText, editorText.value)).toBe(true)
     expect(hasConverterValue(attachment, attachment.value)).toBe(false)
+  })
+
+  it('recognizes whitespace in selected saved text pieces with generated identities', () => {
+    const messages: ConversationDraftMessage[] = [{
+      id: 'message', role: 'user',
+      pieces: [{ draftId: 'draft-generated-id', data_type: 'text', original_value: '   \n  ' }],
+    }]
+    const inputs = draftConverterInputs(messages, new Set(['message']))
+
+    expect(inputs).toHaveLength(1)
+    expect(inputs[0]).toMatchObject({ id: 'draft-generated-id', dataType: 'text', value: '   \n  ' })
+    expect(inputs.filter((input: ConverterInputPiece) => hasConverterValue(input, input.value))).toHaveLength(1)
   })
 
   it.each(['hello', '   '])('maps duplicate filenames in exactly the message order with text %j', async (text: string) => {
