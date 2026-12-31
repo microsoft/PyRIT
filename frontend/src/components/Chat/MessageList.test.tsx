@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, tokens, webLightTheme } from "@fluentui/react-components";
 import MessageList from "./MessageList";
 import { BackendMessage, BackendScore, Message } from "../../types";
 import { backendMessageToFrontend } from "@/utils/messageMapper";
@@ -22,6 +22,43 @@ function mockScoreTabBarWidth(width: number): void {
 
 function mockMessageScrollHeight(this: HTMLElement): number {
   return this.dataset.testid === "message-preview" && this.textContent?.startsWith("Long") ? 400 : 80;
+}
+
+/**
+ * Replaces ResizeObserver with one the test can fire; `grow` notifies observers of the list's last message and
+ * `resizeList` those of the list itself, as when the composer below it grows and its viewport shrinks.
+ */
+function mockResizeObservers(): {
+  grow: (list: HTMLElement) => void;
+  resizeList: (list: HTMLElement) => void;
+  restore: () => void;
+} {
+  const observers: Array<{ notify: () => void; targets: Element[] }> = [];
+  const originalResizeObserver = global.ResizeObserver;
+  global.ResizeObserver = class {
+    private readonly entry: { notify: () => void; targets: Element[] };
+    constructor(callback: (entries: unknown[], observer: unknown) => void) {
+      this.entry = { notify: () => callback([], this), targets: [] };
+      observers.push(this.entry);
+    }
+    observe(target: Element) { this.entry.targets.push(target); }
+    unobserve() {}
+    disconnect() { this.entry.targets = []; }
+  } as unknown as typeof ResizeObserver;
+  return {
+    grow: (list) => {
+      const latest = list.lastElementChild as Element;
+      for (const observer of observers) {
+        if (observer.targets.includes(latest)) observer.notify();
+      }
+    },
+    resizeList: (list) => {
+      for (const observer of observers) {
+        if (observer.targets.includes(list)) observer.notify();
+      }
+    },
+    restore: () => { global.ResizeObserver = originalResizeObserver; },
+  };
 }
 
 describe("MessageList", () => {
@@ -59,6 +96,29 @@ describe("MessageList", () => {
     });
 
     afterEach(() => jest.restoreAllMocks());
+
+    it("should keep the reader's place when they open a long message while following the end", async () => {
+      const user = userEvent.setup();
+      const resize = mockResizeObservers();
+      try {
+        const message: Message = { ...mockMessages[1], content: "Long message\n".repeat(40) };
+        render(<TestWrapper><MessageList messages={[mockMessages[0], message]} /></TestWrapper>);
+        const list = screen.getByTestId("message-list");
+        Object.defineProperties(list, {
+          scrollHeight: { configurable: true, writable: true, value: 1000 },
+          clientHeight: { configurable: true, value: 200 },
+        });
+        list.scrollTop = 800;
+
+        await user.click(screen.getByRole("button", { name: "Show more of assistant message 2, text piece 1" }));
+        // The opened message is now much taller; jumping to the end would hide its start.
+        Object.defineProperty(list, "scrollHeight", { value: 1800 });
+        resize.grow(list);
+        expect(list.scrollTop).toBe(800);
+      } finally {
+        resize.restore();
+      }
+    });
 
     it("should expand a single overflowing message with the keyboard without truncating its data or changing actions", async () => {
       const user = userEvent.setup();
@@ -326,6 +386,138 @@ describe("MessageList", () => {
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });
 
+  it("should keep following the end when a message grows after it renders, unless the reader scrolled up", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      Object.defineProperty(list, "scrollHeight", { value: 1340 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+
+      list.scrollTop = 100;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1420 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(100);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should keep following when its own scroll event arrives after the message has grown", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // An image grows by more than the follow threshold before the scroll event from our own scroll is delivered.
+      Object.defineProperty(list, "scrollHeight", { value: 1340 });
+      fireEvent.scroll(list);
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should turn off the browser's scroll anchoring on a followed transcript, which follows the end itself", () => {
+    render(<TestWrapper><MessageList messages={mockMessages} /></TestWrapper>);
+    expect(screen.getByTestId("message-list").style.getPropertyValue("overflow-anchor")).toBe("none");
+  });
+
+  it("should keep following through a scroll it did not make that ends at the end under the new geometry", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, writable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // A message settles 8 px taller and the list shows 84 px less; a scroll the list did not make lands at
+      // the new end, away from where the list last scrolled itself.
+      Object.defineProperties(list, { scrollHeight: { value: 1124 }, clientHeight: { value: 116 } });
+      list.scrollTop = 1008;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1340 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+
+      // A reader who scrolls up is not moved.
+      list.scrollTop = 300;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "scrollHeight", { value: 1400 });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(300);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should stay at the end when the transcript's viewport shrinks, unless the reader scrolled up", () => {
+    const resize = mockResizeObservers();
+    try {
+      const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1000 },
+        clientHeight: { configurable: true, writable: true, value: 200 },
+      });
+      rendered.rerender(<TestWrapper><MessageList messages={mockMessages.slice(0, 2)} /></TestWrapper>);
+      expect(list.scrollTop).toBe(1000);
+
+      // The composer below grows, so the list shows 84 px less; scroll position and content height do not change.
+      list.scrollTop = 800;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "clientHeight", { value: 116 });
+      resize.resizeList(list);
+      expect(list.scrollTop).toBe(1000);
+
+      list.scrollTop = 300;
+      fireEvent.scroll(list);
+      Object.defineProperty(list, "clientHeight", { value: 60 });
+      resize.resizeList(list);
+      expect(list.scrollTop).toBe(300);
+    } finally {
+      resize.restore();
+    }
+  });
+
+  it("should follow and observe a transcript that replaces the loading state with the same messages", () => {
+    const resize = mockResizeObservers();
+    try {
+      const messages = mockMessages.slice(0, 2);
+      const rendered = render(<TestWrapper><MessageList messages={messages} isLoading /></TestWrapper>);
+      rendered.rerender(<TestWrapper><MessageList messages={messages} /></TestWrapper>);
+      const list = screen.getByTestId("message-list");
+      Object.defineProperties(list, {
+        scrollHeight: { configurable: true, writable: true, value: 1340 },
+        clientHeight: { configurable: true, value: 200 },
+      });
+      resize.grow(list);
+      expect(list.scrollTop).toBe(1340);
+    } finally {
+      resize.restore();
+    }
+  });
+
   it("should preserve historical saved evidence position instead of following its inner non-scrolling body", () => {
     const rendered = render(<TestWrapper><MessageList messages={[mockMessages[0]]} savedEvidence /></TestWrapper>);
     const list = screen.getByTestId("message-list");
@@ -419,13 +611,14 @@ describe("MessageList", () => {
 
   describe("generation evidence", () => {
     it.each([
-      [0, "request", "Temperature: 0 (request override)"],
-      [0.8, "target_default", "Temperature: 0.8 (target default)"],
-      [null, "provider_default", "Temperature: provider default (unknown)"],
+      [0, "request", "Requested override: 0. Sent parameter: 0. Source: request override."],
+      [0.8, "target_default", "Requested override: none. Sent parameter: 0.8. Source: target default."],
+      [null, "provider_default", "Sent parameter: not specified (provider default unknown). Source: provider default."],
       [undefined, undefined, undefined],
-    ])("renders persisted temperature %s from %s", (
+    ])("renders persisted temperature %s from %s", async (
       value: number | null | undefined, source: string | undefined, expected: string | undefined,
     ) => {
+      const user = userEvent.setup();
       const backendMessage: BackendMessage = {
         turn_number: 0, role: "user", created_at: "2026-02-15T00:00:00Z",
         message_pieces: [{
@@ -440,30 +633,60 @@ describe("MessageList", () => {
         }],
       };
       render(<TestWrapper><MessageList messages={[backendMessageToFrontend(backendMessage)]} showGenerationInfo /></TestWrapper>);
+      expect(screen.queryByText(/^Temperature:/)).not.toBeInTheDocument();
       if (expected === undefined) {
-        expect(screen.queryByText(/^Temperature:/)).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Generation details" })).not.toBeInTheDocument();
       } else {
-        expect(screen.getByText(expected)).toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "Generation details" }));
+        expect(screen.getByRole("dialog", { name: "Saved generation details" })).toHaveTextContent(expected);
       }
     });
 
-    it.each(["user", "assistant"] as const)("shows read-only requested and resolved evidence on a %s message", async (role: "user" | "assistant") => {
-      const user = userEvent.setup();
-      const backendMessage: BackendMessage = {
+    function generationMessage(role: "user" | "assistant", metadata: Record<string, unknown> = {}): Message {
+      return backendMessageToFrontend({
         turn_number: 0, role, created_at: "2026-02-15T00:00:00Z",
         message_pieces: [{
           id: "piece", original_value_data_type: "text", converted_value_data_type: "text",
-          original_value: "hello", converted_value: "hello", scores: [],
-          prompt_metadata: { _pyrit_generation: {
-            temperature: { requested: 0, resolved: 0, source: "request" }, request_piece_ids: ["request-piece"],
-          } },
+          original_value: "hello", converted_value: "hello", response_error: "none", scores: [],
+          prompt_metadata: metadata,
         }],
-      };
-      render(<TestWrapper><MessageList messages={[backendMessageToFrontend(backendMessage)]} showGenerationInfo /></TestWrapper>);
-      await user.click(screen.getByRole("button", { name: "Generation details: Temperature: 0 (request override)" }));
+      });
+    }
+
+    it.each(["user", "assistant"] as const)("shows read-only requested and resolved evidence on a %s message", async (role: "user" | "assistant") => {
+      const user = userEvent.setup();
+      const message = generationMessage(role, {
+        _pyrit_generation: {
+          temperature: { requested: 0, resolved: 0, source: "request" }, request_piece_ids: ["request-piece"],
+        },
+        token_usage_input_tokens: 12, token_usage_output_tokens: 0, token_usage_total_tokens: 15,
+      });
+      render(<TestWrapper><MessageList messages={[message]} showGenerationInfo /></TestWrapper>);
+      await user.click(screen.getByRole("button", { name: "Generation details" }));
       const details = screen.getByRole("dialog", { name: "Saved generation details" });
       expect(details).toHaveTextContent("Requested override: 0. Sent parameter: 0. Source: request override.");
       expect(within(details).queryByRole("spinbutton")).not.toBeInTheDocument();
+      if (role === "assistant") {
+        expect(details).toHaveTextContent("Tokens: 15 (input: 12, output: 0)");
+      } else {
+        expect(details).not.toHaveTextContent(/tokens/i);
+      }
+    });
+
+    it("keeps the response footer unchanged when no counts are reported", () => {
+      const message = generationMessage("assistant");
+      render(<TestWrapper><MessageList messages={[message]} showGenerationInfo /></TestWrapper>);
+      expect(screen.queryByRole("button", { name: "Generation details" })).not.toBeInTheDocument();
+    });
+
+    it("shows only reported response counts without requiring temperature support", async () => {
+      const user = userEvent.setup();
+      const message = generationMessage("assistant", { token_usage_output_tokens: 8, token_usage_input_tokens: -1 });
+      render(<TestWrapper><MessageList messages={[message]} showGenerationInfo={false} /></TestWrapper>);
+      await user.click(screen.getByRole("button", { name: "Generation details" }));
+      const details = screen.getByRole("dialog", { name: "Saved generation details" });
+      expect(details).toHaveTextContent("Tokens (output: 8)");
+      expect(details).not.toHaveTextContent(/input|total|temperature/i);
     });
 
     it.each([false, undefined])("hides temperature markers without confirmed support (%s) and preserves the evidence", (
@@ -476,13 +699,11 @@ describe("MessageList", () => {
       }));
       const rendered = render(<TestWrapper><MessageList messages={messages}
         showGenerationInfo={showGenerationInfo} /></TestWrapper>);
-      expect(screen.queryAllByRole("button", { name: /^Generation details:/ })).toHaveLength(0);
+      expect(screen.queryAllByRole("button", { name: "Generation details" })).toHaveLength(0);
       expect(screen.queryByText(/^Temperature:/)).not.toBeInTheDocument();
 
       rendered.rerender(<TestWrapper><MessageList messages={messages} showGenerationInfo savedEvidence /></TestWrapper>);
-      expect(screen.getAllByRole("button", {
-        name: "Generation details: Temperature: provider default (unknown)",
-      })).toHaveLength(2);
+      expect(screen.getAllByRole("button", { name: "Generation details" })).toHaveLength(2);
       expect(messages[0].generationDetails).toContain("provider default unknown");
     });
   });
@@ -2171,7 +2392,8 @@ describe("MessageList", () => {
     expect(screen.queryByRole("button", { name: /edit in clean conversation/i })).not.toBeInTheDocument();
   });
 
-  it("should show the full error without a duplicate recovery panel", () => {
+  it("should collapse multi-line error traceback without a duplicate recovery panel", async () => {
+    const user = userEvent.setup();
     const messages: Message[] = [
       {
         role: "assistant",
@@ -2188,14 +2410,31 @@ describe("MessageList", () => {
       <TestWrapper>
         <MessageList
           messages={messages}
+          targetEndpoint="http://localhost:11434/v1"
           onCopyToInput={jest.fn()}
         />
       </TestWrapper>
     );
 
-    expect(
-      screen.getByText(/RuntimeError: target failed.*Traceback.*Full error details/)
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("message-bubble-0")).toHaveStyle({
+      backgroundColor: tokens.colorStatusDangerBackground1,
+    });
+    expect(screen.getByText(/RuntimeError: target failed/)).toBeInTheDocument();
+    expect(screen.getByTestId("message-0-error-endpoint")).toHaveTextContent(
+      "Target endpoint: http://localhost:11434/v1"
+    );
+    expect(screen.queryByText(/Full error details/)).not.toBeInTheDocument();
+
+    const tracebackToggle = screen.getByRole("button", { name: /Show traceback/i });
+    expect(tracebackToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(tracebackToggle);
+
+    expect(screen.getByRole("button", { name: /Hide traceback/i })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Traceback \(most recent call last\):/)).toBeInTheDocument();
+    expect(screen.getByText(/Full error details/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Hide traceback/i }));
+    expect(screen.queryByText(/Full error details/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Continue in a clean conversation/i)).not.toBeInTheDocument();
     expect(screen.queryByTestId("message-actions-0")).not.toBeInTheDocument();
 

@@ -1,5 +1,11 @@
 import type { BackendScore, ScenarioProgressScore, ScoreSummary } from '@/types'
 
+/** Only a boolean score answers whether the objective was met. */
+export function scoreVerdict(score?: Pick<BackendScore, 'score_type' | 'score_value'> | null): 'success' | 'failure' | 'undetermined' {
+  if (!score?.score_value || score.score_type !== 'true_false') return 'undetermined'
+  return score.score_value.toLowerCase() === 'true' ? 'success' : 'failure'
+}
+
 export function scoreSummaryFromBackendScore(score: BackendScore): ScoreSummary {
   return {
     scorer: score.scorer_type,

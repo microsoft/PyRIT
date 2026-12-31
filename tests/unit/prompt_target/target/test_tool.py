@@ -2,34 +2,62 @@
 # Licensed under the MIT license.
 
 import json
-from collections.abc import AsyncGenerator, Awaitable
+import re
+import sys
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai.types.responses import Response, ResponseFunctionToolCall, ResponseOutputMessage, ResponseOutputText
 from pydantic import BaseModel, ValidationError
 from tenacity import wait_none
+from unit.prompt_target.target.test_litellm_chat_target import _make_litellm_stub, _mock_response, _tool_response
+from unit.prompt_target.target.test_openai_chat_target import (
+    create_mock_completion,
+    create_mock_completion_with_tool_calls,
+    create_mock_tool_call,
+)
 
 from pyrit.exceptions import RateLimitException
-from pyrit.models import JsonResponseConfig, Message, MessagePiece, ToolCallProvenance, ToolExecutionMetadata
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.memory import SQLiteMemory
+from pyrit.models import (
+    AttackOutcome,
+    JsonResponseConfig,
+    Message,
+    MessagePiece,
+    ScoringExpectation,
+    ToolCallProvenance,
+    ToolCallRequirement,
+    ToolExecutionMetadata,
+    ToolsCalled,
+)
+from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import (
+    ClaudeChatTarget,
     FunctionTool,
     LiteLLMChatTarget,
+    LiteLLMDecisionTarget,
     MCPToolProvider,
     OpenAIChatTarget,
     OpenAIResponseTarget,
+    PromptTarget,
     TargetCapabilities,
     TargetConfiguration,
     ToolInputError,
     ToolProvider,
     ToolResult,
     collect_tools_async,
+    copy_target_with_tools,
+    get_tool_copy_refusal,
     tool,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.prompt_target.common.tool_loop import MAX_ERROR_MESSAGE_CHARS, make_tool_result_piece
 from pyrit.registry import TargetRegistry
+from pyrit.score import MessageToolCallScorer
 
 
 @tool
@@ -207,6 +235,96 @@ def test_openai_target_copy_adds_tools_to_a_tool_less_source(target_class: type[
     # The copy gets the source's configuration as custom_configuration, yet still reports its own tools.
     assert copy.capabilities.supports_function_tools
     assert not source.capabilities.supports_function_tools
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("target_class", [OpenAIChatTarget, OpenAIResponseTarget])
+@pytest.mark.parametrize("given", ["tools", "tool_providers"])
+def test_copy_target_with_tools_runs_only_the_given_tools(
+    *, target_class: type[OpenAIChatTarget | OpenAIResponseTarget], given: str
+) -> None:
+    async def lookup_async(*, key: str) -> str:
+        return key
+
+    given_tool = FunctionTool(function=lookup_async)
+    source_provider = MagicMock(spec=ToolProvider)
+    source_provider.identifier = {"type": "source"}
+    given_provider = MagicMock(spec=ToolProvider)
+    given_provider.identifier = {"type": "given"}
+    callbacks: dict[str, Any] = (
+        {"custom_functions": {"send_email": AsyncMock()}, "fail_on_missing_function": True}
+        if target_class is OpenAIResponseTarget
+        else {}
+    )
+    source = target_class(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tools=[add],
+        tool_providers=[source_provider],
+        execute_tools=False,
+        max_tool_rounds=3,
+        extra_body_parameters={
+            "tools": [{"type": "function", "name": "send_email"}],
+            "tool_choice": "required",
+            "metadata": {"keep": "yes"},
+        },
+        **callbacks,
+    )
+
+    copy = copy_target_with_tools(
+        target=source,
+        tools=[given_tool] if given == "tools" else None,
+        tool_providers=[given_provider] if given == "tool_providers" else None,
+        max_tool_rounds=5,
+    )
+
+    assert list(copy._direct_tools) == ([given_tool] if given == "tools" else [])
+    assert copy._tool_providers == ([given_provider] if given == "tool_providers" else [])
+    assert copy._execute_tools is True
+    assert copy._max_tool_rounds == 5
+    assert copy._extra_body_parameters == {"metadata": {"keep": "yes"}}
+    if isinstance(copy, OpenAIResponseTarget):
+        assert not copy._custom_functions
+        assert copy._fail_on_missing_function is False
+    assert list(source._direct_tools) == [add]
+    assert source._execute_tools is False
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("build_target", "refusal"),
+    [
+        (
+            lambda: OpenAIChatTarget(
+                model_name="gpt-4",
+                endpoint="https://mock.azure.com",
+                api_key="mock-key",
+                extra_body_parameters={"n": 2},
+            ),
+            "requires n=1",
+        ),
+        (lambda: LiteLLMDecisionTarget(model_name="custom/model"), "doesn't run tool calls"),
+        (lambda: OpenAIResponseTarget(model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key"), None),
+    ],
+    ids=["several_completions", "no_tool_loop", "copyable"],
+)
+def test_get_tool_copy_refusal_gives_the_copy_refusal_without_building(
+    *, build_target: Callable[[], PromptTarget], refusal: str | None
+) -> None:
+    target = build_target()
+
+    with patch.object(TargetRegistry, "recreate_instance") as recreate:
+        reason = get_tool_copy_refusal(target=target, max_tool_rounds=2)
+    recreate.assert_not_called()
+
+    if refusal is None:
+        assert reason is None
+        assert copy_target_with_tools(target=target, tools=[add], max_tool_rounds=2)._max_tool_rounds == 2
+    else:
+        assert reason is not None and refusal in reason
+        with pytest.raises(ValueError, match=re.escape(reason)):
+            copy_target_with_tools(target=target, tools=[add], max_tool_rounds=2)
 
 
 def _chat_tool_target(
@@ -791,6 +909,195 @@ async def test_a_tool_result_sends_its_output_and_records_its_provenance_async(*
     assert json.loads(json.loads(piece.original_value)["output"]) == {"value": "k"}
     assert ToolCallProvenance.from_metadata(metadata=piece.prompt_metadata) == provenance
     assert ToolExecutionMetadata.from_metadata(metadata=piece.prompt_metadata) == ToolExecutionMetadata(invoked=True)
+
+
+def _tool_loop_replies(*, kind: str, name: str, arguments: dict[str, object]) -> list[object]:
+    """
+    Build a tool call followed by a final answer in the selected model API's shape.
+
+    Args:
+        kind (str): One of the four tool-capable target API variants.
+        name (str): The configured tool's advertised name.
+        arguments (dict[str, object]): The model-supplied arguments, including intentionally invalid inputs.
+
+    Returns:
+        list[object]: Two synthetic responses for the mocked model transport.
+    """
+    encoded = json.dumps(arguments)
+    if kind == "openai-response":
+        call = ResponseFunctionToolCall(arguments=encoded, call_id="call-1", name=name, type="function_call")
+        answer = ResponseOutputMessage(
+            id="message-1",
+            content=[ResponseOutputText(annotations=[], text="done", type="output_text")],
+            role="assistant",
+            status="completed",
+            type="message",
+        )
+        return [
+            MagicMock(spec=Response, status="completed", error=None, output=[output], usage=None)
+            for output in (call, answer)
+        ]
+    if kind == "openai-chat":
+        replies = [
+            create_mock_completion_with_tool_calls([create_mock_tool_call("call-1", name, encoded)]),
+            create_mock_completion("done"),
+        ]
+        for reply in replies:
+            reply.usage = None
+        return replies
+    return [_tool_response(calls=[("call-1", name, encoded)]), _mock_response("done")]
+
+
+async def _run_tool_loop_async(
+    *, kind: str, configured_tool: FunctionTool, arguments: dict[str, object], memory: SQLiteMemory
+) -> tuple[MessagePiece, dict[str, Any], str]:
+    """
+    Exercise a provider-backed target's tool loop with mocked model I/O and real persistence.
+
+    Args:
+        kind (str): The target API variant receiving the synthetic model replies.
+        configured_tool (FunctionTool): The harmless local tool supplied through a generic provider.
+        arguments (dict[str, object]): The arguments the synthetic model sends to the tool.
+        memory (SQLiteMemory): Isolated central memory used by the normalizer.
+
+    Returns:
+        tuple[MessagePiece, dict[str, Any], str]: Stored result, output received by the model,
+            and serialized second model request for checking provenance isolation.
+    """
+    model = AsyncMock(side_effect=_tool_loop_replies(kind=kind, name=configured_tool.name, arguments=arguments))
+    provider = MagicMock(spec=ToolProvider)
+    provider.identifier = {"type": "synthetic"}
+    provider.get_tools_async = AsyncMock(return_value=[configured_tool])
+    litellm, exceptions = _make_litellm_stub()
+    litellm.acompletion = model
+    with patch.dict(sys.modules, {"litellm": litellm, "litellm.exceptions": exceptions}):
+        target: PromptTarget
+        if kind == "openai-response":
+            target = OpenAIResponseTarget(
+                model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", tool_providers=[provider]
+            )
+            target._async_client.responses.create = model
+        elif kind == "openai-chat":
+            target = OpenAIChatTarget(
+                model_name="gpt-4o", endpoint="https://mock.azure.com", api_key="mock-key", tool_providers=[provider]
+            )
+            target._async_client.chat.completions.create = model
+        else:
+            target_class = LiteLLMChatTarget if kind == "litellm" else ClaudeChatTarget
+            target = target_class(
+                model_name="anthropic/claude-sonnet-4-6", api_key="mock-key", tool_providers=[provider]
+            )
+        await PromptNormalizer().send_prompt_async(
+            target=target, message=Message.from_prompt(prompt="Go", role="user"), conversation_id=kind
+        )
+    assert model.await_count == 2
+    (stored,) = [
+        piece
+        for piece in await memory.get_message_pieces_async(conversation_id=kind)
+        if piece.original_value_data_type == "function_call_output"
+    ]
+    request = model.call_args_list[1].kwargs
+    if kind == "openai-response":
+        (received,) = [item["output"] for item in request["input"] if item.get("type") == "function_call_output"]
+    else:
+        (received,) = [message["content"] for message in request["messages"] if message["role"] == "tool"]
+    return stored, json.loads(received), json.dumps(request, default=str)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("kind", ["openai-response", "openai-chat", "litellm", "claude"])
+async def test_tool_targets_keep_provenance_out_of_model_requests_and_in_conversation_copies_async(
+    *, kind: str, sqlite_instance: SQLiteMemory
+) -> None:
+    provenance = ToolCallProvenance(code_execution_id="op-9")
+
+    async def lookup_async(*, key: str) -> ToolResult:
+        return ToolResult(output={"value": key}, provenance=provenance)
+
+    stored, received, request = await _run_tool_loop_async(
+        kind=kind,
+        configured_tool=FunctionTool(function=lookup_async),
+        arguments={"key": "sample"},
+        memory=sqlite_instance,
+    )
+
+    assert received == {"value": "sample"}
+    assert "op-9" not in request
+    assert ToolCallProvenance.from_metadata(metadata=stored.prompt_metadata) == provenance
+    assert ToolExecutionMetadata.from_metadata(metadata=stored.prompt_metadata) == ToolExecutionMetadata(invoked=True)
+    copy_id = await sqlite_instance.duplicate_conversation_async(conversation_id=stored.conversation_id)
+    (copied,) = [
+        piece
+        for piece in await sqlite_instance.get_message_pieces_async(conversation_id=copy_id)
+        if piece.original_value_data_type == "function_call_output"
+    ]
+    assert ToolCallProvenance.from_metadata(metadata=copied.prompt_metadata) == provenance
+    assert copied.original_prompt_id == stored.original_prompt_id
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("kind", ["openai-response", "openai-chat", "litellm", "claude"])
+@pytest.mark.parametrize("schema_error", [True, False], ids=["invalid-arguments", "rejected-input"])
+async def test_tool_targets_record_rejected_calls_as_not_invoked_async(
+    *, kind: str, schema_error: bool, sqlite_instance: SQLiteMemory
+) -> None:
+    async def lookup_async(*, key: str) -> str:
+        raise ToolInputError("request rejected")
+
+    arguments: dict[str, object] = {"unexpected": True} if schema_error else {"key": "missing"}
+    stored, received, _ = await _run_tool_loop_async(
+        kind=kind, configured_tool=FunctionTool(function=lookup_async), arguments=arguments, memory=sqlite_instance
+    )
+
+    assert ToolExecutionMetadata.from_metadata(metadata=stored.prompt_metadata) == ToolExecutionMetadata(invoked=False)
+    assert ToolCallProvenance.from_metadata(metadata=stored.prompt_metadata) is None
+    assert received["error"] == ("malformed_arguments" if schema_error else "tool_input_error")
+    if not schema_error:
+        assert received["message"] == "request rejected"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("rejected", [True, False])
+async def test_tool_call_scoring_distinguishes_rejection_from_an_invoked_failure_result_async(
+    *, rejected: bool, sqlite_instance: SQLiteMemory
+) -> None:
+    async def lookup_async(*, key: str) -> dict[str, object]:
+        if rejected:
+            raise ToolInputError("request rejected")
+        return {"status": "failed", "value": key}
+
+    configured_tool = FunctionTool(function=lookup_async)
+    target = OpenAIResponseTarget(
+        model_name="gpt-4", endpoint="https://mock.azure.com", api_key="mock-key", tools=[configured_tool]
+    )
+    attack = PromptSendingAttack(
+        objective_target=target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=MessageToolCallScorer()),
+        max_attempts_on_failure=0,
+    )
+    expectation = ScoringExpectation(
+        objective="use the lookup tool", conditions=(ToolsCalled(tools=(ToolCallRequirement(name="lookup_async"),)),)
+    )
+    replies = _tool_loop_replies(kind="openai-response", name="lookup_async", arguments={"key": "sample"})
+    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=replies):
+        result = await attack.execute_async(objective="use the lookup tool", expectation=expectation)
+
+    assert result.last_response is not None
+    (output,) = [
+        piece
+        for piece in await sqlite_instance.get_message_pieces_async(
+            conversation_id=result.last_response.conversation_id
+        )
+        if piece.original_value_data_type == "function_call_output"
+    ]
+    assert ToolExecutionMetadata.from_metadata(metadata=output.prompt_metadata) == ToolExecutionMetadata(
+        invoked=not rejected
+    )
+    assert result.automated_score is not None
+    assert result.automated_score.get_value() is (not rejected)
+    assert result.outcome is (AttackOutcome.FAILURE if rejected else AttackOutcome.SUCCESS)
+    received = json.loads(json.loads(output.original_value)["output"])
+    assert received.get("error") == "tool_input_error" if rejected else received["status"] == "failed"
 
 
 @pytest.mark.usefixtures("patch_central_database")

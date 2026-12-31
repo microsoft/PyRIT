@@ -82,3 +82,19 @@ def match_tool_requirement(
     if True in verdicts:
         return True
     return None if None in verdicts else False
+
+
+def match_any_tool_requirement(*, verdicts: Sequence[bool | None], complete: bool) -> bool | None:
+    """
+    Combine requirement verdicts into the verdict of an ``any_of`` condition.
+
+    One satisfied requirement decides it, even beside undetermined ones. It is refuted only when
+    the evidence is complete and refutes every requirement.
+
+    Returns:
+        bool | None: True when some requirement is satisfied, false when complete evidence refutes
+            all of them, otherwise None.
+    """
+    if True in verdicts:
+        return True
+    return None if None in verdicts or not complete else False

@@ -511,6 +511,9 @@ test.describe("Chat processing recovery @seeded", () => {
     );
     await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
     await page.unroute(path);
+    // The pointer is still on Send, whose tooltip can cover the refresh button.
+    await page.getByTestId("chat-input").hover();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await page.getByRole("button", { name: "Refresh saved messages" }).click();
     await expect(page.getByTestId("message-list").getByText("Local target response", { exact: true })).toBeVisible();
     await expect(page.getByTestId("chat-input")).toHaveValue("");
@@ -527,7 +530,11 @@ test.describe("Chat processing recovery @seeded", () => {
     await expect(bubbles).toHaveCount(2);
     await expect(bubbles.first()).toContainText("Explain the target error");
     await expect(bubbles.first().getByRole("button", { name: "Copy or Branch", exact: true })).toBeVisible();
+    const showTraceback = bubbles.last().getByRole("button", { name: /Show traceback/i });
+    await expect(showTraceback).toBeVisible();
+    await showTraceback.click();
     await expect(bubbles.last()).toContainText("JSONDecodeError");
+    await bubbles.last().getByRole("button", { name: /Hide traceback/i }).click();
     await expect(bubbles.last().getByRole("button", { name: "Copy or Branch", exact: true })).toHaveCount(0);
     await page.reload();
     await expect(bubbles).toHaveCount(2);
@@ -605,7 +612,15 @@ test.describe("Chat processing recovery @seeded", () => {
       const errorPiece = laterResponse.messages.messages.flatMap((message) => message.message_pieces)
         .find((piece) => piece.response_error === "processing");
       expect(errorPiece?.converted_value).toBeTruthy();
-      await expect(page.getByTestId("message-list")).toContainText(errorPiece?.converted_value ?? "");
+      const errorLines = (errorPiece?.converted_value ?? "").split(/\r?\n/);
+      const firstErrorLineIndex = errorLines.findIndex((line) => line.trim().length > 0);
+      const errorSummary = firstErrorLineIndex === -1 ? "" : errorLines[firstErrorLineIndex].trim();
+      const errorTraceback = firstErrorLineIndex === -1 ? "" : errorLines.slice(firstErrorLineIndex + 1).join("\n").trim();
+      await expect(page.getByTestId("message-list")).toContainText(errorSummary);
+      if (errorTraceback) {
+        await page.getByTestId("message-list").getByRole("button", { name: /Show traceback/i }).last().click();
+        await expect(page.getByTestId("message-list")).toContainText(errorTraceback);
+      }
       await expect(page.getByRole("button", { name: "Edit in clean conversation", exact: true })).toHaveCount(0);
       const disabledPrompt = page.getByLabel("Why the prompt box is disabled");
       await disabledPrompt.hover({ position: { x: 5, y: 5 } });

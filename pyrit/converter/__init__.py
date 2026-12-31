@@ -181,6 +181,8 @@ if TYPE_CHECKING:
     from pyrit.converter.translation_converter import TranslationConverter
     from pyrit.converter.transparency_attack_converter import TransparencyAttackConverter
     from pyrit.converter.trifid_converter import TrifidConverter
+    from pyrit.converter.turkish_ascii_converter import TurkishAsciiConverter
+    from pyrit.converter.turkish_spoken_spelling_converter import TurkishSpokenSpellingConverter
     from pyrit.converter.two_square_converter import TwoSquareConverter
     from pyrit.converter.unicode_confusable_converter import UnicodeConfusableConverter
     from pyrit.converter.unicode_replacement_converter import UnicodeReplacementConverter
@@ -345,6 +347,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TranslationConverter": "pyrit.converter.translation_converter",
     "TransparencyAttackConverter": "pyrit.converter.transparency_attack_converter",
     "TrifidConverter": "pyrit.converter.trifid_converter",
+    "TurkishAsciiConverter": "pyrit.converter.turkish_ascii_converter",
+    "TurkishSpokenSpellingConverter": "pyrit.converter.turkish_spoken_spelling_converter",
     "TwoSquareConverter": "pyrit.converter.two_square_converter",
     "UnicodeConfusableConverter": "pyrit.converter.unicode_confusable_converter",
     "UnicodeReplacementConverter": "pyrit.converter.unicode_replacement_converter",
