@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, parsePath, useLocation, useNavigate } from "react-router";
 import App from "./App";
 
-import { attacksApi, operationsApi, scenariosApi, targetsApi } from "./services/api";
+import { agentApi, attacksApi, operationsApi, scenariosApi, targetsApi } from "./services/api";
 import { deferred } from "./test-utils/deferred";
 import { makeTarget } from "./test-utils/targetFixtures";
 import { LIVE_ATTACK_POLL_INTERVAL_MS } from "./hooks/useLiveAttackMetadata";
@@ -26,11 +26,12 @@ let mockAnalyticsPending: Promise<void> | null = null;
 let mockAnalyticsFailure: Error | null = null;
 let mockFeedbackPending: Promise<void> | null = null;
 let mockScenarioPresetRegistryPending: Promise<void> | null = null;
+let mockRegisteredTargets: import("./types").TargetInstance[] = [];
 
 jest.mock("./hooks/useTargetRegistry", () => ({
   useTargetRegistry: () => {
     const { useState } = jest.requireActual<typeof import("react")>("react");
-    const [targets, setTargets] = useState<import("./types").TargetInstance[]>([]);
+    const [targets, setTargets] = useState(mockRegisteredTargets);
     return {
       targets,
       loading: false,
@@ -127,6 +128,9 @@ jest.mock("./services/api", () => ({
     getRunProgress: jest.fn(),
     getRunConversation: jest.fn(),
   },
+  agentApi: {
+    getStatus: jest.fn(() => new Promise(() => {})),
+  },
   setMsalInstance: jest.fn(),
 }));
 
@@ -159,6 +163,7 @@ jest.mock("./components/Layout/MainLayout", () => {
     operatorReadOnly,
     featureNavigation,
     banner,
+    agentPane,
   }: {
     children: React.ReactNode;
     currentView: string;
@@ -169,8 +174,11 @@ jest.mock("./components/Layout/MainLayout", () => {
     operatorReadOnly: boolean;
     featureNavigation?: React.ReactNode;
     banner?: React.ReactNode;
+    agentPane?: React.ReactNode;
   }) => {
     const navigate = useNavigate();
+    // The real layout unmounts the pane's contents while it is collapsed.
+    const [agentPaneShown, setAgentPaneShown] = useState(false);
     return (
       <div data-testid="main-layout" data-current-view={currentView}>
         {banner}
@@ -197,6 +205,9 @@ jest.mock("./components/Layout/MainLayout", () => {
         <button onClick={() => navigate("/attack/history")} data-testid="nav-history">
           History
         </button>
+        <button onClick={() => navigate("/attack/chat/ar-1/conversations/conv-linked")}>
+          Open a reply's conversation link
+        </button>
         <button onClick={() => onNavigate("analytics")}>Analytics</button>
         <button onClick={() => onNavigate("scenarios")} data-testid="nav-scenarios">
           Scenarios
@@ -205,6 +216,8 @@ jest.mock("./components/Layout/MainLayout", () => {
           Datasets
         </button>
         <button onClick={onOpenFeedback}>Open feedback</button>
+        <button onClick={() => setAgentPaneShown((shown: boolean) => !shown)}>Toggle agent pane</button>
+        {agentPaneShown && agentPane}
         {featureNavigation}
         {children}
       </div>
@@ -437,6 +450,11 @@ jest.mock("./components/Config/TargetConfig", () => {
             defaultAdversarialTarget, makeTarget({ target_registry_name: "second_target" }),
           ]);
         }}>Detect capabilities</button>
+        <button onClick={() => {
+          if (defaultAdversarialTarget) onTargetsLoaded?.([
+            { ...defaultAdversarialTarget, capability_detection_state: "checking" },
+          ]);
+        }}>Show startup detection</button>
         <button
           onClick={() => {
             const target = makeTarget({
@@ -663,13 +681,19 @@ jest.mock("./components/Registry/ScenarioPresetRegistry", () => {
 });
 
 jest.mock("./components/ScenarioPresets/ScenarioPresetEditor", () => {
+  const { useContext } = jest.requireActual<typeof import("react")>("react");
   const { useParams } = jest.requireActual("react-router");
+  const { RegisteredTargetsContext } = jest.requireActual<typeof import("./hooks/useReadinessCheck")>("./hooks/useReadinessCheck");
   const MockScenarioPresetEditor = () => {
     const { presetName } = useParams();
+    const [target] = useContext(RegisteredTargetsContext);
     return (
-      <div data-testid="scenario-preset-editor">
-        {presetName ?? ""}
-      </div>
+      <>
+        <div data-testid="scenario-preset-editor">
+          {presetName ?? ""}
+        </div>
+        <output aria-label="Registered target multi-turn">{String(target?.capabilities?.supports_multi_turn)}</output>
+      </>
     );
   };
   MockScenarioPresetEditor.displayName = "MockScenarioPresetEditor";
@@ -779,6 +803,7 @@ describe("App", () => {
     mockAnalyticsFailure = null;
     mockFeedbackPending = null;
     mockScenarioPresetRegistryPending = null;
+    mockRegisteredTargets = [];
     mockGetActiveAccount.mockReturnValue(null);
     mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
     mockListTargets.mockResolvedValue({
@@ -807,10 +832,10 @@ describe("App", () => {
     expect(screen.queryByTestId("target-config")).not.toBeInTheDocument();
     const first = detect.mock.calls[0][0];
     await act(async () => finishFirst({
-      ...first, capabilities: { ...first.capabilities, supports_multi_turn: false },
+      ...first, capabilities: { ...first.capabilities, supports_multi_turn: false }, capabilities_detected: true,
     }));
     expect(detect).toHaveBeenCalledTimes(2);
-    await act(async () => finishSecond(detect.mock.calls[1][0]));
+    await act(async () => finishSecond({ ...detect.mock.calls[1][0], capabilities_detected: true }));
     await user.click(screen.getByTestId("nav-config"));
     expect(await screen.findByLabelText("Adversarial target")).toHaveTextContent("none");
     const results = JSON.parse(screen.getByLabelText("Detection results").textContent!);
@@ -820,6 +845,67 @@ describe("App", () => {
     await user.click(screen.getByTestId("nav-chat"));
     expect(await screen.findByTestId("active-target-name")).toHaveTextContent("test_target");
     expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false");
+  });
+
+  it("keeps the saved adversarial default when a detection from startup finishes", async () => {
+    const user = userEvent.setup();
+    renderApp("/registry/targets");
+    await user.click(await screen.findByRole("button", { name: "Set detection targets" }));
+    const saved = readUserPreferences("local").targets.adversarial;
+    expect(saved?.registryName).toBe("test_target");
+    const target = makeTarget({
+      target_registry_name: "test_target",
+      capabilities: {
+        supports_multi_turn: false, supports_system_prompt: true,
+        supports_json_schema: false, supports_json_output: false,
+        supported_input_modalities: ["text"], supported_output_modalities: ["text"],
+      },
+    });
+    jest.mocked(targetsApi.listTargets).mockResolvedValueOnce({
+      items: [{ ...target, capabilities_detected: true }], pagination: { limit: 200, has_more: false },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Show startup detection" }));
+
+    await user.click(screen.getByTestId("nav-chat"));
+    await waitFor(() => expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false"));
+    expect(readUserPreferences("local").targets.adversarial).toEqual(saved);
+    expect(screen.getByText(/The saved default adversarial target doesn't support multi-turn/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a chat", "/attack/chat", "Active target multi-turn"],
+    ["a preset's form", "/registry/scenario-presets/nightly/edit", "Registered target multi-turn"],
+  ])("uses what startup detected in %s that was open before it finished", async (_page, path, multiTurn) => {
+    const target = makeTarget({
+      target_registry_name: "test_target",
+      capabilities: {
+        supports_multi_turn: true, supports_system_prompt: true,
+        supports_json_schema: false, supports_json_output: false,
+        supported_input_modalities: ["text"], supported_output_modalities: ["text"],
+      },
+    });
+    mockRegisteredTargets = [{ ...target, capability_detection_state: "checking" }];
+    const listed = deferred<import("./types").TargetListResponse>();
+    mockListTargets.mockReturnValueOnce(listed.promise);
+    writeUserPreferences("local", {
+      ...DEFAULT_USER_PREFERENCES,
+      lastUsedTargets: {
+        objective: { registryName: "test_target", identifierHash: target.identifier.hash }, adversarial: null,
+      },
+    });
+    renderApp(path);
+    expect(await screen.findByLabelText(multiTurn)).toHaveTextContent("true");
+
+    await act(async () => listed.resolve({
+      items: [{
+        ...target, capabilities: { ...target.capabilities!, supports_multi_turn: false }, capabilities_detected: true,
+      }],
+      pagination: { limit: 200, has_more: false },
+    }));
+
+    expect(screen.getByLabelText(multiTurn)).toHaveTextContent("false");
+    expect(targetsApi.detectCapabilities).not.toHaveBeenCalled();
   });
 
   it("shows the spinner and moves the current view as soon as a screen that is still loading is opened", async () => {
@@ -855,7 +941,7 @@ describe("App", () => {
     await user.click(within(loading).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Loading feedback" })).toBeNull());
 
-    await user.click(screen.getByRole("button", { name: "Open feedback" }));
+    await user.click(await screen.findByRole("button", { name: "Open feedback" }));
     expect(await screen.findByRole("dialog", { name: "Loading feedback" })).toBeInTheDocument();
     mockFeedbackPending = null;
     await act(async () => { load.resolve(); });
@@ -906,6 +992,34 @@ describe("App", () => {
     renderApp();
     expect(screen.getByTestId("main-layout")).toBeInTheDocument();
     expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+  });
+
+  it("keeps the agent status while the Agent pane collapses and reopens", async () => {
+    const user = userEvent.setup();
+    jest.mocked(agentApi.getStatus).mockRejectedValueOnce(new Error("The agent status couldn't be read."));
+    renderApp();
+    const toggle = screen.getByRole("button", { name: "Toggle agent pane" });
+
+    await user.click(toggle);
+    expect(await screen.findByText("The agent status couldn't be read.")).toBeInTheDocument();
+    await user.click(toggle);
+    await user.click(toggle);
+
+    expect(screen.getByText("The agent status couldn't be read.")).toBeInTheDocument();
+    expect(agentApi.getStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares no page with the agent where App shows none, then the page App shows once it shows one", async () => {
+    const user = userEvent.setup();
+    renderApp("/attack");
+    await user.click(screen.getByRole("button", { name: "Toggle agent pane" }));
+    expect(await screen.findByRole("textbox", { name: "Message the agent" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Don't share this page" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Share this page" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("nav-scenarios"));
+
+    expect(await screen.findByRole("group", { name: "Scanner" })).toBeInTheDocument();
   });
 
   it("keeps run labels account-scoped and derives the operator without saving it", async () => {
@@ -1302,7 +1416,7 @@ describe("App", () => {
   });
 
   it("keeps the dataset selection query on the datasets view", async () => {
-    renderApp("/datasets/detail?selection_key=dataset%3Aunnamed");
+    renderApp("/datasets/detail?dataset_name=");
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute(
       "data-current-view",
@@ -1310,7 +1424,7 @@ describe("App", () => {
     );
     expect(await screen.findByTestId("dataset-selection")).toHaveAttribute(
       "data-location",
-      "/datasets/detail?selection_key=dataset%3Aunnamed"
+      "/datasets/detail?dataset_name="
     );
   });
 
@@ -2275,6 +2389,29 @@ describe("App", () => {
     expect(screen.getByTestId("execution-read-only")).toHaveTextContent("true");
     expect(screen.getByTestId("last-response-id")).toHaveTextContent("last-response");
     expect(attacksApi.getAttack).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["shows it when it belongs to the attack", true, "conv-linked", "/attack/chat/ar-1/conversations/conv-linked"],
+    ["returns to the attack when it doesn't", false, "conv-main", "/attack/chat/ar-1"],
+  ])("checks a conversation of the open attack that a link opens in the app, and %s", async (
+    _case: string, valid: boolean, shown: string, path: string,
+  ) => {
+    const attack = {
+      attack_result_id: "ar-1", conversation_id: "conv-main", labels: {}, related_conversation_count: 1,
+      selected_conversation_id: "conv-main", selected_conversation_valid: true,
+    };
+    mockGetAttack
+      .mockResolvedValueOnce(attack)
+      .mockResolvedValueOnce({ ...attack, selected_conversation_id: "conv-linked", selected_conversation_valid: valid });
+    renderApp("/attack/chat/ar-1");
+    await waitFor(() => expect(screen.getByTestId("active-conversation-id")).toHaveTextContent("conv-main"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Open a reply's conversation link" }));
+
+    await waitFor(() => expect(mockGetAttack).toHaveBeenLastCalledWith("ar-1", "conv-linked"));
+    await waitFor(() => expect(screen.getByTestId("route-location")).toHaveTextContent(new RegExp(`^${path}$`)));
+    expect(screen.getByTestId("active-conversation-id")).toHaveTextContent(shown);
   });
 
   it("falls back to the main conversation when the deep-linked conversation is unknown", async () => {

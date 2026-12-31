@@ -66,6 +66,7 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     DigitBijectionConverter,
     EcojiConverter,
+    FourSquareConverter,
     GronsfeldConverter,
     LetterBijectionConverter,
     MathematicalAlphanumericConverter,
@@ -75,6 +76,7 @@ from pyrit.converter import (
     NegationTrapConverter,
     OghamConverter,
     PigLatinConverter,
+    PlayfairConverter,
     PolybiusConverter,
     PortaConverter,
     RailFenceConverter,
@@ -83,6 +85,8 @@ from pyrit.converter import (
     RunicConverter,
     TapCodeConverter,
     TokenBijectionConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
     VigenereConverter,
 )
@@ -115,6 +119,13 @@ print("Mirror:", await MirrorConverter().convert_async(prompt=prompt))  # type: 
 print("Upside down:", await UpsideDownConverter().convert_async(prompt=prompt))  # type: ignore
 print("Runic:", await RunicConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ogham:", await OghamConverter().convert_async(prompt=prompt))  # type: ignore
+print("Playfair:", await PlayfairConverter(key="playfair example").convert_async(prompt=prompt))  # type: ignore
+print(
+    "Four-square:",
+    await FourSquareConverter(top_right_key="example", bottom_left_key="keyword").convert_async(prompt=prompt),
+)  # type: ignore
+print("Trifid:", await TrifidConverter().convert_async(prompt=prompt))  # type: ignore
+print("Two-square:", await TwoSquareConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore
@@ -481,8 +492,9 @@ assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria
 # %% [markdown]
 # #### Fenced code selection
 #
-# `FencedCodeConverter` returns the one fenced code block in an accepted language, for example to run a
-# model's reply with [program execution scoring](../scoring/7_program_execution_scorer.ipynb). Text without
+# `FencedCodeConverter` returns the one fenced code block in an accepted language. Use it as
+# `message_program_converter` on `SavedObservationSource` to verify a stored message's program digest for
+# [offline program-execution scoring](../scoring/7_program_execution_scorer.ipynb). It never runs code. Text without
 # a code fence is returned unchanged. Other text without exactly one closed, non-empty accepted block raises
 # `ProgramSelectionError`.
 

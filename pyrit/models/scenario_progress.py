@@ -21,6 +21,7 @@ from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.results.attack_result import AttackOutcome, AttackResultRole
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
+from pyrit.models.scenario_dataset import SeedGroupDrawReport
 from pyrit.models.score.score import ScoreStatus
 
 SCENARIO_RUN_PLAN_METADATA_KEY = "run_plan"
@@ -191,6 +192,7 @@ class ScenarioProgressHeader(BaseModel):
     queue_position: int | None = Field(None, ge=1)
     active_scenario_result_id: str | None = None
     overload_summaries: list["ScenarioOverloadSummary"] = Field(default_factory=list)
+    seed_group_draw: SeedGroupDrawReport | None = None
 
 
 class ScenarioProgressScore(BaseModel):
@@ -395,9 +397,9 @@ class ScenarioObjectiveSummary(BaseModel):
 
 
 class ScenarioObjectiveCounts(BaseModel):
-    """Objective verdicts for one display group, separate from its trial outcomes."""
+    """Verdicts for a set of objectives, separate from their trial outcomes."""
 
-    #: Objectives in the group.
+    #: Objectives, each counted once per technique configuration.
     planned: int = Field(ge=1)
     #: Objectives with a verdict.
     completed: int = Field(ge=0)
@@ -442,6 +444,8 @@ class ScenarioExecutionStatistics(BaseModel):
     attack_objective_scorers: list[ScenarioObjectiveScorerStatistics] = Field(default_factory=list)
     attack_technique_count: int = Field(default=0, ge=0)
     attack_objective_count: int = Field(default=0, ge=0)
+    #: Attack-side objective verdicts when the plan repeats trials; None for single-trial and legacy runs.
+    attack_objective_verdicts: ScenarioObjectiveCounts | None = None
 
 
 class ScenarioTechniqueProgress(ScenarioProgressCounts):
