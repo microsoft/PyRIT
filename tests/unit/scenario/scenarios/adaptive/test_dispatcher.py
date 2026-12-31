@@ -92,6 +92,16 @@ class TestDispatcherInit:
                 selector=selector,
             )
 
+    @pytest.mark.usefixtures("patch_central_database")
+    def test_objective_scorer_is_deprecated(self, target, selector):
+        with pytest.warns(DeprecationWarning, match="AdaptiveTechniqueDispatcher.objective_scorer=...."):
+            AdaptiveTechniqueDispatcher(
+                objective_target=target,
+                techniques={"a": _make_bundle(name="a", outcomes=[AttackOutcome.SUCCESS])},
+                selector=selector,
+                objective_scorer=MagicMock(),
+            )
+
     @pytest.mark.parametrize("bad_max", [0, -1])
     @pytest.mark.usefixtures("patch_central_database")
     def test_init_rejects_invalid_max_attempts(self, target, selector, bad_max):
@@ -210,7 +220,7 @@ class TestBuildAttackAsync:
         ("selected_hashes", "match"),
         [
             ([], "between 1 and 2"),
-            (["missing"], "unavailable or incompatible"),
+            (["missing"], r"unavailable or incompatible .+\. Drop scenario_result_id to start a new run\.$"),
             (["a", "b", "a"], "between 1 and 2"),
         ],
     )

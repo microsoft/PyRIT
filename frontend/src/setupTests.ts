@@ -17,6 +17,21 @@ process.env.MODE = "test";
 process.env.DEV = "true";
 process.env.PROD = "false";
 
+// To compute an element's style, jsdom matches it against every stylesheet rule, and Fluent UI
+// generates thousands. That took most of the time in ChatWindow.test.tsx, so insert only the rules
+// that set a property the tests or Fluent UI's behavior read. Add a property here to assert on it.
+jest.mock("@griffel/core", () => {
+  const griffel = jest.requireActual<typeof import("@griffel/core")>("@griffel/core");
+  const readProperty =
+    /[{;]\s*(?:background-color|color|display|opacity|overflow|pointer-events|position|text-decoration|visibility|width)[\w-]*\s*:/;
+  const createDOMRenderer: typeof griffel.createDOMRenderer = (targetDocument, options) =>
+    griffel.createDOMRenderer(targetDocument, {
+      ...options,
+      unstable_filterCSSRule: (rule: string) => readProperty.test(rule),
+    });
+  return { ...griffel, createDOMRenderer };
+});
+
 function isDisplayed(element: HTMLElement): boolean {
   if (!element.isConnected) {
     return false;
@@ -61,12 +76,13 @@ Object.defineProperty(window, "matchMedia", {
   })),
 });
 
-// Mock ResizeObserver for Fluent UI components
-global.ResizeObserver = jest.fn().mockImplementation(() => ({
-  observe: jest.fn(),
-  unobserve: jest.fn(),
-  disconnect: jest.fn(),
-}));
+// Mock ResizeObserver for Fluent UI components. A plain class rather than a jest.fn, so a
+// test's jest.spyOn wraps it and jest.restoreAllMocks() puts it back for later tests.
+global.ResizeObserver = class {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+};
 
 // Mock IntersectionObserver
 global.IntersectionObserver = jest.fn().mockImplementation(() => ({

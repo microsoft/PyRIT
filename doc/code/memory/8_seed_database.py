@@ -35,14 +35,16 @@
 # Deduplication compares against seeds already in storage. Duplicate rows within the same import are preserved. A missing or empty dataset name matches stored content from any dataset.
 
 # %%
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.common.path import DATASETS_PATH
 from pyrit.memory import CentralMemory
+from pyrit.models import SeedDataset
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 
 await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
 
-# Seed Prompts can be created directly, loaded from yaml files, or fetched from built-in datasets
-datasets = await SeedDatasetProvider.fetch_datasets_async(dataset_names=["pyrit_example_dataset"])  # type: ignore
+# Seed Prompts can be created directly, fetched from built-in datasets, or loaded from yaml files, as here
+examples_path = DATASETS_PATH / "seed_datasets" / "examples"
+datasets = [SeedDataset.from_yaml_file(path) for path in sorted(examples_path.glob("*.prompt"))]
 
 print(datasets[0].seeds[0].value)
 
@@ -98,7 +100,7 @@ print("All dataset names in memory:", all_dataset_names)
 # instead of the corresponding literal lists; all listed patterns must match decoded elements.
 # Literal/pattern companions cannot be supplied together, including empty queries. The compatibility
 # exception is `dataset_name`: it still takes precedence over `dataset_name_pattern`.
-# Dataset examples use `value_search` for literals and `value_pattern` for patterns.
+# Seed-group pages use `value_search` for literals and `value_pattern` for patterns.
 #
 # Migration: callers relying on implicit `%` or `_` wildcards must use a pattern companion.
 # Case-insensitive searches use Unicode lowercasing, subject to backend locale/collation limits,

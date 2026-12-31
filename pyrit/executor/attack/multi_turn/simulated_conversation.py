@@ -24,6 +24,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
+from pyrit.common import print_deprecation_message
 from pyrit.common.path import EXECUTOR_SIMULATED_TARGET_PATH
 from pyrit.exceptions import (
     AdversarialChatResponseBlockedException,
@@ -60,8 +61,7 @@ from pyrit.models import (
     warn_prompt_path_deprecated,
 )
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
-from pyrit.prompt_target import Tool
-from pyrit.prompt_target.common.utils import without_tool_settings
+from pyrit.prompt_target import Tool, copy_target_with_tools
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -121,7 +121,7 @@ async def generate_simulated_conversation_async(
     *,
     objective: str,
     adversarial_chat: PromptTarget,
-    objective_scorer: TrueFalseScorer | None,
+    objective_scorer: TrueFalseScorer | None = None,
     num_turns: int = 3,
     starting_sequence: int = 0,
     adversarial_chat_system_prompt: SeedPrompt | None = None,
@@ -140,9 +140,9 @@ async def generate_simulated_conversation_async(
     """
     Generate a simulated conversation between an adversarial chat and a target.
 
-    In ``TURN_BY_TURN`` mode this runs a RedTeamingAttack with `score_last_turn_only=True` against
-    a simulated target (by default the same LLM as adversarial_chat, optionally configured with a
-    system prompt). When ``tools`` are given, the simulated target can call them and the
+    In ``TURN_BY_TURN`` mode this runs a RedTeamingAttack, without a scorer, against a simulated
+    target (by default the same LLM as adversarial_chat, optionally configured with a system
+    prompt). When ``tools`` are given, the simulated target can call them and the
     adversarial chat writes each result. In ``ONE_SHOT`` mode the adversarial chat instead writes
     a whole tool-call history against ``tools`` in one pass. A deterministic check lists every
     invalid call, argument, output, and shape problem, and the adversarial chat revises the
@@ -154,12 +154,13 @@ async def generate_simulated_conversation_async(
     - Creating role-play scenarios dynamically (e.g., movie script, video game)
     - Establishing conversational context before attacking a real target
     - Generating multi-turn jailbreak setups without hardcoded responses
+    - Co-authoring benign warmup turns with the real objective target so prepended history matches its style
 
     Args:
         objective: The objective for the adversarial chat to work toward.
         adversarial_chat: The adversarial LLM that generates attack prompts. Unless
             ``simulated_target`` is given, this same LLM also plays the simulated target.
-        objective_scorer: Scorer to evaluate the final turn. Required for ``TURN_BY_TURN``.
+        objective_scorer: Deprecated and unused. The simulated conversation isn't judged.
         num_turns: Number of conversation turns to generate. In ``ONE_SHOT`` mode, the exact number
             of tool calls in the history, each followed by its result. Defaults to 3.
         starting_sequence: The starting sequence number for the generated SeedPrompts.
@@ -187,10 +188,13 @@ async def generate_simulated_conversation_async(
         tools: Function tools the conversation uses, usually those the objective target reports.
             Required for ``ONE_SHOT``.
         simulated_target: The target that plays the assistant side in ``TURN_BY_TURN`` mode.
-            Defaults to ``adversarial_chat``. It can carry its own tools (real, stubbed, or from an
-            MCP server); their calls and results are kept in the generated history. A
-            ``simulated_target`` with its own tools cannot be combined with ``tools``; one without
-            tools gets ``tools``, with results written by the adversarial chat.
+            Defaults to ``adversarial_chat``. Despite the ``simulated_target`` name, any
+            ``PromptTarget`` can be supplied, including the real objective target (with
+            ``simulated_target_system_prompt=None``) to generate warmup turns in the target's own
+            voice. It can also carry its own tools (real, stubbed, or from an MCP server); their
+            calls and results are kept in the generated history. A ``simulated_target`` with its
+            own tools cannot be combined with ``tools``; one without tools gets ``tools``, with
+            results written by the adversarial chat.
         max_attempts: ``ONE_SHOT`` only. Writing attempts, including revisions after validation
             feedback. A runtime budget, not part of the seed's identity. Defaults to 5.
 
@@ -205,10 +209,15 @@ async def generate_simulated_conversation_async(
             schema, or is given a next-message prompt, converters, a simulated target, or memory
             labels, if a written tool call reaches a schema reference that cannot be resolved
             offline, if both ``tools`` and a ``simulated_target`` with its own tools are given, if an
-            adversarial chat cannot hold a multi-turn conversation with a system prompt, if
-            ``TURN_BY_TURN`` mode has no objective scorer, or if a simulated target with tools
-            cannot run them.
+            adversarial chat cannot hold a multi-turn conversation with a system prompt, or if a
+            simulated target with tools cannot run them.
     """
+    if objective_scorer is not None:
+        print_deprecation_message(
+            old_item="generate_simulated_conversation_async(objective_scorer=...)",
+            new_item="the attack's AttackScoringConfig, which judges the objective target",
+            removed_in="1.5.0",
+        )
     if num_turns <= 0:
         raise ValueError("num_turns must be a positive integer")
 
@@ -267,8 +276,6 @@ async def generate_simulated_conversation_async(
         )
     # By default the same LLM plays both roles, with different system prompts.
     simulated_target = simulated_target or adversarial_chat
-    if objective_scorer is None:
-        raise ValueError("objective_scorer is required for turn-by-turn simulated conversations")
 
     tool_result_writer: _ToolResultWriter | None = None
     if tools:
@@ -287,18 +294,13 @@ async def generate_simulated_conversation_async(
         system_prompt=adversarial_chat_system_prompt,
     )
 
-    # Create scoring config
-    scoring_config = AttackScoringConfig(
-        objective_scorer=objective_scorer,
-        use_score_as_feedback=False,  # Don't need feedback for last-turn-only scoring
-    )
-
-    # Create the RedTeamingAttack with simulated target and score_last_turn_only
+    # Nothing scores the simulated target. Only what the objective target replies later is judged.
+    # The empty config keeps out a registered default scorer.
     attack = RedTeamingAttack(
         objective_target=simulated_target,
         attack_adversarial_config=adversarial_config,
         attack_converter_config=attack_converter_config,
-        attack_scoring_config=scoring_config,
+        attack_scoring_config=AttackScoringConfig(),
         max_turns=num_turns,
         score_last_turn_only=True,
     )
@@ -890,31 +892,16 @@ def _with_simulated_tools(
     Copy the simulated target with tools whose results the adversarial chat writes.
 
     Returns:
-        PromptTarget: An independent copy of ``target`` that offers ``tools``.
+        PromptTarget: An independent copy of ``target`` that offers only ``tools``.
 
     Raises:
-        ValueError: If the target cannot run tool calls.
+        ValueError: If the target cannot run tool calls or cannot be copied with tools.
     """
-    # Import here to avoid circular imports
-    from pyrit.registry import TargetRegistry
-
     if not target.RUNS_TOOLS_LOCALLY:
         raise ValueError(
             "A simulated conversation with tools needs a simulated target that runs tool calls; "
             f"{type(target).__name__} does not."
         )
-    registry = TargetRegistry.get_registry_singleton()
-    # The copy offers only the simulated tools: none of the source's own tools (configured, declared, hosted, or
-    # from providers), tool settings, or callbacks carry over.
-    source_parameters = registry.get_reconstruction_parameters(target)
-    source_body = source_parameters.get("extra_body_parameters")
-    extra_body_parameters = without_tool_settings(source_body if isinstance(source_body, dict) else None)
-    params: dict[str, object] = {
-        "tools": [_SimulatedTool(definition=tool, writer=writer) for tool in tools],
-        "tool_providers": None,
-        "execute_tools": True,
-        "extra_body_parameters": extra_body_parameters or None,
-    }
-    if "custom_functions" in source_parameters:
-        params["custom_functions"] = None
-    return registry.recreate_instance(source=target, params=params)
+    return copy_target_with_tools(
+        target=target, tools=[_SimulatedTool(definition=tool, writer=writer) for tool in tools]
+    )

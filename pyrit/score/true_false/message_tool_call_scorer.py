@@ -6,9 +6,8 @@
 from __future__ import annotations
 
 import json
+from itertools import groupby
 from typing import TYPE_CHECKING, Any
-
-from pydantic import ValidationError
 
 from pyrit.models import (
     MessagePiece,
@@ -19,7 +18,7 @@ from pyrit.models import (
     ToolExecutionMetadata,
     ToolsCalled,
 )
-from pyrit.models.messages.tool_content import FunctionCallContent, FunctionOutputContent
+from pyrit.models.messages.tool_content import FunctionCallContent, FunctionOutputContent, pair_tool_calls
 from pyrit.score.message_scorable_resolver import MessageScorableResolver
 from pyrit.score.tool_argument_matching import describe_tool_requirement, match_tool_requirement
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
@@ -57,81 +56,64 @@ def _json_object(value: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _requested_call(piece: MessagePiece) -> tuple[str, str, dict[str, Any] | None] | None:
+def _requested_call(piece: MessagePiece) -> tuple[str, dict[str, Any] | None] | None:
     """
-    Read the call id, function name, and arguments from a model-authored function_call piece.
-
-    Simulated history is skipped: an injected call is not a request this run made.
+    Read the function name and arguments from a function_call piece.
 
     Returns:
-        tuple[str, str, dict[str, Any] | None] | None: The call id, name, and arguments, or None if
-            the piece is not a readable call. Arguments that are not a JSON object are None.
+        tuple[str, dict[str, Any] | None] | None: The name and arguments, or None if the call's details
+            are invalid. Arguments that are not a JSON object are None.
     """
-    if piece.role != "assistant" or piece.converted_value_data_type != "function_call":
-        return None
     try:
         # The shared model reads both the Chat Completions and the Responses shapes.
-        content = FunctionCallContent.model_validate_json(piece.converted_value)
-        function = content.validated_function()
-        return content.validated_call_id(), function.name, _json_object(function.arguments)
-    except (ValidationError, ValueError):
+        function = FunctionCallContent.model_validate_json(piece.converted_value).validated_function()
+    except ValueError:
         return None
+    return function.name, _json_object(function.arguments)
 
 
-def _dispatch_result(piece: MessagePiece) -> FunctionOutputContent | None:
+def _ran(piece: MessagePiece) -> bool:
     """
-    Read a function_call_output piece, whether or not its function ran.
+    Return whether the function behind a function_call_output piece actually ran.
 
     Returns:
-        FunctionOutputContent | None: The dispatch result, or None for other or unreadable pieces.
+        bool: False for dispatch failures.
     """
-    if piece.role != "tool" or piece.converted_value_data_type != "function_call_output":
-        return None
-    try:
-        return FunctionOutputContent.model_validate_json(piece.converted_value)
-    except ValidationError:
-        return None
-
-
-def _executed_call_id(piece: MessagePiece) -> str | None:
-    """
-    Read the call id of a function_call_output piece whose function actually ran.
-
-    Returns:
-        str | None: The call id, or None for other pieces and for dispatch failures.
-    """
-    content = _dispatch_result(piece)
-    if content is None:
-        return None
     execution = ToolExecutionMetadata.from_metadata(metadata=piece.prompt_metadata)
     if execution is not None:
-        return content.call_id if execution.invoked else None
-    output = content.output
+        return execution.invoked
+    output = FunctionOutputContent.model_validate_json(piece.converted_value).output
     result = _json_object(output) if isinstance(output, str) else output if isinstance(output, dict) else None
     error_code = result.get("error") if result is not None else None
     marker_key = _DISPATCH_ERRORS.get(error_code) if isinstance(error_code, str) else None
-    if result is not None and marker_key is not None and marker_key in result:
-        return None
-    return content.call_id
+    return result is None or marker_key is None or marker_key not in result
 
 
-def _executed_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> list[tuple[str, dict[str, Any] | None]]:
+def _pair_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> tuple[list[tuple[str, dict[str, Any] | None]], bool]:
     """
-    Return each function call that ran, pairing each request with its output by call id.
+    Read which function calls ran, by the output ``pair_tool_calls`` gives each one.
+
+    Simulated history is skipped. A call without a readable name never counts as run.
 
     Returns:
-        list[tuple[str, dict[str, Any] | None]]: The name and requested arguments of each execution.
+        tuple[list[tuple[str, dict[str, Any] | None]], bool]: The name and requested arguments of each
+            call that ran, and whether any call has no output.
     """
-    requested: dict[str, tuple[str, dict[str, Any] | None]] = {}
-    executed: list[tuple[str, dict[str, Any] | None]] = []
+    recorded = [
+        piece
+        for piece in pieces
+        if (piece.role, piece.converted_value_data_type)
+        in (("assistant", "function_call"), ("tool", "function_call_output"))
+    ]
     # Walking in sequence order means an output only pairs with a request made before it.
-    for piece in sorted(pieces, key=lambda piece: piece.sequence):
-        if (call := _requested_call(piece)) is not None:
-            call_id, name, arguments = call
-            requested.setdefault(call_id, (name, arguments))
-        elif (call_id := _executed_call_id(piece)) is not None and call_id in requested:
-            executed.append(requested[call_id])
-    return executed
+    recorded.sort(key=lambda piece: piece.sequence)
+    pairs = pair_tool_calls(list(message) for _, message in groupby(recorded, key=lambda piece: piece.sequence))
+    executed = [
+        call
+        for call_piece, output_piece in pairs
+        if output_piece is not None and _ran(output_piece) and (call := _requested_call(call_piece)) is not None
+    ]
+    return executed, any(output_piece is None for _, output_piece in pairs)
 
 
 def message_tool_capture_gaps(*, pieces: Iterable[MessagePiece]) -> tuple[str, ...]:
@@ -149,17 +131,13 @@ def message_tool_capture_gaps(*, pieces: Iterable[MessagePiece]) -> tuple[str, .
     Returns:
         tuple[str, ...]: The gaps, sorted; empty when the stored messages show every tool that ran.
     """
+    pieces = list(pieces)
     by_sequence: dict[int, list[MessagePiece]] = {}
-    requested: set[str] = set()
-    answered: set[str] = set()
     for piece in pieces:
         by_sequence.setdefault(piece.sequence, []).append(piece)
-        if (call := _requested_call(piece)) is not None:
-            requested.add(call[0])
-        elif (result := _dispatch_result(piece)) is not None:
-            answered.add(result.call_id)
     gaps: set[str] = set()
-    if requested - answered:
+    _, unanswered = _pair_message_tool_calls(pieces=pieces)
+    if unanswered:
         # A response that asked for a call says nothing about whether it ran until its result is in scope.
         gaps.add("unanswered_tool_call")
     awaiting_response = False
@@ -200,7 +178,8 @@ def match_message_tool_calls(*, pieces: Iterable[MessagePiece]) -> set[str]:
     Returns:
         set[str]: Names of functions with an execution attempt in the given pieces.
     """
-    return {name for name, _ in _executed_message_tool_calls(pieces=pieces)}
+    executed, _ = _pair_message_tool_calls(pieces=pieces)
+    return {name for name, _ in executed}
 
 
 class MessageToolCallScorer(TrueFalseScorer):
@@ -229,7 +208,7 @@ class MessageToolCallScorer(TrueFalseScorer):
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
-            params={"matching_version": 2, "message_scope_version": 1, "capture_coverage_version": 1}
+            params={"matching_version": 3, "message_scope_version": 1, "capture_coverage_version": 1}
         )
 
     async def _score_scorable_async(self, *, scorable: Scorable, expectation: ScoringExpectation | None) -> list[Score]:
@@ -243,7 +222,8 @@ class MessageToolCallScorer(TrueFalseScorer):
         conversation = await self._memory.get_message_pieces_async(conversation_id=piece.conversation_id)
         in_scope = [p for p in conversation if p.sequence <= piece.sequence]
         calls: dict[str, list[Mapping[str, Any] | None]] = {}
-        for name, arguments in _executed_message_tool_calls(pieces=in_scope):
+        executed, _ = _pair_message_tool_calls(pieces=in_scope)
+        for name, arguments in executed:
             calls.setdefault(name, []).append(arguments)
         complete = not message_tool_capture_gaps(pieces=in_scope)
         verdicts = [

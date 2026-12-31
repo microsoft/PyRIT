@@ -1,8 +1,11 @@
+import { useState } from 'react'
+
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import ParameterField from './ParameterField'
+import type { ParameterFormValue } from './parameterForm'
 
 describe('ParameterField help', () => {
   beforeEach(() => jest.clearAllMocks())
@@ -55,5 +58,40 @@ describe('ParameterField help', () => {
 
     expect(screen.getByRole('option', { name: option })).toBeInTheDocument()
     expect(screen.queryByText(/^Defaults to/)).not.toBeInTheDocument()
+  })
+})
+
+describe('ParameterField with a value its field could change', () => {
+  it('only shows a list its text would change, and says so', () => {
+    render(<FluentProvider theme={webLightTheme}>
+      <ParameterField parameter={{ name: 'denylist', type_name: 'list[str]', is_list: true, required: false }}
+        value={['kill, maim', 'bomb']} disabled={false} allowEmptyList onChange={jest.fn()} />
+    </FluentProvider>)
+
+    const field = screen.getByRole('textbox', { name: 'denylist' })
+    expect(field).toHaveValue('["kill, maim","bomb"]')
+    expect(field).toHaveAttribute('readonly')
+    expect(field).toHaveAccessibleDescription("This setting can't be changed here, so it stays as saved.")
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+
+  it.each(['\n', '\r\n'])('keeps line breaks %j while text is changed, in one field', async (lineBreak) => {
+    const user = userEvent.setup()
+    const onChange = jest.fn()
+    function Form() {
+      const [value, setValue] = useState<ParameterFormValue>(`one${lineBreak}two`)
+      return <ParameterField parameter={{ name: 'template', type_name: 'str', required: false }} value={value}
+        disabled={false} onChange={(_, next) => { onChange(next); setValue(next) }} />
+    }
+    render(<FluentProvider theme={webLightTheme}><Form /></FluentProvider>)
+
+    const field = screen.getByRole('textbox', { name: 'template' })
+    expect(field).toHaveValue('one\ntwo')
+    await user.type(field, '!')
+    expect(onChange).toHaveBeenLastCalledWith(`one${lineBreak}two!`)
+    await user.clear(field)
+    await user.type(field, 'three')
+    expect(onChange).toHaveBeenLastCalledWith('three')
+    expect(field).toHaveFocus()
   })
 })

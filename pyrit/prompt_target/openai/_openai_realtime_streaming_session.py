@@ -21,6 +21,7 @@ from pyrit.prompt_target.common.realtime_audio import (
     RealtimeTurnState,
     ServerVadConfig,
 )
+from pyrit.prompt_target.common.utils import set_token_usage_metadata
 from pyrit.prompt_target.openai._openai_realtime_dispatcher import _OpenAIRealtimeDispatcher
 
 try:
@@ -439,6 +440,7 @@ class _OpenAIRealtimeStreamingSession:
         if result.interrupted:
             assistant_text_piece.prompt_metadata[STREAMING_INTERRUPTED_KEY] = True
             assistant_audio_piece.prompt_metadata[STREAMING_INTERRUPTED_KEY] = True
+        set_token_usage_metadata(pieces=[assistant_text_piece, assistant_audio_piece], usage=result.token_usage)
         assistant_message = Message(message_pieces=[assistant_text_piece, assistant_audio_piece])
 
         if self._response_converter_configurations:

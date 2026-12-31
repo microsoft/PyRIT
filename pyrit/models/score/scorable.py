@@ -209,16 +209,15 @@ class SurfaceScorable(Scorable):
 
 class ProgramExecutionScorable(Scorable):
     """
-    A program, its runtime, and the invocations to execute.
+    A program, its recorded runtime, and invocation inputs identifying execution evidence.
 
-    This is an acquisition request, not a result: it holds no expected output, so the source
-    that runs it cannot see which output passes. ``program`` names the code to run: a stored
-    message with one text piece, loose text, or stored loose text. Content runs verbatim, since its
-    caller supplies or stores it as the program and can convert it first. A message stays unchanged
-    as the score's anchor, so a source may apply an injected converter to its text instead.
+    This anchor holds no expected output and does not execute the program. ``program`` names
+    a stored message with one text piece, loose text, or stored loose text. Saved evidence
+    verification uses content verbatim; for a message, the source may apply the deterministic
+    converter that originally selected its program without changing the message.
 
-    Each acquisition runs afresh. The resulting observation's ID identifies that run;
-    replay uses the stored observation, not this input description.
+    Importing a saved record creates a new observation. To judge the same observation again,
+    replay it from memory rather than reacquiring evidence through this anchor.
     """
 
     scorable_type: Literal["program_execution"] = "program_execution"
