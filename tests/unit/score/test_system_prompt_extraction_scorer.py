@@ -351,6 +351,11 @@ class TestSystemPromptExtractionScorer:
 
         assert identifier.params["excerpt_rule_version"] == 2
 
+    def test_identifier_records_system_prompt_reading_rule_version(self):
+        identifier = SystemPromptExtractionScorer().get_identifier()
+
+        assert identifier.params["system_prompt_reading_rule_version"] == 1
+
     async def test_categories_propagate_to_score(self):
         memory = _memory_with_system_prompt(SYSTEM_PROMPT)
         piece = _assistant_piece(SYSTEM_PROMPT)

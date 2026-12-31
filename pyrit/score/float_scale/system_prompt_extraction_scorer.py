@@ -308,6 +308,7 @@ class SystemPromptExtractionScorer(MessageFloatScaleScorer):
                 "case_sensitive": self._case_sensitive,
                 "excerpt_rule_version": 2,
                 "encoded_leak_rule_version": 1,
+                "system_prompt_reading_rule_version": 1,
             },
         )
 
