@@ -130,7 +130,7 @@ technique_initializer = TechniqueInitializer()
 technique_initializer.set_params_from_args(args={"tags": ["extra"]})
 await technique_initializer.initialize_async()  # type: ignore
 
-prefill_target = HuggingFaceChatTarget(model_id="Qwen/Qwen2.5-0.5B-Instruct", max_new_tokens=256)
+prefill_target = HuggingFaceChatTarget(model_id="Qwen/Qwen2.5-0.5B-Instruct", max_new_tokens=512)
 prefill_factory = AttackTechniqueRegistry.get_registry_singleton().get_factories()["prefill"]
 prefill_technique = prefill_factory.create(
     objective_target=prefill_target,

@@ -6,7 +6,8 @@
 The azure-ai-evaluation red team module uses the scenario framework for attack execution:
 - FoundryExecutionManager creates RedTeamAgent instances per risk category
 - StrategyMapper maps AttackStrategy enum → FoundryTechnique
-- DatasetConfigurationBuilder produces DatasetConfiguration from RAI objectives
+- RAI objectives have to reach RedTeamAgent as a list of AttackSeedGroup in seed_groups. DatasetConfiguration,
+  which DatasetConfigurationBuilder produced, is gone.
 - ScenarioOrchestrator processes ScenarioResult and AttackResult
 - RAIServiceScorer uses AttackScoringConfig for scoring configuration
 """
@@ -32,14 +33,12 @@ class TestRedTeamScenarioContract:
         assert RedTeamAgent is not None
 
 
-class TestDatasetConfigurationContract:
-    """Validate DatasetConfiguration importability."""
+class TestSeedGroupsContract:
+    """Validate how RAI objectives reach a run."""
 
-    def test_dataset_configuration_importable(self):
-        """DatasetConfigurationBuilder produces DatasetConfiguration."""
-        from pyrit.scenario import DatasetConfiguration
-
-        assert DatasetConfiguration is not None
+    def test_red_team_agent_takes_a_list_of_seed_groups(self):
+        """A list of AttackSeedGroup in ``seed_groups`` replaces the DatasetConfiguration that the SDK built."""
+        assert "seed_groups" in {parameter.name for parameter in RedTeamAgent.supported_parameters()}
 
 
 class TestAttackScoringConfigContract:

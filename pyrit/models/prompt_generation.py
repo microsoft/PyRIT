@@ -17,7 +17,7 @@ from typing import Annotated, Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError
 
-from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH
+from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_SEED_GROUPS
 
 DATASET_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
 
@@ -88,6 +88,15 @@ class TargetObjectiveGenerationRequest(BaseModel):
             return cls.model_validate(value)
         except ValidationError:
             return None
+
+
+class TargetObjectiveCreateRequest(TargetObjectiveGenerationRequest):
+    """A ``target_objective`` request within the limits of a web request."""
+
+    count: Annotated[int, Field(strict=True, ge=1, le=MAX_SEED_GROUPS)]
+    harm_categories: list[Annotated[str, StringConstraints(pattern=r"\S", max_length=100)]] = Field(
+        default_factory=list, max_length=50
+    )
 
 
 class PromptGenerationProgress(BaseModel):

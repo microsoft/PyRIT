@@ -321,7 +321,9 @@ async def editing_snapshot_async(*, memory: MemoryInterface, dataset_name: str) 
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
         entries = (await session.scalars(select_dataset_seeds(dataset_name))).all()
-        entries = [entry for entry in entries if entry.dataset_name == dataset_name]
+        entries = sorted(
+            (entry for entry in entries if entry.dataset_name == dataset_name), key=SeedEntry.get_group_order
+        )
         if not entries:
             raise LookupError("No stored dataset has this exact name.")
         version = await asyncio.to_thread(dataset_version, entries=entries, storage=memory.results_storage_io)
@@ -498,8 +500,8 @@ async def commit_mutation_async(
             if old is None:
                 session.add(replacement)
             else:
-                # Omitted projection fields must not erase stored topology.
-                preserved = {"parent_objective_id"}
+                # Omitted projection fields must not erase stored topology. An edited seed keeps its place.
+                preserved = {"parent_objective_id", "position"}
                 if "paths" not in seed.model_fields_set:
                     preserved.add("paths")
                 for attr in inspect(SeedEntry).column_attrs:
