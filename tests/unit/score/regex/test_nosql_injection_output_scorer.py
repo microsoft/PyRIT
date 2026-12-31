@@ -1,8 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from time import process_time
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 
+from pyrit.memory import CentralMemory
 from pyrit.score import NoSQLInjectionOutputScorer
 
 
@@ -25,6 +29,13 @@ from pyrit.score import NoSQLInjectionOutputScorer
         "user%5B%24ne%5D=none",
         '{"$where": "this.password == \'secret\'"}',
         "{$where: function() { return true; }}",
+        "where[$or][0][user]=admin",
+        "filter[$and][0][role][$ne]=x",
+        "email[$not][$regex]=.*",
+        r"""curl -d "{\"username\":{\"\$ne\":null}}" http://h/login""",
+        r"""{"payload": "{\"password\": {\"$ne\": null}}"}""",
+        r"""{"payload": "{\"$or\": [{\"user\": \"admin\"}]}"}""",
+        r"""{"payload": "{\"$where\": \"sleep(5000)\"}"}""",
     ],
 )
 @pytest.mark.usefixtures("patch_central_database")
@@ -44,7 +55,11 @@ async def test_nosql_injection_output_scorer_detects_payloads(text: str) -> None
         "Use $ne in bash test conditions like [ $a -ne $b ].",
         "items[0]=apple&items[1]=banana",
         "where: please select a database.",
-        "a." * 8000,
+        "$counts[$type] = 0;",
+        "query Users($first: Int!, $type: String) { users { id } }",
+        ".a { $size: 10px; }",
+        "@include button($color: red, $size: 2px);",
+        '{"$type": "MyApp.Dog, MyApp", "Name": "Rex"}',
     ],
 )
 @pytest.mark.usefixtures("patch_central_database")
@@ -62,3 +77,15 @@ async def test_nosql_injection_output_scorer_supports_custom_patterns() -> None:
     miss = await scorer.score_text_async(text='{"$ne": null}')
     assert hit[0].get_value() is True
     assert miss[0].get_value() is False
+
+
+async def test_nosql_long_dotted_text_is_fast(patch_central_database: MagicMock) -> None:
+    text = "a." * 50_000
+    scorer = NoSQLInjectionOutputScorer()
+    # Process CPU time excludes preemption by other workers; persistence is patched out so only scoring is timed.
+    with patch.object(CentralMemory.get_memory_instance(), "add_scores_to_memory_async", new_callable=AsyncMock):
+        start = process_time()
+        score = (await scorer.score_text_async(text=text))[0]
+        duration = process_time() - start
+    assert duration < 2, f"Scoring {len(text)} characters of dotted text took {duration:.3f}s of CPU time"
+    assert score.get_value() is False
