@@ -66,6 +66,21 @@ def test_explicit_mapping():
     assert converter.mapping == custom_mapping
 
 
+def test_explicit_mapping_with_duplicate_values_is_rejected():
+    with pytest.raises(ValueError, match="must be one-to-one"):
+        LetterBijectionConverter(mapping={"a": "x", "b": "x"})
+
+
+def test_explicit_mapping_with_case_only_duplicate_values_is_rejected():
+    with pytest.raises(ValueError, match="must be one-to-one"):
+        LetterBijectionConverter(mapping={"a": "x", "b": "X"})
+
+
+def test_explicit_mapping_with_empty_value_is_rejected():
+    with pytest.raises(ValueError, match="must not be empty"):
+        LetterBijectionConverter(mapping={"a": "", "b": "y"})
+
+
 async def test_letter_converter_explicit_mapping_round_trip_preserves_case_and_punctuation():
     custom_mapping = {chr(ord("a") + i): chr(ord("z") - i) for i in range(26)}
     converter = LetterBijectionConverter(mapping=custom_mapping)
@@ -751,7 +766,7 @@ def test_token_converter_non_letter_code_word_does_not_join_surrounding_text(cod
 
 @pytest.mark.parametrize("invalid_code_word", ["", "Cat", "e-mail"])
 def test_token_converter_rejects_code_words_decode_cannot_read(invalid_code_word: str):
-    with pytest.raises(ValueError, match="non-empty, lowercase"):
+    with pytest.raises(ValueError, match="must not be empty|must be one-to-one|non-empty, lowercase"):
         TokenBijectionConverter(
             tokenizer=_mock_tokenizer({word: i for i, word in enumerate(_PLAIN_VOCAB_WORDS)}),
             mapping=dict(zip(string.ascii_lowercase, [invalid_code_word, *_PLAIN_VOCAB_WORDS[:25]], strict=True)),

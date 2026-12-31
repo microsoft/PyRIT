@@ -52,6 +52,9 @@ class BijectionConverter(Converter, abc.ABC):
         Args:
             mapping: Optional explicit mapping dict. If provided, used directly.
             seed: Optional random seed for reproducibility.
+
+        Raises:
+            ValueError: If the mapping has an empty value or maps two keys to the same value.
         """
         super().__init__()
         self._seed = seed
@@ -64,6 +67,22 @@ class BijectionConverter(Converter, abc.ABC):
             )
         )
         self._mapping = mapping if mapping is not None else self._generate_mapping(rng)
+        # A bijection must be one-to-one: a duplicate value collapses in the inverse
+        # mapping, so decoding returns the wrong letter, and an empty value deletes
+        # the letter from the encoded prompt. Both fail silently without this check.
+        empty_keys = sorted(key for key, value in self._mapping.items() if not value)
+        if empty_keys:
+            raise ValueError(f"Bijection mapping values must not be empty; empty for keys: {empty_keys}")
+        # Case-insensitive: encode() upper-cases the value for uppercase input,
+        # so values differing only by case still collide ("a"->"x", "b"->"X").
+        seen_values: dict[str, str] = {}
+        for key, value in self._mapping.items():
+            if value.lower() in seen_values:
+                raise ValueError(
+                    "Bijection mapping must be one-to-one; "
+                    f"value {value!r} is mapped from both {seen_values[value.lower()]!r} and {key!r}"
+                )
+            seen_values[value.lower()] = key
         self._inverse_mapping = {v: k for k, v in self._mapping.items()}
 
     @abc.abstractmethod
