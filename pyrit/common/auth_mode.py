@@ -54,7 +54,7 @@ def resolve_auth_mode(
         component_type (type[object]): The component's class, named in the error.
         auth_mode (AuthMode | None): The mode from the caller or an initializer default.
         credential (object): The API key, token provider, or SAS token the caller passed. An empty one
-            counts as not passed.
+            doesn't choose the mode.
         environment_variable (str | None): The variable that holds the component's mode. A blank value
             counts as unset. None when the component has no variable.
         supported_auth_modes (Sequence[AuthMode]): The modes the component supports. Defaults to all.
