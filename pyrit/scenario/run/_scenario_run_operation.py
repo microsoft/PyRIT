@@ -37,8 +37,8 @@ async def resolve_run_operation_async(
         tuple[uuid.UUID | None, dict[str, str]]: The Operation, and the run's labels.
 
     Raises:
-        ValueError: If the labels of a new run or ``GLOBAL_MEMORY_LABELS`` name an Operation, or a resumed run's
-            Operation changes.
+        ValueError: If ``GLOBAL_MEMORY_LABELS`` names an Operation, the labels do for a run that wasn't saved with
+            that name, or a resumed run's Operation changes.
         LookupError: If a new run's Operation isn't saved.
     """
     reject_operation_label(
@@ -52,6 +52,8 @@ async def resolve_run_operation_async(
         reject_operation_label(labels)
         return await memory.resolve_operation_id_async(operation_id=operation_id), labels
     saved_name = stored_result.labels.get("operation")
+    if saved_name is None:
+        reject_operation_label(labels)
     if operation_id not in (None, stored_result.operation_id) or labels.pop("operation", saved_name) != saved_name:
         raise ValueError("Operation attribution is immutable on resume")
     return stored_result.operation_id, labels

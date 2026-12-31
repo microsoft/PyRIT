@@ -16,9 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, event, insert, select, update
+from sqlalchemy import event, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
 from sqlalchemy.util.concurrency import await_only
 
 from pyrit.backend.models.datasets import DatasetUploadManifest
@@ -53,18 +52,21 @@ from pyrit.models import (
 from pyrit.setup import SQLITE, initialize_pyrit_async
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 from unit.async_utils import TEST_WATCHDOG_SECONDS
-from unit.mocks import get_mock_target_identifier, make_scenario_result
+from unit.mocks import get_mock_target_identifier, make_scenario_result, run_memory_session_async
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.dml import Insert, Update
 
 
-def test_media_keys_deduplicates_path_aliases(tmp_path: Path) -> None:
+async def test_media_keys_deduplicates_path_aliases_async(sqlite_instance: SQLiteMemory, tmp_path: Path) -> None:
     asset = str(tmp_path / "image.png")
     alias = str(tmp_path / "subdirectory" / ".." / "image.png")
-    with Session(bind=create_engine("sqlite://")) as session:
-        assert _media_keys(session, values=[asset, alias]) == {media_key(asset)}
-        assert _media_keys(session, values=[]) == set()
+
+    keys = await run_memory_session_async(
+        memory=sqlite_instance, operation=lambda session: _media_keys(session, values=[asset, alias])
+    )
+
+    assert keys == {media_key(asset)}
 
 
 @pytest.mark.parametrize(

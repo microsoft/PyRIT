@@ -5,6 +5,7 @@
 
 import asyncio
 import gc
+import json
 import re
 import uuid
 from typing import Any, ClassVar
@@ -428,21 +429,30 @@ async def test_new_run_rejects_an_operation_name_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_resume_rejects_a_different_operation_name_async(
-    sqlite_instance: MemoryInterface, mock_objective_target
+@pytest.mark.parametrize(
+    ("saved_name", "message"),
+    [("Legacy", "immutable on resume"), (None, "memory_labels contains 'operation'.*Remove it from memory_labels")],
+)
+async def test_resume_rejects_an_operation_name_it_was_not_saved_with_async(
+    sqlite_instance: MemoryInterface, mock_objective_target, saved_name: str | None, message: str
 ) -> None:
-    await sqlite_instance.add_operation_async(Operation(name="Other"))
     scenario = ConcreteScenario()
     scenario.set_params_from_args(args={"objective_target": mock_objective_target})
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     stored = (await sqlite_instance.get_scenario_results_async())[0]
+    if saved_name:
+        with sqlite_instance.engine.begin() as connection:
+            connection.execute(
+                sa.text("UPDATE ScenarioResultEntries SET labels = :labels WHERE id = :id"),
+                {"labels": json.dumps({"operation": saved_name}), "id": str(stored.id)},
+            )
     resumed = ConcreteScenario()
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Other"}}
     )
     resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
-    with pytest.raises(ValueError, match="immutable"):
+    with pytest.raises(ValueError, match=message):
         await resumed_runner.prepare_async()
 
 

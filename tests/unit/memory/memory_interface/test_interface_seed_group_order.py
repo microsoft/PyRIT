@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyrit.common.utils import to_sha256
 from pyrit.memory import SeedEntry, SQLiteMemory
@@ -131,6 +132,20 @@ async def test_every_way_to_store_a_seed_group_keeps_its_order_async(
     assert [value for value in await _stored_values_async(sqlite_instance, group_id=group_id) if value != "step"] == (
         VALUES
     )
+
+
+async def test_a_backend_with_its_own_kind_of_session_keeps_the_order_async(sqlite_instance: SQLiteMemory) -> None:
+    class CustomMemory(SQLiteMemory):
+        async def get_session_async(self) -> AsyncSession:
+            return AsyncSession(self._get_async_engine(), expire_on_commit=False)
+
+    memory = CustomMemory.__new__(CustomMemory)
+    memory.__dict__.update(sqlite_instance.__dict__)
+    group_id = uuid.uuid4()
+
+    await _add_seeds_async(memory, _pieces(*VALUES, group_id=group_id))
+
+    assert await _stored_values_async(sqlite_instance, group_id=group_id) == VALUES
 
 
 async def test_seeds_added_to_a_stored_group_go_after_it_async(sqlite_instance: SQLiteMemory) -> None:

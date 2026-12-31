@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 async def _seed_async(memory: SQLiteMemory) -> None:
+    from pyrit.memory import MemoryInterface
     from pyrit.models import (
         AtomicAttackIdentifier,
         AttackIdentifier,
@@ -148,7 +149,9 @@ async def _seed_async(memory: SQLiteMemory) -> None:
                 ).to_metadata(),
             )
         )
-    await memory.add_attack_results_to_memory_async(attack_results=results)
+    # Attacks saved with only an Operation name predate Operation IDs, and new ones can't be saved that way.
+    with patch.object(MemoryInterface, "_validate_activity_operation"):
+        await memory.add_attack_results_to_memory_async(attack_results=results)
     await memory.add_scenario_results_to_memory_async(
         scenario_results=[
             ScenarioResult(

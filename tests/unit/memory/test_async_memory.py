@@ -57,7 +57,7 @@ def test_database_code_outside_an_operation_is_rejected(sqlite_instance: SQLiteM
 
 
 async def test_async_memory_uses_async_driver(sqlite_instance: SQLiteMemory) -> None:
-    with patch.object(sqlite_instance, "SessionFactory", side_effect=AssertionError("Sync session used")):
+    with patch.object(sqlite_instance.engine, "connect", side_effect=AssertionError("Sync driver used")):
         await sqlite_instance.add_conversation_to_memory_async(conversation=Conversation(conversation_id="async"))
         await sqlite_instance.add_message_to_memory_async(
             request=Message(message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id="async")])
