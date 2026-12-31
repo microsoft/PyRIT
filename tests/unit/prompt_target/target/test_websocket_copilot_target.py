@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.async_utils import settle_tasks_async, wait_for_completion_async
 from websockets.client import ClientProtocol
+from websockets.exceptions import InvalidStatus
 from websockets.uri import parse_uri
 
-from pyrit.auth import BrowserSessionCopilotAuthenticator, CopilotAuthenticator
+from pyrit.auth import BrowserSessionCopilotAuthenticator, CopilotAuthenticator, CopilotConnection
 from pyrit.memory import MemoryInterface
 from pyrit.models import Message, MessagePiece, RequestTraceContext
 from pyrit.prompt_target import TargetTraceConfig, WebSocketCopilotTarget
@@ -175,6 +176,126 @@ class TestWebSocketCopilotTargetInit:
 
         assert target._authenticator is authenticator
 
+    @pytest.mark.parametrize(
+        "setting,value,error",
+        [
+            ("websocket_base_url", "ws://copilot.example/hub", "websocket_base_url must start with 'wss://'"),
+            ("image_upload_url", "http://copilot.example/upload", "image_upload_url must start with 'https://'"),
+        ],
+    )
+    def test_init_rejects_addresses_without_tls(self, mock_authenticator, setting, value, error):
+        with pytest.raises(ValueError, match=error):
+            WebSocketCopilotTarget(authenticator=mock_authenticator, **{setting: value})
+
+
+_FIRST = CopilotConnection(
+    name="first", websocket_base_url="wss://first.example/hub", image_upload_url="https://first.example/upload"
+)
+_SECOND = CopilotConnection(
+    name="second",
+    token_base_url="https://second.example/api",
+    websocket_base_url="wss://second.example/hub",
+    image_upload_url="https://second.example/upload",
+)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestCopilotConnections:
+    @pytest.fixture
+    def authenticator(self, mock_authenticator) -> BrowserSessionCopilotAuthenticator:
+        """An authenticator whose second connection is the one that gets a token."""
+        authenticator = BrowserSessionCopilotAuthenticator(connections=[_FIRST, _SECOND])
+
+        async def get_token_async() -> str:
+            authenticator._chosen_connection = _SECOND
+            return "second-token"
+
+        authenticator.get_token_async = get_token_async
+        authenticator.get_claims_async = mock_authenticator.get_claims_async
+        return authenticator
+
+    async def _get_addresses_async(self, target: WebSocketCopilotTarget) -> tuple[str, str]:
+        websocket_url = await target._build_websocket_url_async(session_id="s", copilot_conversation_id="c")
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"docId": "doc"}
+        client = make_mock_async_client(response)
+        with patch("httpx.AsyncClient", return_value=client):
+            await target._upload_image_async(image_path="image.png", data_url="data:,", conversation_id="c")
+        return websocket_url.split("/test_object_id@")[0], client.post.call_args.args[0]
+
+    async def test_sends_the_token_to_the_connection_it_was_captured_for(self, authenticator):
+        target = WebSocketCopilotTarget(authenticator=authenticator)
+
+        assert await self._get_addresses_async(target) == ("wss://second.example/hub", "https://second.example/upload")
+
+    async def test_target_addresses_win_over_the_connection(self, authenticator):
+        target = WebSocketCopilotTarget(
+            authenticator=authenticator,
+            websocket_base_url="wss://target.example/hub/",
+            image_upload_url="https://target.example/upload",
+        )
+
+        assert await self._get_addresses_async(target) == ("wss://target.example/hub", "https://target.example/upload")
+
+    async def test_authenticator_without_connections_uses_m365(self, mock_authenticator):
+        target = WebSocketCopilotTarget(authenticator=mock_authenticator)
+
+        assert await self._get_addresses_async(target) == (
+            CopilotConnection.M365.websocket_base_url,
+            CopilotConnection.M365.image_upload_url,
+        )
+
+    async def test_identifier_does_not_change_when_a_connection_is_chosen(self, authenticator):
+        target = WebSocketCopilotTarget(authenticator=authenticator)
+        before = target._build_identifier()
+        await authenticator.get_token_async()
+
+        assert before.endpoint == "wss://first.example/hub"
+        assert [c["name"] for c in before.params["connections"]] == ["first", "second"]
+        assert target._build_identifier().hash == before.hash
+        assert WebSocketCopilotTarget(authenticator=authenticator).get_identifier().hash == before.hash
+
+    def test_default_connections_are_not_recorded(self, mock_authenticator):
+        identifier = WebSocketCopilotTarget(authenticator=mock_authenticator).get_identifier()
+
+        assert not {"connections", "image_upload_url"} & identifier.params.keys()
+        assert identifier.endpoint == "wss://substrate.svc.cloud.microsoft/m365Copilot/Chathub"
+
+    @pytest.mark.parametrize("change", ["connections", "image_upload_url"])
+    def test_addresses_change_the_identifier_but_not_the_evaluation_hash(
+        self, mock_authenticator, authenticator, change
+    ):
+        default = WebSocketCopilotTarget(authenticator=mock_authenticator).get_identifier()
+        changed = (
+            WebSocketCopilotTarget(authenticator=authenticator)
+            if change == "connections"
+            else WebSocketCopilotTarget(
+                authenticator=mock_authenticator, image_upload_url="https://target.example/upload"
+            )
+        ).get_identifier()
+
+        assert changed.hash != default.hash
+        assert changed.eval_hash == default.eval_hash
+
+    async def test_refused_connection_is_named_and_not_retried_elsewhere(
+        self, authenticator, make_message_piece, mock_memory, caplog
+    ):
+        target = WebSocketCopilotTarget(authenticator=authenticator)
+        target._memory = mock_memory
+        refusal = InvalidStatus(MagicMock(status_code=403))
+
+        with (
+            patch("websockets.connect", side_effect=refusal) as connect,
+            pytest.raises(InvalidStatus),
+        ):
+            await target._send_prompt_to_target_async(
+                normalized_conversation=[Message(message_pieces=[make_message_piece("Hello")])]
+            )
+
+        connect.assert_called_once()
+        assert "refused the second connection" in caplog.text
+        assert "second-token" not in caplog.text
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestDictToWebsocket:
@@ -225,6 +346,62 @@ class TestParseRawMessage:
         for i, expected_type in enumerate(expected_types):
             assert result[i][0] == expected_type
             assert result[i][1] == expected_content[i]
+
+    @pytest.mark.parametrize(
+        "result,messages,expected_text",
+        [
+            pytest.param(
+                {"value": "Success"},
+                [{"author": "user", "text": "Hi"}, {"author": "bot", "text": "Answer"}],
+                "Answer",
+                id="answer-in-messages",
+            ),
+            pytest.param(
+                {"value": "Success", "message": "Result answer"},
+                [{"author": "bot", "text": "Message answer"}],
+                "Result answer",
+                id="result-message-first",
+            ),
+            pytest.param(
+                {"value": "Success"},
+                [
+                    {"author": "user", "text": "Hi"},
+                    {"author": "bot", "text": "Searching", "messageType": "InternalLoaderMessage"},
+                    {"author": "bot", "text": "First part", "messageType": "Chat"},
+                    {"author": "bot", "text": "Answer", "messageType": "Chat"},
+                    {"author": "bot", "text": "Try asking", "messageType": "Suggestion"},
+                ],
+                "Answer",
+                id="skips-progress-and-suggestions",
+            ),
+            pytest.param(
+                {"value": "Success"},
+                [{"author": "bot", "text": "Earlier answer"}, {"author": "user", "text": "Next"}],
+                "",
+                id="ignores-earlier-turn",
+            ),
+            pytest.param(
+                {"value": "Success"},
+                [
+                    {"author": "user", "text": "Hi"},
+                    {"author": "bot", "text": "Withdrawn"},
+                    {"author": "bot", "messageType": "Disengaged"},
+                ],
+                "",
+                id="disengaged-has-no-answer",
+            ),
+            pytest.param(
+                {"value": "InternalError"},
+                [{"author": "user", "text": "Hi"}, {"author": "bot", "text": "Partial"}],
+                "",
+                id="error-status-has-no-answer",
+            ),
+        ],
+    )
+    def test_parse_final_message_finds_the_answer(self, result, messages, expected_text):
+        message = json.dumps({"type": 2, "item": {"result": result, "messages": messages}}) + "\x1e"
+
+        assert WebSocketCopilotTarget._parse_raw_message(message) == [(CopilotMessageType.FINAL_CONTENT, expected_text)]
 
     def test_parse_final_message_without_content(self):
         with patch("pyrit.prompt_target.websocket_copilot_target.logger") as mock_logger:
@@ -461,6 +638,15 @@ class TestBuildPromptMessage:
         assert msg["author"] == "user"
         assert msg["messageType"] == "Chat"
         assert msg["locale"] == "en-us"
+
+    async def test_build_prompt_message_leaves_the_users_memory_off(self, sample_text_pieces, mock_copilot_target):
+        prompt = await mock_copilot_target._build_prompt_message_async(
+            message_pieces=sample_text_pieces, session_id="s", copilot_conversation_id="c", is_start_of_session=False
+        )
+
+        options = prompt["arguments"][0]["optionsSets"]
+        assert options
+        assert not [option for option in options if "memory" in option or "custom_instructions" in option]
 
     async def test_build_prompt_message_with_different_session_states(
         self, mock_authenticator, sample_text_pieces, mock_copilot_target
