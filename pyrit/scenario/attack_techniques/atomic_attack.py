@@ -564,40 +564,6 @@ class AtomicAttack:
             sg for sg in self._seed_groups if sg.objective is None or to_sha256(sg.objective.value) not in hashes
         ]
 
-    def keep_seed_groups_with_hashes(self, *, hashes: set[str]) -> set[str]:
-        """
-        Keep only seed groups whose ``objective_sha256`` is in ``hashes``.
-
-        Deprecated: resume used this to replay the originally-sampled subset. A scenario run now
-        stores the seed groups it planned and resumes from them, so nothing needs to filter.
-
-        Args:
-            hashes (set[str]): SHA256 hashes of objective text for seed
-                groups to keep.
-
-        Returns:
-            set[str]: The hashes that were actually retained (intersection of
-            ``hashes`` and the current seed_groups' hashes). The caller can
-            union these across atomic attacks to detect persisted hashes that
-            no longer exist in the dataset.
-        """
-        print_deprecation_message(
-            old_item="AtomicAttack.keep_seed_groups_with_hashes",
-            new_item="the seed groups a scenario run stores for resume",
-            removed_in="1.4.0",
-        )
-        retained: set[str] = set()
-        new_groups: list[AttackSeedGroup] = []
-        for sg in self._seed_groups:
-            if sg.objective is None:
-                continue
-            sha = to_sha256(sg.objective.value)
-            if sha in hashes:
-                retained.add(sha)
-                new_groups.append(sg)
-        self._seed_groups = new_groups
-        return retained
-
     async def run_async(
         self,
         *,

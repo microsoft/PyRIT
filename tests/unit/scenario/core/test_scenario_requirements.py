@@ -1,10 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""The scenario's one requirements declaration, its run-dependent reader, and the deprecated target attribute."""
+"""The scenario's one requirements declaration and its run-dependent reader."""
 
-import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
@@ -44,8 +43,7 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.scenarios.airt import Cyber, Scam
 from pyrit.scenario.scenarios.airt.cyber import _build_cyber_technique
-from pyrit.scenario.scenarios.foundry import AssertPolicy
-from pyrit.scenario.scenarios.garak import Doctor, FigStep
+from pyrit.scenario.scenarios.garak import Doctor
 from pyrit.score import (
     CompatibleScorers,
     OutputMatchesScorer,
@@ -182,103 +180,6 @@ def test_a_run_dependent_target_requirement_reads_the_resolved_datasets(dataset:
         scenario.readiness_checker.require_targets_and_scorers()
 
 
-def test_deprecated_target_requirements_move_into_requirements() -> None:
-    with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS") as defined:
-
-        class _Legacy(Scam):
-            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
-
-    # Attributed to the class statement, so default warning filters show it in scripts and notebooks.
-    assert [warning.filename for warning in defined] == [__file__]
-    assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _Legacy.REQUIREMENTS
-    assert Scam.REQUIREMENTS.objective_target == TargetRequirements()
-    # The deprecated accessor replaces the moved value, so a read reports the requirement that is enforced.
-    assert not isinstance(vars(_Legacy)["TARGET_REQUIREMENTS"], TargetRequirements)
-    with pytest.warns(DeprecationWarning, match=r"_Legacy\.TARGET_REQUIREMENTS"):
-        assert _Legacy.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
-
-
-def test_deprecated_target_requirements_from_a_mixin_listed_first_move_into_requirements() -> None:
-    class _RoleMixin:
-        TARGET_REQUIREMENTS = _SYSTEM_PROMPT
-
-    with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
-
-        class _Mixed(_RoleMixin, Scam):
-            pass
-
-    assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _Mixed.REQUIREMENTS
-    with pytest.warns(DeprecationWarning, match=r"_Mixed\.TARGET_REQUIREMENTS"):
-        assert _Mixed.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
-
-
-def test_a_class_body_target_requirement_wins_over_a_mixin_listed_first_in_subclasses_too() -> None:
-    class _RoleMixin:
-        TARGET_REQUIREMENTS = TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN}))
-
-    with pytest.warns(DeprecationWarning, match=r"_BodyAndMixin\.TARGET_REQUIREMENTS"):
-
-        class _BodyAndMixin(_RoleMixin, Scam):
-            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
-
-    # The subclass declares nothing, so it inherits the moved requirement without a definition warning.
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
-
-        class _Subclass(_BodyAndMixin):
-            pass
-
-    for owner in (_BodyAndMixin, _Subclass):
-        assert replace(Scam.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == owner.REQUIREMENTS
-        with pytest.warns(DeprecationWarning, match=rf"{owner.__name__}\.TARGET_REQUIREMENTS"):
-            assert owner.TARGET_REQUIREMENTS == _SYSTEM_PROMPT
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize(
-    "read_from",
-    [
-        pytest.param(lambda: Scenario, id="base_class"),
-        pytest.param(lambda: FigStep, id="built_in_class"),
-        pytest.param(lambda: FigStep(objective_scorer=SubStringScorer(substring="unsafe")), id="instance"),
-    ],
-)
-def test_reading_target_requirements_warns_and_returns_the_objective_target_requirement(
-    read_from: Callable[[], Any],
-) -> None:
-    owner = read_from()
-    with pytest.warns(
-        DeprecationWarning, match=r"TARGET_REQUIREMENTS is deprecated and will be removed in 1\.4\.0"
-    ) as read:
-        requirement = owner.TARGET_REQUIREMENTS
-    assert requirement == owner.REQUIREMENTS.objective_target
-    assert [warning.filename for warning in read] == [__file__]
-
-
-def test_deprecated_target_requirements_join_a_requirements_declaration_without_a_target() -> None:
-    seed_group = SeedGroupRequirements(required_user_prompt=True)
-    with pytest.warns(DeprecationWarning):
-
-        class _Mixed(Scam):
-            REQUIREMENTS = ScenarioRequirements(seed_group=seed_group, adversarial_chat=CHAT_TARGET_REQUIREMENTS)
-            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
-
-    assert (
-        ScenarioRequirements(
-            objective_target=_SYSTEM_PROMPT, seed_group=seed_group, adversarial_chat=CHAT_TARGET_REQUIREMENTS
-        )
-        == _Mixed.REQUIREMENTS
-    )
-
-
-def test_a_target_requirement_declared_twice_is_rejected() -> None:
-    with pytest.raises(TypeError, match="twice"):
-
-        class _Twice(Scam):
-            REQUIREMENTS = ScenarioRequirements(objective_target=_SYSTEM_PROMPT)
-            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
-
-
 class _FloatScaleDoctor(Doctor):
     """Asks its objective scorer to keep float-scale values, which a substring scorer doesn't."""
 
@@ -357,16 +258,6 @@ async def test_a_matrix_baseline_leaves_out_groups_that_fail_the_baseline_requir
     ]
     assert techniques
     assert all(len(attack.seed_groups) == 2 for attack in techniques)
-
-
-def test_a_built_in_subclass_replaces_only_the_target_requirement() -> None:
-    with pytest.warns(DeprecationWarning):
-
-        class _PolicyWithSystemPrompt(AssertPolicy):
-            TARGET_REQUIREMENTS = _SYSTEM_PROMPT
-
-    assert replace(AssertPolicy.REQUIREMENTS, objective_target=_SYSTEM_PROMPT) == _PolicyWithSystemPrompt.REQUIREMENTS
-    assert AssertPolicy.REQUIREMENTS.objective_target == TargetRequirements()
 
 
 class _OutputMatchingCyber(Cyber):

@@ -57,7 +57,6 @@ from pyrit.models import (
     config_hash,
     load_next_message_prompt,
     load_simulated_target_prompt,
-    resolve_prompt_source,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import TargetRequirements
@@ -365,9 +364,6 @@ class AttackTechniqueFactory(Identifiable):
         adversarial_chat_system_prompt: SeedPrompt | None = None,
         simulated_target_system_prompt: SeedPrompt | None = None,
         next_message_system_prompt: SeedPrompt | None = None,
-        adversarial_chat_system_prompt_path: str | Path | None = None,
-        simulated_target_system_prompt_path: str | Path | None = None,
-        next_message_system_prompt_path: str | Path | None = None,
         final_user_message: str | None = None,
         num_turns: int = 3,
         mode: SimulatedConversationMode = SimulatedConversationMode.TURN_BY_TURN,
@@ -405,12 +401,6 @@ class AttackTechniqueFactory(Identifiable):
                 message after the simulated conversation. Defaults to the prompt loaded from
                 ``NextMessageSystemPromptPaths.DIRECT``. Ignored (forced to ``None``) when
                 ``final_user_message`` is provided.
-            adversarial_chat_system_prompt_path: Deprecated. Path to the YAML file containing
-                the adversarial chat system prompt. Use ``adversarial_chat_system_prompt``.
-            simulated_target_system_prompt_path: Deprecated. Path to the YAML file containing
-                the simulated target system prompt. Use ``simulated_target_system_prompt``.
-            next_message_system_prompt_path: Deprecated. Path to the YAML file containing the
-                next-message system prompt. Use ``next_message_system_prompt``.
             final_user_message: Optional fixed final user message. When provided,
                 a static ``SeedPrompt`` carrying this text is appended after the
                 simulated conversation (so it becomes the ``next_message``) and no
@@ -460,24 +450,10 @@ class AttackTechniqueFactory(Identifiable):
         """
         if attack_class is None:
             attack_class = PromptSendingAttack
-        adversarial_chat_system_prompt = resolve_prompt_source(
-            prompt=adversarial_chat_system_prompt,
-            path=adversarial_chat_system_prompt_path,
-            prompt_name="adversarial_chat_system_prompt",
-            path_name="adversarial_chat_system_prompt_path",
-            load_prompt=SeedPrompt.from_yaml_file,
-        )
         if adversarial_chat_system_prompt is None:
             adversarial_chat_system_prompt = SeedPrompt.from_yaml_file(
                 Path(EXECUTOR_SEED_PROMPT_PATH) / "red_teaming" / f"{name}.yaml"
             )
-        simulated_target_system_prompt = resolve_prompt_source(
-            prompt=simulated_target_system_prompt,
-            path=simulated_target_system_prompt_path,
-            prompt_name="simulated_target_system_prompt",
-            path_name="simulated_target_system_prompt_path",
-            load_prompt=load_simulated_target_prompt,
-        )
         if simulated_target_system_prompt is None:
             # One-shot histories have no stand-in, so they keep the plain default, which is not part
             # of their identity.
@@ -492,16 +468,8 @@ class AttackTechniqueFactory(Identifiable):
         # a static SeedPrompt, so no next-message generation prompt is used.
         if final_user_message is not None:
             next_message_system_prompt = None
-        else:
-            next_message_system_prompt = resolve_prompt_source(
-                prompt=next_message_system_prompt,
-                path=next_message_system_prompt_path,
-                prompt_name="next_message_system_prompt",
-                path_name="next_message_system_prompt_path",
-                load_prompt=load_next_message_prompt,
-            )
-            if next_message_system_prompt is None and not use_target_tools:
-                next_message_system_prompt = load_next_message_prompt(NextMessageSystemPromptPaths.DIRECT.value)
+        elif next_message_system_prompt is None and not use_target_tools:
+            next_message_system_prompt = load_next_message_prompt(NextMessageSystemPromptPaths.DIRECT.value)
 
         simulated_conversation = SeedSimulatedConversation(
             num_turns=num_turns,

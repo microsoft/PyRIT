@@ -1437,21 +1437,6 @@ class TestWithSimulatedConversationPromptSources:
         assert sim is not None
         assert sim.adversarial_chat_system_prompt.value == "custom adversarial"
 
-    def test_deprecated_path_input_warns(self, tmp_path):
-        """An explicit path input still works and warns."""
-        adv_path = tmp_path / "adversarial.yaml"
-        adv_path.write_text("value: from path\ndata_type: text")
-
-        with pytest.warns(DeprecationWarning, match="adversarial_chat_system_prompt_path"):
-            factory = AttackTechniqueFactory.with_simulated_conversation(
-                name="crescendo_simulated",
-                adversarial_chat_system_prompt_path=adv_path,
-            )
-
-        sim = factory.seed_technique.simulated_conversation_config
-        assert sim is not None
-        assert sim.adversarial_chat_system_prompt.value == "from path"
-
     def test_final_user_message_disables_next_message_prompt(self):
         """A fixed final message replaces the generated next message."""
         factory = AttackTechniqueFactory.with_simulated_conversation(

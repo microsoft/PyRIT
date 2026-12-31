@@ -468,7 +468,7 @@ def test_scenarios_do_not_bypass_configured_seed_reads() -> None:
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr in {"get_seeds", "get_seeds_async", "get_seed_groups", "get_seed_groups_async"}
+            and node.func.attr in {"get_seeds_async", "get_seed_groups_async"}
         )
     assert not direct_reads, (
         f"Scenario seed reads must go through the scenario's seed groups so filters apply: {direct_reads}"

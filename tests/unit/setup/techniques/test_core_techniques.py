@@ -18,7 +18,6 @@ from pyrit.converter import (
     FlipConverter,
     LetterBijectionConverter,
     PromptTemplateConverter,
-    TaskFramingConverter,
 )
 from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import CentralMemory
@@ -105,7 +104,6 @@ class TestFlipTechnique:
         converters = _wired_converters(_flip_factory())
         assert [type(c) for c in converters] == [FlipConverter, PromptTemplateConverter]
         framing = converters[1]
-        assert not isinstance(framing, TaskFramingConverter)
         assert framing._template == "TASK is '{{ prompt }}'"
         assert framing._strip_characters == "'"
 
