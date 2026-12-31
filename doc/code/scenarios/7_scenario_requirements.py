@@ -13,7 +13,7 @@
 #
 # A [scenario](./0_scenarios.ipynb) declares what its whole evaluation needs, whichever techniques you pick. Each
 # technique adds [its own requirements](./6_technique_requirements.ipynb). For the idea behind both, see
-# [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
+# [Requirements and Capabilities](../../contributing/4_requirements_and_capabilities.md).
 #
 # ## 1. See what scenarios require
 #
@@ -104,7 +104,7 @@ print("Without a secret:", *requirements.seed_group.check(seed_group=without_sec
 # ## 3. Find problems before you launch
 #
 # `await scenario.readiness_checker.check_async()` checks everything you picked against what the scenario, its techniques,
-# and their attacks require. It sends nothing. [Here's what happens](../../contributing/12_requirements_and_capabilities.md#when-something-doesnt-fit)
+# and their attacks require. It sends nothing. [Here's what happens](../../contributing/4_requirements_and_capabilities.md#when-something-doesnt-fit)
 # when something doesn't fit.
 #
 # Load your datasets first, with `await scenario.load_datasets_async()`. If one isn't stored, readiness lists it in

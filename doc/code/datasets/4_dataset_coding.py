@@ -18,7 +18,7 @@
 # - **Harm benchmarks**: Test cases for evaluating model safety (`SeedObjectives` or `SeedPrompts`)
 # - **System prompts**: Templates for adversarial models, scorers, and converters
 #
-# There are three primary ways to include datasets in PyRIT:
+# There are two primary ways to include datasets in PyRIT:
 #
 # ## Method 1: YAML Files
 #
@@ -31,7 +31,7 @@
 #
 # **Jailbreak Templates:**
 # - Location: `pyrit/datasets/jailbreak/templates/`
-# - Usage: Automatically included via `TextJailBreak` classes and used in converters like `TextJailBreakConverter`
+# - Usage: Automatically included via `TextJailBreak` classes and used in converters like `TextJailbreakConverter`
 #
 # **Harm Datasets:**
 # - Location: `pyrit/datasets/seed_datasets/local/`

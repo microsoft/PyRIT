@@ -21,7 +21,7 @@
 # scorers, baseline). This guide is about parameters that scenario authors add
 # on their own classes.
 #
-# Metadata inspection below needs no model configuration. Recorded "fallback default objective scorer" logs are historical; execution now requires explicitly configured scoring and generation roles. The CLI examples deliberately run the target initializer with those role-specific environment settings.
+# Metadata inspection below needs no model configuration. Running a scenario requires explicitly configured scoring and generation roles, so the CLI examples run the target initializer with those role-specific environment settings.
 #
 # ## Declaring a parameter
 #

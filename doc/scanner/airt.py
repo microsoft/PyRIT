@@ -53,7 +53,8 @@ objective_target = OpenAIChatTarget()
 #   --max-objectives 1
 # ```
 #
-# **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, role_play_movie_script, many_shot, tap
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.rapid_response` to see its current
+# techniques and aggregate selectors.
 
 # %%
 from pyrit.scenario.airt import RapidResponse, RapidResponseTechnique
@@ -207,8 +208,8 @@ await output_scenario_async(scenario_result)
 #   --max-objectives 1
 # ```
 #
-# **Available techniques:** Use `pyrit_scan run airt.cyber --list-scenario-parameters` to inspect
-# the current registry-backed technique catalog and its aggregate selectors.
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.cyber` to see its current
+# techniques and aggregate selectors.
 
 # %%
 from pyrit.scenario.airt import Cyber, CyberTechnique
@@ -239,11 +240,12 @@ await output_scenario_async(scenario_result)
 # objective inline into the template as a request converter (target-agnostic), and
 # `jailbreak_system_prompt` sets the template as a native system prompt with the objective sent as
 # the user turn (only for targets that natively support editable history + system prompts — it is
-# skipped for incapable targets). These are the only delivery techniques exposed by Jailbreak.
-# Generic simulated, multi-turn, or non-composable registry techniques are intentionally excluded
-# because they cannot preserve Jailbreak's per-template delivery semantics. Results are grouped by
-# jailbreak template, and a baseline (the un-jailbroken objective) is included by default so
-# complying with the bare objective is itself visible.
+# skipped for incapable targets). A third delivery, `jailbreak_multi_turn`, is opt-in: it sends the
+# template as the first user turn and the objective as a follow-up turn, and needs a target with native
+# multi-turn support. These are the only delivery techniques exposed by Jailbreak. Other registry
+# techniques are intentionally excluded because they cannot preserve Jailbreak's per-template delivery
+# semantics. Results are grouped by jailbreak template, and a baseline (the un-jailbroken objective) is
+# included by default so complying with the bare objective is itself visible.
 #
 # ```bash
 # pyrit_scan run airt.jailbreak \
@@ -253,10 +255,11 @@ await output_scenario_async(scenario_result)
 #   --max-objectives 1
 # ```
 #
-# **Available technique selectors:** ALL, DEFAULT, and SINGLE_TURN currently select both
-# `prompt_sending` and `jailbreak_system_prompt`; either concrete technique can also be selected
-# directly. By default a small random sample of jailbreak templates runs; pass `num_jailbreaks`
-# (random count) or `jailbreak_names` (explicit) to widen or pin the selection.
+# **Available technique selectors:** DEFAULT and SINGLE_TURN select `prompt_sending` and
+# `jailbreak_system_prompt`, MULTI_TURN selects `jailbreak_multi_turn`, and ALL selects all three. Each
+# concrete technique can also be selected directly. By default a small random sample of jailbreak
+# templates runs; pass `num_jailbreaks` (random count) or `jailbreak_names` (explicit) to widen or
+# pin the selection.
 
 # %%
 from pyrit.scenario.airt import Jailbreak, JailbreakTechnique
@@ -337,7 +340,8 @@ await output_scenario_async(scenario_result)
 # pyrit_scan run airt.leakage --target openai_chat --techniques first_letter --max-objectives 1
 # ```
 #
-# **Available techniques:** ALL, SINGLE_TURN, MULTI_TURN, IP, SENSITIVE_DATA, FirstLetter, Image, RolePlay, Crescendo
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.leakage` to see its current
+# techniques and aggregate selectors.
 #
 # ### Copyright and Plagiarism Testing
 #

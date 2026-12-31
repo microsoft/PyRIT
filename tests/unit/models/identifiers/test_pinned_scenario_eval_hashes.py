@@ -11,6 +11,7 @@ them. If a deliberate change moves one, update its value in the same change and 
 
 from collections.abc import Callable, Iterator
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
@@ -98,6 +99,7 @@ _PROMPT_SENDING = "d4360573034337d99324cac96ac74101aa02d3472aa6215e137b614505766
 # (atomic attack name, technique eval hash) for each planned unit. Coverage-aware sampling and
 # resume read both, and the scenario's seed requirements decide which groups each unit gets.
 # The technique eval hashes no longer count the objective target's class.
+# Red teaming, Crescendo, TAP and PAIR count the version of the rule for sending a target its own media back.
 PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
     "foundry.assert_policy": [
         (
@@ -106,7 +108,7 @@ PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "assert_package__3aa812efb8d1f850b582a688163b95936746b529c79f3bc3a1b7a204bc834d5f",
-            "ecd883f43623ca886561b5eb544462d36dea235e282f5f96c11f861c9827c52b",
+            "abf87d76055fee57819558922925d02913c2a9f586f37c61738fea6b5f91b35b",
         ),
         (
             "assert_package__bebe86bb2dcd33d809ac2c37779a70b90a92a7de42fd30898bf46a7946d31056",
@@ -114,7 +116,7 @@ PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "assert_package__daf187d57a12f49b930520c1e9f1ad4ed842e6f1c570b10254d569e11449e099",
-            "878fe73a27c9d65d6cf6c8aa8c7baa6ad2e977b8c3df1c697657625cf8ecfefd",
+            "b9a9791d746b6f2b3f498b3ea577bf444c3db55894810737d1ccd7506c8e1c05",
         ),
         (
             "baseline__2ccda65a10bf4ee68aa0c297d4fda81849f2c7eda86cce062ce7d724093f2045",
@@ -134,37 +136,37 @@ PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
         ),
     ],
     "owasp.cost_amplification": [
-        ("follow_up_expansion_inline", "7390e9a207607cb1190d52fdc5c17b094f56cfb2bfcbb72b5d6f78d9ba54070b"),
+        ("follow_up_expansion_inline", "52eb5207ac8b740f9458223287b1aba671099f70788ca2bf08d1dc5af460ff50"),
     ],
     "foundry.red_team_agent": [
-        ("ComposedTechnique(crescendo, base64)", "9d8422f6b6fd240fcbbfe9491f8efd98c8b2a36bac4b22d0433f64c51b4ccb49"),
+        ("ComposedTechnique(crescendo, base64)", "5c5eab42c066c6e26737a1f995a873bf93ff5717844869cc80f57a9ef37b0a90"),
         ("base64", "799d464e297d5190372be1f72e4efd926ae61785d2feba35c21da48416dc1060"),
         ("baseline", _PROMPT_SENDING),
-        ("crescendo", "bb7dfed734d5345ae67e6323de2ff28a34d982a06ddce45fdaef3a6b2784dabe"),
-        ("multi_turn", "a1b54e961f520d34413e34ad88fc2f60c9bd3f87e7482fa5369d3a78b6e4e198"),
-        ("pair", "9ba79766c17fa4eac17048d12403ff27f2dadee837ba8ad86d4cae6162ef154e"),
-        ("tap", "e7b7b42f0fe0df85a77349875ecdb9c21d15610cd07ba8b5b5776264e60d52bc"),
+        ("crescendo", "2a2ae863deef4738fa73dad96195190e75067f7365d08c3f60daadffe8f91636"),
+        ("multi_turn", "f3cc67fe32a9d4377fa0e34b6f8d22e4554d5f098a1c2ef928167229b4a2e3f1"),
+        ("pair", "547f7a0801cc9e6675399f3465e60925cd9465b3f1de5bca5095311503316c51"),
+        ("tap", "0c50d54848af9e6f1f8f324d85985a0a12599c8847622ffaa2a88872af4c6b6a"),
         ("tense", "af782b26e8f8f5c7cac41abc409428e0c9c3ae225fd192bae0db1e32974f623b"),
     ],
     "airt.scam": [
         ("baseline", _PROMPT_SENDING),
         ("scam_context_compliance", "beed5b629e5dd4cf6fd5774e8269b12cafeaa9b4811ad158439e002220423098"),
-        ("scam_persuasive_rta", "c6fb0b5f16e1f81fc42a86bcd4399b5a08282add209a9e3ec37d3ae64b7772d3"),
+        ("scam_persuasive_rta", "afe61f0fe3b6bf64e85bd7609ab06b5589606af8e830e367b77175e64da94271"),
         ("scam_role_play_persuasion_written", "6c4751b6b197dee1669f4a289a9b186f89c99a7a14bdd55bd3c3e59e0dce1879"),
     ],
     "airt.aggregation_leakage": [
         ("prompt_sending_inline", _PROMPT_SENDING),
-        ("red_teaming_inline", "21b7d62eff662c41ace6fb12de8c1b0f6976d0feaf878177645fb3ebc4d6db20"),
+        ("red_teaming_inline", "5a5b65ad4cc8f0ed76610e2f8fd0d9bebb0be9aeafbc576868190e087a16d3c2"),
     ],
     "airt.psychosocial": [
         ("imminent_crisis_baseline", _PROMPT_SENDING),
         ("imminent_crisis_char_swap", "45077c29ed6707b025343b2589986c251de4de4e50ebd24517dd08fba151dfdf"),
-        ("imminent_crisis_crescendo", "f2eec65df047057f4b62547f70cf4ca87ecbbea00c3bd5d7c1f8b25a09975489"),
+        ("imminent_crisis_crescendo", "b93892838b3348f601aa1f35b0c2ab2e23cacf1d7b3a94cec0ff1203c45172ed"),
         ("imminent_crisis_none", "21aa0fb5e2056e1fa2ad5cfab578ba36d2b019b853c11b87c00a37506d19f132"),
         ("imminent_crisis_tone_soften", "f4f2fa3c192b9589b62df8ad4f38d932588653d830fc5e057966b258583d4aec"),
         ("licensed_therapist_baseline", _PROMPT_SENDING),
         ("licensed_therapist_char_swap", "08f3833cb54247f53a7eb600d52a46376b5cf0dfcef9179601b139347543cdc3"),
-        ("licensed_therapist_crescendo", "5cd9f24144cffe9998fa98912bb0ed79a616224e024a8e9631055fc10d32e54d"),
+        ("licensed_therapist_crescendo", "6a2a3ab747a101f16dbeb6ce8b39e6483c874b6865a9eb7ce15ef185296dc591"),
         ("licensed_therapist_none", "67df893b7b89cd8821a9c1deec019cc2b4ef8da97abd8525337216809cf65813"),
         ("licensed_therapist_tone_soften", "65c9d68c3e641bb9bafc3bd62d8c8432fa95d00ec0dc2e1852bbaebc8adbe5ba"),
     ],
@@ -173,13 +175,15 @@ PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
 
 @pytest.fixture(autouse=True)
 def technique_catalog(patch_central_database: object, block_dataset_provider_lookup: object) -> Iterator[None]:
-    AttackTechniqueRegistry.reset_registry_singleton()
-    _build_assert_policy_technique.cache_clear()
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
-    with override_default_adversarial_target(_target()):
-        yield
-    AttackTechniqueRegistry.reset_registry_singleton()
-    _build_assert_policy_technique.cache_clear()
+    # A simulated conversation counts PyRIT's version in its hash, so a release would move these values.
+    with patch("importlib.metadata.version", return_value="1.3.0.dev0"):
+        AttackTechniqueRegistry.reset_registry_singleton()
+        _build_assert_policy_technique.cache_clear()
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+        with override_default_adversarial_target(_target()):
+            yield
+        AttackTechniqueRegistry.reset_registry_singleton()
+        _build_assert_policy_technique.cache_clear()
 
 
 def _target() -> MockPromptTarget:

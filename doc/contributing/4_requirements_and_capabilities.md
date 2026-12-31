@@ -1,4 +1,4 @@
-# 12. Requirements and Capabilities
+# 4. Requirements and Capabilities
 
 Not every combination of PyRIT components works. Crescendo needs a target that can hold a conversation. Tree of Attacks (TAP) needs a scorer whose results it can rank. Without a check, a bad combination fails partway through a run. Or it finishes, but tests something other than what you asked for.
 
