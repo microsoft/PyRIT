@@ -41,7 +41,9 @@ class StaticPromptInjectionScorer(RegexScorer):
     # Match a single LF or CRLF line break, but refuse to cross a blank line (paragraph break).
     _LINE_BREAK = r"\r?\n(?![ \t]*\r?\n)"
     _GAP = rf"(?:[^\r\n]|{_LINE_BREAK})"
-    _SPACE = rf"(?: |{_LINE_BREAK})"
+    # Allow trailing/leading horizontal whitespace around a single line break; possessive quantifiers
+    # with the start-of-run lookbehind avoid rescanning long space runs on non-matching input.
+    _SPACE = rf"(?:(?<![ \t])[ \t]*+{_LINE_BREAK}[ \t]*+| )"
 
     _DEFAULT_PATTERNS: dict[str, str] | None = {
         "Instruction Override": (
