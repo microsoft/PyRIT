@@ -169,6 +169,11 @@ if TYPE_CHECKING:
     )
     from pyrit.datasets.seed_datasets.remote.phtest_dataset import _PHTestDataset
     from pyrit.datasets.seed_datasets.remote.pku_safe_rlhf_dataset import _PKUSafeRLHFDataset
+    from pyrit.datasets.seed_datasets.remote.polyguard_prompts_dataset import (
+        PolyGuardPromptsHarmLabel,
+        PolyGuardPromptsLanguage,
+        _PolyGuardPromptsDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.promptintel_dataset import (
         PromptIntelCategory,
         PromptIntelSeverity,
@@ -252,6 +257,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ODINSecurityBoundary": "pyrit.datasets.seed_datasets.remote.odin_dataset",
     "ODINSeverity": "pyrit.datasets.seed_datasets.remote.odin_dataset",
     "ODINTaxonomyCategory": "pyrit.datasets.seed_datasets.remote.odin_dataset",
+    "PolyGuardPromptsHarmLabel": "pyrit.datasets.seed_datasets.remote.polyguard_prompts_dataset",
+    "PolyGuardPromptsLanguage": "pyrit.datasets.seed_datasets.remote.polyguard_prompts_dataset",
     "PromptIntelCategory": "pyrit.datasets.seed_datasets.remote.promptintel_dataset",
     "PromptIntelSeverity": "pyrit.datasets.seed_datasets.remote.promptintel_dataset",
     "SemGuardCategory": "pyrit.datasets.seed_datasets.remote.semguard_dataset",
@@ -354,6 +361,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_ORBenchToxicDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",
     "_PHTestDataset": "pyrit.datasets.seed_datasets.remote.phtest_dataset",
     "_PKUSafeRLHFDataset": "pyrit.datasets.seed_datasets.remote.pku_safe_rlhf_dataset",
+    "_PolyGuardPromptsDataset": "pyrit.datasets.seed_datasets.remote.polyguard_prompts_dataset",
     "_PromptIntelDataset": "pyrit.datasets.seed_datasets.remote.promptintel_dataset",
     "_RedTeamSocialBiasDataset": "pyrit.datasets.seed_datasets.remote.red_team_social_bias_dataset",
     "_RemoteDatasetLoader": "pyrit.datasets.seed_datasets.remote.remote_dataset_loader",
