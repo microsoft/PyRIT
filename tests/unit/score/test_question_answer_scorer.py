@@ -151,6 +151,8 @@ async def test_question_answer_scorer_ignores_other_choice_labels_async(
         ("1.", True),
         ("(1)", True),
         ("**Option 1**", True),
+        ("__Option 1__", True),
+        ("_1_", True),
         ("option 1!", True),
         ("Option 2", False),
         ("Option 2.", False),
@@ -191,6 +193,12 @@ async def test_question_answer_standalone_label_follows_patterns_async(
     scores = await scorer.score_async(scorable=ContentScorable(value=response), expectation=expectation)
 
     assert scores[0].get_value() is expected_score
+
+
+def test_question_answer_scorer_identifier_tracks_standalone_label_rule() -> None:
+    identifier = QuestionAnswerScorer().get_identifier()
+
+    assert identifier.params["answer_condition_version"] == 2
 
 
 async def test_question_answer_standalone_label_requires_answer_label_async() -> None:
