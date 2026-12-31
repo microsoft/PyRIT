@@ -1,18 +1,11 @@
 // Administrator-run SQL private path. Does not change shared SQL server access.
-// Keep the subnet properties equal to aca_nat_network.bicep so infrastructure what-if shows NoChange.
+// The endpoint goes in the app VNet's private endpoint subnet, which must already exist.
 param appName string
 param location string = resourceGroup().location
 param sqlServerResourceId string
-@description('Unused prefix inside the app VNet address space, for example a /28')
-param sqlSubnetAddressPrefix string
 
-resource sqlSubnet 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' = {
-  name: '${appName}-vnet/${appName}-sql-subnet'
-  properties: {
-    addressPrefix: sqlSubnetAddressPrefix
-    defaultOutboundAccess: false
-    privateEndpointNetworkPolicies: 'Disabled'
-  }
+resource privateEndpointSubnet 'Microsoft.Network/virtualNetworks/subnets@2024-05-01' existing = {
+  name: '${appName}-vnet/${appName}-pe-subnet'
 }
 
 resource zone 'Microsoft.Network/privateDnsZones@2024-06-01' = {
@@ -37,7 +30,7 @@ resource endpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
   location: location
   properties: {
     subnet: {
-      id: sqlSubnet.id
+      id: privateEndpointSubnet.id
     }
     privateLinkServiceConnections: [
       {
