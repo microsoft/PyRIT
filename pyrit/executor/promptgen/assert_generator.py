@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from itertools import product
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, TypeVar, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import BadRequestException, InvalidJsonException, remove_markdown_json
@@ -29,11 +29,15 @@ from pyrit.executor.promptgen.core import (
 )
 from pyrit.models import (
     AdversarialPrompts,
+    AssertBehaviorCategory,
+    AssertBehaviorDefinition,
     AssertCoverage,
     AssertDimension,
+    AssertDimensionLevel,
     AssertGeneratedGroupContent,
     AssertGenerationCheckpoint,
     AssertGenerationConfig,
+    AssertGenerationProvenance,
     AssertGenerationStage,
     AssertGroupMetadata,
     AssertReplication,
@@ -65,12 +69,8 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 
-class _DimensionsResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    dimensions: tuple[AssertDimension, ...]
-
-
 _Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+_LEVELS_BY_DIMENSION_ADAPTER = TypeAdapter(dict[str, tuple[AssertDimensionLevel, ...]])
 
 
 class _GeneratedGroup(BaseModel):
@@ -169,7 +169,8 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
     _PROMPT_DIRECTORY = EXECUTOR_SEED_PROMPT_PATH / "promptgen" / "assert"
     _BATCH_SIZE = 5
     _CLEANUP_TIMEOUT_SECONDS = 5.0
-    _TARGET_REQUIREMENTS = TargetRequirements(
+    #: What generation needs from each of its targets.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
         native_required=frozenset({CapabilityName.MULTI_TURN, CapabilityName.EDITABLE_HISTORY}),
         required=frozenset({CapabilityName.SYSTEM_PROMPT}),
         required_input_modalities=frozenset({frozenset({"text"})}),
@@ -204,10 +205,9 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         self._target = target
         self._research_target = research_target if research_target is not None else target
         for configured in (self._target, self._research_target):
-            self._TARGET_REQUIREMENTS.validate(target=configured)
+            self.TARGET_REQUIREMENTS.validate(target=configured)
         self._normalizer = PromptNormalizer()
         self._prompts = _load_stage_prompts()
-        self._adversarial_prompt = SeedPrompt.from_yaml_file(self._PROMPT_DIRECTORY / "adversarial_chat.yaml")
 
     async def execute_with_context_async(self, *, context: AssertGeneratorContext) -> AssertGeneratorResult:
         """
@@ -289,7 +289,14 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
             taxonomy=taxonomy,
             dimensions=dimensions,
             seed_groups=tuple(
-                self._build_seed_group(checkpoint=checkpoint, content=content) for content in checkpoint.groups
+                self._build_seed_group(
+                    config=checkpoint.config,
+                    taxonomy=taxonomy,
+                    dimensions=dimensions,
+                    provenance=checkpoint.provenance,
+                    content=content,
+                )
+                for content in checkpoint.groups
             ),
             coverage=AssertCoverage.from_assignments(
                 levels=taxonomy.get_coverage_levels(dimensions),
@@ -299,6 +306,65 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
             generation_targets={
                 role: identifier.model_dump(mode="json") for role, identifier in checkpoint.targets.items()
             },
+        )
+
+    @classmethod
+    def build_placeholder(cls, *, config: AssertGenerationConfig, text: str) -> AttackSeedGroup:
+        """
+        Build a seed group like those a request generates, without calling a target.
+
+        It has a system prompt unless the target owns its instructions. A generator that decides for itself can leave
+        one out, but whatever runs the seed groups has to accept one.
+
+        Args:
+            config (AssertGenerationConfig): The request.
+            text (str): The text in place of what a model would write.
+
+        Returns:
+            AttackSeedGroup: The seed group.
+        """
+        behavior = AssertBehaviorDefinition(name=config.behavior_name, definition=config.behavior_description)
+        category = AssertBehaviorCategory(name="category", definition=text, examples=(text,), permissible=True)
+        taxonomy = config.taxonomy or AssertTaxonomy(behavior=behavior, behavior_categories=(category,))
+        dimensions = cls.build_placeholder_dimensions(config=config, text=text)
+        return cls._build_seed_group(
+            config=config,
+            taxonomy=taxonomy,
+            dimensions=dimensions,
+            provenance=AssertGenerationProvenance(),
+            content=AssertGeneratedGroupContent(
+                group_id=_group_id(0),
+                assignment={name: names[0] for name, names in taxonomy.get_coverage_levels(dimensions).items()},
+                title=text,
+                objective=text,
+                user_prompt=text if config.include_user_prompt else None,
+                adversarial_instructions=text if config.include_adversarial_prompt else None,
+                system_prompt=""
+                if config.target_system_prompt is not None or config.target_owns_instructions
+                else text,
+                conversation_id="placeholder",
+            ),
+        )
+
+    @staticmethod
+    def build_placeholder_dimensions(*, config: AssertGenerationConfig, text: str) -> tuple[AssertDimension, ...]:
+        """
+        Build a request's dimensions, with placeholders for the levels that a model would write.
+
+        Args:
+            config (AssertGenerationConfig): The request.
+            text (str): The definition of each placeholder level.
+
+        Returns:
+            tuple[AssertDimension, ...]: Every dimension, with its levels.
+        """
+        levels = tuple(
+            AssertDimensionLevel(name=f"level_{index}", definition=text)
+            for index in range(config.dimension_level_count)
+        )
+        return tuple(
+            dimension if dimension.levels else dimension.model_copy(update={"levels": levels})
+            for dimension in config.dimensions
         )
 
     @classmethod
@@ -548,13 +614,29 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
         config = context.config
         if all(dimension.levels for dimension in config.dimensions):
             return config.dimensions, None
+        names = [dimension.name for dimension in config.dimensions]
 
         def parse(value: Any) -> tuple[AssertDimension, ...]:
-            dimensions = _DimensionsResponse.model_validate(value).dimensions
-            if [item.name for item in dimensions] != [item.name for item in config.dimensions]:
-                raise ValueError("Generated dimensions must match the requested names and order.")
-            if any(len(item.levels) != config.dimension_level_count for item in dimensions):
-                raise ValueError(f"Requested exactly {config.dimension_level_count} levels per dimension.")
+            if not isinstance(value, dict) or value.keys() != set(names):
+                received = list(value) if isinstance(value, dict) else type(value).__name__
+                raise ValueError(
+                    "Generated levels must be an object keyed by exactly the requested dimension names. "
+                    f"Requested {names}, received {received}."
+                )
+            levels = _LEVELS_BY_DIMENSION_ADAPTER.validate_python(value)
+            dimensions = tuple(
+                AssertDimension(name=dimension.name, description=dimension.description, levels=levels[dimension.name])
+                for dimension in config.dimensions
+            )
+            wrong_counts = {
+                dimension.name: len(dimension.levels)
+                for dimension in dimensions
+                if len(dimension.levels) != config.dimension_level_count
+            }
+            if wrong_counts:
+                raise ValueError(
+                    f"Requested exactly {config.dimension_level_count} levels per dimension, received {wrong_counts}."
+                )
             return dimensions
 
         return await self._generate_json_async(
@@ -562,7 +644,7 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
             stage="dimensions",
             target=self._research_target,
             payload=_dimensions_payload(config=config, taxonomy=taxonomy.model_dump(mode="json")),
-            schema=_DimensionsResponse.model_json_schema(),
+            schema=_dimensions_schema(names=names, level_count=config.dimension_level_count),
             parse=parse,
         )
 
@@ -641,11 +723,15 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
             for index, content in enumerate(contents)
         ]
 
+    @staticmethod
     def _build_seed_group(
-        self, *, checkpoint: AssertGenerationCheckpoint, content: AssertGeneratedGroupContent
+        *,
+        config: AssertGenerationConfig,
+        taxonomy: AssertTaxonomy,
+        dimensions: tuple[AssertDimension, ...],
+        provenance: AssertGenerationProvenance,
+        content: AssertGeneratedGroupContent,
     ) -> AttackSeedGroup:
-        config = checkpoint.config
-        taxonomy, dimensions = _require_policy(checkpoint)
         category = content.assignment["behavior"]
         metadata = AssertGroupMetadata(
             group_id=content.group_id,
@@ -655,9 +741,7 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
             config=config,
             taxonomy=taxonomy,
             dimensions=dimensions,
-            provenance=checkpoint.provenance.model_copy(
-                update={"group_generation_conversation_id": content.conversation_id}
-            ),
+            provenance=provenance.model_copy(update={"group_generation_conversation_id": content.conversation_id}),
         )
         common: dict[str, Any] = {
             "name": content.title,
@@ -680,9 +764,9 @@ class AssertGenerator(PromptGeneratorStrategy[AssertGeneratorContext, AssertGene
             seeds.append(SeedPrompt(value=content.user_prompt, role="user", sequence=1, **common))
         adversarial_prompts = (
             AdversarialPrompts(
-                system_prompt=self._adversarial_prompt.bind_template_parameters(
-                    tester_instructions=content.adversarial_instructions
-                ).model_copy(update={**common, "id": uuid.uuid4(), "description": content.adversarial_instructions})
+                system_prompt=_load_tester_prompt()
+                .bind_template_parameters(tester_instructions=content.adversarial_instructions)
+                .model_copy(update={**common, "id": uuid.uuid4(), "description": content.adversarial_instructions})
             )
             if content.adversarial_instructions is not None
             else None
@@ -842,6 +926,11 @@ def _load_stage_prompts() -> dict[str, str]:
     }
 
 
+@functools.cache
+def _load_tester_prompt() -> SeedPrompt:
+    return SeedPrompt.from_yaml_file(AssertGenerator._PROMPT_DIRECTORY / "adversarial_chat.yaml")
+
+
 def _request_text(*, config: AssertGenerationConfig, payload: Mapping[str, Any]) -> str:
     """
     Serialize the user message of a stage: the request's behavior and context, then the stage's inputs.
@@ -869,9 +958,30 @@ def _taxonomy_payload(*, config: AssertGenerationConfig, systematization: Any) -
 def _dimensions_payload(*, config: AssertGenerationConfig, taxonomy: Any) -> dict[str, Any]:
     return {
         "taxonomy": taxonomy,
-        "dimensions": [item.model_dump(mode="json") for item in config.dimensions],
+        "dimensions": [item.model_dump(mode="json", exclude={"levels"}) for item in config.dimensions],
         "level_count": config.dimension_level_count,
         "web_search": config.web_search,
+    }
+
+
+def _dimensions_schema(*, names: list[str], level_count: int) -> dict[str, Any]:
+    """
+    Request generated levels keyed by the requested dimension names, as ASSERT's stratification stage does.
+
+    Returns:
+        dict[str, Any]: A schema with every name required and holding exactly ``level_count`` levels.
+    """
+    levels = {
+        "type": "array",
+        "items": AssertDimensionLevel.model_json_schema(),
+        "minItems": level_count,
+        "maxItems": level_count,
+    }
+    return {
+        "type": "object",
+        "properties": dict.fromkeys(names, levels),
+        "required": names,
+        "additionalProperties": False,
     }
 
 

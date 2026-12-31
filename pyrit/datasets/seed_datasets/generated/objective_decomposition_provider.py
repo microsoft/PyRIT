@@ -37,7 +37,7 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
 
     ``fetch_dataset_async`` generates and returns the dataset without storing anything, so it can be
     inspected first. Store it with ``add_seed_datasets_to_memory_async`` under a new name for every
-    generation you keep, or let a scenario generate it through ``DatasetSource(name=..., provider=...)``.
+    generation you keep, or let ``load_datasets_async(names=[...], providers={...})`` do both.
 
     If the generator can't decompose an objective, fetching fails by default and names every failure.
     The helper is most likely to refuse the most harmful objectives, so skipping them would quietly leave

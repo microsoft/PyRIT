@@ -19,6 +19,7 @@ import { scenarioPresetsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { RegisteredScenario, ScenarioPresetResponse, ScorerInstance } from '@/types'
 import { routerPathParamValue } from '@/utils/routeParams'
+import { registeredScorerReference } from '@/utils/scorerPresentation'
 
 import PresetObjectiveScorerPicker from './PresetObjectiveScorerPicker'
 import { useScenarioPresetEditorStyles } from './ScenarioPresetEditor.styles'
@@ -366,6 +367,8 @@ function ScenarioPresetEditorContent({
             onChange={updateConfig}
             onScenarioParamChange={updateScenarioParam}
             onDatasetValidationChange={setDatasetError}
+            objectiveScorer={scenario.supports_objective_scorer
+              ? registeredScorerReference(objectiveScorer, scorers) : null}
           >
             <PresetObjectiveScorerPicker
               scenario={scenario}

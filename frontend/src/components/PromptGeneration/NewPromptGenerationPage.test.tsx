@@ -179,12 +179,12 @@ describe('NewPromptGenerationPage', () => {
       request: { behavior_name: 'returns', behavior_description: 'Explain returns.', group_count: 9 },
       source_dataset_name: 'returns_v2',
     })
-    renderPage('/datasets/generate/new?generator=assert&selection_key=dataset%3Anamed%3Areturns_v2')
+    renderPage('/datasets/generate/new?generator=assert&dataset_name=returns_v2')
 
     expect(await screen.findByTestId('assert-behavior-name')).toHaveValue('returns')
     expect(screen.getByTestId('generation-seed-source')).toHaveTextContent('Pre-filled from the policy that generated "returns_v2"')
     expect(screen.getByTestId('generation-dataset-name')).toHaveValue('returns_v3')
-    expect(mockApi.getRequestFromDataset).toHaveBeenCalledWith('dataset:named:returns_v2', expect.any(AbortSignal))
+    expect(mockApi.getRequestFromDataset).toHaveBeenCalledWith('returns_v2', expect.any(AbortSignal))
   })
 
   it('looks up the exact dataset a regenerate link names, including surrounding whitespace', async () => {
@@ -193,10 +193,10 @@ describe('NewPromptGenerationPage', () => {
       request: { behavior_name: 'returns', behavior_description: 'Explain returns.' },
       source_dataset_name: ' returns ',
     })
-    renderPage(newPromptGenerationRoutePath({ generator: 'assert', selectionKey: 'dataset:named: returns ' }))
+    renderPage(newPromptGenerationRoutePath({ generator: 'assert', sourceDatasetName: ' returns ' }))
 
     expect(await screen.findByTestId('assert-behavior-name')).toHaveValue('returns')
-    expect(mockApi.getRequestFromDataset).toHaveBeenCalledWith('dataset:named: returns ', expect.any(AbortSignal))
+    expect(mockApi.getRequestFromDataset).toHaveBeenCalledWith(' returns ', expect.any(AbortSignal))
   })
 
   it('explains a dataset no generator made and retries', async () => {
@@ -204,7 +204,7 @@ describe('NewPromptGenerationPage', () => {
     mockApi.getRequestFromDataset.mockRejectedValueOnce(NOT_FOUND).mockResolvedValue({
       generator: 'target_objective', request: { instructions: 'x', count: 1 }, source_dataset_name: 'x',
     })
-    renderPage('/datasets/generate/new?selection_key=dataset%3Anamed%3Ax')
+    renderPage('/datasets/generate/new?dataset_name=x')
 
     expect(await screen.findByText(/That dataset was not made by a known generator/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Retry' }))

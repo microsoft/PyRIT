@@ -432,7 +432,6 @@ class TestCodeDeployment(unittest.TestCase):
             command="""
 validate_infra_inputs
 deployment_tags='{"owner":"copyrit"}'
-existing_pip_ip_tags='[]'
 build_infra_parameters
 printf '%s\\n' "$template_file" "$deployment_name" "${parameters[@]}" --rollback "${rollback_parameters[@]}"
 """,
@@ -455,12 +454,14 @@ printf '%s\\n' "$template_file" "$deployment_name" "${parameters[@]}" --rollback
             "disableContainerAppsPublicAccess",
             "vnetAddressPrefix",
             "infrastructureSubnetAddressPrefix",
-            "sqlSubnetAddressPrefix",
-            "egressPublicIpTags",
+            "useExistingVnet",
+            "useExistingEgressPublicIp",
             "protectEgressPublicIp",
             "tags",
         }
         assert parameters["vnetAddressPrefix"] == INFRA_INPUTS["PYRIT_VNET_ADDRESS_PREFIX"]
+        assert parameters["useExistingVnet"] == "true"
+        assert parameters["useExistingEgressPublicIp"] == "true"
         assert parameters["protectEgressPublicIp"] == "true"
         assert parameters["enableFrontDoorPrivateLink"] == "true"
         assert parameters["disableContainerAppsPublicAccess"] == "true"
@@ -1445,6 +1446,137 @@ main
                 assert expected_check in result.stdout
                 assert ("Deployment healthy:" in result.stdout) == (runtime_exit == 0)
 
+    def _run_infra_main(
+        self, *, starting_access: str, app_was_serving: str, readiness_exit: int
+    ) -> subprocess.CompletedProcess[str]:
+        return self._run(
+            script="deploy_infra.sh",
+            command=f"""
+validate_infra_inputs() {{ :; }}
+initialize_deployment_scope() {{ :; }}
+read_existing_topology() {{
+  existing_environment='{{"publicNetworkAccess":"{starting_access}"}}'
+  current_revision=copyrit-test--current
+}}
+validate_infra_topology() {{ immutable_image=test-image; app_was_serving={app_was_serving}; }}
+build_infra_parameters() {{
+  deployment_name=test
+  template_file=test
+  deployment_tags='{{}}'
+  private_link_request_message=test
+  parameters=("testParameter=testValue")
+  rollback_parameters=("testParameter=rollbackValue")
+}}
+preview_deployment() {{ echo preview; }}
+approve_private_link() {{ :; }}
+verify_readiness() {{
+  printf 'readiness:%s\\n' "$*"
+  revision=copyrit-test--current health_url=https://copyrit.example.azurefd.net/api/health egress_ip=192.0.2.1
+  return {readiness_exit}
+}}
+az() {{
+  printf 'az:%s\\n' "$*" >&2
+  case "$1 $2" in
+    'containerapp show') echo copyrit-test.example.azurecontainerapps.io ;;
+    'network private-endpoint-connection') echo '[]' ;;
+  esac
+}}
+main
+""",
+        )
+
+    def test_infra_failure_restores_public_access_only_when_switching_from_it(self) -> None:
+        for starting_access, restores_public_access in (("Enabled", True), ("Disabled", False)):
+            with self.subTest(starting_access=starting_access):
+                result = self._run_infra_main(starting_access=starting_access, app_was_serving="true", readiness_exit=1)
+                assert result.returncode == 1, result.stdout + result.stderr
+                assert "readiness:3600 Disabled test-image copyrit-test--current true" in result.stdout
+                deployments = [line for line in result.stderr.splitlines() if line.startswith("az:deployment group")]
+                assert len(deployments) == (3 if restores_public_access else 1)
+                assert ("Public ACA origin rollback completed" in result.stdout) == restores_public_access
+
+    def test_infra_skips_app_checks_when_the_app_was_not_serving(self) -> None:
+        for starting_access, reconciles in (("Disabled", True), ("Enabled", False)):
+            with self.subTest(starting_access=starting_access):
+                result = self._run_infra_main(
+                    starting_access=starting_access, app_was_serving="false", readiness_exit=0
+                )
+                assert result.returncode == 0, result.stdout + result.stderr
+                assert "Revision copyrit-test--current isn't serving" in result.stdout
+                assert ("preview" in result.stdout.splitlines()) == reconciles
+                deployments = [line for line in result.stderr.splitlines() if line.startswith("az:deployment group")]
+                assert len(deployments) == (1 if reconciles else 0)
+                expected_readiness = "readiness:3600 Disabled test-image copyrit-test--current false"
+                assert (expected_readiness in result.stdout) == reconciles
+                assert ("Infrastructure reconciled;" in result.stdout) == reconciles
+
+    def test_infra_counts_only_an_active_healthy_revision_with_a_replica_as_serving(self) -> None:
+        for revision_state, serving in (
+            ({"active": True, "health": "Healthy", "replicas": 1}, "true"),
+            ({"active": False, "health": "Healthy", "replicas": 0}, "false"),
+            ({"active": True, "health": "Unhealthy", "replicas": 1}, "false"),
+        ):
+            with self.subTest(revision_state=revision_state):
+                result = self._run(
+                    script="deploy_infra.sh",
+                    inputs=INFRA_INPUTS | {"TEST_REVISION_STATE": json.dumps(revision_state)},
+                    command=f"""
+validate_infra_inputs
+existing_vnet=$(jq -cn --arg prefix "$PYRIT_VNET_ADDRESS_PREFIX" '{{prefix: $prefix}}')
+existing_subnet=$(jq -cn --arg prefix "$PYRIT_INFRASTRUCTURE_SUBNET_ADDRESS_PREFIX" '{{prefix: $prefix}}')
+current_revision=copyrit-test--current current_image={IMAGE}
+az() {{
+  case "$1 $2 $3" in
+    'containerapp revision show') printf '%s\\n' "$TEST_REVISION_STATE" ;;
+    *) echo 'Unexpected Azure call' >&2; exit 97 ;;
+  esac
+}}
+validate_infra_topology
+echo "serving=$app_was_serving"
+""",
+                )
+                assert result.returncode == 0, result.stdout + result.stderr
+                assert result.stdout.splitlines()[-1] == f"serving={serving}"
+
+    def test_readiness_skips_app_health_only_when_asked(self) -> None:
+        pip_id = f"{RESOURCE_GROUP}/providers/Microsoft.Network/publicIPAddresses/copyrit-test-egress-pip"
+        for check_app_health in ("true", "false"):
+            with self.subTest(check_app_health=check_app_health):
+                result = self._run(
+                    script="deployment_common.sh",
+                    inputs={"TEST_PIP_ID": pip_id},
+                    command=FROZEN_CLOCK_SLEEP
+                    + f"""
+az() {{
+  local query=""
+  while (($#)); do [[ "$1" == --query ]] && query=$2; shift; done
+  case "$query" in
+    properties.publicNetworkAccess) echo Disabled ;;
+    properties.latestRevisionName) echo copyrit-test--current ;;
+    '{{image:'*) echo '{{"image":"test-image","health":"Unhealthy"}}' ;;
+    properties.configuration.ingress.fqdn) echo copyrit-test.example.azurecontainerapps.io ;;
+    properties.outputs.frontDoorFqdn.value) echo copyrit-test.example.azurefd.net ;;
+    '{{id:id,ip:ipAddress}}') jq -cn --arg id "$TEST_PIP_ID" '{{id: $id, ip: "192.0.2.1"}}' ;;
+    '{{latest:'*) echo '{{"latest":"copyrit-test--current","ready":"copyrit-test--older","image":"test-image"}}' ;;
+    *) echo 'Unexpected Azure call' >&2; exit 97 ;;
+  esac
+}}
+curl() {{ printf 'curl:%s\\n' "${{@: -1}}" >&2; printf '404'; }}
+deployment_name=test expected_egress_ip=192.0.2.1
+normalized_expected_pip_id=$(lowercase "$TEST_PIP_ID")
+verify_readiness 3600 Disabled test-image copyrit-test--current {check_app_health}
+""",
+                )
+                requests = [line for line in result.stderr.splitlines() if line.startswith("curl:")]
+                if check_app_health == "true":
+                    assert result.returncode != 0
+                    assert "Deployed revision did not become healthy" in result.stdout
+                    assert not requests
+                else:
+                    assert result.returncode == 0, result.stdout + result.stderr
+                    assert requests == ["curl:https://copyrit-test.example.azurecontainerapps.io/api/health"]
+                    assert "sleep:" not in result.stderr
+
     def _run_cancellation_rollback(
         self, *, removed: bool, signal: str
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[int]]:
@@ -1474,7 +1606,6 @@ main
             command="""
 validate_infra_inputs
 deployment_tags='{}'
-existing_pip_ip_tags='[]'
 build_infra_parameters
 normalized_expected_environment_id=$(lowercase "$TEST_ENVIRONMENT_ID")
 exec 3<<< "$(

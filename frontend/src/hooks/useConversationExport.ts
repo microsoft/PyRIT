@@ -2,11 +2,13 @@ import { useRef, useState } from 'react'
 
 import type { Message } from '@/types'
 import { exportConversation } from '@/utils/conversationExport'
-import type { ExportFormat } from '@/utils/conversationExport'
+import type { ConversationExportMetadata, ExportFormat } from '@/utils/conversationExport'
 
 export interface UseConversationExportOptions {
   messages: Message[]
   conversationId: string | null
+  /** What was tested, when a saved attack describes this conversation. */
+  metadata?: ConversationExportMetadata | undefined
   /** True while the transcript is not stable: sending or loading. */
   blocked: boolean
 }
@@ -20,6 +22,7 @@ export interface ConversationExport {
 export function useConversationExport({
   messages,
   conversationId,
+  metadata,
   blocked,
 }: UseConversationExportOptions): ConversationExport {
   const [isExporting, setIsExporting] = useState(false)
@@ -40,7 +43,7 @@ export function useConversationExport({
     isExportingRef.current = true
     setIsExporting(true)
     try {
-      await exportConversation({ messages, conversationId, format })
+      await exportConversation({ messages, conversationId, format, ...(metadata ? { metadata } : {}) })
     } catch (err) {
       console.error('Failed to export conversation:', err)
     } finally {

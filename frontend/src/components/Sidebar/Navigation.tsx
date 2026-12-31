@@ -1,5 +1,3 @@
-import type { ReactElement } from 'react'
-
 import {
   Button,
   Menu,
@@ -13,15 +11,7 @@ import {
 } from '@fluentui/react-components'
 import type { MenuCheckedValueChangeData, MenuCheckedValueChangeEvent } from '@fluentui/react-components'
 import {
-  ChatRegular,
-  DatabaseRegular,
-  HomeRegular,
-  SettingsRegular,
-  DataBarVerticalRegular,
-  BriefcaseRegular,
   PersonFeedbackRegular,
-  ScriptRegular,
-  TargetRegular,
   WeatherMoonRegular,
   WeatherSunnyRegular,
   PanelLeftContractRegular,
@@ -33,6 +23,8 @@ import { isThemeMode, THEME_PRESETS } from '@/themes/themePresets'
 import type { ThemePreset } from '@/types'
 
 import { useNavigationStyles } from './Navigation.styles'
+import { NAVIGATION_ITEMS } from './navigationViews'
+import type { NavigationItem } from './navigationViews'
 
 export type ViewName =
   | 'home'
@@ -53,23 +45,7 @@ interface NavigationProps {
   onToggleExpanded: () => void
 }
 
-interface NavigationItem {
-  readonly view: ViewName
-  readonly label: string
-  readonly icon: ReactElement
-}
-
 const THEME_MENU_NAME = 'theme'
-const NAVIGATION_ITEMS: NavigationItem[] = [
-  { view: 'home', label: 'Home', icon: <HomeRegular /> },
-  { view: 'chat', label: 'Attacks', icon: <ChatRegular /> },
-  { view: 'scenarios', label: 'Scanner', icon: <TargetRegular /> },
-  { view: 'analytics', label: 'Analytics', icon: <DataBarVerticalRegular /> },
-  { view: 'operations', label: 'Operations', icon: <BriefcaseRegular /> },
-  { view: 'datasets', label: 'Datasets', icon: <DatabaseRegular /> },
-  { view: 'registry', label: 'Registry', icon: <ScriptRegular /> },
-  { view: 'configuration', label: 'Configuration', icon: <SettingsRegular /> },
-]
 
 export default function Navigation({
   currentView,
