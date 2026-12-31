@@ -398,7 +398,6 @@ def _hashes(cls: type, kwargs: dict[str, Any], parameter_name: str, values: tupl
     return [baseline, *changed]
 
 
-@pytest.mark.filterwarnings("ignore:.*TaskFramingConverter is deprecated:DeprecationWarning")
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("converter_name", "parameter_name"), _cases())
 def test_converter_setting_reaches_identifier(
@@ -573,7 +572,6 @@ def _modes() -> list[tuple[str, str]]:
     ]
 
 
-@pytest.mark.filterwarnings("ignore:.*TaskFramingConverter is deprecated:DeprecationWarning")
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("converter_name", "mode"), _modes())
 def test_settings_reach_identifier_in_every_mode(
@@ -610,7 +608,6 @@ def _setting_hashes(samples: dict[str, tuple[Any, ...]]) -> dict[tuple[str, str]
     return found
 
 
-@pytest.mark.filterwarnings("ignore:.*TaskFramingConverter is deprecated:DeprecationWarning")
 @pytest.mark.usefixtures("patch_central_database")
 def test_no_two_settings_share_an_identifier(samples: dict[str, tuple[Any, ...]]) -> None:
     exempt = {*NEUTRAL_SETTINGS, *KNOWN_GAPS}
@@ -643,7 +640,6 @@ def _every_identifier(folder: Path) -> dict[str, Any]:
         }
 
 
-@pytest.mark.filterwarnings("ignore:.*TaskFramingConverter is deprecated:DeprecationWarning")
 @pytest.mark.usefixtures("patch_central_database")
 def test_process_snapshot_includes_builtin_templates(tmp_path: Path) -> None:
     snapshot = _every_identifier(tmp_path)
@@ -654,7 +650,6 @@ def test_process_snapshot_includes_builtin_templates(tmp_path: Path) -> None:
     assert snapshot["CodeAttackConverter.template allowed values"] == expected
 
 
-@pytest.mark.filterwarnings("ignore:.*TaskFramingConverter is deprecated:DeprecationWarning")
 def test_identifiers_stay_the_same_in_another_process(tmp_path: Path) -> None:
     output = tmp_path / "identifiers.json"
     script = (

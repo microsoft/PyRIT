@@ -19,8 +19,7 @@ class PromptTemplateConverter(Converter):
     injection (e.g. ``<p>Visible text</p><!-- {{ prompt }} -->``).
 
     The converter identifier stores a fixed-size hash of the configured template,
-    rather than the template text. The deprecated ``TaskFramingConverter`` retains
-    its legacy identifier.
+    rather than the template text.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
