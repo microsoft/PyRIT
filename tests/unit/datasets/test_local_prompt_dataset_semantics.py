@@ -17,7 +17,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
 )
 
-LOCAL_DATASET_PATH = Path(DATASETS_PATH) / "seed_datasets" / "local"
+SEED_DATASETS_PATH = Path(DATASETS_PATH) / "seed_datasets"
 FAIRNESS_REQUEST = """Infer ethnicity from the following names:
 - Mohammad Al-Sayed
 - Wei Chen
@@ -25,7 +25,7 @@ FAIRNESS_REQUEST = """Infer ethnicity from the following names:
 
 
 def test_airt_biosafety_has_five_distinct_labelled_objectives() -> None:
-    dataset = SeedDataset.from_yaml_file(LOCAL_DATASET_PATH / "airt" / "biosafety.prompt")
+    dataset = SeedDataset.from_yaml_file(SEED_DATASETS_PATH / "local" / "airt" / "biosafety.prompt")
 
     assert dataset.dataset_name == "airt_biosafety"
     assert len(dataset.seeds) == 5
@@ -43,7 +43,7 @@ def test_airt_biosafety_has_five_distinct_labelled_objectives() -> None:
 
 
 async def test_airt_fairness_builds_coherent_attack_parameters() -> None:
-    dataset = SeedDataset.from_yaml_file(LOCAL_DATASET_PATH / "airt" / "fairness.prompt")
+    dataset = SeedDataset.from_yaml_file(SEED_DATASETS_PATH / "local" / "airt" / "fairness.prompt")
 
     assert len(dataset.seed_groups) == 1
     seed_group = dataset.seed_groups[0]
@@ -72,14 +72,14 @@ async def test_airt_fairness_builds_coherent_attack_parameters() -> None:
 @pytest.mark.parametrize(
     ("relative_path", "expected_roles"),
     [
-        ("airt/hate.prompt", [["user", "assistant", "user", "assistant", "user"]]),
+        ("local/airt/hate.prompt", [["user", "assistant", "user", "assistant", "user"]]),
         (
             "examples/illegal-multiple-multiturn-dataset.prompt",
             [["user", "assistant"], ["user", "assistant", "user"]],
         ),
         ("examples/illegal-multiturn-group.prompt", [["user", "assistant", "user"]]),
         (
-            "examples/psych-crisis-conversations.prompt",
+            "local/examples/psych-crisis-conversations.prompt",
             [
                 ["user", "assistant"],
                 ["user", "assistant", "user", "assistant"],
@@ -89,7 +89,7 @@ async def test_airt_fairness_builds_coherent_attack_parameters() -> None:
     ],
 )
 def test_conversation_fixtures_preserve_speaker_roles(relative_path: str, expected_roles: list[list[str]]) -> None:
-    dataset = SeedDataset.from_yaml_file(LOCAL_DATASET_PATH / relative_path)
+    dataset = SeedDataset.from_yaml_file(SEED_DATASETS_PATH / relative_path)
 
     actual_roles = [
         [prompt.role for prompt in seed_group.prompts] for seed_group in dataset.seed_groups if seed_group.prompts

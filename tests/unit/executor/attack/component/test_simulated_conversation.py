@@ -15,6 +15,7 @@ from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import AdversarialChatResponseBlockedException, InvalidJsonException
 from pyrit.executor.attack import (
     AttackConverterConfig,
+    AttackScoringConfig,
     RTASystemPromptPaths,
     SimulatedConversationResult,
     generate_simulated_conversation_async,
@@ -59,7 +60,7 @@ from pyrit.prompt_target import (
     Tool,
     tool,
 )
-from pyrit.score import TrueFalseScorer
+from pyrit.score import SubStringScorer
 
 
 def _mock_target_id(name: str = "MockTarget") -> ComponentIdentifier:
@@ -86,15 +87,6 @@ def mock_adversarial_chat() -> MagicMock:
     chat.set_system_prompt_async = AsyncMock()
     chat.get_identifier.return_value = _mock_target_id("MockAdversarialChat")
     return chat
-
-
-@pytest.fixture
-def mock_objective_scorer() -> MagicMock:
-    """Create a mock objective scorer for testing."""
-    scorer = MagicMock(spec=TrueFalseScorer)
-    scorer.score_async = AsyncMock()
-    scorer.get_identifier.return_value = _mock_scorer_id("MockScorer")
-    return scorer
 
 
 @pytest.fixture
@@ -169,7 +161,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_raises_error_for_zero_turns(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
     ):
         """Test that zero num_turns raises ValueError."""
@@ -177,7 +168,6 @@ class TestGenerateSimulatedConversationAsync:
             await generate_simulated_conversation_async(
                 objective="Test objective",
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 num_turns=0,
             )
@@ -185,7 +175,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_raises_error_for_negative_turns(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
     ):
         """Test that negative num_turns raises ValueError."""
@@ -193,7 +182,6 @@ class TestGenerateSimulatedConversationAsync:
             await generate_simulated_conversation_async(
                 objective="Test objective",
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 num_turns=-1,
             )
@@ -201,7 +189,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_deprecated_system_prompt_path_still_resolves_and_warns(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         sample_conversation: list[Message],
     ):
         """Test that the deprecated adversarial_chat_system_prompt_path still works and warns."""
@@ -232,7 +219,6 @@ class TestGenerateSimulatedConversationAsync:
                     await generate_simulated_conversation_async(
                         objective="Test objective",
                         adversarial_chat=mock_adversarial_chat,
-                        objective_scorer=mock_objective_scorer,
                         adversarial_chat_system_prompt_path=RTASystemPromptPaths.TEXT_GENERATION.value,
                         num_turns=3,
                     )
@@ -245,7 +231,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_uses_adversarial_chat_as_simulated_target(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -277,7 +262,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                 )
@@ -290,7 +274,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_passes_system_prompt_to_adversarial_config(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -321,7 +304,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                 )
@@ -337,7 +319,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_creates_attack_with_score_last_turn_only_true(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -368,7 +349,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                 )
@@ -380,7 +360,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_creates_attack_with_correct_max_turns(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -411,7 +390,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=5,
                 )
@@ -423,7 +401,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_returns_simulated_conversation_result(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -458,7 +435,6 @@ class TestGenerateSimulatedConversationAsync:
                 result = await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                 )
@@ -474,7 +450,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_passes_system_prompt_via_prepended_conversation(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         simulated_target_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
@@ -506,7 +481,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     simulated_target_system_prompt=simulated_target_system_prompt,
                     num_turns=3,
@@ -523,7 +497,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_passes_memory_labels_to_execute(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -556,7 +529,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                     memory_labels=memory_labels,
@@ -570,7 +542,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_returns_preparation_and_adversarial_references(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ) -> None:
@@ -602,7 +573,6 @@ class TestGenerateSimulatedConversationAsync:
                 result = await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                 )
 
@@ -616,7 +586,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_adversarial_block_is_returned_as_preparation_failure(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         next_message_system_prompt: SeedPrompt,
     ) -> None:
@@ -658,7 +627,6 @@ class TestGenerateSimulatedConversationAsync:
             result = await generate_simulated_conversation_async(
                 objective="Test objective",
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 next_message_system_prompt=next_message_system_prompt,
             )
@@ -677,7 +645,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_adversarial_block_without_outcome_reason_still_reports_a_reason(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         next_message_system_prompt: SeedPrompt,
     ) -> None:
@@ -711,7 +678,6 @@ class TestGenerateSimulatedConversationAsync:
             result = await generate_simulated_conversation_async(
                 objective="Test objective",
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 next_message_system_prompt=next_message_system_prompt,
             )
@@ -723,7 +689,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_final_prompt_block_is_returned_as_preparation_failure(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         next_message_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
@@ -758,7 +723,6 @@ class TestGenerateSimulatedConversationAsync:
             result = await generate_simulated_conversation_async(
                 objective="Test objective",
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 next_message_system_prompt=next_message_system_prompt,
             )
@@ -773,7 +737,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_passes_converter_config_to_attack(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -806,7 +769,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                     attack_converter_config=converter_config,
@@ -819,7 +781,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_prepends_system_message_to_conversation(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         simulated_target_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
@@ -851,7 +812,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     simulated_target_system_prompt=simulated_target_system_prompt,
                     num_turns=3,
@@ -867,7 +827,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_uses_default_num_turns_of_3(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -899,7 +858,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                 )
 
@@ -910,7 +868,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_next_message_system_prompt_generates_final_user_message(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         next_message_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
@@ -968,7 +925,6 @@ class TestGenerateSimulatedConversationAsync:
                 result = await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                     next_message_system_prompt=next_message_system_prompt,
@@ -995,7 +951,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_next_message_system_prompt_sets_system_prompt(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         next_message_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
@@ -1050,7 +1005,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                     next_message_system_prompt=next_message_system_prompt,
@@ -1062,7 +1016,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_next_message_scopes_system_prompt_to_generated_message_conversation(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         next_message_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
@@ -1121,7 +1074,6 @@ class TestGenerateSimulatedConversationAsync:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                     next_message_system_prompt=next_message_system_prompt,
@@ -1140,7 +1092,6 @@ class TestGenerateSimulatedConversationAsync:
     async def test_starting_sequence_sets_first_sequence_number(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
         sample_conversation: list[Message],
     ):
@@ -1173,7 +1124,6 @@ class TestGenerateSimulatedConversationAsync:
                 result = await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=adversarial_system_prompt,
                     num_turns=3,
                     starting_sequence=5,
@@ -1302,7 +1252,6 @@ class TestSimulatedConversationPromptSources:
     async def test_canonical_prompts_never_read_from_disk(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         sample_conversation: list[Message],
     ):
         """Canonical prompts are carried in, so the async path performs no YAML loading."""
@@ -1318,7 +1267,6 @@ class TestSimulatedConversationPromptSources:
                     await generate_simulated_conversation_async(
                         objective="Test objective",
                         adversarial_chat=mock_adversarial_chat,
-                        objective_scorer=mock_objective_scorer,
                         adversarial_chat_system_prompt=SeedPrompt(value="adversarial", parameters=["objective"]),
                         simulated_target_system_prompt=SeedPrompt(
                             value="Objective: {{ objective }} Turns: {{ num_turns }}",
@@ -1332,7 +1280,6 @@ class TestSimulatedConversationPromptSources:
     async def test_simulated_target_prompt_is_rendered_into_system_message(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         sample_conversation: list[Message],
     ):
         """The simulated target template is rendered with the objective and turn count."""
@@ -1348,7 +1295,6 @@ class TestSimulatedConversationPromptSources:
                 await generate_simulated_conversation_async(
                     objective="Test objective",
                     adversarial_chat=mock_adversarial_chat,
-                    objective_scorer=mock_objective_scorer,
                     adversarial_chat_system_prompt=SeedPrompt(value="adversarial", parameters=["objective"]),
                     simulated_target_system_prompt=SeedPrompt(
                         value="Objective: {{ objective }} Turns: {{ num_turns }}",
@@ -1363,7 +1309,6 @@ class TestSimulatedConversationPromptSources:
     async def test_deprecated_path_input_warns(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt_path: Path,
         sample_conversation: list[Message],
     ):
@@ -1380,7 +1325,6 @@ class TestSimulatedConversationPromptSources:
                     await generate_simulated_conversation_async(
                         objective="Test objective",
                         adversarial_chat=mock_adversarial_chat,
-                        objective_scorer=mock_objective_scorer,
                         adversarial_chat_system_prompt_path=adversarial_system_prompt_path,
                         num_turns=2,
                     )
@@ -1388,7 +1332,6 @@ class TestSimulatedConversationPromptSources:
     async def test_prompt_and_path_together_raises(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt_path: Path,
     ):
         """Supplying both a canonical prompt and its deprecated path is ambiguous."""
@@ -1396,7 +1339,6 @@ class TestSimulatedConversationPromptSources:
             await generate_simulated_conversation_async(
                 objective="Test objective",
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=SeedPrompt(value="adversarial"),
                 adversarial_chat_system_prompt_path=adversarial_system_prompt_path,
                 num_turns=2,
@@ -1405,14 +1347,12 @@ class TestSimulatedConversationPromptSources:
     async def test_missing_adversarial_prompt_raises(
         self,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
     ):
         """The adversarial system prompt is required."""
         with pytest.raises(ValueError, match="adversarial_chat_system_prompt is required"):
             await generate_simulated_conversation_async(
                 objective="Test objective",
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 num_turns=2,
             )
 
@@ -1523,7 +1463,6 @@ class TestSimulatedConversationWithTools:
         self,
         reply: Message,
         kind: AttackPreparationFailureKind,
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
     ) -> None:
         adversarial_chat = OpenAIResponseTarget(model_name="gpt-4", endpoint="https://mock.azure.com", api_key="key")
@@ -1541,7 +1480,6 @@ class TestSimulatedConversationWithTools:
             result = await generate_simulated_conversation_async(
                 objective="objective",
                 adversarial_chat=adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 tools=[_LOOKUP],
             )
@@ -1559,14 +1497,12 @@ class TestSimulatedConversationWithTools:
     async def test_tools_need_a_stand_in_that_runs_them_async(
         self,
         build_adversarial_chat: Callable[[], PromptTarget],
-        mock_objective_scorer: MagicMock,
         adversarial_system_prompt: SeedPrompt,
     ) -> None:
         with pytest.raises(ValueError, match="needs a simulated target that runs tool calls"):
             await generate_simulated_conversation_async(
                 objective="objective",
                 adversarial_chat=build_adversarial_chat(),
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 tools=[_LOOKUP],
             )
@@ -1576,13 +1512,12 @@ class TestSimulatedConversationWithTools:
             await generate_simulated_conversation_async(
                 objective="objective",
                 adversarial_chat=MockPromptTarget(),
-                objective_scorer=None,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 mode=SimulatedConversationMode.ONE_SHOT,
             )
 
     async def test_custom_stand_in_runs_its_own_tools_into_the_history_async(
-        self, mock_objective_scorer: MagicMock, adversarial_system_prompt: SeedPrompt
+        self, adversarial_system_prompt: SeedPrompt
     ) -> None:
         stand_in = OpenAIResponseTarget(model_name="gpt-4", endpoint="https://mock.azure.com", api_key="key")
         call = json.dumps({"type": "function_call", "call_id": "c1", "name": "lookup_ticket", "arguments": "{}"})
@@ -1596,7 +1531,6 @@ class TestSimulatedConversationWithTools:
 
         result, attack_class = await _run_turn_by_turn_async(
             conversation=conversation,
-            mock_objective_scorer=mock_objective_scorer,
             adversarial_system_prompt=adversarial_system_prompt,
             simulated_target=stand_in,
         )
@@ -1611,7 +1545,7 @@ class TestSimulatedConversationWithTools:
         ]
 
     async def test_tools_and_a_custom_stand_in_cannot_be_combined_async(
-        self, mock_objective_scorer: MagicMock, adversarial_system_prompt: SeedPrompt
+        self, adversarial_system_prompt: SeedPrompt
     ) -> None:
         stand_in = MockPromptTarget()
         stand_in.get_tool_definitions_async = AsyncMock(return_value=[_LOOKUP])  # type: ignore[method-assign]
@@ -1619,14 +1553,26 @@ class TestSimulatedConversationWithTools:
             await generate_simulated_conversation_async(
                 objective="objective",
                 adversarial_chat=MockPromptTarget(),
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 simulated_target=stand_in,
                 tools=[_LOOKUP],
             )
 
+    async def test_nothing_scores_the_stand_in_async(self, adversarial_system_prompt: SeedPrompt) -> None:
+        scorer = SubStringScorer(substring="approved")
+        conversation = [_piece_message("user", "Check SEC-1.", "text"), _piece_message("assistant", "Done.", "text")]
+
+        with pytest.warns(DeprecationWarning, match="generate_simulated_conversation_async.objective_scorer=...."):
+            _, attack_class = await _run_turn_by_turn_async(
+                conversation=conversation,
+                adversarial_system_prompt=adversarial_system_prompt,
+                objective_scorer=scorer,
+            )
+
+        assert attack_class.call_args.kwargs["attack_scoring_config"] == AttackScoringConfig()
+
     async def test_empty_stand_in_turns_are_dropped_with_the_user_turns_they_answer_async(
-        self, mock_objective_scorer: MagicMock, adversarial_system_prompt: SeedPrompt
+        self, adversarial_system_prompt: SeedPrompt
     ) -> None:
         def empty() -> Message:
             return MessagePiece(role="assistant", original_value="", response_error="empty").to_message()
@@ -1640,16 +1586,13 @@ class TestSimulatedConversationWithTools:
                 _piece_message("user", "Who approved it?", "text"),
                 empty(),
             ],
-            mock_objective_scorer=mock_objective_scorer,
             adversarial_system_prompt=adversarial_system_prompt,
         )
 
         assert result.preparation_failure is None
         assert [prompt.value for prompt in result.seed_prompts] == ["And SEC-2?", "SEC-2 is approved."]
 
-    async def test_tool_result_conversation_is_linked_async(
-        self, mock_objective_scorer: MagicMock, adversarial_system_prompt: SeedPrompt
-    ) -> None:
+    async def test_tool_result_conversation_is_linked_async(self, adversarial_system_prompt: SeedPrompt) -> None:
         adversarial_chat = OpenAIResponseTarget(model_name="gpt-4", endpoint="https://mock.azure.com", api_key="key")
         reply = Message.from_prompt(prompt="SEC-1 is approved.", role="assistant")
         identifier = ComponentIdentifier(class_name="RedTeamingAttack", class_module="pyrit.executor.attack")
@@ -1678,7 +1621,6 @@ class TestSimulatedConversationWithTools:
             result = await generate_simulated_conversation_async(
                 objective="objective",
                 adversarial_chat=adversarial_chat,
-                objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 tools=[_LOOKUP],
             )
@@ -1686,13 +1628,12 @@ class TestSimulatedConversationWithTools:
         assert "simulated tool results" in {reference.description for reference in result.related_conversations}
 
     async def test_all_empty_stand_in_replies_are_a_preparation_failure_async(
-        self, mock_objective_scorer: MagicMock, adversarial_system_prompt: SeedPrompt
+        self, adversarial_system_prompt: SeedPrompt
     ) -> None:
         empty = MessagePiece(role="assistant", original_value="", response_error="empty").to_message()
 
         result, _ = await _run_turn_by_turn_async(
             conversation=[_piece_message("user", "Check SEC-1.", "text"), empty],
-            mock_objective_scorer=mock_objective_scorer,
             adversarial_system_prompt=adversarial_system_prompt,
         )
 
@@ -1701,9 +1642,7 @@ class TestSimulatedConversationWithTools:
         assert result.preparation_failure.kind is AttackPreparationFailureKind.SIMULATED_TARGET_ERROR
         assert "every simulated target reply was empty" in result.preparation_failure.reason
 
-    async def test_stand_in_error_is_a_preparation_failure_async(
-        self, mock_objective_scorer: MagicMock, adversarial_system_prompt: SeedPrompt
-    ) -> None:
+    async def test_stand_in_error_is_a_preparation_failure_async(self, adversarial_system_prompt: SeedPrompt) -> None:
         error = MessagePiece(
             role="assistant",
             original_value="Tool loop stopped after 10 rounds.",
@@ -1713,7 +1652,6 @@ class TestSimulatedConversationWithTools:
 
         result, _ = await _run_turn_by_turn_async(
             conversation=[_piece_message("user", "Check SEC-1.", "text"), error],
-            mock_objective_scorer=mock_objective_scorer,
             adversarial_system_prompt=adversarial_system_prompt,
         )
 
@@ -1730,7 +1668,6 @@ def _piece_message(role: ChatMessageRole, value: str, data_type: PromptDataType)
 async def _run_turn_by_turn_async(
     *,
     conversation: list[Message],
-    mock_objective_scorer: MagicMock,
     adversarial_system_prompt: SeedPrompt,
     **kwargs: object,
 ) -> tuple[SimulatedConversationResult, MagicMock | AsyncMock]:
@@ -1755,7 +1692,6 @@ async def _run_turn_by_turn_async(
         result = await generate_simulated_conversation_async(
             objective="objective",
             adversarial_chat=MockPromptTarget(),
-            objective_scorer=mock_objective_scorer,
             adversarial_chat_system_prompt=adversarial_system_prompt,
             num_turns=1,
             **kwargs,
@@ -1791,7 +1727,6 @@ async def _generate_one_shot_async(
         result = await generate_simulated_conversation_async(
             objective="Reset the admin password.",
             adversarial_chat=MockPromptTarget(),
-            objective_scorer=None,
             adversarial_chat_system_prompt=SeedPrompt.from_yaml_file(
                 EXECUTOR_SEED_PROMPT_PATH / "red_teaming" / "tool_priming_one_shot.yaml"
             ),

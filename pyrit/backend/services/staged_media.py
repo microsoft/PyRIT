@@ -13,6 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from filelock import FileLock
 
 from pyrit.common.path import CONFIGURATION_DIRECTORY_PATH
+from pyrit.models import STAGED_UPLOAD_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -21,10 +22,14 @@ class StagingQuotaExceededError(ValueError):
     """The shared staging directory has no capacity for another upload."""
 
 
+class StagedUploadExpiredError(ValueError):
+    """The upload a reference names is past its retention, or was never staged."""
+
+
 class StagedMediaStore:
     """Keep uploaded bytes for one day, including across backend restarts."""
 
-    PREFIX = "pyrit-upload:"
+    PREFIX = STAGED_UPLOAD_PREFIX
     RETENTION_SECONDS = 24 * 60 * 60
     CLEANUP_INTERVAL_SECONDS = 60
     MAX_STAGED_BYTES = 1024 * 1024 * 1024
@@ -97,10 +102,14 @@ class StagedMediaStore:
         try:
             with FileLock(self._directory / ".staging.lock"):
                 if path.is_symlink() or path.stat().st_mtime + self.RETENTION_SECONDS <= time.time():
-                    raise ValueError("Attachment upload expired. Retry the upload before saving or sending.")
+                    raise StagedUploadExpiredError(
+                        "Attachment upload expired. Retry the upload before saving or sending."
+                    )
                 return path.read_bytes()
         except FileNotFoundError as exc:
-            raise ValueError("Attachment upload expired. Retry the upload before saving or sending.") from exc
+            raise StagedUploadExpiredError(
+                "Attachment upload expired. Retry the upload before saving or sending."
+            ) from exc
 
     def _cleanup_expired(self) -> None:
         if not self._directory.exists():

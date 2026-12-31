@@ -14,6 +14,7 @@ from typing_extensions import TypeVar
 from pyrit.common import print_deprecation_message
 from pyrit.models.component_spec import RegisteredComponentReference  # noqa: TC001 (runtime-required by Pydantic)
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+from pyrit.models.identifiers.seed_identifier import compute_seed_group_hash
 from pyrit.models.messages.conversation_reference import ConversationReference, ConversationType
 from pyrit.models.messages.message_piece import MessagePiece
 from pyrit.models.results.strategy_result import StrategyResult
@@ -316,6 +317,18 @@ class AttackResult(StrategyResult, Generic[_ResponsePieceT, _ScoreT]):
         """The registered technique name recorded in ``metadata``, or None when absent."""
         name = self.metadata.get(self.TECHNIQUE_NAME_METADATA_KEY)
         return name if isinstance(name, str) and name else None
+
+    @property
+    def logical_seed_group_id(self) -> str | None:
+        """
+        The ``AttackSeedGroup.logical_id`` of the seed group this result ran, or None if it recorded no seeds.
+
+        This can differ from ``attribution_data["seed_group_id"]``, which names the group the result counts toward.
+        """
+        if self.atomic_attack_identifier is None:
+            return None
+        seed_identifiers = self.atomic_attack_identifier.get_child_list("seed_identifiers")
+        return compute_seed_group_hash(seed_identifiers) if seed_identifiers else None
 
     def get_attack_strategy_identifier(self) -> ComponentIdentifier | None:
         """

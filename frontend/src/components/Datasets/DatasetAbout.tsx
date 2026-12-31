@@ -23,10 +23,12 @@ import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { normalizeScenarioMarkdown } from '@/components/Scenarios/scenarioMarkdown'
 import { useOverflowing } from '@/hooks/useOverflowing'
 import type { DatasetInfo, DatasetLicense, DatasetLicenseKind, DatasetPaper } from '@/types'
+import { formatDay } from '@/utils/formatDay'
+import { datasetQueryName } from '@/utils/routeParams'
 
 import { useDatasetAboutStyles } from './DatasetAbout.styles'
 import {
-  addedDate, authorsLabel, groupsLabel, httpsUrl, LICENSE_KIND_LABELS, shortUrl, storedModalities, storedSize,
+  authorsLabel, groupsLabel, httpsUrl, LICENSE_KIND_LABELS, shortUrl, storedModalities, storedSize,
 } from './datasetFacts'
 
 const LICENSE_ICONS: Readonly<Record<DatasetLicenseKind, FluentIcon>> = {
@@ -261,13 +263,13 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
   const styles = useDatasetAboutStyles()
   const description = dataset.provider?.description
   const source = httpsUrl(dataset.provider?.source_url)
-  const added = addedDate(dataset.first_added_at)
+  const added = formatDay(dataset.first_added_at)
   const modalities = storedModalities(dataset)
   const harmCategories = dataset.loaded ? dataset.harm_categories : (dataset.provider?.harm_categories ?? [])
 
   return (
     <section className={styles.card} aria-label={`About ${dataset.name}`}>
-      {description ? <Description key={dataset.selection_key} description={description} /> : null}
+      {description ? <Description key={datasetQueryName(dataset)} description={description} /> : null}
       <PaperLink paper={dataset.provider?.paper} />
       <dl className={styles.facts}>
         {source ? (
@@ -298,7 +300,7 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
       </dl>
       {harmCategories.length > 0 ? (
         <HarmCategories
-          key={dataset.selection_key}
+          key={datasetQueryName(dataset)}
           categories={harmCategories}
           loaded={dataset.loaded}
           harmFilter={harmFilter}
