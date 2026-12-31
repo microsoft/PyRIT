@@ -36,6 +36,27 @@ CONFIGURATION_DIRECTORY_PATH = pathlib.Path.home() / ".pyrit"
 DEFAULT_CONFIG_FILENAME = ".pyrit_conf"
 DEFAULT_CONFIG_PATH = CONFIGURATION_DIRECTORY_PATH / DEFAULT_CONFIG_FILENAME
 
+
+def describe_unread_environment_files() -> str | None:
+    """
+    Say which default environment files aren't loaded because no configuration file points to them.
+
+    Call this only when PyRIT starts without a configuration file.
+
+    Returns:
+        str | None: The message, with the fix, or None if there are no such files.
+    """
+    folder = CONFIGURATION_DIRECTORY_PATH
+    found = [str(folder / name) for name in (".env", ".env.local") if (folder / name).exists()]
+    if not found:
+        return None
+    return (
+        f"{' and '.join(found)} {'was' if len(found) == 1 else 'were'} not loaded, because there is no "
+        f"{folder / DEFAULT_CONFIG_FILENAME}. To load environment files from this folder, create that file. "
+        "It can be empty."
+    )
+
+
 # Points to the root of the project
 HOME_PATH = pathlib.Path(PYRIT_PATH, "..").resolve()
 

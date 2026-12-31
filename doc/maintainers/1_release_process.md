@@ -67,7 +67,7 @@ uv venv --python 3.11
 uv pip install "pyrit[all] @ git+https://github.com/microsoft/PyRIT@releases/vX.Y.Z"
 ```
 
-[Jupyter setup](../getting_started/troubleshooting/jupyter_setup.md) explains how to select this environment in a notebook. Sign in with `az login`, because our Azure resources don't accept API keys, and check that your `.env` files in `~/.pyrit` have the secrets the notebooks need.
+[Jupyter setup](../getting_started/troubleshooting/jupyter_setup.md) explains how to select this environment in a notebook. Sign in with `az login`, because our Azure resources don't accept API keys, and check that your `.env` files in `~/.pyrit` have the secrets the notebooks need. PyRIT loads them only when `~/.pyrit/.pyrit_conf` exists.
 
 If a notebook fails, look for an existing bug, and file one if there is none. Fix it before the release if the fix is small.
 

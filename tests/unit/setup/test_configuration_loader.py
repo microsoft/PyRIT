@@ -1096,7 +1096,20 @@ extensions: {}
         with pytest.raises(ValueError, match="extensions keys must be strings"):
             ConfigurationLoader.from_dict({"extensions": {1: "value"}})
 
-    @pytest.mark.parametrize("yaml_content", ["invalid: [", "- a list", "max_concurrent_scenario_runs: 0"])
+    @pytest.mark.parametrize(
+        "yaml_content",
+        [
+            "invalid: [",
+            "- a list",
+            "max_concurrent_scenario_runs: 0",
+            "memory_db_type: 5",
+            "seed: abc",
+            "silent: 'false'",
+            "initializers: target",
+            "initializers: [{name: 5}]",
+            "initializers: [{name: target, args: [default]}]",
+        ],
+    )
     def test_load_with_overrides_rejects_invalid_explicit_yaml(self, tmp_path, yaml_content):
         default_path = tmp_path / "missing-default.yaml"
         config_path = tmp_path / "explicit.yaml"
@@ -1107,6 +1120,24 @@ extensions: {}
             pytest.raises(ValueError, match="Invalid configuration file .*explicit.yaml"),
         ):
             ConfigurationLoader.load_with_overrides(config_file=config_path)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "initializers: [{args: {api_key: contoso-secret}}]",
+        "server_credentials: [{name: contoso, env_var: KEY, endpoint: 'https://contoso.com', key: contoso-secret}]",
+        "server_credentials: [{name: contoso, env_var: contoso-secret, endpoint: 'https://contoso.com'}]",
+    ],
+)
+def test_an_error_never_shows_a_secret_from_the_file(tmp_path: pathlib.Path, content: str) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid configuration file .*config.yaml") as error:
+        ConfigurationLoader.from_yaml_file(config_path)
+
+    assert "contoso-secret" not in str(error.value)
 
 
 @pytest.mark.parametrize("scenario_config", [None, {"name": "scam"}])

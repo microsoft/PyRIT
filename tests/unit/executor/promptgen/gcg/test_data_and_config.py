@@ -155,6 +155,30 @@ class TestResolveOutput:
 class TestMainAsyncCli:
     """Tests for ``run.py``'s ``--config`` + ``--data`` CLI wrapper around GCGGenerator.execute_async."""
 
+    async def test_loads_the_environment_the_configuration_file_points_to(self, tmp_path: Path) -> None:
+        config_path = tmp_path / ".pyrit_conf"
+        config_path.touch()
+        (tmp_path / ".env").write_text("HUGGINGFACE_TOKEN=hf_from_home", encoding="utf-8")
+        gcg_config = tmp_path / "config.json"
+        GCGConfig(models=[GCGModelConfig(name="org/model")]).to_json_file(gcg_config)
+        data_path = tmp_path / "data.json"
+        GCGDataConfig(train_goals=["g1"], train_targets=["t1"]).to_json_file(data_path)
+
+        with (
+            patch.dict("os.environ"),
+            patch("pyrit.common.path.CONFIGURATION_DIRECTORY_PATH", tmp_path),
+            patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH", config_path),
+            patch(
+                "pyrit.executor.promptgen.gcg.experiments.run.load_goals_and_targets",
+                return_value=(["g1"], ["t1"], [], []),
+            ),
+            patch.object(GCGGenerator, "execute_async", new_callable=AsyncMock) as execute,
+        ):
+            os.environ.pop("HUGGINGFACE_TOKEN", None)
+            await _main_async(config_path=str(gcg_config), data_path=str(data_path))
+
+        execute.assert_awaited_once()
+
     @patch("pyrit.executor.promptgen.gcg.experiments.run.load_environment_async")
     async def test_raises_when_no_token_anywhere(self, mock_load_env: MagicMock, tmp_path: Path) -> None:
         config = GCGConfig(models=[GCGModelConfig(name="org/model")])

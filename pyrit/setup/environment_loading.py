@@ -29,10 +29,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "describe_unread_environment_files",
     "load_environment_async",
     "load_environment_files",
     "validate_env_akv_strict",
+    "warn_about_unread_environment_files",
 ]
 
 _AKV_REFERENCE_PREFIXES = frozenset({"akv", "kv", "azure_key_vault", "env_akv_ref"})
@@ -162,24 +162,20 @@ def _load_dotenv_source(
         candidates.setdefault(variable_name, []).append((loaded_value, expected_vault_url))
 
 
-def describe_unread_environment_files() -> str | None:
+def warn_about_unread_environment_files(*, silent: bool) -> None:
     """
-    Say which default environment files aren't loaded because no configuration file points to them.
+    Log, and print unless silent, that the default environment files need a configuration file.
 
-    Call this only when PyRIT starts without a configuration file.
+    Call this only when PyRIT starts without one, and the caller names no environment source.
 
-    Returns:
-        str | None: The message, with the fix, or None if there are no such files.
+    Args:
+        silent (bool): Whether to only log the message.
     """
-    folder = path.CONFIGURATION_DIRECTORY_PATH
-    found = [str(folder / name) for name in (".env", ".env.local") if (folder / name).exists()]
-    if not found:
-        return None
-    return (
-        f"{' and '.join(found)} {'was' if len(found) == 1 else 'were'} not loaded, because there is no "
-        f"{folder / path.DEFAULT_CONFIG_FILENAME}. To load environment files from this folder, create that file. "
-        "It can be empty."
-    )
+    message = path.describe_unread_environment_files()
+    if message is None:
+        return
+    _print_msg(message=f"WARNING: {message}", quiet=silent, log=False)
+    logger.warning(message)
 
 
 def _default_pyrit_file_exists(file: pathlib.Path) -> bool:

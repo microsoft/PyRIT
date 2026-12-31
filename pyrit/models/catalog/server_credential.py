@@ -42,7 +42,8 @@ def normalized_endpoint(url: str) -> str:
 class ServerCredential(BaseModel):
     """A key in this server's environment that users can pick for targets that send requests to its endpoint."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    # Errors leave out the input, which can be a key put in the wrong field
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     name: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,63}$", description="The name users pick")
     env_var: str = Field(

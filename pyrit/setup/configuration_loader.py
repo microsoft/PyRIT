@@ -29,8 +29,8 @@ from pyrit.models.catalog import ServerCredential
 from pyrit.setup.environment_loading import (
     _default_pyrit_file_exists,
     _print_msg,
-    describe_unread_environment_files,
     validate_env_akv_strict,
+    warn_about_unread_environment_files,
 )
 from pyrit.setup.initialization import AZURE_SQL, IN_MEMORY, SQLITE, _initialize_async, reinitialize_pyrit_async
 
@@ -230,7 +230,7 @@ class ConfigurationLoader(YamlLoadable):
 
         Raises:
             ValueError: If concurrency or source paths are invalid.
-            TypeError: If a boolean option, operator, or operation has the wrong type.
+            TypeError: If a setting has the wrong type.
         """
         if type(self.max_concurrent_scenario_runs) is not int or self.max_concurrent_scenario_runs < 1:
             raise ValueError("max_concurrent_scenario_runs must be a positive integer.")
@@ -242,6 +242,14 @@ class ConfigurationLoader(YamlLoadable):
         for name, value in (("operator", self.operator), ("operation", self.operation)):
             if value is not None and not isinstance(value, str):
                 raise TypeError(f"{name} must be a string or None.")
+        if not isinstance(self.memory_db_type, str):
+            raise TypeError("memory_db_type must be a string.")
+        if not isinstance(self.initializers, list):
+            raise TypeError("initializers must be a list.")
+        if not isinstance(self.silent, bool):
+            raise TypeError("silent must be a bool.")
+        if self.seed is not None and type(self.seed) is not int:
+            raise TypeError("seed must be an int or None.")
         validate_env_akv_strict(env_akv_strict=self.env_akv_strict)
         if not isinstance(self.enable_live_reinitialization, bool):
             raise TypeError("enable_live_reinitialization must be a bool.")
@@ -399,7 +407,7 @@ class ConfigurationLoader(YamlLoadable):
 
         Raises:
             ValueError: If an initializer entry is missing a 'name' field or has an invalid type.
-            TypeError: If an entry's 'background' is not a boolean.
+            TypeError: If an entry's 'background' or 'args' has the wrong type.
         """
         normalized: list[InitializerConfig] = []
         for entry in self.initializers:
@@ -409,12 +417,18 @@ class ConfigurationLoader(YamlLoadable):
                 normalized.append(InitializerConfig(name=name))
             elif isinstance(entry, dict):
                 # Dict entry: name and optional args
-                if "name" not in entry:
-                    raise ValueError(f"Initializer configuration must have a 'name' field. Got: {entry}")
+                if not isinstance(entry.get("name"), str):
+                    # Name only the fields: an argument's value can be a secret
+                    fields_found = ", ".join(str(key) for key in entry) or "none"
+                    raise ValueError(
+                        f"Initializer configuration must have a 'name' field. Fields found: {fields_found}"
+                    )
                 name = class_name_to_snake_case(entry["name"])
                 background = entry.get("background")
                 if background is not None and not isinstance(background, bool):
                     raise TypeError(f"Initializer '{name}': 'background' must be a bool.")
+                if not isinstance(entry.get("args"), dict | None):
+                    raise TypeError(f"Initializer '{name}': 'args' must be a mapping.")
                 normalized.append(
                     InitializerConfig(
                         name=name,
@@ -670,7 +684,7 @@ class ConfigurationLoader(YamlLoadable):
         if strict is not None:
             print_deprecation_message(
                 old_item="The 'strict' argument of ConfigurationLoader.load_with_overrides",
-                new_item="no argument; an invalid configuration file always raises",
+                new_item="ConfigurationLoader.load_with_overrides without 'strict'",
                 removed_in="1.6.0",
             )
 
@@ -703,9 +717,8 @@ class ConfigurationLoader(YamlLoadable):
         elif not has_default_file:
             # No configuration file points to the default environment files.
             config_data["env_files"] = []
-            if env_files is None and (notice := describe_unread_environment_files()):
-                logger.warning(notice)
-                console_messages.append(f"WARNING: {notice}")
+            if env_files is None and not env_akv_ref:
+                warn_about_unread_environment_files(silent=False)
         # 3. Apply overrides (non-None values take precedence)
         # Convert Sequence to list to match dataclass field types
         if memory_db_type is not None:
@@ -717,21 +730,16 @@ class ConfigurationLoader(YamlLoadable):
                 normalized_db = "azure_sql"
             config_data["memory_db_type"] = normalized_db
 
-        # Initializers and scripts are one setting, and so are the environment sources: passing one replaces both.
+        # Initializers and scripts are one setting: passing either one replaces both
         if initializers is not None or initialization_scripts is not None:
             config_data["initializers"] = list(initializers or [])
             config_data["initialization_scripts"] = (
                 None if initialization_scripts is None else list(initialization_scripts)
             )
 
-        if isinstance(env_akv_ref, str):
-            raise ValueError("env_akv_ref must be a sequence of Azure Key Vault secret URLs.")
-        if env_files is not None or env_akv_ref is not None:
-            if env_files is not None:
-                config_data["env_files"] = list(env_files)
-            elif has_default_file or config_file is not None:
-                config_data["env_files"] = None
-            config_data["env_akv_ref"] = None if env_akv_ref is None else list(env_akv_ref)
+        config_data |= cls._environment_overrides(env_files=env_files, env_akv_ref=env_akv_ref)
+        if config_data["env_files"] is None and config_file is None and not has_default_file:
+            config_data["env_files"] = []
 
         if env_akv_strict is not None:
             config_data["env_akv_strict"] = env_akv_strict
@@ -1090,16 +1098,33 @@ class ConfigurationLoader(YamlLoadable):
             for name, value in (("env_akv_strict", env_akv_strict), ("silent", silent), ("seed", seed))
             if value is not None
         }
-        if env_files is not None or env_akv_ref is not None:
-            # These say together where the environment comes from, so the caller replaces both.
-            overrides |= {
-                "env_files": None if env_files is None else [str(env_file) for env_file in env_files],
-                # A single string stays one, so that validation rejects it
-                "env_akv_ref": list(env_akv_ref) if env_akv_ref and not isinstance(env_akv_ref, str) else env_akv_ref,
-            }
-        config = replace(config, **overrides)
+        config = replace(
+            config, **overrides, **cls._environment_overrides(env_files=env_files, env_akv_ref=env_akv_ref)
+        )
         _print_msg(message=f"Loaded configuration file: {file}", quiet=config.silent, log=True)
         return config
+
+    @staticmethod
+    def _environment_overrides(
+        *, env_files: Sequence[str | pathlib.Path] | None, env_akv_ref: Sequence[str] | None
+    ) -> dict[str, Any]:
+        """
+        Return the caller's environment sources. Passing either one replaces both of the file's.
+
+        Returns:
+            dict[str, Any]: The two settings, or nothing if the caller passed neither.
+
+        Raises:
+            ValueError: If ``env_akv_ref`` is a single string.
+        """
+        if isinstance(env_akv_ref, str):
+            raise ValueError("env_akv_ref must be a sequence of Azure Key Vault secret URLs.")
+        if env_files is None and env_akv_ref is None:
+            return {}
+        return {
+            "env_files": None if env_files is None else [str(env_file) for env_file in env_files],
+            "env_akv_ref": None if env_akv_ref is None else list(env_akv_ref),
+        }
 
     def _configure_scenario_sources(self) -> None:
         """Bind preset and suite storage before initializers register their definitions."""

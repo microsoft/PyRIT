@@ -43,7 +43,7 @@ chmod -R 777 notebooks/ data/
 **Solution**: Ensure all environment files are created:
 
 ```bash
-ls -la ../.env ../.env.local .env.container.settings
+ls -la ~/.pyrit/.env ~/.pyrit/.env.local ~/.pyrit/.pyrit_conf .env.container.settings
 ```
 
 If any are missing, create them from the examples as shown in the [Docker Installation](../install_docker.md) guide.

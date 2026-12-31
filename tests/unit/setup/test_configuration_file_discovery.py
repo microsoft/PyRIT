@@ -76,6 +76,39 @@ async def test_without_a_file_the_home_env_is_not_loaded_and_says_how_to_fix_it(
     assert f"there is no {home / '.pyrit_conf'}. To load environment files from this folder, create that file" in output
 
 
+async def test_the_message_is_logged_even_when_silent(home: Path, caplog: pytest.LogCaptureFixture) -> None:
+    _write(home / ".env", "")
+
+    with caplog.at_level("WARNING"):
+        await _initialize_async(silent=True)
+
+    assert "was not loaded, because there is no" in caplog.text
+
+
+def test_the_loader_used_by_the_cli_and_backend_gives_the_same_message(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(home / ".env", "")
+
+    ConfigurationLoader.load_with_overrides(env_files=[])
+    ConfigurationLoader.load_with_overrides(env_akv_ref=["https://contoso.vault.azure.net/secrets/env"])
+    assert "not loaded" not in capsys.readouterr().out
+
+    ConfigurationLoader.load_with_overrides()
+    assert "was not loaded, because there is no" in capsys.readouterr().out
+
+
+async def test_no_message_when_the_caller_names_a_key_vault(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """PyRIT ignores .env whenever a Key Vault is named, so creating the file wouldn't load it."""
+    _write(home / ".env", "")
+
+    with patch("pyrit.setup.initialization._initialize_async", new_callable=AsyncMock) as initialize:
+        await _initialize_async(env_akv_ref=["https://contoso.vault.azure.net/secrets/env"])
+
+    assert initialize.await_args.kwargs["env_files"] == []
+    assert "not loaded" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("arguments", [{"env_files": []}, {"silent": True}])
 async def test_no_message_when_the_caller_chose_the_files_or_silence(
     home: Path, capsys: pytest.CaptureFixture[str], arguments: dict[str, Any]
@@ -165,6 +198,18 @@ async def test_the_callers_settings_win_one_by_one(home: Path) -> None:
     assert (second["env_files"], second["env_akv_ref"]) == (None, ["https://contoso.vault.azure.net/secrets/env"])
 
 
+async def test_the_callers_key_vault_replaces_the_files_env_files(home: Path) -> None:
+    _write(home / ".pyrit_conf", "env_files: [file.env]")
+    mine = ["https://contoso.vault.azure.net/secrets/env"]
+
+    with patch("pyrit.setup.configuration_loader._initialize_async", new_callable=AsyncMock) as initialize:
+        await _initialize_async(env_akv_ref=mine, skip_schema_migration=True)
+
+    settings = initialize.await_args.kwargs
+    assert (settings["env_files"], settings["env_akv_ref"]) == (None, mine)
+    assert settings["memory_instance_kwargs"] == {"skip_schema_migration": True}
+
+
 async def test_a_single_key_vault_string_is_rejected_with_a_file(home: Path) -> None:
     _write(home / ".pyrit_conf", "")
 
@@ -209,6 +254,16 @@ async def test_the_callers_initializers_replace_the_files(home: Path, execute_in
     await _initialize_async(load_defaults=True, initializers=[mine])
 
     assert execute_initializers.await_args.kwargs["initializers"] == [mine]
+
+
+async def test_the_callers_scripts_replace_the_files_initializers(home: Path) -> None:
+    _write(home / ".pyrit_conf", "initializers: [scorer]")
+
+    with patch("pyrit.setup.configuration_loader._initialize_async", new_callable=AsyncMock) as initialize:
+        await _initialize_async(load_defaults=True, initialization_scripts=["mine.py"])
+
+    settings = initialize.await_args.kwargs
+    assert (settings["initializers"], settings["initialization_scripts"]) == (None, ["mine.py"])
 
 
 async def test_load_defaults_false_skips_the_files_initializers(home: Path, execute_initializers: AsyncMock) -> None:

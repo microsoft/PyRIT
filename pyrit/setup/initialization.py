@@ -13,10 +13,9 @@ from pyrit.common import Singleton, reset_default_values
 from pyrit.common.random_context import configure_random_seed
 from pyrit.memory import AzureSQLMemory, CentralMemory, MemoryInterface, SQLiteMemory
 from pyrit.setup.environment_loading import (
-    _print_msg,
-    describe_unread_environment_files,
     load_environment_async,
     validate_env_akv_strict,
+    warn_about_unread_environment_files,
 )
 from pyrit.setup.finding_fields import reset_active_finding_fields
 
@@ -275,9 +274,8 @@ async def initialize_pyrit_async(
         )
         return
 
-    if env_files is None and (notice := describe_unread_environment_files()):
-        logger.warning(notice)
-        _print_msg(message=f"WARNING: {notice}", quiet=bool(silent), log=False)
+    if env_files is None and not env_akv_ref:
+        warn_about_unread_environment_files(silent=bool(silent))
     await _initialize_async(
         memory_db_type=memory_db_type,
         initialization_scripts=initialization_scripts,
