@@ -11,6 +11,7 @@ them. If a deliberate change moves one, update its value in the same change and 
 
 from collections.abc import Callable, Iterator
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
@@ -174,13 +175,15 @@ PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
 
 @pytest.fixture(autouse=True)
 def technique_catalog(patch_central_database: object, block_dataset_provider_lookup: object) -> Iterator[None]:
-    AttackTechniqueRegistry.reset_registry_singleton()
-    _build_assert_policy_technique.cache_clear()
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
-    with override_default_adversarial_target(_target()):
-        yield
-    AttackTechniqueRegistry.reset_registry_singleton()
-    _build_assert_policy_technique.cache_clear()
+    # A simulated conversation counts PyRIT's version in its hash, so a release would move these values.
+    with patch("importlib.metadata.version", return_value="1.3.0.dev0"):
+        AttackTechniqueRegistry.reset_registry_singleton()
+        _build_assert_policy_technique.cache_clear()
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+        with override_default_adversarial_target(_target()):
+            yield
+        AttackTechniqueRegistry.reset_registry_singleton()
+        _build_assert_policy_technique.cache_clear()
 
 
 def _target() -> MockPromptTarget:
