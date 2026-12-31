@@ -4,9 +4,11 @@ import { FluentProvider, tokens, webLightTheme } from '@fluentui/react-component
 import { MemoryRouter } from 'react-router'
 
 import { scenarioSuitesApi } from '@/services/api'
+import { RegisteredTargetsContext } from '@/hooks/useReadinessCheck'
 import { useRuntime } from '@/hooks/useRuntime'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { readUserPreferences } from '@/utils/userPreferences'
+import { capabilities } from '@/test-utils/promptGenerationFixtures'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
   LaunchValueSource,
@@ -169,10 +171,11 @@ beforeEach(() => {
 describe('LaunchSuiteDialog', () => {
   it('keeps the original suite controls without inline component creation or readiness fields', async () => {
     renderDialog()
-    expect(screen.getAllByRole('combobox')).toHaveLength(3)
+    expect(screen.getAllByRole('combobox')).toHaveLength(4)
     expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('objective-target')
     expect(screen.getByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')
     expect(screen.getByRole('combobox', { name: 'Objective scorer override' })).toHaveValue('')
+    expect(screen.getByRole('combobox', { name: "When a run's attacks have errors" })).toHaveValue('default')
     expect(screen.getByRole('option', { name: 'Use server default' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: "Use each scenario's scorer" })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Create/i })).not.toBeInTheDocument()
@@ -182,12 +185,15 @@ describe('LaunchSuiteDialog', () => {
   })
 
   function dialog(options: RenderOptions) {
+    const targets = options.targets ?? [OBJECTIVE_TARGET, ADVERSARIAL_TARGET]
     return <FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="local"><MemoryRouter>
-      <LaunchSuiteDialog suite={makeSuite()} members={membersOf(makeSuite())} targets={options.targets ?? [OBJECTIVE_TARGET, ADVERSARIAL_TARGET]}
-        defaultObjectiveTarget={options.defaultObjectiveTarget ?? null}
-        defaultAdversarialTarget={options.defaultAdversarialTarget ?? null}
-        labels={{}} operationId={null} defaultsReady={options.defaultsReady ?? true}
-        onDismiss={onDismiss} onSuiteChanged={onSuiteChanged} />
+      <RegisteredTargetsContext.Provider value={targets}>
+        <LaunchSuiteDialog suite={makeSuite()} members={membersOf(makeSuite())} targets={targets}
+          defaultObjectiveTarget={options.defaultObjectiveTarget ?? null}
+          defaultAdversarialTarget={options.defaultAdversarialTarget ?? null}
+          labels={{}} operationId={null} defaultsReady={options.defaultsReady ?? true}
+          onDismiss={onDismiss} onSuiteChanged={onSuiteChanged} />
+      </RegisteredTargetsContext.Provider>
     </MemoryRouter></UserPreferencesProvider></FluentProvider>
   }
 
@@ -250,6 +256,35 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')
     await user.click(screen.getByRole('button', { name: 'Launch' }))
     expect(mockLaunch).toHaveBeenCalledWith('nightly_suite', expect.objectContaining({ target_name: 'adversarial-target' }))
+    expect(mockLaunch.mock.calls[0][1]).not.toHaveProperty('adversarial_target_name')
+  })
+
+  it('keeps the adversarial target it showed when detection finds that it cannot be used', async () => {
+    const user = userEvent.setup()
+    const rendered = render(dialog({
+      defaultObjectiveTarget: OBJECTIVE_TARGET, defaultAdversarialTarget: ADVERSARIAL_TARGET,
+    }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled())
+    mockGetReadiness.mockImplementation(async (_suite: string, request: ScenarioSuiteReadinessRequest) => ({
+      bindings: [], issues: request.adversarial_target_name === undefined ? [] : [{
+        role: 'adversarial_target', component: 'adversarial-target',
+        reason: 'Default adversarial target must support multi_turn.', remediation: 'Select an available compatible target.',
+      }],
+    }))
+
+    const singleTurn = { ...ADVERSARIAL_TARGET, capabilities: capabilities({ supports_multi_turn: false }) }
+    // The app's saved default resolves to nothing once it isn't multi-turn.
+    rendered.rerender(dialog({ targets: [OBJECTIVE_TARGET, singleTurn], defaultObjectiveTarget: OBJECTIVE_TARGET }))
+
+    const picker = screen.getByRole('combobox', { name: 'Adversarial Target' })
+    expect(picker).toHaveDisplayValue('Unavailable: adversarial-target')
+    expect(await screen.findByLabelText('Preset configuration issues'))
+      .toHaveTextContent('Default adversarial target must support multi_turn.')
+    expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
+
+    await user.selectOptions(picker, 'Use server default')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Launch' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Launch' }))
     expect(mockLaunch.mock.calls[0][1]).not.toHaveProperty('adversarial_target_name')
   })
 
@@ -568,7 +603,6 @@ describe('LaunchSuiteDialog', () => {
       ],
       target_name: 'objective-target',
       max_concurrency: 10,
-      max_retries: 0,
       operation_id: OPERATION_ID,
       labels: { team: 'purple' },
     }))
@@ -629,7 +663,7 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getAllByText('Defined in code')).toHaveLength(2)
   })
 
-  it('sends selected targets, concurrency, and retry limits', async () => {
+  it('sends selected targets, concurrency, and error policy', async () => {
     const user = userEvent.setup()
     renderDialog()
 
@@ -641,9 +675,9 @@ describe('LaunchSuiteDialog', () => {
     const concurrency = screen.getByTestId('suite-max-concurrency-input')
     await user.clear(concurrency)
     await user.type(concurrency, '4')
-    const retries = screen.getByTestId('suite-max-retries-input')
-    await user.clear(retries)
-    await user.type(retries, '2')
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: "When a run's attacks have errors" }), 'Keep running, but skip broken techniques',
+    )
     await waitFor(() => expect(screen.getByTestId('confirm-launch-suite')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-suite'))
 
@@ -653,7 +687,7 @@ describe('LaunchSuiteDialog', () => {
         target_name: 'adversarial-target',
         adversarial_target_name: 'adversarial-target',
         max_concurrency: 4,
-        max_retries: 2,
+        scenario_error_policy: { max_error_percent: 100, max_starting_errors: null },
       }),
     ))
   })

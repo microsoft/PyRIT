@@ -39,7 +39,7 @@ Requirements:
   ``objective_target`` and ``context_type``.
 - ``AttackTechniqueFactory`` already rejects ``**kwargs`` in attack
   ``__init__`` at factory-registration time
-  (`pyrit/scenario/core/attack_technique_factory.py`); the new
+  (`pyrit/scenario/attack_techniques/attack_technique_factory.py`); the new
   ``__init_subclass__`` check is complementary — the factory check catches
   scenarios-side wiring mistakes, the subclass check catches the
   ``__init__`` shape at class-definition time.

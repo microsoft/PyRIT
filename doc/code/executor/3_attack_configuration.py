@@ -44,8 +44,8 @@
 # ```
 #
 # A missing scoring objective defaults to the attack objective; supplied conditions stay unchanged.
-# Objective and auxiliary scorers receive the full expectation. Refusal, on-topic, and simulated
-# preparation checks keep their own criteria. Seeds are the intended main authoring source;
+# Objective and auxiliary scorers receive the full expectation. Refusal and on-topic checks keep their
+# own criteria, and nothing scores a simulated conversation. Seeds are the intended main authoring source;
 # the execution parameter is transport. New expectation-bearing seed types are not implemented yet.
 #
 # `executor.execute_attack_from_seed_groups_async(attack=attack, seed_groups=groups, expectation=shared)`

@@ -144,6 +144,17 @@ describe('TargetBadge', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('OpenAIChatTarget (gpt-4o)')
   })
 
+  it('shows the reasoning effort in the hover card', async () => {
+    const user = userEvent.setup()
+    render(
+      <TestWrapper>
+        <TargetBadge target={makeTarget({ ...flatBaseTarget, identifier: { reasoning_effort: 'high' } })} />
+      </TestWrapper>
+    )
+    await user.hover(screen.getByTestId('target-badge'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('reasoning_effort: high')
+  })
+
   it('names the accepted file types on hover when the target takes files', async () => {
     const user = userEvent.setup()
     const target = makeTarget({

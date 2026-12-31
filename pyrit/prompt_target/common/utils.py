@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar
@@ -12,6 +13,7 @@ from pyrit.models import (
     TOKEN_USAGE_METADATA_PREFIX,
     Message,
     MessagePiece,
+    ReasoningContentMetadata,
     TokenUsage,
     construct_response_from_request,
 )
@@ -112,6 +114,115 @@ def without_tool_settings(extra_body_parameters: Mapping[str, Any] | None) -> di
     return parameters
 
 
+#: Lower-case HTTP header names that always carry credentials.
+CREDENTIAL_HEADERS: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "ocp-apim-subscription-key",
+        "cookie",
+        "set-cookie",
+    }
+)
+
+#: Word tokens identifying credential-bearing query parameter and header names.
+CREDENTIAL_NAME_TOKENS: frozenset[str] = frozenset(
+    {
+        "key",
+        "keys",
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "passwd",
+        "passphrase",
+        "pwd",
+        "auth",
+        "authentication",
+        "authorization",
+        "credential",
+        "credentials",
+        "sig",
+        "signature",
+        "signatures",
+        "jwt",
+        "assertion",
+        "assertions",
+        "bearer",
+        "apikey",
+        "oauth",
+    }
+)
+
+#: Lower-case credential terms matched anywhere in a header word, for names such as ``accesstokenvalue``
+#: whose camelCase boundaries were lost. Single terms such as ``token`` would also match ``tokenizer``.
+_CREDENTIAL_HEADER_COMPOUNDS: frozenset[str] = frozenset(
+    {
+        "accesskey",
+        "accesstoken",
+        "apikey",
+        "authtoken",
+        "clientsecret",
+        "refreshtoken",
+        "secretkey",
+        "securitytoken",
+        "sessiontoken",
+        "subscriptionkey",
+    }
+)
+
+_SENSITIVE_QUERY_TOKEN_SPLIT = re.compile(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_CREDENTIAL_HEADER_WORD_SPLIT = re.compile(r"[^a-z0-9]+")
+
+
+def is_sensitive_query_param(*, key: str) -> bool:
+    """
+    Return whether a query parameter name likely carries a credential.
+
+    Matches credential terms by word rather than arbitrary substring so unrelated names
+    such as ``design`` or ``author`` are kept while compound names like ``api_key``,
+    ``client_secret``, and ``accessToken`` are flagged.
+
+    Args:
+        key (str): The query parameter name.
+
+    Returns:
+        bool: True if the parameter name denotes a credential.
+    """
+    tokens = {token.lower() for token in _SENSITIVE_QUERY_TOKEN_SPLIT.split(key) if token}
+    if not tokens.isdisjoint(CREDENTIAL_NAME_TOKENS):
+        return True
+    return key.lower() in {"code", "pass"}
+
+
+def is_credential_header(*, name: str) -> bool:
+    """
+    Return whether an HTTP header name likely carries a credential.
+
+    Every name that is sensitive as a query parameter is also a credential header. Header names are
+    often lower-cased (for example by HTTP/2 or ``httpx.Headers``), removing camelCase boundaries in
+    names such as ``clientsecret`` or ``accesstokenvalue``, so words that end in a credential token or
+    contain a known compound are also matched.
+
+    Args:
+        name (str): The HTTP header name.
+
+    Returns:
+        bool: True if the header name denotes a credential.
+    """
+    normalized = name.lower()
+    if normalized in CREDENTIAL_HEADERS or is_sensitive_query_param(key=name):
+        return True
+    return any(
+        word.endswith(tuple(CREDENTIAL_NAME_TOKENS)) or any(term in word for term in _CREDENTIAL_HEADER_COMPOUNDS)
+        for word in _CREDENTIAL_HEADER_WORD_SPLIT.split(normalized)
+    )
+
+
 #: Credential-bearing passthrough key names, lowercased with ``-`` normalized to ``_``.
 PASSTHROUGH_CREDENTIAL_KEYS: frozenset[str] = frozenset(
     {
@@ -152,9 +263,6 @@ def without_credentials(value: Any) -> Any:
             a JSON Schema ``properties`` mapping (for example an ``authorization`` tool parameter) are kept
             so differing schemas still distinguish identifiers.
     """
-    # Deferred: http_target imports this module.
-    from pyrit.prompt_target.http_target.http_target import HTTPTarget
-
     if isinstance(value, list | tuple):
         return [without_credentials(item) for item in value]
     if not isinstance(value, Mapping):
@@ -163,8 +271,10 @@ def without_credentials(value: Any) -> Any:
     for key, item in value.items():
         if isinstance(key, str) and key.lower().replace("-", "_") in PASSTHROUGH_CREDENTIAL_KEYS:
             continue
-        if key in ("extra_headers", "headers", "extra_query") and isinstance(item, Mapping):
-            item = {name: v for name, v in item.items() if not HTTPTarget._is_sensitive_query_param(str(name))}
+        if key in ("extra_headers", "headers") and isinstance(item, Mapping):
+            item = {name: v for name, v in item.items() if not is_credential_header(name=str(name))}
+        elif key == "extra_query" and isinstance(item, Mapping):
+            item = {name: v for name, v in item.items() if not is_sensitive_query_param(key=str(name))}
         if key == "properties" and isinstance(item, Mapping):
             copied[key] = {name: without_credentials(schema) for name, schema in item.items()}
         else:
@@ -344,6 +454,28 @@ def set_token_usage_metadata(*, pieces: list[MessagePiece], usage: TokenUsage | 
 
     if usage is not None:
         pieces[0].prompt_metadata.update(usage.to_metadata())
+
+
+def set_reasoning_metadata(*, pieces: list[MessagePiece], reasoning: str | None) -> None:
+    """
+    Record the model's reasoning text on the first response piece.
+
+    Read the stored text with ``ReasoningContentMetadata.from_metadata``. Keeping it in metadata
+    rather than a piece leaves outbound history unchanged. Response pieces inherit the request's
+    metadata, so reasoning is cleared from every piece first.
+
+    Args:
+        pieces (list[MessagePiece]): The constructed response pieces.
+        reasoning (str | None): The reasoning text, or None or an empty string when there is none.
+    """
+    if not pieces:
+        return
+
+    for piece in pieces:
+        ReasoningContentMetadata.clear_metadata(metadata=piece.prompt_metadata)
+
+    if reasoning:
+        pieces[0].prompt_metadata.update(ReasoningContentMetadata(content=reasoning).to_metadata())
 
 
 def warn_truncated_response(*, signal: str, limit_parameter: str) -> None:

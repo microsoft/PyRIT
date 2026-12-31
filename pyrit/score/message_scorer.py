@@ -79,9 +79,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Release in which the message-shaped batch API is removed, two minor releases out.
-MESSAGE_BATCH_REMOVED_IN = "1.3.0"
-
 
 def extract_objective_from_previous_turn(*, message: Message, memory: MemoryInterface) -> str:
     """
@@ -770,83 +767,6 @@ class MessageScorer(Scorer):
             infer_objective_from_request=False,
             role_filter=None,
             skip_on_error_result=False,
-        )
-
-    async def score_prompts_batch_async(
-        self,
-        *,
-        messages: Sequence[Message],
-        objectives: Sequence[str] | None = None,
-        batch_size: int = 10,
-        role_filter: ChatMessageRole | None = None,
-        skip_on_error_result: bool | None = None,
-        infer_objective_from_request: bool = False,
-    ) -> list[Score]:
-        """
-        Score multiple messages in batches using the provided objectives.
-
-        .. deprecated:: 1.1.0
-            Use ``Scorer.score_batch_async`` with ``MessageScorable`` evidence instead.
-            A ``Scorable`` names the evidence a score points at, so it needs no extra
-            memory lookup to resolve the anchor.
-
-        Args:
-            messages (Sequence[Message]): The messages to be scored.
-            objectives (Sequence[str]): The objectives/tasks based on which the prompts should be scored.
-                Must have the same length as messages.
-            batch_size (int): The maximum batch size for processing prompts. Defaults to 10.
-            role_filter (ChatMessageRole | None): Deprecated compatibility filter.
-            skip_on_error_result (bool | None): Deprecated compatibility policy.
-            infer_objective_from_request (bool): If True and objective is empty, attempt to infer
-                the objective from the request. Defaults to False.
-
-        Returns:
-            list[Score]: A flattened list of Score objects from all scored prompts.
-
-        Raises:
-            ValueError: If objectives is not None and the number of objectives doesn't match
-                the number of messages.
-        """
-        print_deprecation_message(
-            old_item="MessageScorer.score_prompts_batch_async",
-            new_item="Scorer.score_batch_async with MessageScorable evidence",
-            removed_in=MESSAGE_BATCH_REMOVED_IN,
-        )
-        _warn_retired_message_policy(role_filter=role_filter, skip_on_error_result=skip_on_error_result)
-
-        if objectives is None:
-            resolved_objectives = [""] * len(messages)
-        elif len(objectives) != len(messages):
-            raise ValueError("The number of objectives must match the number of messages.")
-        else:
-            resolved_objectives = list(objectives)
-
-        if len(messages) == 0:
-            return []
-
-        if infer_objective_from_request:
-            resolved_objectives = [
-                objective or (await extract_objective_from_previous_turn_async(message=message, memory=self._memory))
-                for message, objective in zip(messages, resolved_objectives, strict=True)
-            ]
-
-        filtered_pairs = [
-            (message, objective)
-            for message, objective in zip(messages, resolved_objectives, strict=True)
-            if _legacy_policy_allows_message(
-                message=message,
-                role_filter=role_filter,
-                skip_on_error_result=bool(skip_on_error_result),
-                scorer=self,
-            )
-        ]
-        if not filtered_pairs:
-            return []
-
-        return await self.score_batch_async(
-            scorables=[MessageScorable.from_message(message) for message, _ in filtered_pairs],
-            expectations=[ScoringExpectation(objective=objective) for _, objective in filtered_pairs],
-            batch_size=batch_size,
         )
 
     @staticmethod
