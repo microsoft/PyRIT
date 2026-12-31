@@ -2,12 +2,22 @@ import { type SubmitEvent, type RefObject, useRef, useState } from 'react'
 
 import type { BuildRunRequestResult, LaunchProblem } from '@/components/Scenarios/scenarioLaunchRequest'
 import { scenariosApi } from '@/services/api'
-import { apiErrorMessage, toApiError } from '@/services/errors'
+import { apiErrorMessage, seedGroupSelectionProblems, selectionProblemsMessage, toApiError } from '@/services/errors'
 import type { ScenarioRunSummary } from '@/types'
 
 interface UseScenarioLaunchInput {
   /** The run request built from the current form, or every problem that keeps it from being built. */
   requestResult: BuildRunRequestResult
+  /**
+   * True while the form's own fields build a request readiness hasn't answered yet, such as while it checks. The
+   * request may still be refused, so the list stays; and `requestResult` may still hold what readiness found for an
+   * earlier request, so Launch scan opens the confirmation, which waits for the answer.
+   */
+  awaitingReadiness: boolean
+  /** Checks the request again, or null while the form's own fields have problems, which another check can't clear. */
+  recheckReadiness: (() => void) | null
+  /** Takes the server's refusal of the request's exact seed groups, so the form marks their rows. */
+  onSelectionRefused: (err: unknown) => void
   /**
    * Brings the list of problems into view and focuses its first entry. The form owns the list and its scroll
    * area; Launch scan calls it once the list has rendered.
@@ -55,6 +65,9 @@ function focusSoon(ref: RefObject<HTMLElement | null>): void {
 /** Own the confirmation dialog and the single in-flight launch for a scenario run. */
 export function useScenarioLaunch({
   requestResult,
+  awaitingReadiness,
+  recheckReadiness,
+  onSelectionRefused,
   revealProblems,
   submitBlocked,
   launchBlocked,
@@ -69,8 +82,8 @@ export function useScenarioLaunch({
   const launchButtonRef = useRef<HTMLButtonElement | null>(null)
   const apiErrorRef = useRef<HTMLDivElement | null>(null)
 
-  // Fixing everything clears the list, so a later problem waits for the next Launch scan.
-  if (showProblems && requestResult.ok) {
+  // Fixing everything, as readiness confirms, clears the list, so a later problem waits for the next Launch scan.
+  if (showProblems && requestResult.ok && !awaitingReadiness) {
     setShowProblems(false)
   }
 
@@ -78,26 +91,39 @@ export function useScenarioLaunch({
     event.preventDefault()
     if (submitBlocked || isSubmittingRef.current) return
     setApiError(null)
-    if (!requestResult.ok) {
-      setShowProblems(true)
-      runSoon(revealProblems)
-      return
+    if (!requestResult.ok && !awaitingReadiness) {
+      if (!showProblems || recheckReadiness === null) {
+        setShowProblems(true)
+        runSoon(revealProblems)
+        return
+      }
+      // The list was already showing, so what it asks for may be fixed outside the form, such as in another tab.
+      recheckReadiness()
     }
     setPreviewOpen(true)
   }
 
+  const closePreview = (): void => {
+    setPreviewOpen(false)
+    // A preview that listed problems leaves them in the form's list, beside the fields that fix them.
+    if (!requestResult.ok) {
+      setShowProblems(true)
+    }
+    focusSoon(launchButtonRef)
+  }
+
   const dismissPreview = (): void => {
     if (!submitting) {
-      setPreviewOpen(false)
-      focusSoon(launchButtonRef)
+      closePreview()
     }
   }
 
   const changePreviewOpen = (open: boolean): void => {
     if (!submitting) {
-      setPreviewOpen(open)
-      if (!open) {
-        focusSoon(launchButtonRef)
+      if (open) {
+        setPreviewOpen(true)
+      } else {
+        closePreview()
       }
     }
   }
@@ -125,7 +151,10 @@ export function useScenarioLaunch({
       setPreviewOpen(false)
       onLaunched(summary)
     } catch (err) {
-      setApiError(apiErrorMessage(toApiError(err)))
+      const error = toApiError(err)
+      const selectionProblems = seedGroupSelectionProblems(error)
+      setApiError(selectionProblemsMessage(selectionProblems ?? []) ?? apiErrorMessage(error))
+      if (selectionProblems) onSelectionRefused(err)
       setPreviewOpen(false)
       focusSoon(apiErrorRef)
     } finally {

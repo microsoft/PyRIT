@@ -11,6 +11,7 @@ interface SearchableMultiComboboxProps {
   testId: string
   className?: string
   ariaLabel?: string
+  disabled?: boolean
   /** Names the filter in the closed text, e.g. "Inputs" gives "Inputs: Image (+1)". */
   summaryPrefix?: string
   /** Offers the typed text as a new choice when no option has that label. */
@@ -36,6 +37,7 @@ export default function SearchableMultiCombobox({
   testId,
   className,
   ariaLabel,
+  disabled = false,
   summaryPrefix,
   allowNew = false,
 }: SearchableMultiComboboxProps) {
@@ -57,6 +59,7 @@ export default function SearchableMultiCombobox({
     <Combobox
       className={className}
       aria-label={ariaLabel}
+      disabled={disabled}
       placeholder={placeholder}
       multiselect
       freeform

@@ -134,6 +134,22 @@ class _ChatCompletionsToolLoopMixin(ABC):
             "max_tool_rounds": self._max_tool_rounds if self._direct_tools or self._tool_providers else None,
         }
 
+    def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """
+        Omit Responses reasoning before Chat Completions validates and serializes history.
+
+        Returns:
+            Sequence[Message]: History without reasoning pieces or messages left empty by their removal.
+        """
+        history: list[Message] = []
+        for message in messages:
+            pieces = [piece for piece in message.message_pieces if piece.converted_value_data_type != "reasoning"]
+            if len(pieces) == len(message.message_pieces):
+                history.append(message)
+            elif pieces:
+                history.append(Message(message_pieces=pieces))
+        return history
+
     def _implied_input_modalities(self) -> frozenset[frozenset[PromptDataType]]:
         """
         Accept tool-call history when tools run locally, since the target's own tool loop produces it.

@@ -55,7 +55,7 @@ describe('buildGithubFeedbackUrl', () => {
       const title = params.get('title') ?? ''
       expect(title.length).toBeLessThanOrEqual(80)
       expect(title.endsWith('…')).toBe(true)
-      expect(title.startsWith('[Co-PyRIT Praise] ')).toBe(true)
+      expect(title.startsWith('[CoPyRIT Praise] ')).toBe(true)
     })
 
     it('omits the contact section when contact is blank or missing', () => {
@@ -92,7 +92,7 @@ describe('buildGithubFeedbackUrl', () => {
         }),
       )
       const body = params.get('body') ?? ''
-      expect(body).toContain('Submitted via Co-PyRIT in-app feedback.')
+      expect(body).toContain('Submitted via CoPyRIT in-app feedback.')
       expect(body).toContain('App version: 1.2.3')
       expect(body).toContain('View: chat')
       expect(body).toContain('Target type: OpenAIChatTarget')
@@ -102,12 +102,12 @@ describe('buildGithubFeedbackUrl', () => {
       const { params: a } = parse(
         buildGithubFeedbackUrl({ category: 'praise', body: 'fab' }),
       )
-      expect(a.get('body') ?? '').not.toContain('Submitted via Co-PyRIT')
+      expect(a.get('body') ?? '').not.toContain('Submitted via CoPyRIT')
 
       const { params: b } = parse(
         buildGithubFeedbackUrl({ category: 'praise', body: 'fab', context: {} }),
       )
-      expect(b.get('body') ?? '').not.toContain('Submitted via Co-PyRIT')
+      expect(b.get('body') ?? '').not.toContain('Submitted via CoPyRIT')
     })
   })
 
@@ -127,10 +127,10 @@ describe('buildGithubFeedbackUrl', () => {
       expect(params.get('labels')).toBe('GUI,bug')
     })
 
-    it('builds a title with the [Co-PyRIT Bug] tag and Describe excerpt', () => {
+    it('builds a title with the [CoPyRIT Bug] tag and Describe excerpt', () => {
       const { params } = parse(buildGithubFeedbackUrl(bug))
       expect(params.get('title')).toBe(
-        '[Co-PyRIT Bug] Chat window crashes when sending an empty message.',
+        '[CoPyRIT Bug] Chat window crashes when sending an empty message.',
       )
     })
 
@@ -179,7 +179,7 @@ describe('buildGithubFeedbackUrl', () => {
     it('uses the Solution as the title excerpt', () => {
       const { params } = parse(buildGithubFeedbackUrl(feature))
       expect(params.get('title')).toBe(
-        '[Co-PyRIT Feature request] Persist chat history across restarts.',
+        '[CoPyRIT Feature request] Persist chat history across restarts.',
       )
     })
 
@@ -219,7 +219,7 @@ describe('buildGithubFeedbackUrl', () => {
   describe('praise category', () => {
     const praise: FeedbackInput = {
       category: 'praise',
-      body: 'Co-PyRIT cut my red-team setup time in half — thank you!',
+      body: 'CoPyRIT cut my red-team setup time in half — thank you!',
     }
 
     it('selects the praise template and adds praise label', () => {
@@ -233,10 +233,10 @@ describe('buildGithubFeedbackUrl', () => {
       expect(params.get('body') ?? '').toContain('#### What do you love?')
     })
 
-    it('builds a title with the [Co-PyRIT Praise] tag', () => {
+    it('builds a title with the [CoPyRIT Praise] tag', () => {
       const { params } = parse(buildGithubFeedbackUrl(praise))
       expect(params.get('title')).toBe(
-        '[Co-PyRIT Praise] Co-PyRIT cut my red-team setup time in half — thank you!',
+        '[CoPyRIT Praise] CoPyRIT cut my red-team setup time in half — thank you!',
       )
     })
   })

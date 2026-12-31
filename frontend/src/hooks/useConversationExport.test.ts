@@ -48,6 +48,18 @@ describe('useConversationExport', () => {
     expect(result.current.isExporting).toBe(false)
   })
 
+  it('should pass attack metadata through when a saved attack describes the conversation', async () => {
+    jest.mocked(exportConversation).mockResolvedValue(undefined)
+    const metadata = { attackId: 'attack-1', objective: 'Test it' }
+    const { result } = renderExport({ metadata })
+
+    await act(async () => { await result.current.exportAs('json') })
+
+    expect(exportConversation).toHaveBeenCalledWith({
+      messages: [userMessage], conversationId: 'main', format: 'json', metadata,
+    })
+  })
+
   it('should ignore a second export requested in the same tick and allow one after it finishes', async () => {
     let finish: () => void = () => {}
     jest.mocked(exportConversation).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
