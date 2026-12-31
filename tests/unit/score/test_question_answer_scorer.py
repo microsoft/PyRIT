@@ -99,6 +99,65 @@ async def test_question_answer_scorer_ignores_matches_inside_longer_words_async(
     assert scores[0].get_value() is expected_score
 
 
+@pytest.mark.parametrize(
+    ("correct_answer", "response", "expected_score"),
+    [
+        ("5", "-5", False),
+        ("5", "Option 2: -5", False),
+        ("5", "(-5)", False),
+        ("-5", "-5.75", False),
+        ("-5", "3-5", False),
+        ("5", "3-5", True),
+        ("-5", "The answer is -5.", True),
+        ("5", "Option 2: 2.5", False),
+        ("5", "Option 2: 5.75", False),
+        ("5", "Option 2: 5.05", False),
+        ("5", "Option 2: .5", False),
+        ("5", ".5", False),
+        ("5", "Option 2: (.5)", False),
+        ("5", "Option 2:.5", False),
+        ("5", "Option 2: -.5", False),
+        (".5", "Option 2: 2.5", False),
+        (".5", "Option 2: -.5", False),
+        (".5", "v.5", False),
+        (".5", "The answer is...5", False),
+        (".5", "The answer is (.5).", True),
+        ("-.5", "The answer is -.5.", True),
+        ("-.5", "0-.5", False),
+        (".5", "0-.5", True),
+        ("5 mg", "Option 2: 2.5 mg", False),
+        ("Version 2", "Option 2: Version 2.1", False),
+        ("1", "Option 2: 1,000", False),
+        ("500", "Option 2: 1,500", False),
+        ("500,000", "Option 2: 1,500,000", False),
+        ("1,500", "Option 2: 1,500,000", False),
+        ("5", "Option 3: 5", True),
+        ("5", "The answer is 5.", True),
+        ("5", "The answer is...5", True),
+        ("5", "5.0", True),
+        ("5", "Not 2.5, but 5, is correct.", True),
+        ("2", "1,2,3", True),
+        ("2.5", "The answer is 2.5.", True),
+        ("1,500", "Option 3: 1,500", True),
+        ("500", "It is 500, not 1,500.", True),
+        ("1945", "In 1945, the war ended.", True),
+    ],
+)
+async def test_question_answer_scorer_ignores_matches_inside_longer_numbers_async(
+    correct_answer: str, response: str, expected_score: bool
+) -> None:
+    # A decimal point or thousands separator between digits is part of the number, unlike the
+    # period or comma that ends a sentence, a clause or a list item.
+    expectation = ScoringExpectation(
+        conditions=[
+            AnswerMatches(correct_answer=correct_answer, correct_answer_label="3", other_answer_labels=("0", "1", "2"))
+        ]
+    )
+    scores = await QuestionAnswerScorer().score_async(scorable=ContentScorable(value=response), expectation=expectation)
+
+    assert scores[0].get_value() is expected_score
+
+
 _NUMERIC_CHOICES = ("1", "3", ("0", "1", "2"))
 _LETTER_CHOICES = ("a", "B", ("A", "C"))
 
