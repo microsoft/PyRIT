@@ -200,10 +200,7 @@ class TestAttackResultToSummary:
         ar = _make_attack_result(name="My Attack")
         ar.operator = "alice"
         ar.operation = "nightly"
-        stats = ConversationStats(
-            message_count=1,
-            labels={"operator": "legacy", "operation": "legacy", "environment": "test"},
-        )
+        stats = ConversationStats(message_count=1, labels={"environment": "test"})
 
         summary = await attack_result_to_summary_async(ar, stats=stats)
 
@@ -330,21 +327,6 @@ class TestAttackResultToSummary:
         summary = await attack_result_to_summary_async(ar, stats=stats)
 
         assert summary.labels == {"env": "prod", "team": "red", "test_ar_label": "test_ar_value"}
-
-    async def test_legacy_attribution_keys_are_not_merged_into_labels(self) -> None:
-        """Conversation-level legacy attribution keys do not leak into canonical labels."""
-        ar = _make_attack_result()
-        stats = ConversationStats(
-            message_count=1,
-            labels={"operator": "alice", "operation": "op_red", "env": "prod"},
-        )
-
-        summary = await attack_result_to_summary_async(ar, stats=stats)
-
-        assert summary.labels == {
-            "env": "prod",
-            "test_ar_label": "test_ar_value",
-        }
 
     async def test_conversation_labels_take_precedence_on_collision(self) -> None:
         """Test that conversation-level labels override attack-result labels on key collision."""

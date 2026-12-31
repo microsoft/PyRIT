@@ -19,6 +19,7 @@ import type {
   RegisteredComponentReference,
   TargetInstance,
 } from '@/types'
+import { splitOperatorLabel } from '@/utils/attackAttribution'
 import {
   canBranchFirstPrompt, draftDataTypes, draftMessageToComposer, editorTargetDisabledReason,
   historyReplayDisabledReason, toConversationDraft,
@@ -212,7 +213,7 @@ export function useConversationCopy(options: UseConversationCopyOptions): Conver
         const response = await attacksApi.createAttack({
           target_registry_name: target?.target_registry_name,
           objective: objective || undefined,
-          labels,
+          ...splitOperatorLabel(labels),
           ...(defaultChatScorer === null || objective.trim() && defaultChatScorer
             ? { chat_scorer: defaultChatScorer } : {}),
         })

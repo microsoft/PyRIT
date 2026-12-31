@@ -10,7 +10,6 @@ from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.scorer import Scorer, ScoringValueSource
 
 if TYPE_CHECKING:
-    from pyrit.prompt_target import PromptTarget
     from pyrit.score.message_scorable_resolver import MessageScorableResolver
     from pyrit.score.scorer_evaluation.scorer_metrics import HarmScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
@@ -92,7 +91,6 @@ class MessageFloatScaleScorer(FloatScaleScorer, MessageScorer):
         self,
         *,
         validator: ScorerPromptValidator,
-        chat_target: PromptTarget | None = None,
         message_resolver: MessageScorableResolver | None = None,
         value_source: ScoringValueSource = "converted",
     ) -> None:
@@ -101,12 +99,10 @@ class MessageFloatScaleScorer(FloatScaleScorer, MessageScorer):
 
         Args:
             validator: A validator object used to validate scores.
-            chat_target: Deprecated validation-only parameter, removed in 1.4.0.
             message_resolver: Message evidence resolver.
             value_source: Piece representation to score: ``"converted"`` or ``"original"``.
         """
         super().__init__(
-            chat_target=chat_target,
             validator=validator,
             message_resolver=message_resolver,
             value_source=value_source,

@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 
 import pytest
 
-import pyrit.models.seeds.seed_simulated_conversation as simulated_conversation_module
 from pyrit.backend.services import ScenarioService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
@@ -30,6 +29,7 @@ from pyrit.models import (
     TargetIdentifier,
 )
 from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.models.seeds.seed_record import _SIMULATED_PROMPT_LOADERS
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import DatasetConstraintError, IncompatibleTechniquePolicy, ScenarioRunner
@@ -254,11 +254,11 @@ async def test_configured_estimate_counts_the_selection_without_loading_legacy_t
             registry_name="explicit", identifier_hash=scorer.get_identifier().hash
         ),
     )
-    loader = MagicMock(side_effect=simulated_conversation_module.resolve_prompt_source)
+    loader = MagicMock(side_effect=SeedPrompt.from_yaml_file)
     template = MagicMock(side_effect=SeedPrompt.from_yaml_with_required_parameters)
     with (
         patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorers),
-        patch.object(simulated_conversation_module, "resolve_prompt_source", loader),
+        patch.dict(_SIMULATED_PROMPT_LOADERS, dict.fromkeys(_SIMULATED_PROMPT_LOADERS, loader)),
         patch.object(SeedPrompt, "from_yaml_with_required_parameters", template),
         patch.object(PromptTarget, "send_prompt_async", side_effect=AssertionError("target call")),
         patch.object(ScenarioRunner, "prepare_async", side_effect=AssertionError("launch")),

@@ -9,7 +9,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from pydantic import ValidationError
@@ -33,6 +33,35 @@ if TYPE_CHECKING:
 
 MAX_FAILURE_MESSAGE_LENGTH = 1_024
 _MAX_LOCATION_PART_LENGTH = 64
+
+
+def _replace_removed_class(payload: dict[str, Any]) -> dict[str, Any]:
+    """
+    Read an entry saved under a removed class as the class that replaced it.
+
+    ``TaskFramingConverter`` was replaced by ``PromptTemplateConverter``, which does the same with the template under
+    another name and no default one. PyRIT versions that have both can read either, so this isn't a new format.
+
+    Args:
+        payload (dict[str, Any]): The stored document, not yet checked.
+
+    Returns:
+        dict[str, Any]: The document under the current class, or as it is if its class wasn't removed.
+    """
+    params = payload.get("params", {})
+    if (
+        payload.get("class_module") != "pyrit.converter.task_framing_converter"
+        or payload.get("class_name") != "TaskFramingConverter"
+        or not isinstance(params, dict)
+    ):
+        return payload
+    kept = {name: value for name, value in params.items() if name != "task_template"}
+    return {
+        **payload,
+        "class_module": "pyrit.converter.prompt_template_converter",
+        "class_name": "PromptTemplateConverter",
+        "params": {"template": params.get("task_template", "TASK is '{{ prompt }}'"), **kept},
+    }
 
 
 def shorten_text(text: str, *, limit: int) -> str:
@@ -315,7 +344,7 @@ class RegistryRecipeStorage(FileDocumentStorage):
                 name=name, version=version, reason=RestoreFailureReason.NEWER_SCHEMA_VERSION, message=message
             )
         try:
-            recipe = model.model_validate(payload)
+            recipe = model.model_validate(_replace_removed_class(payload))
             return StoredRecipe(ref=SavedEntryRef(kind=self._kind, name=name), recipe=recipe, version=version)
         except ValidationError as error:
             # pydantic stops at a fixed depth and reports it as a recursion error, though a JSON file can't hold a

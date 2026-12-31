@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -20,7 +21,6 @@ from pyrit.executor.attack import (
     SequentialAttack,
     SequentialChildAttack,
 )
-from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     AttackResult,
@@ -65,43 +65,37 @@ class TestOperationAdmission:
         assert attack.setup_count == attack.perform_count == 0
         assert await sqlite_instance.get_attack_results_async() == []
 
-    async def test_name_label_links_saved_operation_and_keeps_the_name_async(
-        self, sqlite_instance: MemoryInterface
+    @pytest.mark.parametrize("with_id", [False, True])
+    @pytest.mark.parametrize("source", ["memory_labels", "GLOBAL_MEMORY_LABELS"])
+    async def test_name_label_rejected_before_setup_or_target_async(
+        self, sqlite_instance: MemoryInterface, source: str, with_id: bool
     ) -> None:
-        operation = await sqlite_instance.add_operation_async(Operation(name="Old"))
-        attack = PromptSendingAttack(objective_target=MockPromptTarget())
-        with pytest.warns(DeprecationWarning, match="operation_id"):
-            result = await attack.execute_async(objective="objective", memory_labels={"operation": " OLD", "x": "y"})
-        assert result.operation_id == operation.id
-        saved = (await sqlite_instance.get_attack_results_async(attack_result_ids=[result.attack_result_id]))[0]
-        assert (saved.operation_id, saved.operation, saved.labels) == (operation.id, " OLD", {"x": "y"})
-        by_name = await sqlite_instance.get_attack_results_async(operation=[" OLD"])
-        by_id = await sqlite_instance.get_attack_results_async(operation_ids=[operation.id])
-        assert [found.attack_result_id for found in by_name] == [result.attack_result_id]
-        assert [found.attack_result_id for found in by_id] == [result.attack_result_id]
-
-    async def test_unknown_name_is_kept_without_an_operation_id_async(self, sqlite_instance: MemoryInterface) -> None:
-        attack = PromptSendingAttack(objective_target=MockPromptTarget())
-        with pytest.warns(DeprecationWarning, match="operation_id"):
-            result = await attack.execute_async(objective="objective", memory_labels={"operation": "missing"})
-        assert result.operation_id is None
-        found = await sqlite_instance.get_attack_results_async(operation=["missing"])
-        assert [(saved.attack_result_id, saved.operation_id) for saved in found] == [(result.attack_result_id, None)]
-
-    async def test_global_name_applies_only_to_unattributed_standalone_runs_async(
-        self, sqlite_instance: MemoryInterface
-    ) -> None:
-        global_operation = await sqlite_instance.add_operation_async(Operation(name="Global"))
-        chosen = await sqlite_instance.add_operation_async(Operation(name="Chosen"))
-        with patch.dict("os.environ", {"GLOBAL_MEMORY_LABELS": '{"operation": "global", "x": "y"}'}):
+        operation = await sqlite_instance.add_operation_async(Operation(name="Saved"))
+        labels = {"operation": "Saved"}
+        with patch.dict("os.environ", {source: str(labels)} if source == "GLOBAL_MEMORY_LABELS" else {}):
             attack = AdmissionProbe()
-        assert attack._memory_labels == {"x": "y"}
-        assert (await attack.execute_async(objective="objective")).operation_id == global_operation.id
-        assert (await attack.execute_async(objective="objective", operation_id=chosen.id)).operation_id == chosen.id
-        context = AttackContext(params=AttackParameters(objective="objective"))
-        context._attribution = AttackResultAttribution(parent_id=str(uuid4()), parent_collection="scenario")
-        context._persist_attack_result = False
-        assert (await attack.execute_with_context_async(context=context)).operation_id is None
+        with pytest.raises(ValueError, match=f"{source} contains 'operation'.*Remove it from {source}.*operation_id"):
+            await attack.execute_async(
+                objective="objective",
+                operation_id=operation.id if with_id else None,
+                memory_labels=labels if source == "memory_labels" else None,
+            )
+        assert attack.setup_count == attack.perform_count == 0
+        assert await sqlite_instance.get_attack_results_async() == []
+
+    @pytest.mark.parametrize("fail", [False, True])
+    async def test_operator_label_becomes_the_results_operator_async(
+        self, sqlite_instance: MemoryInterface, fail: bool
+    ) -> None:
+        target = MockPromptTarget()
+        if fail:
+            target._send_prompt_to_target_async = AsyncMock(side_effect=RuntimeError("Probe failed"))
+        with patch.dict("os.environ", {"GLOBAL_MEMORY_LABELS": '{"operator": "alice", "team": "red"}'}):
+            attack = PromptSendingAttack(objective_target=target)
+        with pytest.raises(RuntimeError) if fail else nullcontext():
+            await attack.execute_async(objective="objective", memory_labels={"x": "y"})
+        saved = (await sqlite_instance.get_attack_results_async(operator="alice"))[0]
+        assert (saved.operator, saved.labels) == ("alice", {"team": "red", "x": "y"})
 
     @pytest.mark.parametrize("persist", [False, True])
     async def test_operation_id_stamped_on_success_async(self, sqlite_instance: MemoryInterface, persist: bool) -> None:

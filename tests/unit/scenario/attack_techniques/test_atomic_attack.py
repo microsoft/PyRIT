@@ -1061,41 +1061,6 @@ class TestAtomicAttackFilterSeedGroupsByCompletedHashes:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-class TestAtomicAttackRestrictSeedGroupsToHashes:
-    """Tests for the deprecated ``keep_seed_groups_with_hashes`` keep-set filter."""
-
-    def test_keeps_only_listed_hashes(self, mock_attack, sample_seed_groups):
-        from pyrit.common.utils import to_sha256
-
-        atomic = AtomicAttack(
-            attack_technique=AttackTechnique(attack=mock_attack),
-            seed_groups=sample_seed_groups,
-            atomic_attack_name="test",
-        )
-        keep = {to_sha256("objective1"), to_sha256("objective3")}
-        with pytest.warns(DeprecationWarning, match="keep_seed_groups_with_hashes"):
-            retained = atomic.keep_seed_groups_with_hashes(hashes=keep)
-
-        assert {sg.objective.value for sg in atomic.seed_groups} == {"objective1", "objective3"}
-        assert retained == keep
-
-    def test_retained_set_excludes_missing_hashes(self, mock_attack, sample_seed_groups):
-        from pyrit.common.utils import to_sha256
-
-        atomic = AtomicAttack(
-            attack_technique=AttackTechnique(attack=mock_attack),
-            seed_groups=sample_seed_groups,
-            atomic_attack_name="test",
-        )
-        keep = {to_sha256("objective1"), to_sha256("not-in-dataset")}
-        with pytest.warns(DeprecationWarning, match="keep_seed_groups_with_hashes"):
-            retained = atomic.keep_seed_groups_with_hashes(hashes=keep)
-
-        assert {sg.objective.value for sg in atomic.seed_groups} == {"objective1"}
-        assert retained == {to_sha256("objective1")}
-
-
-@pytest.mark.usefixtures("patch_central_database")
 class TestAtomicAttackDuplicateObjectiveValidation:
     """``AtomicAttack.__init__`` enforces objective-hash uniqueness within a
     single atomic attack so resume can use the hash as a stable identity."""

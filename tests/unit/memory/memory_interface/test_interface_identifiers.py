@@ -301,7 +301,9 @@ async def test_get_identifiers_common_filters_and_result_semantics(
 
 async def test_get_identifiers_rejects_missing_identifier_json(sqlite_instance: MemoryInterface) -> None:
     identifier_hash = "0" * 64
-    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=None))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[TargetIdentifierEntry(hash=identifier_hash, identifier_json=None)]
+    )
 
     with pytest.raises(MemoryDataException, match="has no identifier JSON"):
         (await sqlite_instance.get_target_identifiers_async(identifier_hashes=[identifier_hash]))
@@ -310,7 +312,10 @@ async def test_get_identifiers_rejects_missing_identifier_json(sqlite_instance: 
 async def test_get_identifiers_rejects_hash_mismatch(sqlite_instance: MemoryInterface) -> None:
     target = TargetIdentifier(class_name="Target", class_module="tests.unit.memory")
     identifier_hash = "f" * 64
-    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=target.model_dump()))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries,
+        entries=[TargetIdentifierEntry(hash=identifier_hash, identifier_json=target.model_dump())],
+    )
 
     with pytest.raises(MemoryDataException, match="does not match its stored JSON hash"):
         (await sqlite_instance.get_target_identifiers_async(identifier_hashes=[identifier_hash]))
@@ -325,18 +330,25 @@ async def test_get_identifiers_lists_a_row_keyed_by_its_recorded_hash_as_its_typ
     )
     typed = TargetIdentifier.from_component_identifier(plain)
     assert typed.hash != plain.hash
-    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=plain.hash, identifier_json=plain.model_dump()))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries,
+        entries=[TargetIdentifierEntry(hash=plain.hash, identifier_json=plain.model_dump())],
+    )
 
     assert await sqlite_instance.get_target_identifiers_async() == [typed]
 
-    sqlite_instance._insert_entry(TargetIdentifierEntry.from_domain_model(typed))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[TargetIdentifierEntry.from_domain_model(typed)]
+    )
 
     assert await sqlite_instance.get_target_identifiers_async() == [typed]
 
 
 async def test_get_identifiers_rejects_hashless_row_not_keyed_by_its_json(sqlite_instance: MemoryInterface) -> None:
     document = {"class_name": "Target", "class_module": "tests.unit.memory"}
-    sqlite_instance._insert_entry(TargetIdentifierEntry(hash="f" * 64, identifier_json=document))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[TargetIdentifierEntry(hash="f" * 64, identifier_json=document)]
+    )
 
     with pytest.raises(
         MemoryDataException, match="Identifier row f{64} in TargetIdentifiers does not match its stored JSON"
@@ -355,8 +367,13 @@ async def test_get_identifiers_skips_sentinel_rows_whatever_hash_keys_them(
         "model-hash": ComponentIdentifier.model_validate(sentinel).hash,
         "other": "f" * 64,
     }[keying]
-    sqlite_instance._insert_entry(AtomicAttackIdentifierEntry(hash=identifier_hash, identifier_json=sentinel))
-    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=sentinel))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries,
+        entries=[AtomicAttackIdentifierEntry(hash=identifier_hash, identifier_json=sentinel)],
+    )
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[TargetIdentifierEntry(hash=identifier_hash, identifier_json=sentinel)]
+    )
 
     assert await sqlite_instance.get_atomic_attack_identifiers_async() == []
     assert await sqlite_instance.get_target_identifiers_async() == []
@@ -374,6 +391,8 @@ async def test_get_identifiers_skips_hashless_row_keyed_by_its_json(
 ) -> None:
     # Revision b8e2d4f6a0c3 keys each value without a usable hash by the SHA-256 of its JSON.
     identifier_hash = hashlib.sha256(json.dumps(document, sort_keys=True).encode("utf-8")).hexdigest()
-    sqlite_instance._insert_entry(TargetIdentifierEntry(hash=identifier_hash, identifier_json=document))
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=[TargetIdentifierEntry(hash=identifier_hash, identifier_json=document)]
+    )
 
     assert await sqlite_instance.get_target_identifiers_async() == []

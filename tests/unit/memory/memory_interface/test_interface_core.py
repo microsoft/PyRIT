@@ -66,8 +66,10 @@ async def test_get_all_embeddings_delegates_to_query(sqlite_instance: MemoryInte
     query_entries.assert_called_once_with(EmbeddingDataEntry)
 
 
-def test_query_entries_applies_limit(sqlite_instance: MemoryInterface):
-    assert sqlite_instance._query_entries(PromptMemoryEntry, limit=1) == []
+async def test_query_entries_applies_limit(sqlite_instance: MemoryInterface):
+    assert (
+        await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, PromptMemoryEntry, limit=1)
+    ) == []
 
 
 def test_query_entries_rolls_back_on_error(sqlite_instance: MemoryInterface):
@@ -79,13 +81,13 @@ def test_query_entries_rolls_back_on_error(sqlite_instance: MemoryInterface):
             sqlite_instance._query_entries(PromptMemoryEntry)
 
 
-def test_insert_entry_rolls_back_on_error(sqlite_instance: MemoryInterface):
+async def test_insert_entry_rolls_back_on_error(sqlite_instance: MemoryInterface):
     session = MagicMock()
     session.commit.side_effect = SQLAlchemyError("insert failed")
 
     with patch.object(sqlite_instance, "_get_session", return_value=session):
         with pytest.raises(SQLAlchemyError, match="insert failed"):
-            sqlite_instance._insert_entry(MagicMock())
+            await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entries, entries=[MagicMock()])
 
     session.rollback.assert_called_once()
 

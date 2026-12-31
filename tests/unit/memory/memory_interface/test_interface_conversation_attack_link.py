@@ -54,8 +54,8 @@ async def test_memory_does_not_infer_ownership_from_execution(sqlite_instance: M
         await _register_async(sqlite_instance, "conv-a")
 
     assert await _owner_async(sqlite_instance, "conv-a") is None
-    [entry] = sqlite_instance._query_entries(
-        ConversationEntry, conditions=ConversationEntry.conversation_id == "conv-a"
+    [entry] = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, ConversationEntry, conditions=ConversationEntry.conversation_id == "conv-a"
     )
     assert entry.attack_result_id is None
 

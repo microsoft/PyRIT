@@ -4,18 +4,12 @@
 """
 Tell the author of a scenario written for an earlier PyRIT version what changed, when the class is defined.
 
-Remove in 1.5.0, with ``Scenario.__new__`` and the ``removed_arguments`` parameter. The two ``TARGET_REQUIREMENTS``
-members go in 1.4.0.
+Remove in 1.5.0, with ``Scenario.__new__`` and the ``removed_arguments`` parameter.
 """
 
 from __future__ import annotations
 
-import inspect
-from dataclasses import replace
-from typing import TYPE_CHECKING, Any
-
-from pyrit.common import print_deprecation_message
-from pyrit.prompt_target import TargetRequirements
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -25,6 +19,7 @@ if TYPE_CHECKING:
 #: What a scenario could override in PyRIT 1.2, and what to write now.
 _REPLACED_MEMBERS: dict[str, str] = {
     "SUPPORTS_TECHNIQUE_CONVERTERS": "UNSUPPORTED_PARAMETERS = frozenset({'technique_converters'})",
+    "TARGET_REQUIREMENTS": "REQUIREMENTS = ScenarioRequirements(objective_target=...)",
     "USES_DATASET_SIZE_LIMIT": "REQUIRED_DATASETS for datasets every run reads in full, or DATASET_OPTIONS",
     "_apply_scorer_block_policy": "RAISE_IF_DEFAULT_SCORER_BLOCKS",
     "_build_initial_scenario_metadata": "what to save to context.run_metadata, in _build_atomic_attacks_async",
@@ -160,54 +155,3 @@ def refuse_replaced_members(scenario_class: type[Scenario], *, base: type[Scenar
                 raise TypeError(
                     f"{owner.__name__}.{name} is no longer used: ScenarioRunner runs every scenario. Remove it."
                 )
-
-
-class _DeprecatedTargetRequirements:
-    """
-    Reads the PyRIT 1.2 ``TARGET_REQUIREMENTS`` attribute as ``REQUIREMENTS.objective_target``, with a warning.
-
-    Remove in 1.4.0, together with ``move_target_requirements``.
-    """
-
-    def __get__(self, instance: Scenario | None, owner: type[Scenario]) -> TargetRequirements:
-        """
-        Read the attribute.
-
-        Returns:
-            TargetRequirements: What the scenario needs from the objective target.
-        """
-        print_deprecation_message(
-            old_item=f"{owner.__name__}.TARGET_REQUIREMENTS",
-            new_item=f"{owner.__name__}.REQUIREMENTS.objective_target",
-            removed_in="1.4.0",
-        )
-        return owner.REQUIREMENTS.objective_target
-
-
-def move_target_requirements(scenario_class: type[Scenario]) -> bool:
-    """
-    Move a PyRIT 1.2 ``TARGET_REQUIREMENTS`` declaration into ``REQUIREMENTS.objective_target``.
-
-    Args:
-        scenario_class (type[Scenario]): The new class.
-
-    Returns:
-        bool: Whether it had one. The caller then warns, so that the warning points at the class.
-
-    Raises:
-        TypeError: If it declares both.
-    """
-    # Looked up through the MRO, so a mixin listed before the scenario base is found as PyRIT 1.2 found it.
-    target_requirements: Any = inspect.getattr_static(scenario_class, "TARGET_REQUIREMENTS")
-    if isinstance(target_requirements, _DeprecatedTargetRequirements):
-        return False
-    declared = scenario_class.__dict__.get("REQUIREMENTS")
-    if declared is not None and declared.objective_target != TargetRequirements():
-        raise TypeError(
-            f"{scenario_class.__name__} declares its objective target requirement twice. "
-            "Keep only REQUIREMENTS = ScenarioRequirements(objective_target=...)."
-        )
-    scenario_class.REQUIREMENTS = replace(scenario_class.REQUIREMENTS, objective_target=target_requirements)
-    # Replace the moved value, and shadow any mixin's, so reads and subclasses see the enforced requirement.
-    scenario_class.TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
-    return True

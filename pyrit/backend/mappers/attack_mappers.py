@@ -265,7 +265,7 @@ async def attack_result_to_summary_async(
 
     Args:
         ar: The domain AttackResult.
-        stats: Pre-aggregated conversation stats (from ``get_conversation_stats``).
+        stats: Pre-aggregated conversation stats (from ``get_conversation_stats_async``).
         operation_name: The current name of the saved Operation, when the attack has one.
             Legacy attacks without an Operation ID show their historical name instead.
         scoring_inputs: Effective inputs resolved against the current registry by the service.
@@ -275,10 +275,6 @@ async def attack_result_to_summary_async(
     Returns:
         AttackSummary view ready for the API response.
     """
-    labels = dict(ar.labels) if ar.labels else {}
-    labels.update(stats.labels or {})
-    labels.pop("operator", None)
-    labels.pop("operation", None)
     created_at, updated_at = _resolve_summary_timestamps(ar)
 
     data = {name: getattr(ar, name) for name in AttackResult.model_fields}
@@ -294,7 +290,7 @@ async def attack_result_to_summary_async(
             ScoreView.from_domain(ar.automated_score, is_objective_score=True) if ar.automated_score else None
         ),
         human_score=ScoreView.from_domain(ar.human_score, is_objective_score=True) if ar.human_score else None,
-        labels=labels,
+        labels={**ar.labels, **(stats.labels or {})},
         operation_name=operation_name if ar.operation_id is not None else ar.operation,
         message_count=stats.message_count,
         last_message_preview=format_last_message_preview(
@@ -397,7 +393,7 @@ def _score_lookup_key(*, piece: MessagePiece) -> str:
     Compute the score-lookup key for a piece.
 
     Scores are linked to the piece's ``original_prompt_id`` (set by
-    ``MemoryInterface.add_scores_to_memory``), which equals ``piece.id``
+    ``MemoryInterface.add_scores_to_memory_async``), which equals ``piece.id``
     for original pieces and points at the original for duplicates.
 
     Returns:

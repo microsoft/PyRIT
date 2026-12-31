@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from dataclasses import asdict
 from decimal import ROUND_CEILING, FloatOperation, Inexact, Rounded, Subnormal, localcontext
 from itertools import product
 
@@ -13,7 +12,6 @@ from pyrit.analytics import (
     compute_outcome_statistics,
 )
 from pyrit.analytics.outcome_statistics import compute_objective_verdict, success_percentage
-from pyrit.analytics.result_analysis import _compute_stats
 from pyrit.models import (
     AttackAnalyticsStatistics,
     AttackOutcome,
@@ -59,7 +57,7 @@ def test_both_denominators_use_the_same_selected_outcome_counts(
     assert isinstance(statistics, AttackStats)
 
 
-def test_string_and_enum_counts_share_one_model_and_legacy_adapter() -> None:
+def test_string_and_enum_counts_share_one_model() -> None:
     counts = {"success": 3, "failure": 1, "error": 2}
     statistics = compute_outcome_statistics(counts)
     assert statistics == compute_outcome_statistics({AttackOutcome(name): value for name, value in counts.items()})
@@ -67,14 +65,6 @@ def test_string_and_enum_counts_share_one_model_and_legacy_adapter() -> None:
     assert statistics.success_rate == 0.75
     assert statistics.success_rate_all == 0.5
     assert statistics.undetermined == 0
-    assert asdict(_compute_stats(successes=3, failures=1, errors=2, undetermined=0)) == {
-        "success_rate": 0.75,
-        "total_decided": 4,
-        "successes": 3,
-        "failures": 1,
-        "errors": 2,
-        "undetermined": 0,
-    }
 
 
 def test_empty_population_rates_are_unavailable_not_zero() -> None:

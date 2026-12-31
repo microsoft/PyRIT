@@ -174,10 +174,11 @@ their own sign-in.
 A saved target records the create request without its name: the target type, `auth_mode`, the parameters as the
 API accepted them, and the name of the server credential it uses, if any (never the key). Restore sends it through
 the same create, so it passes the same checks and follows the class's constructor. A class that moves within PyRIT
-still restores. Renaming or removing a class or a constructor parameter changes the saved format: such a change
-raises `schema_version` and adds a migration for older files, with a test that restores one. A file that still
-doesn't match fails to restore with the reason, and the backend stays not ready until the file is fixed or deleted,
-so nothing runs without the saved target.
+still restores. Renaming or removing a class or a constructor parameter breaks files saved before it, so such a
+change also reads those files under the new name, with a test that restores one. It raises `schema_version` only if
+an older PyRIT couldn't read what the new one saves, since the older one then refuses every file saved after that. A
+file that still doesn't match fails to restore with the reason, and the backend stays not ready until the file is
+fixed or deleted, so nothing runs without the saved target.
 
 #### Target health
 
@@ -658,7 +659,7 @@ missing, duplicate, non-file, and unreferenced media parts are rejected. Media
 in any of a simulated conversation's three inline system-prompt fields follows
 the same explicit-type, multipart, ownership, and shared-reference rules. Those
 fields remain canonical `SeedPrompt` objects, not arbitrary configuration files.
-Nested prompt types must be explicit, and deprecated simulation `*_system_prompt_path`
+Nested prompt types must be explicit, and simulation `*_system_prompt_path`
 inputs are rejected before construction. Simulation configuration persists nested
 prompt values, types, parameters, and response schemas using its canonical serializer,
 not nested descriptive metadata. Adversarial association prompts remain text-only
@@ -938,11 +939,6 @@ source results keep their original strategy types.
 New and edited manual objectives are marked as non-placeholder, so even the literal
 `"Manual attack via GUI"` is preserved in summaries. Unmarked historical manual
 placeholders retain their legacy empty-summary behavior.
-
-Until PyRIT 1.4, `name` remains a deprecated input alias for `objective`, with
-the same text validation. When `objective` is omitted or null, `name` supplies
-the goal. If both are non-null they must match exactly, including empty strings;
-conflicts return 422 rather than silently discarding either value.
 
 This fixes new results, not existing malformed identifiers. Older manual results
 may have their initial objective stored as the strategy class name. History,

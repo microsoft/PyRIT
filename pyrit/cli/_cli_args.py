@@ -15,35 +15,22 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import inspect
+import functools
 import json
-import logging
 import shlex
 import sys
 from enum import StrEnum
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, get_args
 from uuid import UUID
 
-from pyrit.common import print_deprecation_message
 from pyrit.common.cli_helpers import (
     CONFIG_FILE_HELP,
-    validate_log_level,
-    validate_log_level_argparse,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from pyrit.models import Parameter
-
-# ---------------------------------------------------------------------------
-# Database type constants
-# ---------------------------------------------------------------------------
-IN_MEMORY = "InMemory"
-SQLITE = "SQLite"
-AZURE_SQL = "AzureSQL"
-
 
 # ---------------------------------------------------------------------------
 # Scenario-results views
@@ -97,25 +84,6 @@ def parse_scenario_result_view(raw: str) -> ScenarioResultView:
 # ---------------------------------------------------------------------------
 # Pure validators
 # ---------------------------------------------------------------------------
-
-
-def validate_database(*, database: str) -> str:
-    """
-    Validate database type.
-
-    Args:
-        database: Database type string.
-
-    Returns:
-        Validated database type.
-
-    Raises:
-        ValueError: If database type is invalid.
-    """
-    valid_databases = [IN_MEMORY, SQLITE, AZURE_SQL]
-    if database not in valid_databases:
-        raise ValueError(f"Invalid database type: {database}. Must be one of: {', '.join(valid_databases)}")
-    return database
 
 
 def validate_integer(value: str, *, name: str = "value", min_value: int | None = None) -> int:
@@ -243,103 +211,25 @@ def build_seed_group_query_fields(args: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _argparse_validator(validator_func: Callable[..., Any]) -> Callable[[Any], Any]:
+def _argparse_validator(validator_func: Callable[[str], Any]) -> Callable[[str], Any]:
     """
-    Adapt a validator to argparse by converting ValueError to ArgumentTypeError.
-
-    This decorator adapts our keyword-only validators for use with argparse's type= parameter.
-    It handles two challenges:
-
-    1. Exception Translation: argparse expects ArgumentTypeError, but our validators raise
-       ValueError. This decorator catches ValueError and re-raises as ArgumentTypeError.
-
-    2. Keyword-Only Parameters: PyRIT validators use keyword-only parameters (e.g.,
-       validate_database(*, database: str)), but argparse's type= passes a positional argument.
-       This decorator inspects the function signature and calls the validator with the correct
-       keyword argument name.
-
-    This pattern allows us to:
-    - Keep validators as pure functions with proper type hints
-    - Follow PyRIT style guide (keyword-only parameters)
-    - Reuse the same validation logic in both argparse and non-argparse contexts
-
-    Args:
-        validator_func: Function that raises ValueError on invalid input.
-            Must have at least one parameter (can be keyword-only).
+    Adapt a validator to argparse's ``type=`` by turning its ValueError into an ArgumentTypeError.
 
     Returns:
-        Wrapped function that:
-        - Accepts a single positional argument (for argparse compatibility)
-        - Calls validator_func with the correct keyword argument
-        - Raises ArgumentTypeError instead of ValueError
-
-    Raises:
-        ValueError: If validator_func has no parameters.
+        Callable[[str], Any]: The validator, which raises ArgumentTypeError instead of ValueError.
     """
-    # Get the first parameter name from the function signature
-    sig = inspect.signature(validator_func)
-    params = list(sig.parameters.keys())
-    if not params:
-        raise ValueError(f"Validator function {validator_func.__name__} must have at least one parameter")  # type: ignore[ty:missing-attribute]
-    first_param = params[0]
 
-    def wrapper(value: Any) -> Any:
+    @functools.wraps(validator_func)
+    def wrapper(value: str) -> Any:
         try:
-            # Call with keyword argument to support keyword-only parameters
-            return validator_func(**{first_param: value})
+            return validator_func(value)
         except ValueError as e:
             raise argparse.ArgumentTypeError(str(e)) from e
 
-    # Preserve function metadata for better debugging
-    wrapper.__name__ = getattr(validator_func, "__name__", "argparse_validator")
-    wrapper.__doc__ = getattr(validator_func, "__doc__", None)
     return wrapper
 
 
-# ---------------------------------------------------------------------------
-# Path / env-file helpers
-# ---------------------------------------------------------------------------
-
-
-def resolve_env_files(*, env_file_paths: list[str]) -> list[Path]:
-    """
-    Resolve environment file paths to absolute Path objects.
-
-    Args:
-        env_file_paths: List of environment file path strings.
-
-    Returns:
-        List of resolved Path objects.
-
-    Raises:
-        ValueError: If any path does not exist.
-    """
-    resolved_paths = []
-    for path_str in env_file_paths:
-        path = Path(path_str).resolve()
-        if not path.exists():
-            raise ValueError(f"Environment file not found: {path}")
-        resolved_paths.append(path)
-    return resolved_paths
-
-
-# ---------------------------------------------------------------------------
-# Argparse-compatible validators
-#
-# These wrappers adapt our core validators (which use keyword-only parameters and raise
-# ValueError) for use with argparse's type= parameter (which passes positional arguments
-# and expects ArgumentTypeError).
-#
-# Pattern:
-#   - Use core validators (validate_database, validate_log_level, etc.) in regular code
-#   - Use these _argparse versions ONLY in parser.add_argument(..., type=...)
-#
-# The lambda wrappers for validate_integer are necessary because we need to partially
-# apply the min_value parameter while still allowing the decorator to work correctly.
-# ---------------------------------------------------------------------------
-validate_database_argparse = _argparse_validator(validate_database)
 positive_int = _argparse_validator(lambda v: validate_integer(v, min_value=1))
-resolve_env_files_argparse = _argparse_validator(resolve_env_files)
 
 
 # ---------------------------------------------------------------------------
@@ -358,7 +248,7 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
         Dictionary of labels.
 
     Raises:
-        ValueError: If JSON is invalid or contains non-string values.
+        ValueError: If JSON is invalid, contains non-string values, or names an Operation.
     """
     try:
         labels = json.loads(json_string)
@@ -375,11 +265,11 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
             raise ValueError(f"All label keys and values must be strings. Got: {key}={value}")
         validated_labels[key] = value
 
-    # TODO(PyRIT 1.4): Remove this notice with Operation name attribution.
     if "operation" in validated_labels:
-        print_deprecation_message(old_item="--memory-labels operation", new_item="--operation-id", removed_in="1.4.0")
-        # DeprecationWarning is suppressed by default in a CLI, so also print a visible note.
-        print("Note: 'operation' in --memory-labels is deprecated; use --operation-id instead.", file=sys.stderr)
+        raise ValueError(
+            "--memory-labels contains 'operation', which no longer links a run to an Operation. "
+            "Remove it, and pass the saved Operation's ID with --operation-id."
+        )
 
     return validated_labels
 
@@ -550,9 +440,6 @@ ARG_HELP = {
         "Supports optional params with name:key=val syntax "
         "(e.g., target:tags=default,scorer dataset:mode=strict)"
     ),
-    "initialization_scripts": "Paths to custom Python initialization scripts to run before the scenario",
-    "env_files": "Paths to environment files to load in order (e.g., .env.production .env.local). Later files "
-    "override earlier ones.",
     "scenario_techniques": "List of technique names to run (e.g., base64 rot13). Append one or more "
     "registered converters to a technique with ':converter.<name>' (repeatable), e.g. "
     "role_play_movie_script:converter.translation_spanish:converter.leetspeak. The converter is appended on top of "
@@ -570,8 +457,6 @@ ARG_HELP = {
         "Deprecated: use --scenario-error-policy. The run stops once more than this many attacks have errors"
     ),
     "memory_labels": 'Additional labels as JSON string (e.g., \'{"experiment": "test1"}\')',
-    "database": "Database type to use for memory storage",
-    "log_level": "Logging level",
     "datasets": "Datasets to draw objectives from, instead of the scenario's default (e.g., harmbench advbench)",
     "max_objectives": "The most objectives to run, drawn at random from all the chosen datasets, or 'all' for every "
     "one the run can use. Each selected technique can run on every one. Omit for the scenario's default",
@@ -745,11 +630,6 @@ _INITIALIZERS_ARG = _ArgSpec(
     multi_value=True,
     parser=_parse_initializer_arg,
 )
-_INIT_SCRIPTS_ARG = _ArgSpec(
-    flags=["--initialization-scripts"],
-    result_key="initialization_scripts",
-    multi_value=True,
-)
 
 _TECHNIQUES_ARG = _ArgSpec(
     flags=["--techniques", "-t"],
@@ -782,11 +662,6 @@ _OPERATION_ID_ARG = _ArgSpec(
     result_key="operation_id",
     parser=UUID,
 )
-_LOG_LEVEL_ARG = _ArgSpec(
-    flags=["--log-level"],
-    result_key="log_level",
-    parser=lambda v: validate_log_level(log_level=v),
-)
 _DATASET_FILTERS_ARG = _ArgSpec(
     flags=["--dataset-filters"],
     result_key="dataset_filters",
@@ -812,11 +687,6 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_name),
     _ArgSpec(flags=["--max-objectives"], result_key="max_objectives", parser=parse_dataset_limit),
     _TARGET_ARG,
-]
-
-_LIST_TARGETS_ARG_SPECS: list[_ArgSpec] = [
-    _INITIALIZERS_ARG,
-    _INIT_SCRIPTS_ARG,
 ]
 
 
@@ -917,25 +787,6 @@ def parse_run_arguments(*, args_string: str, declared_params: list[Parameter] | 
     result = _parse_shell_arguments(parts=parts[1:], arg_specs=augmented_specs)
     result["scenario_name"] = parts[0]
     return result
-
-
-def parse_list_targets_arguments(*, args_string: str) -> dict[str, Any]:
-    """
-    Parse list-targets command arguments from a string (for shell mode).
-
-    Args:
-        args_string: Space-separated argument string (e.g., "--initializers target").
-
-    Returns:
-        Dictionary containing only supplied arguments:
-            - initializers: list[str | dict[str, Any]]
-            - initialization_scripts: list[str]
-
-    Raises:
-        ValueError: If parsing or validation fails.
-    """
-    parts = shlex.split(args_string)
-    return _parse_shell_arguments(parts=parts, arg_specs=_LIST_TARGETS_ARG_SPECS)
 
 
 # ---------------------------------------------------------------------------
@@ -1073,14 +924,3 @@ def build_parameters_from_api(*, api_params: list[Parameter]) -> list[Parameter]
         list[Parameter] | None: Parameter list when ``api_params`` is non-empty, else ``None``.
     """
     return list(api_params) or None
-
-
-def add_common_arguments(parser: argparse.ArgumentParser) -> None:
-    """Add arguments shared between pyrit_shell and pyrit_scan."""
-    parser.add_argument("--config-file", type=Path, help=ARG_HELP["config_file"])
-    parser.add_argument(
-        "--log-level",
-        type=validate_log_level_argparse,
-        default=logging.WARNING,
-        help="Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL) (default: WARNING)",
-    )

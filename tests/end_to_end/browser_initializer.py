@@ -7,6 +7,8 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
+from sqlalchemy.orm import Session
+
 from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import AttackResultEntry, CentralMemory
@@ -222,7 +224,7 @@ class BrowserInitializer(PyRITInitializer):
     def _store_legacy_attack() -> None:
         memory = CentralMemory.get_memory_instance()
         # Historical attribution cannot be created through the current admission API.
-        with memory._get_session() as session:
+        with Session(memory.engine) as session:
             session.add(
                 AttackResultEntry(
                     entry=AttackResult(

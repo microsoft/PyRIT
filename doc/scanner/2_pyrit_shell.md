@@ -113,9 +113,7 @@ pyrit> run garak.encoding --target my_target --operation-id <UUID>
 ```
 
 Use an ID returned by `list-operations`. Omitting `--operation-id` leaves the run
-unassigned. `operation` in `--memory-labels` is deprecated and will be removed in 1.4.0.
-Until then it links the run to the saved Operation with that name when one exists,
-and is otherwise kept as a plain name.
+unassigned. `--memory-labels` can't name an Operation: `operation` there is an error.
 
 ### Run Command Options
 

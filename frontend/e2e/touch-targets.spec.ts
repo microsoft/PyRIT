@@ -188,11 +188,8 @@ async function installTouchTargetMocks(page: Page): Promise<void> {
       await route.fulfill(
         jsonResponse({
           source: "attacks",
-          labels: {
-            operator: ["mobile_operator"],
-            operation: ["touch_targets"],
-            campaign: ["mobile_audit"],
-          },
+          operators: ["mobile_operator"],
+          labels: { campaign: ["mobile_audit"] },
         })
       );
       return;

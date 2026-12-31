@@ -58,7 +58,6 @@ from sqlalchemy.orm.session import Session
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
 from sqlalchemy.sql.operators import asc_op, desc_op
-from sqlalchemy.util.concurrency import await_only
 
 from pyrit.analytics.scenario_statistics import (
     ScenarioAttempt,
@@ -66,7 +65,7 @@ from pyrit.analytics.scenario_statistics import (
     resolve_execution_unit,
 )
 from pyrit.common import print_deprecation_message
-from pyrit.common.async_compatibility import legacy_sync_override, run_legacy_sync_async
+from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.exceptions.memory_exception import MemoryDataException
@@ -233,7 +232,7 @@ from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import (
     ATTRIBUTION_FIELDS,
     ATTRIBUTION_VALUE_MAX_LENGTH,
-    normalize_legacy_attack_attribution,
+    reject_attribution_labels,
 )
 from pyrit.models.seeds.seed_dataset_summary import INLINE_MEDIA_DATA_TYPES
 
@@ -290,25 +289,6 @@ def _order_by_attribute_keys(order_by: Any) -> "list[tuple[str, bool]]":
     return keys
 
 
-def _deprecate_message_labels(*, method: str) -> None:
-    """
-    Warn that message-level label filtering is going away.
-
-    Labels live on attack results, so callers should pick conversations from those results.
-
-    Args:
-        method (str): The memory method that received ``labels``.
-    """
-    print_deprecation_message(
-        old_item=f"MemoryInterface.{method}(labels=...)",
-        new_item=(
-            "MemoryInterface.get_attack_results_async(labels=...), then fetch messages for each result's "
-            "conversation_id, get_active_conversation_ids() or get_all_conversation_ids()"
-        ),
-        removed_in="1.4.0",
-    )
-
-
 class AttackStateConflictError(ValueError):
     """An atomic attack write no longer matches the state read by its caller."""
 
@@ -351,9 +331,7 @@ def _normalize_attribution_filter_values(*, field: str, raw: str | Sequence[obje
 
 def _activity_operation_name(entry: AttackResultEntry | ScenarioResultEntry) -> str | None:
     """
-    Read the deprecated Operation name stored on activity.
-
-    TODO(PyRIT 1.4): Remove this helper with Operation name attribution.
+    Read the Operation name that activity from before Operation IDs was saved with.
 
     Returns:
         str | None: The attack's dedicated name, else the ``operation`` label, else None.
@@ -364,22 +342,26 @@ def _activity_operation_name(entry: AttackResultEntry | ScenarioResultEntry) -> 
     return name
 
 
-def _check_operation_name_change(*, existing: AttackResultEntry | ScenarioResultEntry, incoming: str | None) -> None:
+def _check_attribution_update(
+    *, existing: AttackResultEntry | ScenarioResultEntry, update_fields: Mapping[str, Any]
+) -> None:
     """
-    Allow changing the Operation name only on activity without an Operation ID, as before IDs existed.
-
-    TODO(PyRIT 1.4): Remove this helper with Operation name attribution.
+    Keep the Operation of saved activity, and attribution out of attack labels.
 
     Raises:
-        ValueError: If the name of activity attributed by Operation ID changes.
+        ValueError: If an update changes the activity's Operation ID or name, or an attack's updated labels name
+            an operator or Operation.
     """
-    if incoming == _activity_operation_name(existing):
-        return
-    if existing.operation_id is not None:
+    labels = update_fields.get("labels") or {}
+    if isinstance(existing, AttackResultEntry):
+        reject_attribution_labels(labels)
+    name = _activity_operation_name(existing)
+    if (
+        update_fields.get("operation_id", existing.operation_id) != existing.operation_id
+        or update_fields.get("operation", name) != name
+        or labels.get("operation", name) != name
+    ):
         raise ValueError("Operation attribution is immutable")
-    print_deprecation_message(
-        old_item="Changing the Operation name of saved activity", new_item="operation_id", removed_in="1.4.0"
-    )
 
 
 def _operation_ids(items: Sequence[object]) -> set[uuid.UUID]:
@@ -816,13 +798,11 @@ class _AttackResultQuery:
 
     def __post_init__(self) -> None:
         """
-        Snapshot mutable inputs and normalize legacy attribution aliases.
-
-        TODO(PyRIT 1.4): Remove attribution handling in ``labels``.
+        Snapshot mutable inputs.
 
         Raises:
-            ValueError: If result selection is invalid, or attribution aliases conflict
-                or exceed their maximum length.
+            ValueError: If result selection is invalid, an attribution value exceeds its maximum length,
+                or ``labels`` filters by attribution.
         """
         object.__setattr__(self, "result_selection", AttackResultSelection(self.result_selection))
         validate_text_search(value=self.objective, pattern=self.objective_pattern)
@@ -843,21 +823,10 @@ class _AttackResultQuery:
         if self.labels is not None:
             labels = {key: value if isinstance(value, str) else tuple(value) for key, value in self.labels.items()}
             for field_name in ATTRIBUTION_FIELDS:
-                if field_name not in labels:
-                    continue
-                legacy_values = _normalize_attribution_filter_values(
-                    field=f"labels.{field_name}",
-                    raw=labels.pop(field_name),
-                )
-                dedicated_values = getattr(self, field_name)
-                if dedicated_values is not None and set(dedicated_values) != set(legacy_values):
-                    raise ValueError(f"{field_name} conflicts with legacy labels.{field_name}")
-                print_deprecation_message(
-                    old_item=f"_AttackResultQuery.labels['{field_name}']",
-                    new_item=f"_AttackResultQuery.{field_name}",
-                    removed_in="1.4.0",
-                )
-                object.__setattr__(self, field_name, legacy_values)
+                if field_name in labels:
+                    raise ValueError(
+                        f"Attack results have no '{field_name}' label. Filter by {field_name} instead of labels."
+                    )
             object.__setattr__(self, "labels", MappingProxyType(labels) if labels else None)
 
 
@@ -917,9 +886,6 @@ class MemoryInterface(abc.ABC):
         """
         self.memory_embedding = embedding_model
         self._operation_session: ContextVar[Session | None] = ContextVar("memory_operation_session", default=None)
-        self._pending_embeddings: ContextVar[Mapping[uuid.UUID, EmbeddingDataEntry]] = ContextVar(
-            "memory_pending_embeddings", default=MappingProxyType({})
-        )
         self._async_engines: dict[asyncio.AbstractEventLoop, AsyncEngine] = {}
         self._dataset_upload_leases: dict[uuid.UUID, DatasetUploadLease] = {}
         self._initialized = False
@@ -929,14 +895,14 @@ class MemoryInterface(abc.ABC):
         # Ensure cleanup at process exit
         self.cleanup()
 
+    @abc.abstractmethod
     def _create_async_engine(self) -> AsyncEngine:
         """
         Create an engine owned by the current event loop.
 
-        Raises:
-            NotImplementedError: If a legacy backend has no native async driver.
+        Returns:
+            AsyncEngine: The new engine, with a native async driver.
         """
-        raise NotImplementedError("Implement _create_async_engine to support native async sessions.")
 
     def _get_async_engine(self) -> AsyncEngine:
         loop = asyncio.get_running_loop()
@@ -954,53 +920,27 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             AsyncSession: A session owned by the current event loop.
-
-        Raises:
-            NotImplementedError: If a custom sync session hook has not been migrated.
         """
-        if self._uses_legacy_session_override():
-            raise NotImplementedError("Override get_session_async when customizing the legacy get_session hook.")
         return AsyncSession(
             bind=self._get_async_engine(),
             sync_session_class=MemorySession,
             info={"dataset_storage_io": self.results_storage_io},
         )
 
-    def _uses_legacy_session_override(self) -> bool:
-        return (
-            type(self).get_session is not MemoryInterface.get_session
-            and type(self).get_session_async is MemoryInterface.get_session_async
-        )
-
-    def get_session(self) -> Session:
-        """
-        Use ``get_session_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Session: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_session",
-            new_item="MemoryInterface.get_session_async",
-            removed_in="1.4.0",
-        )
-        return self._get_sync_session()
-
     def _get_session(self) -> Session:
         """
-        Select the operation's adapted session or a legacy sync session.
+        Get the session of the database operation that is running.
 
         Returns:
-            Session: The session for this operation.
+            Session: The async session, adapted for shared ORM code.
+
+        Raises:
+            RuntimeError: If ``_run_database_operation_async`` isn't running the caller.
         """
         session = self._operation_session.get()
-        if session is not None:
-            return session
-        if type(self).get_session is not MemoryInterface.get_session:
-            return self.get_session()
-        return self._get_sync_session()
+        if session is None:
+            raise RuntimeError("Run this database code with _run_database_operation_async.")
+        return session
 
     async def _run_database_operation_async(
         self,
@@ -1014,17 +954,6 @@ class MemoryInterface(abc.ABC):
         Returns:
             OperationResult: The database operation result.
         """
-        if (
-            type(self)._create_async_engine is MemoryInterface._create_async_engine  # type: ignore[ty:redundant-condition-strict]
-            or self._uses_legacy_session_override()
-            or self._uses_legacy_memory_override()
-        ):
-            print_deprecation_message(
-                old_item=f"{type(self).__name__} synchronous backend",
-                new_item=f"{type(self).__name__} native async session implementation",
-                removed_in="1.4.0",
-            )
-            return await run_legacy_sync_async(database_operation, *args, **kwargs)
 
         def execute(session: Session) -> OperationResult:
             token = self._operation_session.set(session)
@@ -1185,7 +1114,7 @@ class MemoryInterface(abc.ABC):
         """
         Permanently remove an Operation that no findings, attacks, or scenario runs refer to by ID.
 
-        Activity attributed only by a deprecated Operation name does not prevent deletion and is unchanged.
+        Activity saved with only an Operation name does not prevent deletion and is unchanged.
 
         Raises:
             LookupError: If the Operation does not exist.
@@ -1469,36 +1398,21 @@ class MemoryInterface(abc.ABC):
                 raise RuntimeError("Prompt generation deletion did not return a database cursor result.")
             return bool(result.rowcount)
 
-    async def resolve_operation_id_async(
-        self, *, operation_id: uuid.UUID | str | None, operation_name: str | None = None
-    ) -> uuid.UUID | None:
+    async def resolve_operation_id_async(self, *, operation_id: uuid.UUID | str | None) -> uuid.UUID | None:
         """
-        Return the saved Operation for an ID or a deprecated Operation name, without creating one.
-
-        An ID takes precedence over a name. Names match regardless of case and surrounding whitespace.
-        Until 1.4.0, a name that matches no saved Operation is kept as a plain name rather than rejected.
-
-        TODO(PyRIT 1.4): Remove ``operation_name`` with Operation name attribution.
+        Return the ID of a saved Operation.
 
         Returns:
-            uuid.UUID | None: The saved Operation's ID, or None when no ID is given and no saved Operation
-                has the name.
+            uuid.UUID | None: The saved Operation's ID, or None when no ID is given.
 
         Raises:
             ValueError: If the ID is malformed.
             LookupError: If the ID does not belong to a saved Operation.
         """
-        if operation_name is not None:
-            print_deprecation_message(
-                old_item="Attributing activity by Operation name", new_item="operation_id", removed_in="1.4.0"
-            )
-        if operation_id is not None:
-            normalized = operation_id if isinstance(operation_id, uuid.UUID) else uuid.UUID(str(operation_id))
-            return (await self.require_operation_async(operation_id=normalized)).id
-        if operation_name is None:
+        if operation_id is None:
             return None
-        operations = await self.get_operations_async(name=operation_name)
-        return operations[0].id if operations else None
+        normalized = operation_id if isinstance(operation_id, uuid.UUID) else uuid.UUID(str(operation_id))
+        return (await self.require_operation_async(operation_id=normalized)).id
 
     async def add_finding_async(self, *, finding: Finding, evidence: FindingEvidence | None = None) -> Finding:
         """
@@ -2251,36 +2165,8 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
 
-    def _uses_legacy_memory_override(self) -> bool:
-        return any(
-            not name.startswith("_")
-            and callable(method)
-            and hasattr(MemoryInterface, name + "_async")
-            and getattr(type(self), name) is not method
-            and getattr(type(self), name + "_async") is getattr(MemoryInterface, name + "_async")
-            for name, method in vars(MemoryInterface).items()
-        )
-
-    def _dispatch_memory_operation(
-        self,
-        name: str,
-        operation: Callable[OperationArgs, OperationResult],
-        *args: OperationArgs.args,
-        **kwargs: OperationArgs.kwargs,
-    ) -> OperationResult:
-        """
-        Call a nested public sync override, or the shared implementation.
-
-        Returns:
-            OperationResult: The operation result.
-        """
-        if self._operation_session.get() is None and getattr(type(self), name) is not getattr(MemoryInterface, name):
-            override = cast("Callable[OperationArgs, OperationResult]", getattr(self, name))
-            return override(*args, **kwargs)
-        return operation(*args, **kwargs)
-
     def _initialize_schema(self) -> None:
-        """Apply the schema policy; legacy backends initialize in their constructor."""
+        """Apply the schema policy. Backends that need none keep this empty default."""
         return
 
     async def dispose_loop_resources_async(self) -> None:
@@ -2298,10 +2184,9 @@ class MemoryInterface(abc.ABC):
             if lease.loop is loop:
                 await self.release_dataset_upload_async(upload_id)
 
-    @legacy_sync_override(lambda: MemoryInterface.dispose_engine)
     async def dispose_engine_async(self) -> None:
         """
-        Dispose async and legacy resources after operations have finished.
+        Dispose of the engines after operations have finished.
 
         Raises:
             RuntimeError: If another event loop still owns memory resources.
@@ -2324,12 +2209,10 @@ class MemoryInterface(abc.ABC):
         if self._async_engines:
             raise RuntimeError("Close memory resources on their owning event loops before disposing memory.")
 
-    @legacy_sync_override(lambda: MemoryInterface.reset_database)
     async def reset_database_async(self) -> None:
         """Drop and rebuild the schema using the blocking-only Alembic tooling."""
         await run_legacy_sync_async(self._reset_database)
 
-    @legacy_sync_override(lambda: MemoryInterface.print_schema)
     async def print_schema_async(self) -> None:
         """Print the schema without blocking the caller's event loop."""
         await run_legacy_sync_async(self._print_schema)
@@ -2657,30 +2540,6 @@ class MemoryInterface(abc.ABC):
         Initialize the storage IO handler results_storage_io.
         """
 
-    def _get_message_pieces_memory_label_conditions(self, *, memory_labels: dict[str, str]) -> list[Any]:
-        """
-        Return conditions matching message pieces whose conversation has one attack result with every label.
-
-        Args:
-            memory_labels (dict[str, str]): Label key-value pairs to filter by.
-
-        Returns:
-            list[Any]: A list of conditions for filtering memory entries based on memory labels.
-        """
-        labels = {key: str(value) for key, value in memory_labels.items()}
-        query = _AttackResultQuery(
-            operator=labels.pop("operator", None), operation=labels.pop("operation", None), labels=labels
-        )
-        # With a correlated EXISTS here, SQLite can search every attack in an operation once per message piece.
-        return [
-            PromptMemoryEntry.conversation_id.in_(
-                select(AttackResultEntry.conversation_id).where(
-                    *self._build_attack_result_scalar_conditions(query=query),
-                    *self._build_attack_result_label_conditions(query=query),
-                )
-            )
-        ]
-
     @abc.abstractmethod
     def _get_message_pieces_prompt_metadata_conditions(self, *, prompt_metadata: dict[str, str | int]) -> list[Any]:
         """
@@ -2714,7 +2573,7 @@ class MemoryInterface(abc.ABC):
         A conversation is a first-class entity held with a single target. Build a
         ``Conversation`` when it is created and call this once (before, or independently
         of, adding its messages) to record the target it is held with. Message writes
-        (``add_message_to_memory`` / ``add_message_pieces_to_memory``) deliberately do
+        (``add_message_to_memory_async`` / ``add_message_pieces_to_memory_async``) deliberately do
         not take a target, so that conversation ownership is expressed in a single place
         rather than threaded through every write.
 
@@ -2737,9 +2596,11 @@ class MemoryInterface(abc.ABC):
         """
         self._insert_conversation(conversation=conversation)
 
-    def _execute_add_message_pieces_to_memory(self, *, message_pieces: Sequence[MessagePiece]) -> None:
+    def _execute_add_message_pieces_to_memory(
+        self, *, message_pieces: Sequence[MessagePiece], embeddings: Sequence[EmbeddingDataEntry] = ()
+    ) -> None:
         """
-        Insert a list of message pieces into the memory storage.
+        Insert a list of message pieces, and any embeddings of them, into the memory storage.
 
         Pieces flagged via ``MessagePiece.not_in_memory = True`` are silently filtered
         out so callers don't need to track persistence policy themselves. Every
@@ -2747,43 +2608,23 @@ class MemoryInterface(abc.ABC):
         never invents one -- see ``_validate_persistable_conversation_ids``).
 
         Conversation-scoped metadata (the target a conversation is held with) is not
-        recorded here; register it once via ``add_conversation_to_memory`` when the
+        recorded here; register it once via ``add_conversation_to_memory_async`` when the
         conversation is created.
-
-        This is a template method: subclasses implement only the backend-specific
-        ``_add_message_pieces_to_memory`` and inherit the filtering and validation
-        steps so no subclass can forget to run them.
 
         Args:
             message_pieces (Sequence[MessagePiece]): The pieces to persist.
-        """
-        pieces_to_insert = [piece for piece in message_pieces if not piece.not_in_memory]
-        if not pieces_to_insert:
-            return
-        self._validate_persistable_conversation_ids(message_pieces=pieces_to_insert)
-        self._add_message_pieces_to_memory(message_pieces=pieces_to_insert)
-
-    def _add_message_pieces_to_memory(self, *, message_pieces: Sequence[MessagePiece]) -> None:
-        """
-        Persist already-validated message pieces to the backing store.
-
-        Called by ``add_message_pieces_to_memory`` after ``not_in_memory`` pieces are
-        filtered out and conversation_ids are validated.
-
-        Args:
-            message_pieces (Sequence[MessagePiece]): Persistable pieces (none flagged
-                ``not_in_memory``), each carrying a non-empty ``conversation_id``.
+            embeddings (Sequence[EmbeddingDataEntry]): Embeddings of those pieces. Defaults to none.
 
         Raises:
+            ValueError: If a piece to persist has no usable ``conversation_id``.
             SQLAlchemyError: If the message pieces or converter identifiers cannot be persisted.
         """
-        pending = self._pending_embeddings.get()
+        if all(piece.not_in_memory for piece in message_pieces):
+            return
         with closing(self._get_session()) as session:
             try:
                 self._add_message_pieces_to_session(
-                    session=session,
-                    message_pieces=message_pieces,
-                    embeddings=[pending[piece.id] for piece in message_pieces if piece.id in pending],
+                    session=session, message_pieces=message_pieces, embeddings=embeddings
                 )
                 session.commit()
             except SQLAlchemyError as e:
@@ -3698,25 +3539,6 @@ class MemoryInterface(abc.ABC):
 
         return filtered_results
 
-    def _insert_entry(self, entry: Base) -> None:
-        """
-        Insert an entry into the Table.
-
-        Args:
-            entry: An instance of a SQLAlchemy model to be added to the Table.
-
-        Raises:
-            SQLAlchemyError: If the insertion fails.
-        """
-        with closing(self._get_session()) as session:
-            try:
-                session.add(entry)
-                session.commit()
-            except SQLAlchemyError as e:
-                session.rollback()
-                logger.exception(f"Error inserting entry into the table: {e}")
-                raise
-
     def _insert_entries(self, *, entries: Sequence[Base]) -> None:
         """
         Insert multiple entries into the database.
@@ -3735,20 +3557,6 @@ class MemoryInterface(abc.ABC):
                 session.rollback()
                 logger.exception(f"Error inserting multiple entries into the table: {e}")
                 raise
-
-    def _get_sync_session(self) -> Session:
-        """
-        Provide a SQLAlchemy session for transactional operations.
-
-        Returns:
-            Session: A SQLAlchemy session bound to the engine.
-
-        Raises:
-            NotImplementedError: If neither session contract is implemented.
-        """
-        if type(self).get_session is MemoryInterface.get_session:
-            raise NotImplementedError("Implement _get_sync_session or the legacy get_session method.")
-        return self.get_session()
 
     def _update_entry(self, entry: Base, *, identifier: ComponentIdentifier | None = None) -> None:
         """
@@ -3833,14 +3641,7 @@ class MemoryInterface(abc.ABC):
                             entry_in_session, (AttackResultEntry, ScenarioResultEntry)
                         )
                         current = entry_in_session if entry_in_session is not None else entry
-                        if "operation_id" in update_fields and update_fields["operation_id"] != current.operation_id:
-                            raise ValueError("Operation attribution is immutable")
-                        if "operation" in update_fields:
-                            _check_operation_name_change(existing=current, incoming=update_fields["operation"])
-                        if "operation" in (update_fields.get("labels") or {}):
-                            _check_operation_name_change(
-                                existing=current, incoming=update_fields["labels"]["operation"]
-                            )
+                        _check_attribution_update(existing=current, update_fields=update_fields)
                         self._validate_activity_operation(session=session, entry=entry, existing=entry_in_session)
                     if entry_in_session is None:
                         entry_in_session = session.merge(entry)
@@ -3900,7 +3701,7 @@ class MemoryInterface(abc.ABC):
         Semantics: entries are AND-combined across label names; within a single
         entry, a string value is an equality match and a sequence value is an
         OR match over the listed values. An empty sequence is a no-op for that
-        label. See ``get_attack_results`` for examples.
+        label. See ``get_attack_results_async`` for examples.
 
         Args:
             labels: Label-name-to-value(s) map.
@@ -3928,6 +3729,7 @@ class MemoryInterface(abc.ABC):
             "to filter attack results by label keys outside [A-Za-z0-9_.-]+."
         )
 
+    @abc.abstractmethod
     def _execute_get_unique_attack_class_names(self) -> list[str]:
         """
         Return sorted unique attack class names from all stored attack results.
@@ -3937,14 +3739,9 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             Sorted list of unique attack class name strings.
-
-        Raises:
-            NotImplementedError: If the backend does not implement this query.
         """
-        if type(self).get_unique_attack_class_names is MemoryInterface.get_unique_attack_class_names:
-            raise NotImplementedError("Implement the unique attack class query.")
-        return self.get_unique_attack_class_names()
 
+    @abc.abstractmethod
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
         Return sorted unique converter class names used across all attack results.
@@ -3954,14 +3751,9 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             Sorted list of unique converter class name strings.
-
-        Raises:
-            NotImplementedError: If the backend does not implement this query.
         """
-        if type(self).get_unique_converter_class_names is MemoryInterface.get_unique_converter_class_names:
-            raise NotImplementedError("Implement the unique converter class query.")
-        return self.get_unique_converter_class_names()
 
+    @abc.abstractmethod
     def _execute_get_conversation_stats(self, *, conversation_ids: Sequence[str]) -> dict[str, "ConversationStats"]:
         """
         Return lightweight aggregate statistics for one or more conversations.
@@ -3977,13 +3769,7 @@ class MemoryInterface(abc.ABC):
         Returns:
             Mapping from conversation_id to ConversationStats.
             Conversations with no pieces are omitted from the result.
-
-        Raises:
-            NotImplementedError: If the backend does not implement this query.
         """
-        if type(self).get_conversation_stats is MemoryInterface.get_conversation_stats:
-            raise NotImplementedError("Implement the conversation statistics query.")
-        return self.get_conversation_stats(conversation_ids=conversation_ids)
 
     @abc.abstractmethod
     def _get_scenario_result_label_condition(self, *, labels: dict[str, str]) -> Any:
@@ -4110,7 +3896,6 @@ class MemoryInterface(abc.ABC):
             intermediate_score_ids=frozenset(str(score.id) for score in intermediate_scores),
         )
 
-    @legacy_sync_override(lambda: MemoryInterface.add_scores_to_memory)
     async def add_scores_to_memory_async(
         self,
         *,
@@ -4838,7 +4623,7 @@ class MemoryInterface(abc.ABC):
                         f"$.{ComponentIdentifier.KEY_EVAL_HASH}": ScoreEntry.scorer_eval_hash,
                         f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}": ScoreEntry.pyrit_version,
                     },
-                    caller="get_scores",
+                    caller="get_scores_async",
                 )
             )
 
@@ -4868,7 +4653,6 @@ class MemoryInterface(abc.ABC):
         role: str | None = None,
         conversation_id: str | uuid.UUID | None = None,
         prompt_ids: Sequence[str | uuid.UUID] | None = None,
-        labels: dict[str, str] | None = None,
         prompt_metadata: dict[str, str | int] | None = None,
         sent_after: datetime | None = None,
         sent_before: datetime | None = None,
@@ -4887,7 +4671,6 @@ class MemoryInterface(abc.ABC):
             conversation_id (str | uuid.UUID | None, optional): The ID of the conversation. Defaults to None.
             prompt_ids (Sequence[str] | Sequence[uuid.UUID] | None, optional): A list of prompt IDs.
                 Defaults to None.
-            labels (dict[str, str] | None, optional): A dictionary of labels. Defaults to None.
             prompt_metadata (dict[str, str | int] | None, optional): The metadata associated with the prompt.
                 Defaults to None.
             sent_after (datetime | None, optional): Filter for prompts sent after this datetime. Defaults to None.
@@ -4903,13 +4686,10 @@ class MemoryInterface(abc.ABC):
         Returns:
             Sequence[Score]: A list of scores extracted from the message pieces.
         """
-        message_pieces = self._dispatch_memory_operation(
-            "get_message_pieces",
-            self._execute_get_message_pieces,
+        message_pieces = self._execute_get_message_pieces(
             role=role,
             conversation_id=conversation_id,
             prompt_ids=prompt_ids,
-            labels=labels,
             prompt_metadata=prompt_metadata,
             sent_after=sent_after,
             sent_before=sent_before,
@@ -4966,14 +4746,12 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If conversation_id is empty or None. A falsy id would cause the underlying
-                get_message_pieces filter to be skipped, silently returning pieces from every
+                get_message_pieces_async filter to be skipped, silently returning pieces from every
                 conversation in memory.
         """
         if not conversation_id:
-            raise ValueError("get_conversation_messages requires a non-empty conversation_id")
-        message_pieces = self._dispatch_memory_operation(
-            "get_message_pieces", self._execute_get_message_pieces, conversation_id=conversation_id
-        )
+            raise ValueError("get_conversation_messages_async requires a non-empty conversation_id")
+        message_pieces = self._execute_get_message_pieces(conversation_id=conversation_id)
         return group_conversation_message_pieces_by_sequence(message_pieces=message_pieces)
 
     def _get_conversation(self, *, conversation_id: str) -> Conversation | None:
@@ -4988,7 +4766,7 @@ class MemoryInterface(abc.ABC):
                 identifier), or ``None`` if no row exists for the conversation.
         """
         # NOTE: The leading underscore is retained to distinguish this conversation-entity
-        # accessor from the messages-returning helpers (``get_conversation_messages``).
+        # accessor from the messages-returning helpers (``get_conversation_messages_async``).
         entries = self._query_entries(
             ConversationEntry,
             conditions=ConversationEntry.conversation_id == str(conversation_id),
@@ -5117,9 +4895,7 @@ class MemoryInterface(abc.ABC):
         if response.sequence < 1:
             raise ValueError("The provided request does not have a preceding request (sequence < 1).")
 
-        conversation = self._dispatch_memory_operation(
-            "get_conversation_messages",
-            self._execute_get_conversation_messages,
+        conversation = self._execute_get_conversation_messages(
             conversation_id=response.conversation_id,
         )
         preceding_messages = [msg for msg in conversation if msg.sequence < response.sequence]
@@ -5139,14 +4915,14 @@ class MemoryInterface(abc.ABC):
         self, *, identifier_filters: Sequence[IdentifierFilter]
     ) -> list[Any]:
         """
-        Build ``get_message_pieces`` conditions for identifier filters.
+        Build ``get_message_pieces_async`` conditions for identifier filters.
 
         A piece links each converter it applied in ``ConverterIdentifiers``, so each converter
         filter selects the pieces that applied a matching converter. A conversation links its
         target in ``TargetIdentifiers``, so target filters select the conversations whose linked
         target matches. For both, ``$.pyrit_version`` matches the version that wrote the piece or
         conversation. ``ATTACK`` identifiers are no longer stamped on pieces (use
-        ``get_attack_results`` instead) and are rejected.
+        ``get_attack_results_async`` instead) and are rejected.
 
         Args:
             identifier_filters (Sequence[IdentifierFilter]): The filters to convert.
@@ -5164,7 +4940,7 @@ class MemoryInterface(abc.ABC):
                 conditions.append(self._build_applied_converter_condition(identifier_filter=identifier_filter))
             elif identifier_filter.identifier_type != IdentifierType.TARGET:
                 raise ValueError(
-                    f"get_message_pieces does not support identifier type {identifier_filter.identifier_type!r}. "
+                    f"get_message_pieces_async does not support identifier type {identifier_filter.identifier_type!r}. "
                     "Supported: CONVERTER, TARGET"
                 )
         if target_filters:
@@ -5174,7 +4950,7 @@ class MemoryInterface(abc.ABC):
                 hash_column=ConversationEntry.target_identifier_hash,
                 identifier_entry=TargetIdentifierEntry,
                 per_row_columns={f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}": ConversationEntry.pyrit_version},
-                caller="get_message_pieces",
+                caller="get_message_pieces_async",
             )
             conditions.append(
                 PromptMemoryEntry.conversation_id.in_(
@@ -5226,7 +5002,7 @@ class MemoryInterface(abc.ABC):
             hash_column=PromptConverterIdentifierEntry.converter_identifier_hash,
             identifier_entry=ConverterIdentifierEntry,
             per_row_columns={},
-            caller="get_message_pieces",
+            caller="get_message_pieces_async",
         )
         return PromptMemoryEntry.id.in_(linked_pieces.where(*converter_conditions))
 
@@ -5236,7 +5012,6 @@ class MemoryInterface(abc.ABC):
         role: str | None = None,
         conversation_id: str | uuid.UUID | None = None,
         prompt_ids: Sequence[str | uuid.UUID] | None = None,
-        labels: dict[str, str] | None = None,
         prompt_metadata: dict[str, str | int] | None = None,
         sent_after: datetime | None = None,
         sent_before: datetime | None = None,
@@ -5256,7 +5031,6 @@ class MemoryInterface(abc.ABC):
             conversation_id (str | uuid.UUID | None, optional): The ID of the conversation. Defaults to None.
             prompt_ids (Sequence[str] | Sequence[uuid.UUID] | None, optional): A list of prompt IDs.
                 Defaults to None.
-            labels (dict[str, str] | None, optional): A dictionary of labels. Defaults to None.
             prompt_metadata (dict[str, str | int] | None, optional): The metadata associated with the prompt.
                 Defaults to None.
             sent_after (datetime | None, optional): Filter for prompts sent after this datetime. Defaults to None.
@@ -5293,8 +5067,6 @@ class MemoryInterface(abc.ABC):
                 conditions.append(PromptMemoryEntry.role == role)
             if conversation_id:
                 conditions.append(PromptMemoryEntry.conversation_id == str(conversation_id))
-            if labels:
-                conditions.extend(self._get_message_pieces_memory_label_conditions(memory_labels=labels))
             if prompt_metadata:
                 conditions.extend(self._get_message_pieces_prompt_metadata_conditions(prompt_metadata=prompt_metadata))
             if sent_after:
@@ -5384,20 +5156,14 @@ class MemoryInterface(abc.ABC):
         Returns:
             The uuid for the new conversation.
         """
-        messages = self._dispatch_memory_operation(
-            "get_conversation_messages", self._execute_get_conversation_messages, conversation_id=conversation_id
-        )
+        messages = self._execute_get_conversation_messages(conversation_id=conversation_id)
         source_metadata = self._get_conversation(conversation_id=conversation_id)
         source_target = source_metadata.target_identifier if source_metadata else None
         if attack_result_id is None and source_metadata is not None:
             attack_result_id = source_metadata.attack_result_id
-        new_conversation_id, all_pieces = self._dispatch_memory_operation(
-            "duplicate_messages", self._execute_duplicate_messages, messages=messages
-        )
+        new_conversation_id, all_pieces = self._execute_duplicate_messages(messages=messages)
         if all_pieces:
-            self._dispatch_memory_operation(
-                "add_conversation_to_memory",
-                self._execute_add_conversation_to_memory,
+            self._execute_add_conversation_to_memory(
                 conversation=Conversation(
                     conversation_id=new_conversation_id,
                     target_identifier=source_target,
@@ -5405,9 +5171,7 @@ class MemoryInterface(abc.ABC):
                     retries=list(source_metadata.retries) if source_metadata else [],
                 ),
             )
-            self._dispatch_memory_operation(
-                "add_message_pieces_to_memory", self._execute_add_message_pieces_to_memory, message_pieces=all_pieces
-            )
+            self._execute_add_message_pieces_to_memory(message_pieces=all_pieces)
         return new_conversation_id
 
     def _execute_duplicate_conversation_excluding_last_turn(
@@ -5426,9 +5190,7 @@ class MemoryInterface(abc.ABC):
         Returns:
             The uuid for the new conversation.
         """
-        messages = self._dispatch_memory_operation(
-            "get_conversation_messages", self._execute_get_conversation_messages, conversation_id=conversation_id
-        )
+        messages = self._execute_get_conversation_messages(conversation_id=conversation_id)
 
         # remove the final turn from the conversation
         if len(messages) == 0:
@@ -5446,14 +5208,10 @@ class MemoryInterface(abc.ABC):
         source_target = source_metadata.target_identifier if source_metadata else None
         if attack_result_id is None and source_metadata is not None:
             attack_result_id = source_metadata.attack_result_id
-        new_conversation_id, all_pieces = self._dispatch_memory_operation(
-            "duplicate_messages", self._execute_duplicate_messages, messages=messages_to_duplicate
-        )
+        new_conversation_id, all_pieces = self._execute_duplicate_messages(messages=messages_to_duplicate)
         if all_pieces:
             retained_max_sequence = max(piece.sequence for piece in all_pieces)
-            self._dispatch_memory_operation(
-                "add_conversation_to_memory",
-                self._execute_add_conversation_to_memory,
+            self._execute_add_conversation_to_memory(
                 conversation=Conversation(
                     conversation_id=new_conversation_id,
                     target_identifier=source_target,
@@ -5465,26 +5223,9 @@ class MemoryInterface(abc.ABC):
                     ),
                 ),
             )
-            self._dispatch_memory_operation(
-                "add_message_pieces_to_memory", self._execute_add_message_pieces_to_memory, message_pieces=all_pieces
-            )
+            self._execute_add_message_pieces_to_memory(message_pieces=all_pieces)
 
         return new_conversation_id
-
-    def _execute_add_message_to_memory(self, *, request: Message) -> None:
-        """
-        Insert a list of message pieces into the memory storage.
-
-        Automatically updates the sequence to be the next number in the conversation.
-        If necessary, generates embedding data for applicable entries
-
-        Args:
-            request (Message): The message to add to the memory.
-        """
-        stored = self._messages_to_store([request])
-        if not stored:
-            return
-        self._persist_messages(messages=stored, embeddings=self._generate_message_embeddings(request.message_pieces))
 
     def _messages_to_store(self, messages: Sequence[Message]) -> list[Message]:
         """
@@ -5510,22 +5251,13 @@ class MemoryInterface(abc.ABC):
     def _persist_messages(self, *, messages: Sequence[Message], embeddings: Sequence[EmbeddingDataEntry]) -> None:
         """Assign sequences after embedding generation and commit the batch in one transaction."""
         self._update_sequence(messages=messages)
-        # Legacy write overrides accept only message_pieces. Keep embeddings local to this dispatch.
-        token = self._pending_embeddings.set({entry.id: entry for entry in embeddings})
-        try:
-            self._dispatch_memory_operation(
-                "add_message_pieces_to_memory",
-                self._execute_add_message_pieces_to_memory,
-                message_pieces=flatten_to_message_pieces(messages),
-            )
-        finally:
-            self._pending_embeddings.reset(token)
+        self._execute_add_message_pieces_to_memory(
+            message_pieces=flatten_to_message_pieces(messages), embeddings=embeddings
+        )
 
     def _update_sequence(self, *, messages: Sequence[Message]) -> None:
         """Assign consecutive sequence numbers, keeping each message's pieces together."""
-        previous = self._dispatch_memory_operation(
-            "get_message_pieces", self._execute_get_message_pieces, conversation_id=messages[0].conversation_id
-        )
+        previous = self._execute_get_message_pieces(conversation_id=messages[0].conversation_id)
         next_sequence = max((piece.sequence for piece in previous), default=-1) + 1
         for sequence, message in enumerate(messages, start=next_sequence):
             for piece in message.message_pieces:
@@ -5640,9 +5372,7 @@ class MemoryInterface(abc.ABC):
         """
         if not isinstance(prompt_metadata, dict):
             raise ValueError("prompt_metadata must be a dictionary")
-        return self._dispatch_memory_operation(
-            "update_prompt_entries_by_conversation_id",
-            self._execute_update_prompt_entries_by_conversation_id,
+        return self._execute_update_prompt_entries_by_conversation_id(
             conversation_id=conversation_id,
             update_fields={"prompt_metadata": prompt_metadata},
         )
@@ -5685,19 +5415,6 @@ class MemoryInterface(abc.ABC):
             raise RuntimeError("Engine must be initialized to check schema migrations.")
         check_schema_migrations(engine=self.engine, silent=True)
 
-    def reset_database(self) -> None:
-        """
-        Use ``reset_database_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.reset_database",
-            new_item="MemoryInterface.reset_database_async",
-            removed_in="1.4.0",
-        )
-        self._reset_database()
-
     def _reset_database(self) -> None:
         """
         Drop and recreate all tables in the database.
@@ -5710,20 +5427,6 @@ class MemoryInterface(abc.ABC):
         if self.engine is None:
             raise RuntimeError("Engine is not initialized")
         reset_database(engine=self.engine)
-
-    def dispose_engine(self) -> None:
-        """
-        Use ``dispose_engine_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.dispose_engine",
-            new_item="MemoryInterface.dispose_engine_async",
-            removed_in="1.4.0",
-        )
-        self._check_loop_resources()
-        self._dispose_sync_engine()
 
     def _dispose_sync_engine(self) -> None:
         """
@@ -5780,8 +5483,8 @@ class MemoryInterface(abc.ABC):
         """
         Build SQLAlchemy filter conditions shared by seed query and removal methods.
 
-        This centralizes the filter-building logic so that get_seeds and
-        remove_seeds_from_memory stay in sync and cannot drift.
+        This centralizes the filter-building logic so that get_seeds_async and
+        remove_seeds_from_memory_async stay in sync and cannot drift.
 
         Args:
             origin (SeedOrigin | None): Match the recorded ingestion origin.
@@ -5844,7 +5547,7 @@ class MemoryInterface(abc.ABC):
             conditions.append(text_match(column=SeedEntry.value, pattern=value_pattern))
         elif value:
             conditions.append(SeedEntry.value == value if exact else text_match(column=SeedEntry.value, value=value))
-        # None means "no filter"; an empty list matches no seeds, like ``prompt_ids=[]`` in ``get_message_pieces``.
+        # None means "no filter"; an empty list matches none, like ``prompt_ids=[]`` in ``get_message_pieces_async``.
         if value_sha256 is not None:
             conditions.append(SeedEntry.value_sha256.in_(value_sha256))
         if dataset_name:
@@ -6060,8 +5763,8 @@ class MemoryInterface(abc.ABC):
         """
         Delete a list of seed prompts based on the specified filters.
 
-        Accepts the same filtering parameters as get_seeds (plus an exact flag). It is recommended to
-        call get_seeds with the same filters first to preview which seeds will be removed. At least one
+        Accepts the same filtering parameters as get_seeds_async (plus an exact flag). It is recommended to
+        call get_seeds_async with the same filters first to preview which seeds will be removed. At least one
         filter must be provided to prevent accidental deletion of all seeds. The deletion runs in a single
         transaction, so it works consistently across SQLite and Azure SQL.
 
@@ -6080,7 +5783,7 @@ class MemoryInterface(abc.ABC):
                 ``harm_categories``, ``authors``, ``groups`` and ``parameters`` must match whole list elements
                 (case-insensitive), so ``harm_categories=["hate"]`` does not also remove seeds tagged
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
-                Note this differs from get_seeds, which always matches these filters by substring.
+                Note this differs from get_seeds_async, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
                 An empty list matches no seeds.
                 If None, all values are considered.
@@ -6155,7 +5858,7 @@ class MemoryInterface(abc.ABC):
         # Guard against accidental "delete all": require at least one filter.
         if not conditions:
             raise ValueError(
-                "At least one filter parameter must be provided to remove_seeds_from_memory. "
+                "At least one filter parameter must be provided to remove_seeds_from_memory_async. "
                 "Calling without filters would delete all seeds."
             )
 
@@ -6203,18 +5906,18 @@ class MemoryInterface(abc.ABC):
         """
         Delete groups of seed prompts based on the provided filtering criteria.
 
-        Unlike remove_seeds_from_memory, which deletes only the individual seeds that match, this
+        Unlike remove_seeds_from_memory_async, which deletes only the individual seeds that match, this
         removes every seed that shares a prompt_group_id with any matching seed. This preserves group
         integrity: filtering by a single modality (e.g. data_types=["image_path"]) or attribute removes
         the whole group rather than leaving a partial group behind. It accepts the same filtering
-        parameters as get_seeds (plus an exact flag). It is recommended to call get_seed_groups with the
+        parameters as get_seeds_async (plus an exact flag). It is recommended to call get_seed_groups_async with the
         same filters first to preview which groups will be removed. At least one filter must be provided
         to prevent accidental deletion of all seeds. The deletion runs in a single transaction, so it
         works consistently across SQLite and Azure SQL.
 
         Only seeds that belong to a group are affected: a matching seed with no prompt_group_id (for example,
         one added individually via add_seeds_to_memory_async rather than as part of a group) is skipped, since
-        it has no group to expand. Use remove_seeds_from_memory to delete ungrouped seeds. A get_seed_groups
+        it has no group to expand. Use remove_seeds_from_memory_async to delete ungrouped seeds. A get_seed_groups_async
         preview shows such ungrouped matches as single-seed groups even though this method does not remove them.
 
         Only database records are removed. For file-backed seeds (image_path, audio_path, video_path) the
@@ -6233,7 +5936,7 @@ class MemoryInterface(abc.ABC):
                 ``harm_categories``, ``authors``, ``groups`` and ``parameters`` must match whole list elements
                 (case-insensitive), so ``harm_categories=["hate"]`` does not also remove seeds tagged
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
-                Note this differs from get_seeds, which always matches these filters by substring.
+                Note this differs from get_seeds_async, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
                 An empty list matches no seeds.
                 If None, all values are considered.
@@ -6308,7 +6011,7 @@ class MemoryInterface(abc.ABC):
         # Guard against accidental "delete all": require at least one filter.
         if not conditions:
             raise ValueError(
-                "At least one filter parameter must be provided to remove_seed_groups_from_memory. "
+                "At least one filter parameter must be provided to remove_seed_groups_from_memory_async. "
                 "Calling without filters would delete all seeds."
             )
 
@@ -7047,7 +6750,7 @@ class MemoryInterface(abc.ABC):
 
         with closing(self._get_session()) as session:
             try:
-                run_off_event_loop(session=session, compute=build_entries)
+                run_off_event_loop(build_entries)
                 # Read the IDs before the commit, which can expire the entries.
                 group_ids_by_entry = {entry.id: entry.prompt_group_id for entry in entries}
                 self._insert_seed_entries(session=session, entries=entries)
@@ -7272,7 +6975,7 @@ class MemoryInterface(abc.ABC):
         Look up stored seeds matching incoming value hashes and dataset filters.
 
         Queries in chunks rather than once per seed, which otherwise dominates the cost of
-        loading a large dataset. ``get_seeds`` issues the statement directly instead of going
+        loading a large dataset. ``get_seeds_async`` issues the statement directly instead of going
         through the batching helpers, so the bound has to be applied here.
 
         The seeds are grouped by dataset name so the name is still compared by the database
@@ -7306,9 +7009,7 @@ class MemoryInterface(abc.ABC):
             chunk_size = self._MAX_BIND_VARS - (1 if dataset_name is not None else 0)
             for index in range(0, len(hashes), chunk_size):
                 chunk = hashes[index : index + chunk_size]
-                for existing in self._dispatch_memory_operation(
-                    "get_seeds", self._execute_get_seeds, value_sha256=chunk, dataset_name=dataset_name
-                ):
+                for existing in self._execute_get_seeds(value_sha256=chunk, dataset_name=dataset_name):
                     if not existing.value_sha256:
                         continue
                     existing_seeds.append((dataset_name, existing))
@@ -8530,9 +8231,7 @@ class MemoryInterface(abc.ABC):
         Returns:
             Sequence[SeedGroup]: A list of `SeedGroup` objects that match the filtering criteria.
         """
-        seeds = self._dispatch_memory_operation(
-            "get_seeds",
-            self._execute_get_seeds,
+        seeds = self._execute_get_seeds(
             value=value,
             value_pattern=value_pattern,
             value_sha256=value_sha256,
@@ -8570,9 +8269,7 @@ class MemoryInterface(abc.ABC):
                 grouped_seeds = [
                     seed
                     for start in range(0, len(related_prompt_group_ids), self._MAX_BIND_VARS)
-                    for seed in self._dispatch_memory_operation(
-                        "get_seeds",
-                        self._execute_get_seeds,
+                    for seed in self._execute_get_seeds(
                         prompt_group_ids=related_prompt_group_ids[start : start + self._MAX_BIND_VARS],
                     )
                 ]
@@ -8638,23 +8335,20 @@ class MemoryInterface(abc.ABC):
         existing: AttackResultEntry | ScenarioResultEntry | None = None,
     ) -> None:
         """
-        Enforce saved references and keep Operation IDs and ID-attributed names unchanged on existing activity.
-
-        Until 1.4.0, new activity may still carry only an Operation name, with a deprecation warning.
-
-        TODO(PyRIT 1.4): Reject Operation names on new activity and drop the name checks.
+        Require new activity to refer to a saved Operation by ID, and keep the Operation of existing activity.
 
         Raises:
             LookupError: If the supplied Operation does not exist.
-            ValueError: If an existing ID, or the name of ID-attributed activity, changes.
+            ValueError: If new activity has an Operation name, or existing activity's Operation changes.
         """
+        name = _activity_operation_name(entry)
         if existing is not None:
-            if entry.operation_id != existing.operation_id:
+            if entry.operation_id != existing.operation_id or name != _activity_operation_name(existing):
                 raise ValueError("Operation attribution is immutable")
-            _check_operation_name_change(existing=existing, incoming=_activity_operation_name(entry))
-        elif entry.operation_id is None and _activity_operation_name(entry) is not None:
-            print_deprecation_message(
-                old_item="Saving activity with only an Operation name", new_item="operation_id", removed_in="1.4.0"
+        elif name is not None:
+            raise ValueError(
+                f"New activity cannot be saved with the Operation name {name!r}. "
+                "Set operation_id to the ID of a saved Operation instead."
             )
         if entry.operation_id is not None and session.get(OperationEntry, entry.operation_id) is None:
             raise LookupError(f"Operation {entry.operation_id} not found")
@@ -8717,8 +8411,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
-                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or labels name an
+                operator or Operation.
             AttackStateConflictError: An expected field or creation identity changed, or a prepared
                 conversation ID is already in use.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
@@ -8855,8 +8549,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
-                with the dedicated value.
+            ValueError: If updated labels name an operator or Operation.
         """
         with closing(self._get_session()) as session, session.begin():
             entry = self._get_locked_attack_result(session=session, attack_result_id=attack_result_id)
@@ -8954,17 +8647,12 @@ class MemoryInterface(abc.ABC):
         Persist prepared fields and their identifier references in the caller's transaction.
 
         Raises:
-            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, names a
-                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If an update changes the attack's Operation, names a key derived from the atomic attack
+                identifier, or its labels name an operator or Operation.
         """
         self._reject_derived_attack_result_fields(update_fields=update_fields)
-        update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
         # Check attribution against the unchanged row before any field (such as labels) is written.
-        if "operation_id" in update_fields and update_fields["operation_id"] != entry.operation_id:
-            raise ValueError("Operation attribution is immutable")
-        if "operation" in update_fields:
-            _check_operation_name_change(existing=entry, incoming=update_fields["operation"])
+        _check_attribution_update(existing=entry, update_fields=update_fields)
         for field_name, value in update_fields.items():
             if field_name == "atomic_attack_identifier":
                 self._update_attack_result_identifier(session=session, entry=entry, identifier=value)
@@ -9019,47 +8707,6 @@ class MemoryInterface(abc.ABC):
         )
         return session.get(AttackResultEntry, result_id, populate_existing=True)
 
-    @staticmethod
-    def _normalize_attack_result_label_update(
-        *, entry: AttackResultEntry, update_fields: dict[str, Any]
-    ) -> dict[str, Any]:
-        """
-        Move legacy ``labels.operator`` / ``labels.operation`` aliases in an update to their columns.
-
-        Stored rows are read back through ``AttackResult``, which rejects a legacy alias that disagrees
-        with the dedicated column. Applying the same normalization as an insert keeps an update from
-        committing a row that every later read would fail on.
-
-        TODO(PyRIT 1.4): Remove with legacy attribution label aliases.
-
-        Args:
-            entry (AttackResultEntry): The row being updated, for its current attribution values.
-            update_fields (dict[str, Any]): The requested column updates.
-
-        Returns:
-            dict[str, Any]: The update fields with the aliases moved to the columns they name, or the input
-                when there are none.
-
-        Raises:
-            ValueError: If an alias is invalid or conflicts with the row's (or the update's) dedicated value.
-        """
-        labels = update_fields.get("labels")
-        if not labels or not any(field in labels for field in ATTRIBUTION_FIELDS):
-            return update_fields
-        remaining, operator, operation = normalize_legacy_attack_attribution(
-            labels=labels,
-            operator=update_fields.get("operator", entry.operator),
-            operation=update_fields.get("operation", entry.operation),
-        )
-        normalized = {**update_fields, "labels": remaining}
-        # Write only the columns this update names, so the row's other attribution column is not
-        # rewritten with the value read before the update (a concurrent change would be lost).
-        resolved = {"operator": operator, "operation": operation}
-        for attribution_field in ATTRIBUTION_FIELDS:
-            if attribution_field in labels or attribution_field in update_fields:
-                normalized[attribution_field] = resolved[attribution_field]
-        return normalized
-
     def _execute_update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
         Update specific fields of an existing AttackResultEntry identified by conversation_id.
@@ -9077,8 +8724,7 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If update_fields is empty, or its labels name an operator or Operation.
         """
         if not update_fields:
             raise ValueError("update_fields must not be empty")
@@ -9093,7 +8739,6 @@ class MemoryInterface(abc.ABC):
         # When duplicate rows exist for the same conversation_id (legacy bug),
         # pick the newest entry — it has the most up-to-date data.
         target_entry = max(entries, key=lambda e: e.timestamp)
-        update_fields = self._normalize_attack_result_label_update(entry=target_entry, update_fields=update_fields)
         self._update_entries(entries=[target_entry], update_fields=update_fields)
         return True
 
@@ -9109,14 +8754,13 @@ class MemoryInterface(abc.ABC):
             True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
-                or conflicts with the dedicated value.
+            ValueError: If updated labels name an operator or Operation.
         """
         try:
             attack_result_uuid = uuid.UUID(attack_result_id)
         except (ValueError, TypeError):
             logger.warning(
-                "Invalid attack_result_id '%s' passed to update_attack_result_by_id",
+                "Invalid attack_result_id '%s' passed to update_attack_result_by_id_async",
                 attack_result_id,
             )
             return False
@@ -9127,7 +8771,6 @@ class MemoryInterface(abc.ABC):
         )
         if not entries:
             return False
-        update_fields = self._normalize_attack_result_label_update(entry=entries[0], update_fields=update_fields)
         self._update_entries(entries=[entries[0]], update_fields=update_fields)
         return True
 
@@ -9196,9 +8839,7 @@ class MemoryInterface(abc.ABC):
             include_scenario_attacks (bool, optional): Whether to include attacks created as part
                 of scenario runs. Defaults to ``True``.
             labels (Mapping[str, str | Sequence[str]] | None, optional): Filter results
-                by arbitrary attack labels. The legacy ``operator`` and ``operation`` aliases
-                are accepted through PyRIT 1.3 and normalized to dedicated filters. Entries
-                are AND-combined across label names; within a
+                by arbitrary attack labels. Entries are AND-combined across label names; within a
                 single entry, a string value is an equality match and a sequence value is
                 an OR match over the listed values. An empty sequence applies no filter
                 for that label. Defaults to None.
@@ -9525,7 +9166,7 @@ class MemoryInterface(abc.ABC):
                 f"$.{ComponentIdentifier.KEY_EVAL_HASH}": AttackResultEntry.atomic_attack_eval_hash,
                 f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}": AttackResultEntry.pyrit_version,
             },
-            caller="get_attack_results",
+            caller="get_attack_results_async",
         )
 
     @staticmethod
@@ -9919,9 +9560,7 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If the scenario result is not found.
         """
-        self._dispatch_memory_operation(
-            "update_scenario_run_state_and_metadata_fields",
-            self._execute_update_scenario_run_state_and_metadata_fields,
+        self._execute_update_scenario_run_state_and_metadata_fields(
             scenario_result_id=scenario_result_id,
             scenario_run_state=scenario_run_state,
             error_message=error_message,
@@ -9982,7 +9621,7 @@ class MemoryInterface(abc.ABC):
 
         The compare and the write are a single UPDATE so a run that reached a terminal state
         on another thread is not overwritten. A read followed by
-        ``update_scenario_run_state`` cannot give that guarantee because scenario
+        ``update_scenario_run_state_async`` cannot give that guarantee because scenario
         preparation and cancellation run on different threads.
 
         Args:
@@ -10219,9 +9858,7 @@ class MemoryInterface(abc.ABC):
             limit=limit,
             sort_by=sort_by,
         )
-        aggregates = self._dispatch_memory_operation(
-            "get_scenario_history_aggregates",
-            self._execute_get_scenario_history_aggregates,
+        aggregates = self._execute_get_scenario_history_aggregates(
             scenario_result_ids=[record.scenario_result_id for record in records],
             plan_scenario_ids=[
                 record.scenario_result_id for record in records if record.plan_atomic_groups is not None
@@ -10306,7 +9943,6 @@ class MemoryInterface(abc.ABC):
                     .distinct()
                 ).all()
             }
-            is_async = session.get_bind().dialect.is_async
 
         def count_history() -> dict[str, ScenarioHistoryCounts]:
             summaries_by_run: dict[str, list[ScenarioAttemptSeedSummary]] = {}
@@ -10320,7 +9956,7 @@ class MemoryInterface(abc.ABC):
             )
 
         # Keep the CPU-bound counting off the event loop that drives the async session.
-        history = await_only(asyncio.to_thread(count_history)) if is_async else count_history()
+        history = run_off_event_loop(count_history)
 
         names_by_run: dict[str, list[str]] = {}
         for scenario_result_id, atomic_attack_name in name_rows:
@@ -11129,7 +10765,7 @@ class MemoryInterface(abc.ABC):
         identifier_filters: Sequence[IdentifierFilter] | None,
     ) -> "list[ColumnElement[bool]]":
         """
-        Build the WHERE conditions for ``get_scenario_results``.
+        Build the WHERE conditions for ``get_scenario_results_async``.
 
         Returns:
             list[ColumnElement[bool]]: SQLAlchemy WHERE clauses derived from the supplied filters.
@@ -11199,7 +10835,8 @@ class MemoryInterface(abc.ABC):
         for identifier_filter in identifier_filters:
             if identifier_filter.identifier_type not in (IdentifierType.SCORER, IdentifierType.TARGET):
                 raise ValueError(
-                    f"get_scenario_results does not support identifier type {identifier_filter.identifier_type!r}. "
+                    "get_scenario_results_async does not support identifier type "
+                    f"{identifier_filter.identifier_type!r}. "
                     "Supported: SCORER, TARGET"
                 )
         pyrit_version_path = f"$.{ComponentIdentifier.KEY_PYRIT_VERSION}"
@@ -11230,7 +10867,7 @@ class MemoryInterface(abc.ABC):
                         hash_column=hash_column,
                         identifier_entry=identifier_entry,
                         per_row_columns=per_row_columns,
-                        caller="get_scenario_results",
+                        caller="get_scenario_results_async",
                     )
                 )
         return conditions
@@ -11325,19 +10962,6 @@ class MemoryInterface(abc.ABC):
             for scenario_id, name_buckets in grouped.items()
         }
 
-    def print_schema(self) -> None:
-        """
-        Use ``print_schema_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.print_schema",
-            new_item="MemoryInterface.print_schema_async",
-            removed_in="1.4.0",
-        )
-        self._print_schema()
-
     def _print_schema(self) -> None:
         """
         Print the schema of all tables in the database.
@@ -11356,23 +10980,6 @@ class MemoryInterface(abc.ABC):
             for table_column in table.columns:
                 print(f"  Column {table_column.name} ({table_column.type})")
 
-    def get_all_embeddings(self) -> Sequence[EmbeddingDataEntry]:
-        """
-        Use ``get_all_embeddings_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[EmbeddingDataEntry]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_all_embeddings",
-            new_item="MemoryInterface.get_all_embeddings_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_all_embeddings()
-
-    @legacy_sync_override(lambda: MemoryInterface.get_all_embeddings)
     async def get_all_embeddings_async(self) -> Sequence[EmbeddingDataEntry]:
         """
         Load all EmbeddingData from the memory storage handler.
@@ -11382,20 +10989,6 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_get_all_embeddings)
 
-    def add_conversation_to_memory(self, *, conversation: Conversation) -> None:
-        """
-        Use ``add_conversation_to_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_conversation_to_memory",
-            new_item="MemoryInterface.add_conversation_to_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_conversation_to_memory(conversation=conversation)
-
-    @legacy_sync_override(lambda: MemoryInterface.add_conversation_to_memory)
     async def add_conversation_to_memory_async(self, *, conversation: Conversation) -> None:
         """
         Register a conversation in memory, recording its conversation-scoped metadata.
@@ -11403,7 +10996,7 @@ class MemoryInterface(abc.ABC):
         A conversation is a first-class entity held with a single target. Build a
         ``Conversation`` when it is created and call this once (before, or independently
         of, adding its messages) to record the target it is held with. Message writes
-        (``add_message_to_memory`` / ``add_message_pieces_to_memory``) deliberately do
+        (``add_message_to_memory_async`` / ``add_message_pieces_to_memory_async``) deliberately do
         not take a target, so that conversation ownership is expressed in a single place
         rather than threaded through every write.
 
@@ -11428,20 +11021,6 @@ class MemoryInterface(abc.ABC):
             self._execute_add_conversation_to_memory, conversation=conversation
         )
 
-    def add_message_pieces_to_memory(self, *, message_pieces: Sequence[MessagePiece]) -> None:
-        """
-        Use ``add_message_pieces_to_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_message_pieces_to_memory",
-            new_item="MemoryInterface.add_message_pieces_to_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_message_pieces_to_memory(message_pieces=message_pieces)
-
-    @legacy_sync_override(lambda: MemoryInterface.add_message_pieces_to_memory)
     async def add_message_pieces_to_memory_async(self, *, message_pieces: Sequence[MessagePiece]) -> None:
         """
         Insert a list of message pieces into the memory storage.
@@ -11452,12 +11031,8 @@ class MemoryInterface(abc.ABC):
         never invents one -- see ``_validate_persistable_conversation_ids``).
 
         Conversation-scoped metadata (the target a conversation is held with) is not
-        recorded here; register it once via ``add_conversation_to_memory`` when the
+        recorded here; register it once via ``add_conversation_to_memory_async`` when the
         conversation is created.
-
-        This is a template method: subclasses implement only the backend-specific
-        ``_add_message_pieces_to_memory`` and inherit the filtering and validation
-        steps so no subclass can forget to run them.
 
         Args:
             message_pieces (Sequence[MessagePiece]): The pieces to persist.
@@ -11466,20 +11041,6 @@ class MemoryInterface(abc.ABC):
             self._execute_add_message_pieces_to_memory, message_pieces=message_pieces
         )
 
-    def add_conversation_retry(self, *, conversation_id: str, sequence: int, reason: ConversationRetryReason) -> None:
-        """
-        Use ``add_conversation_retry_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_conversation_retry",
-            new_item="MemoryInterface.add_conversation_retry_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_conversation_retry(conversation_id=conversation_id, sequence=sequence, reason=reason)
-
-    @legacy_sync_override(lambda: MemoryInterface.add_conversation_retry)
     async def add_conversation_retry_async(
         self, *, conversation_id: str, sequence: int, reason: ConversationRetryReason
     ) -> None:
@@ -11503,25 +11064,6 @@ class MemoryInterface(abc.ABC):
             self._execute_add_conversation_retry, conversation_id=conversation_id, sequence=sequence, reason=reason
         )
 
-    def delete_conversation_pieces_after_sequence(self, *, conversation_id: str, sequence: int) -> int:
-        """
-        Use ``delete_conversation_pieces_after_sequence_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            int: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.delete_conversation_pieces_after_sequence",
-            new_item="MemoryInterface.delete_conversation_pieces_after_sequence_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_delete_conversation_pieces_after_sequence(
-            conversation_id=conversation_id, sequence=sequence
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.delete_conversation_pieces_after_sequence)
     async def delete_conversation_pieces_after_sequence_async(self, *, conversation_id: str, sequence: int) -> int:
         """
         Delete all message pieces in a conversation whose sequence is greater than ``sequence``.
@@ -11545,45 +11087,6 @@ class MemoryInterface(abc.ABC):
             self._execute_delete_conversation_pieces_after_sequence, conversation_id=conversation_id, sequence=sequence
         )
 
-    def get_target_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        endpoint: str | None = None,
-        model_name: str | None = None,
-        underlying_model_name: str | None = None,
-        temperature: float | None = None,
-        top_p: float | None = None,
-        max_requests_per_minute: int | None = None,
-        supported_auth_modes: Sequence[str] | None = None,
-    ) -> Sequence[TargetIdentifier]:
-        """
-        Use ``get_target_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[TargetIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_target_identifiers",
-            new_item="MemoryInterface.get_target_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_target_identifiers(
-            identifier_hashes=identifier_hashes,
-            class_name=class_name,
-            endpoint=endpoint,
-            model_name=model_name,
-            underlying_model_name=underlying_model_name,
-            temperature=temperature,
-            top_p=top_p,
-            max_requests_per_minute=max_requests_per_minute,
-            supported_auth_modes=supported_auth_modes,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_target_identifiers)
     async def get_target_identifiers_async(
         self,
         *,
@@ -11627,39 +11130,6 @@ class MemoryInterface(abc.ABC):
             supported_auth_modes=supported_auth_modes,
         )
 
-    def get_converter_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        supported_input_types: Sequence[str] | None = None,
-        supported_output_types: Sequence[str] | None = None,
-        converter_target_hash: str | None = None,
-        sub_converter_hash: str | None = None,
-    ) -> Sequence[ConverterIdentifier]:
-        """
-        Use ``get_converter_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[ConverterIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_converter_identifiers",
-            new_item="MemoryInterface.get_converter_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_converter_identifiers(
-            identifier_hashes=identifier_hashes,
-            class_name=class_name,
-            supported_input_types=supported_input_types,
-            supported_output_types=supported_output_types,
-            converter_target_hash=converter_target_hash,
-            sub_converter_hash=sub_converter_hash,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_converter_identifiers)
     async def get_converter_identifiers_async(
         self,
         *,
@@ -11694,37 +11164,6 @@ class MemoryInterface(abc.ABC):
             sub_converter_hash=sub_converter_hash,
         )
 
-    def get_scorer_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        scorer_type: str | None = None,
-        score_aggregator: str | None = None,
-        prompt_target_hash: str | None = None,
-    ) -> Sequence[ScorerIdentifier]:
-        """
-        Use ``get_scorer_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[ScorerIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scorer_identifiers",
-            new_item="MemoryInterface.get_scorer_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scorer_identifiers(
-            identifier_hashes=identifier_hashes,
-            class_name=class_name,
-            scorer_type=scorer_type,
-            score_aggregator=score_aggregator,
-            prompt_target_hash=prompt_target_hash,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scorer_identifiers)
     async def get_scorer_identifiers_async(
         self,
         *,
@@ -11756,41 +11195,6 @@ class MemoryInterface(abc.ABC):
             prompt_target_hash=prompt_target_hash,
         )
 
-    def get_scenario_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        version: int | None = None,
-        techniques: Sequence[str] | None = None,
-        datasets: Sequence[str] | None = None,
-        objective_target_hash: str | None = None,
-        objective_scorer_hash: str | None = None,
-    ) -> Sequence[ScenarioIdentifier]:
-        """
-        Use ``get_scenario_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[ScenarioIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scenario_identifiers",
-            new_item="MemoryInterface.get_scenario_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scenario_identifiers(
-            identifier_hashes=identifier_hashes,
-            class_name=class_name,
-            version=version,
-            techniques=techniques,
-            datasets=datasets,
-            objective_target_hash=objective_target_hash,
-            objective_scorer_hash=objective_scorer_hash,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scenario_identifiers)
     async def get_scenario_identifiers_async(
         self,
         *,
@@ -11828,41 +11232,6 @@ class MemoryInterface(abc.ABC):
             objective_scorer_hash=objective_scorer_hash,
         )
 
-    def get_seed_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        value: str | None = None,
-        value_sha256: str | None = None,
-        data_type: str | None = None,
-        dataset_name: str | None = None,
-        is_general_technique: bool | None = None,
-    ) -> Sequence[SeedIdentifier]:
-        """
-        Use ``get_seed_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[SeedIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_seed_identifiers",
-            new_item="MemoryInterface.get_seed_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_seed_identifiers(
-            identifier_hashes=identifier_hashes,
-            class_name=class_name,
-            value=value,
-            value_sha256=value_sha256,
-            data_type=data_type,
-            dataset_name=dataset_name,
-            is_general_technique=is_general_technique,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_seed_identifiers)
     async def get_seed_identifiers_async(
         self,
         *,
@@ -11900,41 +11269,6 @@ class MemoryInterface(abc.ABC):
             is_general_technique=is_general_technique,
         )
 
-    def get_attack_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        adversarial_system_prompt: str | None = None,
-        adversarial_seed_prompt: str | None = None,
-        objective_target_hash: str | None = None,
-        adversarial_chat_hash: str | None = None,
-        objective_scorer_hash: str | None = None,
-    ) -> Sequence[AttackIdentifier]:
-        """
-        Use ``get_attack_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[AttackIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_attack_identifiers",
-            new_item="MemoryInterface.get_attack_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_attack_identifiers(
-            identifier_hashes=identifier_hashes,
-            class_name=class_name,
-            adversarial_system_prompt=adversarial_system_prompt,
-            adversarial_seed_prompt=adversarial_seed_prompt,
-            objective_target_hash=objective_target_hash,
-            adversarial_chat_hash=adversarial_chat_hash,
-            objective_scorer_hash=objective_scorer_hash,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_attack_identifiers)
     async def get_attack_identifiers_async(
         self,
         *,
@@ -11972,31 +11306,6 @@ class MemoryInterface(abc.ABC):
             objective_scorer_hash=objective_scorer_hash,
         )
 
-    def get_attack_technique_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        attack_identifier_hash: str | None = None,
-    ) -> Sequence[AttackTechniqueIdentifier]:
-        """
-        Use ``get_attack_technique_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[AttackTechniqueIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_attack_technique_identifiers",
-            new_item="MemoryInterface.get_attack_technique_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_attack_technique_identifiers(
-            identifier_hashes=identifier_hashes, class_name=class_name, attack_identifier_hash=attack_identifier_hash
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_attack_technique_identifiers)
     async def get_attack_technique_identifiers_async(
         self,
         *,
@@ -12022,33 +11331,6 @@ class MemoryInterface(abc.ABC):
             attack_identifier_hash=attack_identifier_hash,
         )
 
-    def get_atomic_attack_identifiers(
-        self,
-        *,
-        identifier_hashes: Sequence[str] | None = None,
-        class_name: str | None = None,
-        attack_technique_identifier_hash: str | None = None,
-    ) -> Sequence[AtomicAttackIdentifier]:
-        """
-        Use ``get_atomic_attack_identifiers_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[AtomicAttackIdentifier]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_atomic_attack_identifiers",
-            new_item="MemoryInterface.get_atomic_attack_identifiers_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_atomic_attack_identifiers(
-            identifier_hashes=identifier_hashes,
-            class_name=class_name,
-            attack_technique_identifier_hash=attack_technique_identifier_hash,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_atomic_attack_identifiers)
     async def get_atomic_attack_identifiers_async(
         self,
         *,
@@ -12074,23 +11356,6 @@ class MemoryInterface(abc.ABC):
             attack_technique_identifier_hash=attack_technique_identifier_hash,
         )
 
-    def get_unique_attack_class_names(self) -> list[str]:
-        """
-        Use ``get_unique_attack_class_names_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            list[str]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_unique_attack_class_names",
-            new_item="MemoryInterface.get_unique_attack_class_names_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_unique_attack_class_names()
-
-    @legacy_sync_override(lambda: MemoryInterface.get_unique_attack_class_names)
     async def get_unique_attack_class_names_async(self) -> list[str]:
         """
         Return sorted unique attack class names from all stored attack results.
@@ -12103,23 +11368,6 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_get_unique_attack_class_names)
 
-    def get_unique_converter_class_names(self) -> list[str]:
-        """
-        Use ``get_unique_converter_class_names_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            list[str]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_unique_converter_class_names",
-            new_item="MemoryInterface.get_unique_converter_class_names_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_unique_converter_class_names()
-
-    @legacy_sync_override(lambda: MemoryInterface.get_unique_converter_class_names)
     async def get_unique_converter_class_names_async(self) -> list[str]:
         """
         Return sorted unique converter class names used across all attack results.
@@ -12132,23 +11380,6 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_get_unique_converter_class_names)
 
-    def get_conversation_stats(self, *, conversation_ids: Sequence[str]) -> dict[str, "ConversationStats"]:
-        """
-        Use ``get_conversation_stats_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            dict[str, 'ConversationStats']: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_conversation_stats",
-            new_item="MemoryInterface.get_conversation_stats_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_conversation_stats(conversation_ids=conversation_ids)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_conversation_stats)
     async def get_conversation_stats_async(self, *, conversation_ids: Sequence[str]) -> dict[str, "ConversationStats"]:
         """
         Return lightweight aggregate statistics for one or more conversations.
@@ -12169,44 +11400,6 @@ class MemoryInterface(abc.ABC):
             self._execute_get_conversation_stats, conversation_ids=conversation_ids
         )
 
-    def add_scores_to_memory(
-        self,
-        *,
-        scores: Sequence[Score],
-        observations: Sequence[Observation] = (),
-        intermediate_scores: Sequence[Score] = (),
-    ) -> None:
-        """
-        Use ``add_scores_to_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_scores_to_memory",
-            new_item="MemoryInterface.add_scores_to_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_scores_to_memory(
-            scores=scores, observations=observations, intermediate_scores=intermediate_scores
-        )
-
-    def get_scorable_content(self, *, content_ids: Sequence[uuid.UUID | str]) -> dict[uuid.UUID, ContentScorable]:
-        """
-        Use ``get_scorable_content_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            dict[uuid.UUID, ContentScorable]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scorable_content",
-            new_item="MemoryInterface.get_scorable_content_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scorable_content(content_ids=content_ids)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scorable_content)
     async def get_scorable_content_async(
         self, *, content_ids: Sequence[uuid.UUID | str]
     ) -> dict[uuid.UUID, ContentScorable]:
@@ -12221,23 +11414,6 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_get_scorable_content, content_ids=content_ids)
 
-    def get_scorable_content_hashes(self, *, content_ids: Sequence[uuid.UUID | str]) -> dict[uuid.UUID, str]:
-        """
-        Use ``get_scorable_content_hashes_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            dict[uuid.UUID, str]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scorable_content_hashes",
-            new_item="MemoryInterface.get_scorable_content_hashes_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scorable_content_hashes(content_ids=content_ids)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scorable_content_hashes)
     async def get_scorable_content_hashes_async(
         self, *, content_ids: Sequence[uuid.UUID | str]
     ) -> dict[uuid.UUID, str]:
@@ -12295,23 +11471,6 @@ class MemoryInterface(abc.ABC):
         normalized_id = uuid.UUID(str(observation_id))
         await self._run_database_operation_async(self._delete_observation, observation_id=normalized_id)
 
-    def get_observations(self, *, observation_ids: Sequence[uuid.UUID | str]) -> list[Observation]:
-        """
-        Use ``get_observations_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            list[Observation]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_observations",
-            new_item="MemoryInterface.get_observations_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_observations(observation_ids=observation_ids)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_observations)
     async def get_observations_async(self, *, observation_ids: Sequence[uuid.UUID | str]) -> list[Observation]:
         """
         Load observations by ID.
@@ -12324,39 +11483,6 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_get_observations, observation_ids=observation_ids)
 
-    def get_scores(
-        self,
-        *,
-        score_ids: Sequence[str] | None = None,
-        score_type: str | None = None,
-        score_category: str | Sequence[str] | None = None,
-        sent_after: datetime | None = None,
-        sent_before: datetime | None = None,
-        identifier_filters: Sequence[IdentifierFilter] | None = None,
-        include_intermediate: bool = False,
-    ) -> Sequence[Score]:
-        """
-        Use ``get_scores_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[Score]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scores", new_item="MemoryInterface.get_scores_async", removed_in="1.4.0"
-        )
-        return self._execute_get_scores(
-            score_ids=score_ids,
-            score_type=score_type,
-            score_category=score_category,
-            sent_after=sent_after,
-            sent_before=sent_before,
-            identifier_filters=identifier_filters,
-            include_intermediate=include_intermediate,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scores)
     async def get_scores_async(
         self,
         *,
@@ -12396,60 +11522,12 @@ class MemoryInterface(abc.ABC):
             include_intermediate=include_intermediate,
         )
 
-    def get_prompt_scores(
-        self,
-        *,
-        role: str | None = None,
-        conversation_id: str | uuid.UUID | None = None,
-        prompt_ids: Sequence[str | uuid.UUID] | None = None,
-        labels: dict[str, str] | None = None,
-        prompt_metadata: dict[str, str | int] | None = None,
-        sent_after: datetime | None = None,
-        sent_before: datetime | None = None,
-        original_values: Sequence[str] | None = None,
-        converted_values: Sequence[str] | None = None,
-        data_type: str | None = None,
-        not_data_type: str | None = None,
-        converted_value_sha256: Sequence[str] | None = None,
-        include_intermediate: bool = False,
-    ) -> Sequence[Score]:
-        """
-        Use ``get_prompt_scores_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[Score]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_prompt_scores",
-            new_item="MemoryInterface.get_prompt_scores_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_prompt_scores(
-            role=role,
-            conversation_id=conversation_id,
-            prompt_ids=prompt_ids,
-            labels=labels,
-            prompt_metadata=prompt_metadata,
-            sent_after=sent_after,
-            sent_before=sent_before,
-            original_values=original_values,
-            converted_values=converted_values,
-            data_type=data_type,
-            not_data_type=not_data_type,
-            converted_value_sha256=converted_value_sha256,
-            include_intermediate=include_intermediate,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_prompt_scores)
     async def get_prompt_scores_async(
         self,
         *,
         role: str | None = None,
         conversation_id: str | uuid.UUID | None = None,
         prompt_ids: Sequence[str | uuid.UUID] | None = None,
-        labels: dict[str, str] | None = None,
         prompt_metadata: dict[str, str | int] | None = None,
         sent_after: datetime | None = None,
         sent_before: datetime | None = None,
@@ -12468,9 +11546,6 @@ class MemoryInterface(abc.ABC):
             conversation_id (str | uuid.UUID | None, optional): The ID of the conversation. Defaults to None.
             prompt_ids (Sequence[str] | Sequence[uuid.UUID] | None, optional): A list of prompt IDs.
                 Defaults to None.
-            labels (dict[str, str] | None, optional): Deprecated. Labels live on attack results, so
-                query ``get_attack_results_async(labels=...)`` and fetch their conversations instead.
-                Defaults to None.
             prompt_metadata (dict[str, str | int] | None, optional): The metadata associated with the prompt.
                 Defaults to None.
             sent_after (datetime | None, optional): Filter for prompts sent after this datetime. Defaults to None.
@@ -12486,14 +11561,11 @@ class MemoryInterface(abc.ABC):
         Returns:
             Sequence[Score]: A list of scores extracted from the message pieces.
         """
-        if labels is not None:
-            _deprecate_message_labels(method="get_prompt_scores_async")
         return await self._run_database_operation_async(
             self._execute_get_prompt_scores,
             role=role,
             conversation_id=conversation_id,
             prompt_ids=prompt_ids,
-            labels=labels,
             prompt_metadata=prompt_metadata,
             sent_after=sent_after,
             sent_before=sent_before,
@@ -12505,23 +11577,6 @@ class MemoryInterface(abc.ABC):
             include_intermediate=include_intermediate,
         )
 
-    def get_conversation_messages(self, *, conversation_id: str) -> MutableSequence[Message]:
-        """
-        Use ``get_conversation_messages_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            MutableSequence[Message]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_conversation_messages",
-            new_item="MemoryInterface.get_conversation_messages_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_conversation_messages(conversation_id=conversation_id)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_conversation_messages)
     async def get_conversation_messages_async(self, *, conversation_id: str) -> MutableSequence[Message]:
         """
         Retrieve a list of Message objects that have the specified conversation ID.
@@ -12534,30 +11589,13 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If conversation_id is empty or None. A falsy id would cause the underlying
-                get_message_pieces filter to be skipped, silently returning pieces from every
+                get_message_pieces_async filter to be skipped, silently returning pieces from every
                 conversation in memory.
         """
         return await self._run_database_operation_async(
             self._execute_get_conversation_messages, conversation_id=conversation_id
         )
 
-    def get_request_from_response(self, *, response: Message) -> Message:
-        """
-        Use ``get_request_from_response_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Message: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_request_from_response",
-            new_item="MemoryInterface.get_request_from_response_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_request_from_response(response=response)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_request_from_response)
     async def get_request_from_response_async(self, *, response: Message) -> Message:
         """
         Retrieve the request that produced the given response.
@@ -12577,62 +11615,12 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_get_request_from_response, response=response)
 
-    def get_message_pieces(
-        self,
-        *,
-        role: str | None = None,
-        conversation_id: str | uuid.UUID | None = None,
-        prompt_ids: Sequence[str | uuid.UUID] | None = None,
-        labels: dict[str, str] | None = None,
-        prompt_metadata: dict[str, str | int] | None = None,
-        sent_after: datetime | None = None,
-        sent_before: datetime | None = None,
-        original_values: Sequence[str] | None = None,
-        converted_values: Sequence[str] | None = None,
-        data_type: str | None = None,
-        not_data_type: str | None = None,
-        converted_value_sha256: Sequence[str] | None = None,
-        identifier_filters: Sequence[IdentifierFilter] | None = None,
-        attack_result_id: str | None = None,
-    ) -> Sequence[MessagePiece]:
-        """
-        Use ``get_message_pieces_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[MessagePiece]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_message_pieces",
-            new_item="MemoryInterface.get_message_pieces_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_message_pieces(
-            role=role,
-            conversation_id=conversation_id,
-            prompt_ids=prompt_ids,
-            labels=labels,
-            prompt_metadata=prompt_metadata,
-            sent_after=sent_after,
-            sent_before=sent_before,
-            original_values=original_values,
-            converted_values=converted_values,
-            data_type=data_type,
-            not_data_type=not_data_type,
-            converted_value_sha256=converted_value_sha256,
-            identifier_filters=identifier_filters,
-            attack_result_id=attack_result_id,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_message_pieces)
     async def get_message_pieces_async(
         self,
         *,
         role: str | None = None,
         conversation_id: str | uuid.UUID | None = None,
         prompt_ids: Sequence[str | uuid.UUID] | None = None,
-        labels: dict[str, str] | None = None,
         prompt_metadata: dict[str, str | int] | None = None,
         sent_after: datetime | None = None,
         sent_before: datetime | None = None,
@@ -12651,9 +11639,6 @@ class MemoryInterface(abc.ABC):
             role (str | None, optional): The role of the prompt. Defaults to None.
             conversation_id (str | uuid.UUID | None, optional): The ID of the conversation. Defaults to None.
             prompt_ids (Sequence[str] | Sequence[uuid.UUID] | None, optional): A list of prompt IDs.
-                Defaults to None.
-            labels (dict[str, str] | None, optional): Deprecated. Labels live on attack results, so
-                query ``get_attack_results_async(labels=...)`` and fetch their conversations instead.
                 Defaults to None.
             prompt_metadata (dict[str, str | int] | None, optional): The metadata associated with the prompt.
                 Defaults to None.
@@ -12678,14 +11663,11 @@ class MemoryInterface(abc.ABC):
             Exception: If there is an error retrieving the prompts,
                 an exception is logged and an empty list is returned.
         """
-        if labels is not None:
-            _deprecate_message_labels(method="get_message_pieces_async")
         return await self._run_database_operation_async(
             self._execute_get_message_pieces,
             role=role,
             conversation_id=conversation_id,
             prompt_ids=prompt_ids,
-            labels=labels,
             prompt_metadata=prompt_metadata,
             sent_after=sent_after,
             sent_before=sent_before,
@@ -12698,23 +11680,6 @@ class MemoryInterface(abc.ABC):
             attack_result_id=attack_result_id,
         )
 
-    def duplicate_messages(self, *, messages: Sequence[Message]) -> tuple[str, Sequence[MessagePiece]]:
-        """
-        Use ``duplicate_messages_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            tuple[str, Sequence[MessagePiece]]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.duplicate_messages",
-            new_item="MemoryInterface.duplicate_messages_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_duplicate_messages(messages=messages)
-
-    @legacy_sync_override(lambda: MemoryInterface.duplicate_messages)
     async def duplicate_messages_async(self, *, messages: Sequence[Message]) -> tuple[str, Sequence[MessagePiece]]:
         """
         Duplicate messages with a new conversation ID.
@@ -12730,23 +11695,6 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_duplicate_messages, messages=messages)
 
-    def duplicate_conversation(self, *, conversation_id: str, attack_result_id: str | None = None) -> str:
-        """
-        Use ``duplicate_conversation_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            str: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.duplicate_conversation",
-            new_item="MemoryInterface.duplicate_conversation_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_duplicate_conversation(conversation_id=conversation_id, attack_result_id=attack_result_id)
-
-    @legacy_sync_override(lambda: MemoryInterface.duplicate_conversation)
     async def duplicate_conversation_async(self, *, conversation_id: str, attack_result_id: str | None = None) -> str:
         """
         Duplicate a conversation for reuse.
@@ -12766,27 +11714,6 @@ class MemoryInterface(abc.ABC):
             self._execute_duplicate_conversation, conversation_id=conversation_id, attack_result_id=attack_result_id
         )
 
-    def duplicate_conversation_excluding_last_turn(
-        self, *, conversation_id: str, attack_result_id: str | None = None
-    ) -> str:
-        """
-        Use ``duplicate_conversation_excluding_last_turn_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            str: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.duplicate_conversation_excluding_last_turn",
-            new_item="MemoryInterface.duplicate_conversation_excluding_last_turn_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_duplicate_conversation_excluding_last_turn(
-            conversation_id=conversation_id, attack_result_id=attack_result_id
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.duplicate_conversation_excluding_last_turn)
     async def duplicate_conversation_excluding_last_turn_async(
         self, *, conversation_id: str, attack_result_id: str | None = None
     ) -> str:
@@ -12809,20 +11736,6 @@ class MemoryInterface(abc.ABC):
             attack_result_id=attack_result_id,
         )
 
-    def add_message_to_memory(self, *, request: Message) -> None:
-        """
-        Use ``add_message_to_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_message_to_memory",
-            new_item="MemoryInterface.add_message_to_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_message_to_memory(request=request)
-
-    @legacy_sync_override(lambda: MemoryInterface.add_message_to_memory)
     async def add_message_to_memory_async(self, *, request: Message) -> None:
         """
         Insert a list of message pieces into the memory storage.
@@ -12880,25 +11793,6 @@ class MemoryInterface(abc.ABC):
             if not piece.not_in_memory and piece.converted_value_data_type == "text"
         ]
 
-    def update_prompt_entries_by_conversation_id(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
-        """
-        Use ``update_prompt_entries_by_conversation_id_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            bool: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_prompt_entries_by_conversation_id",
-            new_item="MemoryInterface.update_prompt_entries_by_conversation_id_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_prompt_entries_by_conversation_id(
-            conversation_id=conversation_id, update_fields=update_fields
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.update_prompt_entries_by_conversation_id)
     async def update_prompt_entries_by_conversation_id_async(
         self, *, conversation_id: str, update_fields: dict[str, Any]
     ) -> bool:
@@ -12923,27 +11817,6 @@ class MemoryInterface(abc.ABC):
             update_fields=update_fields,
         )
 
-    def update_prompt_metadata_by_conversation_id(
-        self, *, conversation_id: str, prompt_metadata: dict[str, str | int]
-    ) -> bool:
-        """
-        Use ``update_prompt_metadata_by_conversation_id_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            bool: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_prompt_metadata_by_conversation_id",
-            new_item="MemoryInterface.update_prompt_metadata_by_conversation_id_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_prompt_metadata_by_conversation_id(
-            conversation_id=conversation_id, prompt_metadata=prompt_metadata
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.update_prompt_metadata_by_conversation_id)
     async def update_prompt_metadata_by_conversation_id_async(
         self, *, conversation_id: str, prompt_metadata: dict[str, str | int]
     ) -> bool:
@@ -12963,67 +11836,6 @@ class MemoryInterface(abc.ABC):
             prompt_metadata=prompt_metadata,
         )
 
-    def get_seeds(
-        self,
-        *,
-        value: str | None = None,
-        value_pattern: str | None = None,
-        value_sha256: Sequence[str] | None = None,
-        dataset_name: str | None = None,
-        dataset_name_pattern: str | None = None,
-        data_types: Sequence[str] | None = None,
-        harm_categories: Sequence[str] | None = None,
-        harm_categories_patterns: Sequence[str] | None = None,
-        added_by: str | None = None,
-        authors: Sequence[str] | None = None,
-        authors_patterns: Sequence[str] | None = None,
-        groups: Sequence[str] | None = None,
-        groups_patterns: Sequence[str] | None = None,
-        source: str | None = None,
-        seed_type: SeedType | None = None,
-        origin: SeedOrigin | None = None,
-        is_general_technique: bool | None = None,
-        parameters: Sequence[str] | None = None,
-        parameters_patterns: Sequence[str] | None = None,
-        metadata: dict[str, str | int] | None = None,
-        prompt_group_ids: Sequence[uuid.UUID] | None = None,
-    ) -> Sequence[Seed[Any]]:
-        """
-        Use ``get_seeds_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[Seed]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_seeds", new_item="MemoryInterface.get_seeds_async", removed_in="1.4.0"
-        )
-        return self._execute_get_seeds(
-            value=value,
-            value_pattern=value_pattern,
-            value_sha256=value_sha256,
-            dataset_name=dataset_name,
-            dataset_name_pattern=dataset_name_pattern,
-            data_types=data_types,
-            harm_categories=harm_categories,
-            harm_categories_patterns=harm_categories_patterns,
-            added_by=added_by,
-            authors=authors,
-            authors_patterns=authors_patterns,
-            groups=groups,
-            groups_patterns=groups_patterns,
-            source=source,
-            seed_type=seed_type,
-            origin=origin,
-            is_general_technique=is_general_technique,
-            parameters=parameters,
-            parameters_patterns=parameters_patterns,
-            metadata=metadata,
-            prompt_group_ids=prompt_group_ids,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_seeds)
     async def get_seeds_async(
         self,
         *,
@@ -13152,71 +11964,6 @@ class MemoryInterface(abc.ABC):
         objectives, _ = self._get_decomposition_entries(root_id=objective_id)
         return [seed for seed in (entry.get_seed() for entry in objectives) if isinstance(seed, SeedObjective)]
 
-    def remove_seeds_from_memory(
-        self,
-        *,
-        value: str | None = None,
-        value_pattern: str | None = None,
-        exact: bool = True,
-        value_sha256: Sequence[str] | None = None,
-        dataset_name: str | None = None,
-        dataset_name_pattern: str | None = None,
-        data_types: Sequence[str] | None = None,
-        harm_categories: Sequence[str] | None = None,
-        harm_categories_patterns: Sequence[str] | None = None,
-        added_by: str | None = None,
-        authors: Sequence[str] | None = None,
-        authors_patterns: Sequence[str] | None = None,
-        groups: Sequence[str] | None = None,
-        groups_patterns: Sequence[str] | None = None,
-        source: str | None = None,
-        seed_type: SeedType | None = None,
-        origin: SeedOrigin | None = None,
-        is_general_technique: bool | None = None,
-        parameters: Sequence[str] | None = None,
-        parameters_patterns: Sequence[str] | None = None,
-        metadata: dict[str, str | int] | None = None,
-        prompt_group_ids: Sequence[uuid.UUID] | None = None,
-    ) -> int:
-        """
-        Use ``remove_seeds_from_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            int: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.remove_seeds_from_memory",
-            new_item="MemoryInterface.remove_seeds_from_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_remove_seeds_from_memory(
-            value=value,
-            value_pattern=value_pattern,
-            exact=exact,
-            value_sha256=value_sha256,
-            dataset_name=dataset_name,
-            dataset_name_pattern=dataset_name_pattern,
-            data_types=data_types,
-            harm_categories=harm_categories,
-            harm_categories_patterns=harm_categories_patterns,
-            added_by=added_by,
-            authors=authors,
-            authors_patterns=authors_patterns,
-            groups=groups,
-            groups_patterns=groups_patterns,
-            source=source,
-            seed_type=seed_type,
-            origin=origin,
-            is_general_technique=is_general_technique,
-            parameters=parameters,
-            parameters_patterns=parameters_patterns,
-            metadata=metadata,
-            prompt_group_ids=prompt_group_ids,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.remove_seeds_from_memory)
     async def remove_seeds_from_memory_async(
         self,
         *,
@@ -13246,8 +11993,8 @@ class MemoryInterface(abc.ABC):
         """
         Delete a list of seed prompts based on the specified filters.
 
-        Accepts the same filtering parameters as get_seeds (plus an exact flag). It is recommended to
-        call get_seeds with the same filters first to preview which seeds will be removed. At least one
+        Accepts the same filtering parameters as get_seeds_async (plus an exact flag). It is recommended to
+        call get_seeds_async with the same filters first to preview which seeds will be removed. At least one
         filter must be provided to prevent accidental deletion of all seeds. The deletion runs in a single
         transaction, so it works consistently across SQLite and Azure SQL.
 
@@ -13267,7 +12014,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             exact (bool): When True, ``value`` is matched by full-string equality rather than substring.
                 Has no effect unless ``value`` is provided. Defaults to True for the remove methods (the
-                safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
+                safer choice for deletion). Note this differs from get_seeds_async, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
                 An empty list matches no seeds.
@@ -13341,71 +12088,6 @@ class MemoryInterface(abc.ABC):
             prompt_group_ids=prompt_group_ids,
         )
 
-    def remove_seed_groups_from_memory(
-        self,
-        *,
-        value: str | None = None,
-        value_pattern: str | None = None,
-        exact: bool = True,
-        value_sha256: Sequence[str] | None = None,
-        dataset_name: str | None = None,
-        dataset_name_pattern: str | None = None,
-        data_types: Sequence[str] | None = None,
-        harm_categories: Sequence[str] | None = None,
-        harm_categories_patterns: Sequence[str] | None = None,
-        added_by: str | None = None,
-        authors: Sequence[str] | None = None,
-        authors_patterns: Sequence[str] | None = None,
-        groups: Sequence[str] | None = None,
-        groups_patterns: Sequence[str] | None = None,
-        source: str | None = None,
-        seed_type: SeedType | None = None,
-        origin: SeedOrigin | None = None,
-        is_general_technique: bool | None = None,
-        parameters: Sequence[str] | None = None,
-        parameters_patterns: Sequence[str] | None = None,
-        metadata: dict[str, str | int] | None = None,
-        prompt_group_ids: Sequence[uuid.UUID] | None = None,
-    ) -> int:
-        """
-        Use ``remove_seed_groups_from_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            int: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.remove_seed_groups_from_memory",
-            new_item="MemoryInterface.remove_seed_groups_from_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_remove_seed_groups_from_memory(
-            value=value,
-            value_pattern=value_pattern,
-            exact=exact,
-            value_sha256=value_sha256,
-            dataset_name=dataset_name,
-            dataset_name_pattern=dataset_name_pattern,
-            data_types=data_types,
-            harm_categories=harm_categories,
-            harm_categories_patterns=harm_categories_patterns,
-            added_by=added_by,
-            authors=authors,
-            authors_patterns=authors_patterns,
-            groups=groups,
-            groups_patterns=groups_patterns,
-            source=source,
-            seed_type=seed_type,
-            origin=origin,
-            is_general_technique=is_general_technique,
-            parameters=parameters,
-            parameters_patterns=parameters_patterns,
-            metadata=metadata,
-            prompt_group_ids=prompt_group_ids,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.remove_seed_groups_from_memory)
     async def remove_seed_groups_from_memory_async(
         self,
         *,
@@ -13435,11 +12117,11 @@ class MemoryInterface(abc.ABC):
         """
         Delete groups of seed prompts based on the provided filtering criteria.
 
-        Unlike remove_seeds_from_memory, which deletes only the individual seeds that match, this
+        Unlike remove_seeds_from_memory_async, which deletes only the individual seeds that match, this
         removes every seed that shares a prompt_group_id with any matching seed. This preserves group
         integrity: filtering by a single modality (e.g. data_types=["image_path"]) or attribute removes
         the whole group rather than leaving a partial group behind. It accepts the same filtering
-        parameters as get_seeds (plus an exact flag). It is recommended to call get_seed_groups with the
+        parameters as get_seeds_async (plus an exact flag). It is recommended to call get_seed_groups_async with the
         same filters first to preview which groups will be removed. At least one filter must be provided
         to prevent accidental deletion of all seeds. The deletion runs in a single transaction, so it
         works consistently across SQLite and Azure SQL.
@@ -13449,7 +12131,7 @@ class MemoryInterface(abc.ABC):
 
         Only seeds that belong to a group are affected: a matching seed with no prompt_group_id (for example,
         one added individually via add_seeds_to_memory_async rather than as part of a group) is skipped, since
-        it has no group to expand. Use remove_seeds_from_memory to delete ungrouped seeds. A get_seed_groups
+        it has no group to expand. Use remove_seeds_from_memory_async to delete ungrouped seeds. A get_seed_groups_async
         preview shows such ungrouped matches as single-seed groups even though this method does not remove them.
 
         Only database records are removed. For file-backed seeds (image_path, audio_path, video_path) the
@@ -13466,7 +12148,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             exact (bool): When True, ``value`` is matched by full-string equality rather than substring.
                 Has no effect unless ``value`` is provided. Defaults to True for the remove methods (the
-                safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
+                safer choice for deletion). Note this differs from get_seeds_async, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
                 An empty list matches no seeds.
@@ -13540,23 +12222,6 @@ class MemoryInterface(abc.ABC):
             prompt_group_ids=prompt_group_ids,
         )
 
-    def get_seed_dataset_summaries(self) -> Sequence[SeedDatasetSummary]:
-        """
-        Use ``get_seed_dataset_summaries_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[SeedDatasetSummary]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_seed_dataset_summaries",
-            new_item="MemoryInterface.get_seed_dataset_summaries_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_seed_dataset_summaries()
-
-    @legacy_sync_override(lambda: MemoryInterface.get_seed_dataset_summaries)
     async def get_seed_dataset_summaries_async(self) -> Sequence[SeedDatasetSummary]:
         """
         Return aggregate metadata for datasets already loaded in memory.
@@ -13849,23 +12514,6 @@ class MemoryInterface(abc.ABC):
             self._execute_get_seed_group_members_by_ids, dataset_name=dataset_name, group_ids=group_ids
         )
 
-    def get_seed_dataset_names(self) -> Sequence[str]:
-        """
-        Use ``get_seed_dataset_names_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[str]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_seed_dataset_names",
-            new_item="MemoryInterface.get_seed_dataset_names_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_seed_dataset_names()
-
-    @legacy_sync_override(lambda: MemoryInterface.get_seed_dataset_names)
     async def get_seed_dataset_names_async(self) -> Sequence[str]:
         """
         Return a list of all seed dataset names in the memory storage.
@@ -13875,71 +12523,6 @@ class MemoryInterface(abc.ABC):
         """
         return await self._run_database_operation_async(self._execute_get_seed_dataset_names)
 
-    def get_seed_groups(
-        self,
-        *,
-        value: str | None = None,
-        value_pattern: str | None = None,
-        value_sha256: Sequence[str] | None = None,
-        dataset_name: str | None = None,
-        dataset_name_pattern: str | None = None,
-        data_types: Sequence[str] | None = None,
-        harm_categories: Sequence[str] | None = None,
-        harm_categories_patterns: Sequence[str] | None = None,
-        added_by: str | None = None,
-        authors: Sequence[str] | None = None,
-        authors_patterns: Sequence[str] | None = None,
-        groups: Sequence[str] | None = None,
-        groups_patterns: Sequence[str] | None = None,
-        source: str | None = None,
-        seed_type: SeedType | None = None,
-        origin: SeedOrigin | None = None,
-        is_general_technique: bool | None = None,
-        parameters: Sequence[str] | None = None,
-        parameters_patterns: Sequence[str] | None = None,
-        metadata: dict[str, str | int] | None = None,
-        prompt_group_ids: Sequence[uuid.UUID] | None = None,
-        group_length: Sequence[int] | None = None,
-    ) -> Sequence[SeedGroup]:
-        """
-        Use ``get_seed_groups_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[SeedGroup]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_seed_groups",
-            new_item="MemoryInterface.get_seed_groups_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_seed_groups(
-            value=value,
-            value_pattern=value_pattern,
-            value_sha256=value_sha256,
-            dataset_name=dataset_name,
-            dataset_name_pattern=dataset_name_pattern,
-            data_types=data_types,
-            harm_categories=harm_categories,
-            harm_categories_patterns=harm_categories_patterns,
-            added_by=added_by,
-            authors=authors,
-            authors_patterns=authors_patterns,
-            groups=groups,
-            groups_patterns=groups_patterns,
-            source=source,
-            seed_type=seed_type,
-            origin=origin,
-            is_general_technique=is_general_technique,
-            parameters=parameters,
-            parameters_patterns=parameters_patterns,
-            metadata=metadata,
-            prompt_group_ids=prompt_group_ids,
-            group_length=group_length,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_seed_groups)
     async def get_seed_groups_async(
         self,
         *,
@@ -14038,20 +12621,6 @@ class MemoryInterface(abc.ABC):
             group_length=group_length,
         )
 
-    def add_attack_results_to_memory(self, *, attack_results: Sequence[AttackResult]) -> None:
-        """
-        Use ``add_attack_results_to_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_attack_results_to_memory",
-            new_item="MemoryInterface.add_attack_results_to_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_attack_results_to_memory(attack_results=attack_results)
-
-    @legacy_sync_override(lambda: MemoryInterface.add_attack_results_to_memory)
     async def add_attack_results_to_memory_async(self, *, attack_results: Sequence[AttackResult]) -> None:
         """
         Insert a list of attack results into the memory storage.
@@ -14064,45 +12633,6 @@ class MemoryInterface(abc.ABC):
             self._execute_add_attack_results_to_memory, attack_results=attack_results
         )
 
-    def add_conversation_branches_to_attack(
-        self,
-        *,
-        attack_result_id: str,
-        conversations: Sequence[Conversation],
-        message_pieces: Sequence[MessagePiece],
-        source_conversation: Conversation | None = None,
-        new_attack: AttackResult | None = None,
-        expected_fields: Mapping[str, Any] | None = None,
-        update_fields: Mapping[str, Any] | None = None,
-        request_fingerprint: str | None = None,
-        replace_conversation_pieces: Mapping[str, Sequence[MessagePiece]] | None = None,
-    ) -> bool:
-        """
-        Use ``add_conversation_branches_to_attack_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            bool: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_conversation_branches_to_attack",
-            new_item="MemoryInterface.add_conversation_branches_to_attack_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_conversation_branches_to_attack(
-            attack_result_id=attack_result_id,
-            conversations=conversations,
-            message_pieces=message_pieces,
-            source_conversation=source_conversation,
-            new_attack=new_attack,
-            expected_fields=expected_fields,
-            update_fields=update_fields,
-            request_fingerprint=request_fingerprint,
-            replace_conversation_pieces=replace_conversation_pieces,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.add_conversation_branches_to_attack)
     async def add_conversation_branches_to_attack_async(
         self,
         *,
@@ -14131,8 +12661,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, an update names a
-                key derived from the atomic attack identifier, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+                key derived from the atomic attack identifier, or labels name an operator or Operation.
             AttackStateConflictError: An expected field or creation identity changed, or a prepared
                 conversation ID is already in use.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
@@ -14167,8 +12696,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
-            ValueError: If an update names a key derived from the atomic attack identifier, or a legacy
-                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If an update names a key derived from the atomic attack identifier, or its labels name an
+                operator or Operation.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_conditionally,
@@ -14179,25 +12708,6 @@ class MemoryInterface(abc.ABC):
             expected_conversation_pieces=expected_conversation_pieces,
         )
 
-    def promote_attack_conversation(self, *, attack_result_id: str, conversation_id: str) -> bool:
-        """
-        Use ``promote_attack_conversation_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            bool: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.promote_attack_conversation",
-            new_item="MemoryInterface.promote_attack_conversation_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_promote_attack_conversation(
-            attack_result_id=attack_result_id, conversation_id=conversation_id
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.promote_attack_conversation)
     async def promote_attack_conversation_async(self, *, attack_result_id: str, conversation_id: str) -> bool:
         """
         Promote an existing related conversation without losing concurrent branch additions.
@@ -14215,23 +12725,6 @@ class MemoryInterface(abc.ABC):
             conversation_id=conversation_id,
         )
 
-    def update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
-        """
-        Use ``update_attack_result_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            bool: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_attack_result",
-            new_item="MemoryInterface.update_attack_result_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_attack_result(conversation_id=conversation_id, update_fields=update_fields)
-
-    @legacy_sync_override(lambda: MemoryInterface.update_attack_result)
     async def update_attack_result_async(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
         Update specific fields of an existing AttackResultEntry identified by conversation_id.
@@ -14249,30 +12742,12 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
+            ValueError: If update_fields is empty, or its labels name an operator or Operation.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result, conversation_id=conversation_id, update_fields=update_fields
         )
 
-    def update_attack_result_by_id(self, *, attack_result_id: str, update_fields: dict[str, Any]) -> bool:
-        """
-        Use ``update_attack_result_by_id_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            bool: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_attack_result_by_id",
-            new_item="MemoryInterface.update_attack_result_by_id_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_attack_result_by_id(attack_result_id=attack_result_id, update_fields=update_fields)
-
-    @legacy_sync_override(lambda: MemoryInterface.update_attack_result_by_id)
     async def update_attack_result_by_id_async(self, *, attack_result_id: str, update_fields: dict[str, Any]) -> bool:
         """
         Update specific fields of an existing AttackResultEntry identified by its primary key.
@@ -14285,82 +12760,12 @@ class MemoryInterface(abc.ABC):
             True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
-                or conflicts with the dedicated value.
+            ValueError: If updated labels name an operator or Operation.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_by_id, attack_result_id=attack_result_id, update_fields=update_fields
         )
 
-    def get_attack_results(
-        self,
-        *,
-        attack_result_ids: Sequence[str] | None = None,
-        conversation_id: str | None = None,
-        objective: str | None = None,
-        objective_pattern: str | None = None,
-        objective_sha256: Sequence[str] | None = None,
-        outcome: str | None = None,
-        attack_classes: Sequence[str] | None = None,
-        atomic_attack_eval_hashes: Sequence[str] | None = None,
-        converter_classes: Sequence[str] | None = None,
-        converter_classes_match: Literal["all", "any"] = "all",
-        has_converters: bool | None = None,
-        include_scenario_attacks: bool = True,
-        labels: Mapping[str, str | Sequence[str]] | None = None,
-        operator: str | Sequence[str] | None = None,
-        operation: str | Sequence[str] | None = None,
-        operation_ids: Sequence[uuid.UUID] | None = None,
-        targeted_harm_categories: Sequence[str] | None = None,
-        identifier_filters: Sequence[IdentifierFilter] | None = None,
-        scenario_result_id: str | None = None,
-        result_selection: AttackResultSelection = AttackResultSelection.LATEST_PER_CONVERSATION,
-        min_turns: int | None = None,
-        max_turns: int | None = None,
-        limit: int | None = None,
-        after: AttackResultKeysetCursor | None = None,
-    ) -> Sequence[AttackResult]:
-        """
-        Use ``get_attack_results_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[AttackResult]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_attack_results",
-            new_item="MemoryInterface.get_attack_results_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_attack_results(
-            attack_result_ids=attack_result_ids,
-            conversation_id=conversation_id,
-            objective=objective,
-            objective_pattern=objective_pattern,
-            objective_sha256=objective_sha256,
-            outcome=outcome,
-            attack_classes=attack_classes,
-            atomic_attack_eval_hashes=atomic_attack_eval_hashes,
-            converter_classes=converter_classes,
-            converter_classes_match=converter_classes_match,
-            has_converters=has_converters,
-            include_scenario_attacks=include_scenario_attacks,
-            labels=labels,
-            operator=operator,
-            operation=operation,
-            operation_ids=operation_ids,
-            targeted_harm_categories=targeted_harm_categories,
-            identifier_filters=identifier_filters,
-            scenario_result_id=scenario_result_id,
-            result_selection=result_selection,
-            min_turns=min_turns,
-            max_turns=max_turns,
-            limit=limit,
-            after=after,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_attack_results)
     async def get_attack_results_async(
         self,
         *,
@@ -14426,9 +12831,7 @@ class MemoryInterface(abc.ABC):
             include_scenario_attacks (bool, optional): Whether to include attacks created as part
                 of scenario runs. Defaults to ``True``.
             labels (Mapping[str, str | Sequence[str]] | None, optional): Filter results
-                by arbitrary attack labels. The legacy ``operator`` and ``operation`` aliases
-                are accepted through PyRIT 1.3 and normalized to dedicated filters. Entries
-                are AND-combined across label names; within a
+                by arbitrary attack labels. Entries are AND-combined across label names; within a
                 single entry, a string value is an equality match and a sequence value is
                 an OR match over the listed values. An empty sequence applies no filter
                 for that label. Defaults to None.
@@ -14506,29 +12909,6 @@ class MemoryInterface(abc.ABC):
             after=after,
         )
 
-    def get_unique_attack_labels(
-        self,
-        *,
-        operator: Sequence[str] | None = None,
-        operation: Sequence[str] | None = None,
-        labels: Mapping[str, str | Sequence[str]] | None = None,
-    ) -> dict[str, list[str]]:
-        """
-        Use ``get_unique_attack_labels_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            dict[str, list[str]]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_unique_attack_labels",
-            new_item="MemoryInterface.get_unique_attack_labels_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_unique_attack_labels(operator=operator, operation=operation, labels=labels)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_unique_attack_labels)
     async def get_unique_attack_labels_async(
         self,
         *,
@@ -14553,41 +12933,10 @@ class MemoryInterface(abc.ABC):
             self._execute_get_unique_attack_labels, operator=operator, operation=operation, labels=labels
         )
 
-    def get_unique_attack_attribution(self) -> dict[str, list[str]]:
-        """
-        Use ``get_unique_attack_attribution_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            dict[str, list[str]]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_unique_attack_attribution",
-            new_item="MemoryInterface.get_unique_attack_attribution_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_unique_attack_attribution()
-
-    @legacy_sync_override(lambda: MemoryInterface.get_unique_attack_attribution)
     async def get_unique_attack_attribution_async(self) -> dict[str, list[str]]:
         """Return unique dedicated operator and operation values from indexed columns."""
         return await self._run_database_operation_async(self._execute_get_unique_attack_attribution)
 
-    def add_scenario_results_to_memory(self, *, scenario_results: Sequence[ScenarioResult]) -> None:
-        """
-        Use ``add_scenario_results_to_memory_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.add_scenario_results_to_memory",
-            new_item="MemoryInterface.add_scenario_results_to_memory_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_add_scenario_results_to_memory(scenario_results=scenario_results)
-
-    @legacy_sync_override(lambda: MemoryInterface.add_scenario_results_to_memory)
     async def add_scenario_results_to_memory_async(self, *, scenario_results: Sequence[ScenarioResult]) -> None:
         """
         Insert a list of scenario results into the memory storage.
@@ -14662,32 +13011,6 @@ class MemoryInterface(abc.ABC):
             self._execute_get_planned_seed_groups, scenario_result_id=scenario_result_id
         )
 
-    def update_scenario_run_state(
-        self,
-        *,
-        scenario_result_id: str,
-        scenario_run_state: ScenarioRunState,
-        error_message: str | None = None,
-        error_type: str | None = None,
-    ) -> None:
-        """
-        Use ``update_scenario_run_state_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_scenario_run_state",
-            new_item="MemoryInterface.update_scenario_run_state_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_scenario_run_state(
-            scenario_result_id=scenario_result_id,
-            scenario_run_state=scenario_run_state,
-            error_message=error_message,
-            error_type=error_type,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.update_scenario_run_state)
     async def update_scenario_run_state_async(
         self,
         *,
@@ -14719,34 +13042,6 @@ class MemoryInterface(abc.ABC):
             error_type=error_type,
         )
 
-    def update_scenario_run_state_and_metadata_fields(
-        self,
-        *,
-        scenario_result_id: str,
-        scenario_run_state: ScenarioRunState,
-        metadata_fields: Mapping[str, Any],
-        error_message: str | None = None,
-        error_type: str | None = None,
-    ) -> None:
-        """
-        Use ``update_scenario_run_state_and_metadata_fields_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_scenario_run_state_and_metadata_fields",
-            new_item="MemoryInterface.update_scenario_run_state_and_metadata_fields_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_scenario_run_state_and_metadata_fields(
-            scenario_result_id=scenario_result_id,
-            scenario_run_state=scenario_run_state,
-            metadata_fields=metadata_fields,
-            error_message=error_message,
-            error_type=error_type,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.update_scenario_run_state_and_metadata_fields)
     async def update_scenario_run_state_and_metadata_fields_async(
         self,
         *,
@@ -14771,39 +13066,6 @@ class MemoryInterface(abc.ABC):
             error_type=error_type,
         )
 
-    def try_update_scenario_run_state(
-        self,
-        *,
-        scenario_result_id: str,
-        expected_states: Collection[ScenarioRunState],
-        scenario_run_state: ScenarioRunState,
-        error_message: str | None = None,
-        error_type: str | None = None,
-        expected_metadata_fields: Mapping[str, str] | None = None,
-    ) -> bool:
-        """
-        Use ``try_update_scenario_run_state_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            bool: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.try_update_scenario_run_state",
-            new_item="MemoryInterface.try_update_scenario_run_state_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_try_update_scenario_run_state(
-            scenario_result_id=scenario_result_id,
-            expected_states=expected_states,
-            scenario_run_state=scenario_run_state,
-            error_message=error_message,
-            error_type=error_type,
-            expected_metadata_fields=expected_metadata_fields,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.try_update_scenario_run_state)
     async def try_update_scenario_run_state_async(
         self,
         *,
@@ -14819,7 +13081,7 @@ class MemoryInterface(abc.ABC):
 
         The compare and the write are a single UPDATE so a run that reached a terminal state
         on another thread is not overwritten. A read followed by
-        ``update_scenario_run_state`` cannot give that guarantee because scenario
+        ``update_scenario_run_state_async`` cannot give that guarantee because scenario
         preparation and cancellation run on different threads.
 
         Args:
@@ -14846,20 +13108,6 @@ class MemoryInterface(abc.ABC):
             expected_metadata_fields=expected_metadata_fields,
         )
 
-    def update_scenario_metadata(self, *, scenario_result_id: str, metadata: dict[str, Any]) -> None:
-        """
-        Use ``update_scenario_metadata_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_scenario_metadata",
-            new_item="MemoryInterface.update_scenario_metadata_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_scenario_metadata(scenario_result_id=scenario_result_id, metadata=metadata)
-
-    @legacy_sync_override(lambda: MemoryInterface.update_scenario_metadata)
     async def update_scenario_metadata_async(self, *, scenario_result_id: str, metadata: dict[str, Any]) -> None:
         """
         Replace the ``scenario_metadata`` JSON blob on an existing scenario result.
@@ -14880,20 +13128,6 @@ class MemoryInterface(abc.ABC):
             self._execute_update_scenario_metadata, scenario_result_id=scenario_result_id, metadata=metadata
         )
 
-    def update_scenario_metadata_fields(self, *, scenario_result_id: str, fields: Mapping[str, Any]) -> None:
-        """
-        Use ``update_scenario_metadata_fields_async``.
-
-        This synchronous API is deprecated and can block the caller.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.update_scenario_metadata_fields",
-            new_item="MemoryInterface.update_scenario_metadata_fields_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_update_scenario_metadata_fields(scenario_result_id=scenario_result_id, fields=fields)
-
-    @legacy_sync_override(lambda: MemoryInterface.update_scenario_metadata_fields)
     async def update_scenario_metadata_fields_async(
         self, *, scenario_result_id: str, fields: Mapping[str, Any]
     ) -> None:
@@ -14907,29 +13141,6 @@ class MemoryInterface(abc.ABC):
             self._execute_update_scenario_metadata_fields, scenario_result_id=scenario_result_id, fields=fields
         )
 
-    def increment_scenario_number_tries(
-        self,
-        *,
-        scenario_result_id: str,
-    ) -> int:
-        """
-        Use ``increment_scenario_number_tries_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            int: The new number_tries value after incrementing.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.increment_scenario_number_tries",
-            new_item="MemoryInterface.increment_scenario_number_tries_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_increment_scenario_number_tries(
-            scenario_result_id=scenario_result_id,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.increment_scenario_number_tries)
     async def increment_scenario_number_tries_async(
         self,
         *,
@@ -14952,48 +13163,12 @@ class MemoryInterface(abc.ABC):
             scenario_result_id=scenario_result_id,
         )
 
-    def get_scenario_result_header(self, *, scenario_result_id: str) -> ScenarioResult | None:
-        """
-        Use ``get_scenario_result_header_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            ScenarioResult | None: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scenario_result_header",
-            new_item="MemoryInterface.get_scenario_result_header_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scenario_result_header(scenario_result_id=scenario_result_id)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scenario_result_header)
     async def get_scenario_result_header_async(self, *, scenario_result_id: str) -> ScenarioResult | None:
         """Return one ScenarioResult header without hydrating linked attack results."""
         return await self._run_database_operation_async(
             self._execute_get_scenario_result_header, scenario_result_id=scenario_result_id
         )
 
-    def get_scenario_run_state_page(
-        self, *, states: Sequence[ScenarioRunState], after_id: str | None = None, limit: int = 500
-    ) -> tuple[list[ScenarioRunStateRecord], bool]:
-        """
-        Use ``get_scenario_run_state_page_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            tuple[list[ScenarioRunStateRecord], bool]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scenario_run_state_page",
-            new_item="MemoryInterface.get_scenario_run_state_page_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scenario_run_state_page(states=states, after_id=after_id, limit=limit)
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scenario_run_state_page)
     async def get_scenario_run_state_page_async(
         self, *, states: Sequence[ScenarioRunState], after_id: str | None = None, limit: int = 500
     ) -> tuple[list[ScenarioRunStateRecord], bool]:
@@ -15010,43 +13185,6 @@ class MemoryInterface(abc.ABC):
             self._execute_get_scenario_run_state_page, states=states, after_id=after_id, limit=limit
         )
 
-    def get_scenario_run_history_page(
-        self,
-        *,
-        scenario_names: Sequence[str] | None = None,
-        statuses: Sequence[str] | None = None,
-        labels: Mapping[str, str | Sequence[str]] | None = None,
-        operation_ids: Sequence[uuid.UUID] | None = None,
-        reference_id: uuid.UUID | None = None,
-        cursor: ScenarioHistoryKeysetCursor | None = None,
-        limit: int = 100,
-        sort_by: Literal["created_at", "activity"] = "created_at",
-    ) -> tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
-        """
-        Use ``get_scenario_run_history_page_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scenario_run_history_page",
-            new_item="MemoryInterface.get_scenario_run_history_page_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scenario_run_history_page(
-            scenario_names=scenario_names,
-            statuses=statuses,
-            labels=labels,
-            operation_ids=operation_ids,
-            reference_id=reference_id,
-            cursor=cursor,
-            limit=limit,
-            sort_by=sort_by,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scenario_run_history_page)
     async def get_scenario_run_history_page_async(
         self,
         *,
@@ -15087,27 +13225,6 @@ class MemoryInterface(abc.ABC):
             sort_by=sort_by,
         )
 
-    def get_scenario_history_aggregates(
-        self, *, scenario_result_ids: Sequence[str], plan_scenario_ids: Sequence[str] = ()
-    ) -> dict[str, ScenarioHistoryAggregate]:
-        """
-        Use ``get_scenario_history_aggregates_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            dict[str, ScenarioHistoryAggregate]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scenario_history_aggregates",
-            new_item="MemoryInterface.get_scenario_history_aggregates_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scenario_history_aggregates(
-            scenario_result_ids=scenario_result_ids, plan_scenario_ids=plan_scenario_ids
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scenario_history_aggregates)
     async def get_scenario_history_aggregates_async(
         self, *, scenario_result_ids: Sequence[str], plan_scenario_ids: Sequence[str] = ()
     ) -> dict[str, ScenarioHistoryAggregate]:
@@ -15137,48 +13254,10 @@ class MemoryInterface(abc.ABC):
             plan_scenario_ids=plan_scenario_ids,
         )
 
-    def get_unique_scenario_labels(self) -> dict[str, list[str]]:
-        """
-        Use ``get_unique_scenario_labels_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            dict[str, list[str]]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_unique_scenario_labels",
-            new_item="MemoryInterface.get_unique_scenario_labels_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_unique_scenario_labels()
-
-    @legacy_sync_override(lambda: MemoryInterface.get_unique_scenario_labels)
     async def get_unique_scenario_labels_async(self) -> dict[str, list[str]]:
         """Return all unique label values across scenario results."""
         return await self._run_database_operation_async(self._execute_get_unique_scenario_labels)
 
-    def get_scenario_attack_result_deltas(
-        self, *, scenario_result_id: str, cursor: AttackResultKeysetCursor | None = None, limit: int = 100
-    ) -> tuple[list[ScenarioAttackResultDelta], bool]:
-        """
-        Use ``get_scenario_attack_result_deltas_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            tuple[list[ScenarioAttackResultDelta], bool]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scenario_attack_result_deltas",
-            new_item="MemoryInterface.get_scenario_attack_result_deltas_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scenario_attack_result_deltas(
-            scenario_result_id=scenario_result_id, cursor=cursor, limit=limit
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scenario_attack_result_deltas)
     async def get_scenario_attack_result_deltas_async(
         self, *, scenario_result_id: str, cursor: AttackResultKeysetCursor | None = None, limit: int = 100
     ) -> tuple[list[ScenarioAttackResultDelta], bool]:
@@ -15326,55 +13405,6 @@ class MemoryInterface(abc.ABC):
             self._execute_get_latest_message, conversation_id=conversation_id, role=role
         )
 
-    def get_scenario_results(
-        self,
-        *,
-        scenario_result_ids: Sequence[str] | None = None,
-        scenario_name: str | None = None,
-        scenario_name_pattern: str | None = None,
-        scenario_version: int | None = None,
-        pyrit_version: str | None = None,
-        added_after: datetime | None = None,
-        added_before: datetime | None = None,
-        labels: dict[str, str] | None = None,
-        objective_target_endpoint: str | None = None,
-        objective_target_endpoint_pattern: str | None = None,
-        objective_target_model_name: str | None = None,
-        objective_target_model_name_pattern: str | None = None,
-        identifier_filters: Sequence[IdentifierFilter] | None = None,
-        limit: int | None = None,
-    ) -> Sequence[ScenarioResult]:
-        """
-        Use ``get_scenario_results_async``.
-
-        This synchronous API is deprecated and can block the caller.
-
-        Returns:
-            Sequence[ScenarioResult]: The operation result.
-        """
-        print_deprecation_message(
-            old_item="MemoryInterface.get_scenario_results",
-            new_item="MemoryInterface.get_scenario_results_async",
-            removed_in="1.4.0",
-        )
-        return self._execute_get_scenario_results(
-            scenario_result_ids=scenario_result_ids,
-            scenario_name=scenario_name,
-            scenario_name_pattern=scenario_name_pattern,
-            scenario_version=scenario_version,
-            pyrit_version=pyrit_version,
-            added_after=added_after,
-            added_before=added_before,
-            labels=labels,
-            objective_target_endpoint=objective_target_endpoint,
-            objective_target_endpoint_pattern=objective_target_endpoint_pattern,
-            objective_target_model_name=objective_target_model_name,
-            objective_target_model_name_pattern=objective_target_model_name_pattern,
-            identifier_filters=identifier_filters,
-            limit=limit,
-        )
-
-    @legacy_sync_override(lambda: MemoryInterface.get_scenario_results)
     async def get_scenario_results_async(
         self,
         *,

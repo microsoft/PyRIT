@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import ast
 import asyncio
 import inspect
 import threading
@@ -15,12 +14,11 @@ from azure.core.credentials import AccessToken
 from sqlalchemy import Engine, text
 from sqlalchemy.dialects.mssql.aioodbc import MSDialectAsync_aioodbc
 from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy.orm import Session
 
 from pyrit.auth.azure_auth import AsyncAzureAuth
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.memory import AzureSQLMemory, MemoryInterface, SQLiteMemory
-from pyrit.models import Conversation, EmbeddingData, EmbeddingSupport, Message, MessagePiece, SeedPrompt
+from pyrit.models import Conversation, Message, MessagePiece, SeedPrompt
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     drain_tasks_async,
@@ -46,136 +44,20 @@ def mock_aioodbc_connect() -> Iterator[AsyncMock]:
         yield connect
 
 
-def test_public_memory_io_has_explicit_async_counterparts() -> None:
+def test_public_memory_io_is_async() -> None:
     configuration_methods = {"enable_embedding", "disable_embedding", "cleanup"}
     for name, method in inspect.getmembers(MemoryInterface, inspect.isfunction):
-        if name.startswith("_") or name in configuration_methods or inspect.iscoroutinefunction(method):
-            continue
-        assert inspect.iscoroutinefunction(getattr(MemoryInterface, name + "_async", None)), name
+        if not name.startswith("_") and name not in configuration_methods:
+            assert inspect.iscoroutinefunction(method), name
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        name
-        for name, method in inspect.getmembers(MemoryInterface, inspect.isfunction)
-        if not name.startswith("_")
-        and not inspect.iscoroutinefunction(method)
-        and inspect.iscoroutinefunction(getattr(MemoryInterface, name + "_async", None))
-    ],
-)
-def test_public_sync_memory_method_is_deprecated(name: str, sqlite_instance: SQLiteMemory) -> None:
-    method = getattr(sqlite_instance, name)
-    required = {
-        parameter.name: None
-        for parameter in inspect.signature(method).parameters.values()
-        if parameter.default is inspect.Parameter.empty
-        and parameter.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-    }
-    with patch("pyrit.memory.memory_interface.print_deprecation_message", side_effect=DeprecationWarning) as warning:
-        with pytest.raises(DeprecationWarning):
-            method(**required)
-    assert warning.call_args.kwargs["new_item"] == f"MemoryInterface.{name}_async"
-
-
-def _sync_memory_references(*, tree: ast.Module, sync_names: set[str]) -> list[str]:
-    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    compatibility_functions: set[ast.FunctionDef] = set()
-    for node in ast.walk(tree):
-        container = parents.get(node)
-        if (
-            isinstance(node, ast.FunctionDef)
-            and isinstance(container, (ast.ClassDef, ast.Module))
-            and any(
-                isinstance(method, ast.AsyncFunctionDef) and method.name == node.name + "_async"
-                for method in container.body
-            )
-        ):
-            compatibility_functions.add(node)
-
-    def reference_name(node: ast.AST) -> str | None:
-        if isinstance(node, ast.Attribute):
-            return node.attr
-        return node.id if isinstance(node, ast.Name) else None
-
-    # Follow local compatibility helpers too, so a sync printer cannot hide a memory read.
-    blocked_names = sync_names.copy()
-    while True:
-        helpers = {
-            function.name
-            for function in compatibility_functions
-            if any(reference_name(node) in blocked_names for node in ast.walk(function))
-        }
-        if helpers <= blocked_names:
-            break
-        blocked_names.update(helpers)
-
-    violations = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Attribute, ast.Name)) or reference_name(node) not in blocked_names:
-            continue
-        owner = parents.get(node)
-        while owner is not None and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if (
-                isinstance(owner, ast.Call)
-                and isinstance(owner.func, ast.Name)
-                and owner.func.id == "legacy_sync_override"
-            ):
-                break
-            owner = parents.get(owner)
-        else:
-            if owner not in compatibility_functions:
-                violations.append(f"{node.lineno}: {ast.unparse(node)}")
-    return violations
-
-
-@pytest.mark.parametrize(
-    "caller,expected",
-    [
-        ("async def use_async():\n    memory.get_message_pieces()", True),
-        ("async def use_async():\n    read()", True),
-        ("def __str__():\n    printer.read()", True),
-        ("async def use_async():\n    await read_async()", False),
-        ("@legacy_sync_override(lambda: read)\nasync def use_async():\n    pass", False),
-    ],
-)
-def test_sync_memory_guard_follows_compatibility_helpers(*, caller: str, expected: bool) -> None:
-    source = (
-        "def read():"
-        "\n    return memory.get_message_pieces()"
-        "\nasync def read_async():"
-        "\n    return await memory.get_message_pieces_async()"
-        f"\n{caller}\n"
-    )
-    assert bool(_sync_memory_references(tree=ast.parse(source), sync_names={"get_message_pieces"})) is expected
-
-
-def test_library_does_not_reference_sync_memory_outside_compatibility() -> None:
-    root = Path(__file__).resolve().parents[3] / "pyrit"
-    memory_tree = ast.parse((root / "memory" / "memory_interface.py").read_text(encoding="utf-8"))
-    memory_class = next(
-        node for node in memory_tree.body if isinstance(node, ast.ClassDef) and node.name == "MemoryInterface"
-    )
-    async_names = {node.name for node in memory_class.body if isinstance(node, ast.AsyncFunctionDef)}
-    sync_names = {
-        node.name
-        for node in memory_class.body
-        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_") and node.name + "_async" in async_names
-    }
-    violations = []
-    for path in root.rglob("*.py"):
-        if "memory" in path.relative_to(root).parts:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        violations.extend(
-            f"{path.relative_to(root)}:{reference}"
-            for reference in _sync_memory_references(tree=tree, sync_names=sync_names)
-        )
-    assert not violations, "\n".join(violations)
+def test_database_code_outside_an_operation_is_rejected(sqlite_instance: SQLiteMemory) -> None:
+    with pytest.raises(RuntimeError, match="Run this database code with _run_database_operation_async"):
+        sqlite_instance._get_session()
 
 
 async def test_async_memory_uses_async_driver(sqlite_instance: SQLiteMemory) -> None:
-    with patch.object(sqlite_instance, "SessionFactory", side_effect=AssertionError("Sync session used")):
+    with patch.object(sqlite_instance.engine, "connect", side_effect=AssertionError("Sync driver used")):
         await sqlite_instance.add_conversation_to_memory_async(conversation=Conversation(conversation_id="async"))
         await sqlite_instance.add_message_to_memory_async(
             request=Message(message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id="async")])
@@ -232,20 +114,6 @@ async def test_concurrent_initialization_is_rejected_without_disposing_first_att
                 task.result()
     finally:
         await memory.dispose_engine_async()
-
-
-async def test_async_memory_shares_legacy_database(sqlite_instance: SQLiteMemory) -> None:
-    await sqlite_instance.add_conversation_to_memory_async(conversation=Conversation(conversation_id="shared"))
-    with pytest.warns(DeprecationWarning, match="add_message_to_memory"):
-        sqlite_instance.add_message_to_memory(
-            request=Message(
-                message_pieces=[MessagePiece(role="user", original_value="legacy", conversation_id="shared")]
-            )
-        )
-    messages = await sqlite_instance.get_conversation_messages_async(conversation_id="shared")
-    assert messages[0].message_pieces[0].original_value == "legacy"
-    with pytest.warns(DeprecationWarning, match="get_conversation_messages"):
-        assert sqlite_instance.get_conversation_messages(conversation_id="shared") == messages
 
 
 async def test_async_seed_operations(sqlite_instance: SQLiteMemory) -> None:
@@ -389,11 +257,6 @@ async def test_azure_closed_loop_drops_both_owned_resources() -> None:
     memory._async_auth = {loop: auth}
     memory._async_executors = {loop: executor}
     memory._dataset_upload_leases = {}
-    with pytest.warns(DeprecationWarning), pytest.raises(RuntimeError, match="owning event loops"):
-        memory.dispose_engine()
-    assert memory._async_engines == {loop: engine}
-    assert memory._async_auth == {loop: auth}
-    auth.close_async.assert_not_awaited()
     await memory.dispose_loop_resources_async()
     assert memory._async_engines == {}
     assert memory._async_auth == {}
@@ -478,61 +341,8 @@ async def test_disposal_failure_still_releases_sync_engine(sqlite_instance: SQLi
     dispose.assert_called_once()
 
 
-async def test_sync_disposal_rejects_active_async_resources(sqlite_instance: SQLiteMemory) -> None:
-    await sqlite_instance.get_message_pieces_async()
-    with (
-        patch.object(sqlite_instance, "_dispose_sync_engine") as dispose,
-        pytest.warns(DeprecationWarning),
-        pytest.raises(RuntimeError, match="owning event loops"),
-    ):
-        sqlite_instance.dispose_engine()
-    dispose.assert_not_called()
-
-
 @pytest.mark.usefixtures("worker_executor_async")
-async def test_sync_read_rejects_same_loop_async_overlap(sqlite_instance: SQLiteMemory) -> None:
-    loop = asyncio.get_running_loop()
-    started, release = asyncio.Event(), threading.Event()
-
-    def delayed_read() -> int:
-        loop.call_soon_threadsafe(started.set)
-        if not release.wait(timeout=TEST_WATCHDOG_SECONDS):
-            raise RuntimeError("Database read was not released")
-        return 1
-
-    async with await sqlite_instance.get_session_async() as session:
-        connection = await session.connection()
-        await connection.run_sync(
-            lambda sync_connection: sync_connection.connection.run_async(
-                lambda driver: driver.create_function("delayed_read", 0, delayed_read)
-            )
-        )
-        read = asyncio.create_task(session.execute(text("SELECT delayed_read()")))
-        try:
-            await wait_for_worker_ready_async(started=started, operation=read)
-            with pytest.warns(DeprecationWarning), pytest.raises(RuntimeError, match="cannot overlap"):
-                sqlite_instance.get_message_pieces()
-            await asyncio.sleep(0)
-            assert not read.done()
-        finally:
-            release.set()
-            await drain_tasks_async(read)
-            read.result()
-    assert await sqlite_instance.get_message_pieces_async() == []
-    with pytest.warns(DeprecationWarning):
-        assert sqlite_instance.get_message_pieces() == []
-
-
-async def test_async_session_rejects_same_thread_sync_overlap(sqlite_instance: SQLiteMemory) -> None:
-    with sqlite_instance._get_sync_session():
-        with pytest.raises(RuntimeError, match="Close the synchronous memory session"):
-            await sqlite_instance.get_message_pieces_async()
-    assert await sqlite_instance.get_message_pieces_async() == []
-
-
-@pytest.mark.parametrize("reader", ["async", "sync"])
-@pytest.mark.usefixtures("worker_executor_async")
-async def test_in_memory_transactions_are_serialized_across_loops(sqlite_instance: SQLiteMemory, reader: str) -> None:
+async def test_in_memory_transactions_are_serialized_across_loops(sqlite_instance: SQLiteMemory) -> None:
     loop = asyncio.get_running_loop()
     blocked = asyncio.Event()
     transaction_lock = sqlite_instance._transaction_lock
@@ -557,16 +367,6 @@ async def test_in_memory_transactions_are_serialized_across_loops(sqlite_instanc
         finally:
             await sqlite_instance.dispose_loop_resources_async()
 
-    def read_and_write() -> int:
-        if reader == "async":
-            return asyncio.run(read_and_write_async())
-        with sqlite_instance._get_sync_session() as session:
-            count = session.scalar(text("SELECT COUNT(*) FROM LockProbe"))
-            assert isinstance(count, int)
-            session.execute(text("INSERT INTO LockProbe VALUES (2)"))
-            session.commit()
-            return count
-
     task = None
     with patch.object(
         sqlite_instance, "_transaction_lock", spec=transaction_lock, wraps=transaction_lock
@@ -577,7 +377,7 @@ async def test_in_memory_transactions_are_serialized_across_loops(sqlite_instanc
                 await session.execute(text("CREATE TABLE LockProbe (value INTEGER)"))
                 await session.commit()
                 await session.execute(text("INSERT INTO LockProbe VALUES (1)"))
-                task = asyncio.create_task(asyncio.to_thread(read_and_write))
+                task = asyncio.create_task(asyncio.to_thread(lambda: asyncio.run(read_and_write_async())))
                 try:
                     await wait_for_worker_ready_async(started=blocked, operation=task)
                     assert not task.done()
@@ -612,7 +412,7 @@ async def test_waiting_sessions_on_one_loop_do_not_poll(sqlite_instance: SQLiteM
 async def test_cancelled_waiter_lets_the_next_session_open(sqlite_instance: SQLiteMemory, cancelled: int) -> None:
     transaction_lock = sqlite_instance._transaction_lock
     assert transaction_lock is not None
-    # Stand in for a session that another loop or a synchronous caller holds.
+    # Stand in for a session that another loop holds.
     assert transaction_lock.acquire(blocking=False)
     waiters = []
     try:
@@ -690,109 +490,6 @@ async def test_temporary_loops_release_their_own_resources(sqlite_instance: SQLi
     for _ in range(2):
         await asyncio.to_thread(lambda: asyncio.run(read_on_temporary_loop_async()))
         assert list(sqlite_instance._async_engines) == [owner]
-
-
-async def test_legacy_subclass_override_runs_off_loop() -> None:
-    called_from = []
-
-    class LegacyMemory(SQLiteMemory):
-        def get_unique_attack_class_names(self) -> list[str]:
-            called_from.append(threading.get_ident())
-            return ["custom"]
-
-    memory = LegacyMemory.__new__(LegacyMemory)
-    with pytest.warns(DeprecationWarning, match="override"):
-        assert await memory.get_unique_attack_class_names_async() == ["custom"]
-    assert len(called_from) == 1
-    assert called_from[0] != threading.get_ident()
-
-
-@pytest.mark.parametrize("use_async", [False, True])
-async def test_inherited_read_dispatches_nested_legacy_override(sqlite_instance: SQLiteMemory, use_async: bool) -> None:
-    threads = []
-    piece = MessagePiece(role="user", original_value="from override", conversation_id="custom", sequence=0)
-
-    class LegacyMemory(SQLiteMemory):
-        def get_message_pieces(self, **kwargs: object) -> Sequence[MessagePiece]:
-            threads.append(threading.get_ident())
-            assert kwargs["conversation_id"] == "custom"
-            return [piece]
-
-    memory = LegacyMemory.__new__(LegacyMemory)
-    memory.__dict__.update(sqlite_instance.__dict__)
-    with pytest.warns(DeprecationWarning):
-        messages = (
-            await memory.get_conversation_messages_async(conversation_id="custom")
-            if use_async
-            else memory.get_conversation_messages(conversation_id="custom")
-        )
-    assert [message.get_piece().id for message in messages] == [piece.id]
-    assert len(threads) == 1
-    assert (threads[0] != threading.get_ident()) == use_async
-
-
-@pytest.mark.parametrize("use_async", [False, True])
-@pytest.mark.parametrize("with_embedding", [False, True])
-async def test_inherited_write_dispatches_nested_legacy_override_with_super(
-    sqlite_instance: SQLiteMemory, use_async: bool, with_embedding: bool
-) -> None:
-    threads = []
-
-    class LegacyMemory(SQLiteMemory):
-        def add_message_pieces_to_memory(self, *, message_pieces: Sequence[MessagePiece]) -> None:
-            threads.append(threading.get_ident())
-            super().add_message_pieces_to_memory(message_pieces=message_pieces)
-
-    memory = LegacyMemory.__new__(LegacyMemory)
-    memory.__dict__.update(sqlite_instance.__dict__)
-    if with_embedding:
-        provider = MagicMock(spec=EmbeddingSupport)
-        provider.generate_text_embedding.return_value.data = [
-            EmbeddingData(embedding=[0.5], index=0, object="embedding")
-        ]
-        memory.enable_embedding(embedding_model=provider)
-    piece = MessagePiece(role="user", original_value="persisted through override", conversation_id="legacy-write")
-    with pytest.warns(DeprecationWarning):
-        if use_async:
-            await memory.add_message_to_memory_async(request=piece.to_message())
-        else:
-            memory.add_message_to_memory(request=piece.to_message())
-    assert len(threads) == 1
-    assert (threads[0] != threading.get_ident()) == use_async
-    assert [row.id for row in await sqlite_instance.get_message_pieces_async()] == [piece.id]
-    assert [row.id for row in await sqlite_instance.get_all_embeddings_async()] == (
-        [piece.id] if with_embedding else []
-    )
-
-
-async def test_legacy_session_override_is_not_bypassed(sqlite_instance: SQLiteMemory) -> None:
-    threads = []
-
-    class LegacyMemory(SQLiteMemory):
-        def get_session(self) -> Session:
-            threads.append(threading.get_ident())
-            return self._get_sync_session()
-
-    memory = LegacyMemory.__new__(LegacyMemory)
-    memory.__dict__.update(sqlite_instance.__dict__)
-    with pytest.warns(DeprecationWarning, match="synchronous backend"):
-        assert await memory.get_conversation_messages_async(conversation_id="empty") == []
-    assert threads and all(thread != threading.get_ident() for thread in threads)
-    with pytest.raises(NotImplementedError, match="get_session_async"):
-        await memory.get_session_async()
-
-
-async def test_async_override_can_call_super_without_using_legacy_override(sqlite_instance: SQLiteMemory) -> None:
-    class MigratedMemory(SQLiteMemory):
-        def get_unique_attack_class_names(self) -> list[str]:
-            raise AssertionError("Legacy override must not be called")
-
-        async def get_unique_attack_class_names_async(self) -> list[str]:
-            return await super().get_unique_attack_class_names_async()
-
-    memory = MigratedMemory.__new__(MigratedMemory)
-    memory.__dict__.update(sqlite_instance.__dict__)
-    assert await memory.get_unique_attack_class_names_async() == []
 
 
 @pytest.mark.parametrize("updated_value", ["8", "invalid"])

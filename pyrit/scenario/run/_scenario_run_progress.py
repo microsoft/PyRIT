@@ -48,6 +48,7 @@ async def copy_cached_results_async(
     for attack in atomic_attacks:
         for seed_group_id, result in attack.cached_results.items():
             labels = {**result.labels, **memory_labels}
+            operator = labels.pop("operator", result.operator)
             metadata = dict(result.metadata)
             metadata.setdefault("cached_from_attack_result_id", result.attack_result_id)
             copies.append(
@@ -65,7 +66,8 @@ async def copy_cached_results_async(
                         },
                         "operation_id": operation_id,
                         "operation": None,
-                        "labels": {key: value for key, value in labels.items() if key != "operation"},
+                        "operator": operator,
+                        "labels": labels,
                         "metadata": metadata,
                     },
                 )

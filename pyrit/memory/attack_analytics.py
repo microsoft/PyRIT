@@ -500,8 +500,7 @@ class AttackAnalyticsReader:
         restarting the read transaction. Other lock errors propagate. The original
         busy timeout is restored before releasing the connection.
         aioodbc receives the remaining whole-second timeout before each cursor
-        is created. Database operations use the native async drivers, not the
-        deprecated synchronous memory session API.
+        is created.
 
         Consistent reports explicitly start SQLite's read transaction (including
         with legacy sqlite3 transaction control) or request SQL Server SNAPSHOT.

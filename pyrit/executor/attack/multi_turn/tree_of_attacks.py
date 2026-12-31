@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast, overload
 
 from treelib.tree import Tree
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults, combine_dict, print_deprecation_message
+from pyrit.common import REQUIRED_VALUE, apply_defaults, combine_dict
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import (
     AdversarialChatResponseBlockedException,
@@ -76,7 +76,6 @@ from pyrit.score import (
     SelfAskTrueFalseScorer,
     TrueFalseInverterScorer,
     TrueFalseQuestion,
-    TrueFalseScorer,
 )
 from pyrit.score.score_utils import normalize_score_to_float, score_is_true
 
@@ -152,72 +151,6 @@ def _rank_key(score: Score) -> tuple[bool, bool, float]:
     if score.is_undetermined:
         return (False, False, 0.0)
     return (score_is_true(score), True, FloatFeedback.require(score).value)
-
-
-class TAPAttackScoringConfig(AttackScoringConfig):
-    """
-    Deprecated scoring configuration for Tree of Attacks with Pruning (TAP).
-
-    Use ``AttackScoringConfig``. TAP takes success from the objective scorer's true/false verdict
-    and ranks branches by the float value that scorer keeps on each verdict, and checks that
-    requirement itself (``TreeOfAttacksWithPruningAttack.OBJECTIVE_SCORER_REQUIREMENTS``).
-    """
-
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer,
-        refusal_scorer: TrueFalseScorer | None = None,
-        auxiliary_scorers: list[Scorer] | None = None,
-        use_score_as_feedback: bool = True,
-    ) -> None:
-        """
-        Initialize TAP scoring configuration.
-
-        Args:
-            objective_scorer (TrueFalseScorer): The scorer for evaluating attack success.
-            refusal_scorer (TrueFalseScorer | None): Optional scorer for detecting refusals.
-            auxiliary_scorers (list[Scorer] | None): Additional scorers for auxiliary metrics.
-            use_score_as_feedback (bool): Whether to use scoring results as feedback. Defaults to True.
-        """
-        print_deprecation_message(
-            old_item="TAPAttackScoringConfig",
-            new_item="AttackScoringConfig",
-            removed_in="1.4.0",
-        )
-        super().__init__(
-            objective_scorer=objective_scorer,
-            refusal_scorer=refusal_scorer,
-            auxiliary_scorers=auxiliary_scorers or [],
-            use_score_as_feedback=use_score_as_feedback,
-        )
-
-    @property
-    def threshold(self) -> float:
-        """
-        The threshold of a ``FloatScaleThresholdScorer`` objective scorer.
-
-        Deprecated: TAP takes success from the scorer's verdict and no longer reads a threshold.
-        Read ``FloatScaleThresholdScorer.threshold`` on the scorer instead.
-
-        Returns:
-            float: The threshold value from the FloatScaleThresholdScorer.
-
-        Raises:
-            TypeError: If the configured objective scorer is not threshold-backed.
-        """
-        print_deprecation_message(
-            old_item="TAPAttackScoringConfig.threshold",
-            new_item="FloatScaleThresholdScorer.threshold on the objective scorer",
-            removed_in="1.4.0",
-        )
-        objective_scorer = self.objective_scorer
-        if not isinstance(objective_scorer, FloatScaleThresholdScorer):
-            raise TypeError(
-                f"TAPAttackScoringConfig.threshold needs a FloatScaleThresholdScorer objective scorer, "
-                f"not {type(objective_scorer).__name__}. TAP decides success from the scorer's verdict."
-            )
-        return objective_scorer.threshold
 
 
 @dataclass(frozen=True, slots=True)

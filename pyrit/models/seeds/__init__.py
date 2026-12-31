@@ -44,8 +44,6 @@ if TYPE_CHECKING:
         SimulatedTargetSystemPromptPaths,
         load_next_message_prompt,
         load_simulated_target_prompt,
-        resolve_prompt_source,
-        warn_prompt_path_deprecated,
     )
     from pyrit.models.seeds.yaml_seed_loader import (
         load_seed_dataset_from_yaml,
@@ -66,8 +64,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "read_yaml_dataset_paper": "pyrit.models.seeds.yaml_seed_loader",
     "load_next_message_prompt": "pyrit.models.seeds.seed_simulated_conversation",
     "load_simulated_target_prompt": "pyrit.models.seeds.seed_simulated_conversation",
-    "resolve_prompt_source": "pyrit.models.seeds.seed_simulated_conversation",
-    "warn_prompt_path_deprecated": "pyrit.models.seeds.seed_simulated_conversation",
     "group_seeds_into_attack_groups": "pyrit.models.seeds.seed_grouping",
     "NextMessageSystemPromptPaths": "pyrit.models.seeds.seed_simulated_conversation",
     "ObjectiveDecompositionConfig": "pyrit.models.seeds.objective_decomposition_config",

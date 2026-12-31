@@ -1036,7 +1036,7 @@ async def test_tool_observation_and_score_roll_back_together_async(sqlite_instan
         ):
             (await sqlite_instance.add_scores_to_memory_async(scores=[score], observations=[observation]))
 
-    assert sqlite_instance._query_entries(ScoreEntry) == []
+    assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == []
     assert (await sqlite_instance.get_observations_async(observation_ids=[observation.id])) == []
 
 

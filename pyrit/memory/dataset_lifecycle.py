@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sqlalchemy import func, literal, or_, select
-from sqlalchemy.util.concurrency import await_only
 
 from pyrit.memory.dataset_upload_lease import try_upload_lease_async
 from pyrit.memory.memory_models import (
@@ -34,6 +33,7 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     planned_media_values,
 )
+from pyrit.memory.memory_session import run_off_event_loop
 from pyrit.memory.storage.storage import _resolve_blob_name
 from pyrit.models import DATASET_NAME_RELEASING_STATUSES, MEDIA_PATH_DATA_TYPES, ScenarioRunState
 
@@ -148,9 +148,7 @@ def _media_key_map(session: Session, *, values: Sequence[str]) -> dict[str, str]
     def canonicalize() -> dict[str, str]:
         return {value: media_key(value, storage=session.info.get("dataset_storage_io")) for value in values}
 
-    if session.get_bind().dialect.is_async:
-        return await_only(asyncio.to_thread(canonicalize))
-    return canonicalize()
+    return run_off_event_loop(canonicalize)
 
 
 def _media_keys(session: Session, *, values: Sequence[str]) -> set[str]:

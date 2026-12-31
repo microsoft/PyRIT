@@ -578,7 +578,7 @@ def test_create_attack_request_rejects_values_over_limits(overrides: dict[str, o
 def test_create_attack_request_accepts_values_at_limits() -> None:
     request = CreateAttackRequest(
         target_registry_name="t" * MAX_IDENTIFIER_LENGTH,
-        name="n" * MAX_TEXT_LENGTH,
+        objective="n" * MAX_TEXT_LENGTH,
         labels={f"{i:0{MAX_LABEL_KEY_LENGTH}d}": "v" * MAX_LABEL_VALUE_LENGTH for i in range(MAX_ITEMS)},
         cutoff_index=0,
     )

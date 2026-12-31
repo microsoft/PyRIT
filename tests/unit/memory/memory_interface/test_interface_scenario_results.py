@@ -134,8 +134,12 @@ async def test_add_scenario_results_persists_identifier_graph(sqlite_instance: M
 
     (await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=results))
 
-    scenario_rows = sqlite_instance._query_entries(ScenarioIdentifierEntry)
-    result_rows = sqlite_instance._query_entries(ScenarioResultEntry)
+    scenario_rows = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, ScenarioIdentifierEntry
+    )
+    result_rows = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, ScenarioResultEntry
+    )
     assert len(scenario_rows) == 1
     assert scenario_rows[0].hash == results[0].scenario_identifier.hash
     assert scenario_rows[0].version == 2
@@ -144,8 +148,14 @@ async def test_add_scenario_results_persists_identifier_graph(sqlite_instance: M
     assert scenario_rows[0].objective_target_hash == target.hash
     assert scenario_rows[0].objective_scorer_hash == scorer.hash
     assert {row.scenario_identifier_hash for row in result_rows} == {scenario_rows[0].hash}
-    assert len(sqlite_instance._query_entries(TargetIdentifierEntry)) == 1
-    assert len(sqlite_instance._query_entries(ScorerIdentifierEntry)) == 1
+    assert (
+        len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, TargetIdentifierEntry))
+        == 1
+    )
+    assert (
+        len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScorerIdentifierEntry))
+        == 1
+    )
 
 
 async def test_filter_by_name(sqlite_instance: MemoryInterface, sample_attack_results):
@@ -1303,23 +1313,6 @@ async def test_increment_scenario_number_tries_async(sqlite_instance: MemoryInte
 
     stored = (await sqlite_instance.get_scenario_results_async(scenario_result_ids=[scenario_id]))[0]
     assert stored.number_tries == 2
-
-
-async def test_increment_scenario_number_tries_sync(sqlite_instance: MemoryInterface):
-    """Synchronous increment_scenario_number_tries works and updates try count."""
-    scenario = make_scenario_result(
-        scenario_name="Sync Tries Scenario",
-        scenario_version=1,
-        objective_target_identifier=get_mock_target_identifier(),
-        objective_scorer_identifier=get_mock_scorer_identifier(),
-        attack_results={},
-    )
-    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
-    scenario_id = str(scenario.id)
-
-    with pytest.deprecated_call():
-        first = sqlite_instance.increment_scenario_number_tries(scenario_result_id=scenario_id)
-    assert first == 1
 
 
 async def test_increment_scenario_number_tries_missing_id_raises(sqlite_instance: MemoryInterface):

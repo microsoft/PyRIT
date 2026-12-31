@@ -10,15 +10,12 @@ Multiple modules also access memory via CentralMemory.get_memory_instance().
 These tests validate both the memory lifecycle contract and the query methods
 the SDK calls to store/retrieve attack results, scores, and conversations.
 
-Memory query methods used by the SDK:
-- get_scenario_results(): _scenario_orchestrator.py (partial result recovery)
-- add_scores_to_memory(): _rai_scorer.py (score storage)
-- get_message_pieces(): _foundry_result_processor.py (conversation retrieval)
-- get_prompt_request_pieces(): formatting_utils.py (label-based queries)
-- get_conversation(): _callback_chat_target.py (multi-turn history)
+Memory query methods the SDK needs. Their synchronous versions were removed in PyRIT 1.4.0:
+- get_scenario_results_async(): _scenario_orchestrator.py (partial result recovery)
+- add_scores_to_memory_async(): _rai_scorer.py (score storage)
+- get_message_pieces_async(): _foundry_result_processor.py (conversation retrieval)
+- get_conversation_messages_async(): _callback_chat_target.py (multi-turn history)
 """
-
-import pytest
 
 from pyrit.memory import CentralMemory, SQLiteMemory
 
@@ -55,19 +52,11 @@ class TestMemoryLifecycleContract:
         await memory.dispose_engine_async()
 
     async def test_sqlite_memory_has_reset_database_async(self):
-        """Test fixtures call reset_database() on SQLiteMemory."""
+        """Test fixtures reset the database of SQLiteMemory."""
         memory = SQLiteMemory(db_path=":memory:")
         assert hasattr(memory, "reset_database_async")
         assert callable(memory.reset_database_async)
         await memory.dispose_engine_async()
-
-    def test_sqlite_memory_has_dispose_engine(self):
-        """The deprecated sync cleanup method remains available to partner callers."""
-        memory = SQLiteMemory(db_path=":memory:")
-        assert hasattr(memory, "dispose_engine")
-        assert callable(memory.dispose_engine)
-        with pytest.warns(DeprecationWarning, match="MemoryInterface.dispose_engine"):
-            memory.dispose_engine()
 
 
 class TestMemoryQueryMethodContract:
@@ -79,61 +68,35 @@ class TestMemoryQueryMethodContract:
     """
 
     async def test_memory_has_get_scenario_results_async(self):
-        """_scenario_orchestrator.py calls memory.get_scenario_results(scenario_result_ids=[...])."""
+        """_scenario_orchestrator.py reads scenario results by ID."""
         memory = SQLiteMemory(db_path=":memory:")
         assert callable(memory.get_scenario_results_async)
         await memory.dispose_engine_async()
 
     async def test_memory_has_add_scores_to_memory_async(self):
-        """_rai_scorer.py calls memory.add_scores_to_memory(scores=[Score])."""
+        """_rai_scorer.py saves its scores."""
         memory = SQLiteMemory(db_path=":memory:")
         assert callable(memory.add_scores_to_memory_async)
         await memory.dispose_engine_async()
 
     async def test_memory_has_get_message_pieces_async(self):
-        """_foundry_result_processor.py calls memory.get_message_pieces(conversation_id=...)."""
+        """_foundry_result_processor.py reads a conversation's pieces."""
         memory = SQLiteMemory(db_path=":memory:")
         assert callable(memory.get_message_pieces_async)
         await memory.dispose_engine_async()
 
-    async def test_memory_has_get_prompt_request_pieces_or_equivalent_async(self):
-        """formatting_utils.py calls memory.get_prompt_request_pieces(labels={...}).
-
-        NOTE: In newer PyRIT versions, this was consolidated into get_message_pieces(labels=...).
-        The SDK may need updating if it still references the old name. This test validates
-        that get_message_pieces accepts a labels parameter (the current equivalent).
-        """
-        memory = SQLiteMemory(db_path=":memory:")
-        has_legacy = hasattr(memory, "get_prompt_request_pieces")
-        has_current = hasattr(memory, "get_message_pieces_async")
-        assert has_legacy or has_current, (
-            "Neither get_prompt_request_pieces nor get_message_pieces found on memory. "
-            "formatting_utils.py depends on one of these for label-based queries."
-        )
-        await memory.dispose_engine_async()
-
     async def test_memory_has_get_conversation_async(self):
-        """_callback_chat_target.py calls memory.get_conversation_messages(conversation_id=...)."""
+        """_callback_chat_target.py reads a conversation's messages."""
         memory = SQLiteMemory(db_path=":memory:")
         assert callable(memory.get_conversation_messages_async)
         await memory.dispose_engine_async()
 
     async def test_get_conversation_returns_list_async(self, sqlite_instance):
-        """get_conversation should return a list (empty for unknown conversation_id)."""
+        """An unknown conversation returns an empty list."""
         result = await sqlite_instance.get_conversation_messages_async(conversation_id="nonexistent-id")
         assert isinstance(result, list)
 
-    async def test_get_message_pieces_with_labels_returns_list_async(self, sqlite_instance):
-        """get_message_pieces(labels={...}) should return a list (empty for no matches).
-
-        This is the current equivalent of the SDK's get_prompt_request_pieces(labels=...) call.
-        """
-        # The labels parameter is deprecated but still returns a list until it's removed.
-        with pytest.warns(DeprecationWarning, match=r"get_message_pieces_async\(labels=\.\.\.\)"):
-            result = await sqlite_instance.get_message_pieces_async(labels={"nonexistent": "label"})
-        assert isinstance(result, (list, tuple))
-
     async def test_get_message_pieces_returns_list_async(self, sqlite_instance):
-        """get_message_pieces should return a list (empty for unknown conversation_id)."""
+        """An unknown conversation returns an empty list."""
         result = await sqlite_instance.get_message_pieces_async(conversation_id="nonexistent-id")
         assert isinstance(result, list)

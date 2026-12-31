@@ -431,7 +431,7 @@ give an upper bound of about 0.025. If each objective either always succeeds or 
 fails, with a 5% chance of always succeeding, that all-failure result occurs about 60%
 of the time, so the interval misses the true rate of 0.05 at least that often.
 
-### Maintained APIs and deprecated wrappers
+### Attack and technique statistics
 
 `analyze_results` and `compute_technique_stats_async` remain supported. Their default
 results keep the six-field `AttackStats` dataclass and its existing constructor,
@@ -479,14 +479,6 @@ adaptive scenario, or the same technique in `technique.execute` retries.
 The attempt index is recorded only for attacks run as part of a scenario run. Later
 attempts of a `SequentialAttack` run on its own, or of an `AtomicAttack` run without a
 scenario result ID, have no attempt index and count as first attempts.
-
-| API | Status |
-|---|---|
-| `analyze_results`, `compute_technique_stats_async`, `get_cached_results_for_technique_async` | Maintained. |
-| Synchronous `compute_technique_stats` and `get_cached_results_for_technique` | Deprecated; scheduled for removal in 1.4.0. Use the async equivalents. |
-| `ScenarioResult.objective_achieved_rate` | Deprecated; scheduled for removal in 1.4.0. Use `compute_scenario_statistics`. |
-
-No additional API is deprecated by these changes.
 
 ### Filters and drill-downs
 

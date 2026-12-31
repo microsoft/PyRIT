@@ -320,7 +320,7 @@ async def test_custom_scoring_requires_explicit_replay_contract_async(
     with pytest.raises(NonReplayableObservationError, match="explicitly declare a judgment replay contract"):
         await scorer.score_observation_async(observation=observation)
     assert target.send_prompt_async.call_count == 1
-    assert len(sqlite_instance._query_entries(ScoreEntry)) == 1
+    assert len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == 1
 
 
 @pytest.mark.parametrize("invert", [False, True])
@@ -869,7 +869,7 @@ async def test_judgment_observation_replay_does_not_call_target_async(
     assert replay_score.score_value == live_score.score_value
     assert replay_score.scorable == observation.scorable
     assert replay_score.observation_ids == [observation.id]
-    assert len(sqlite_instance._query_entries(ScoreEntry)) == 2
+    assert len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == 2
 
 
 async def test_custom_response_handler_keeps_legacy_parse_signature_async(
@@ -1275,7 +1275,9 @@ async def test_composite_retains_child_score_with_shared_observation_async(
     child = next(item for item in stored if item.id != scores[0].id)
     assert child.observation_ids == scores[0].observation_ids
     assert child.id != scores[0].id
-    assert len(sqlite_instance._query_entries(ObservationEntry)) == 1
+    assert (
+        len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ObservationEntry)) == 1
+    )
     assert [item.id for item in await sqlite_instance.get_scores_async(score_type="true_false")] == [scores[0].id]
     assert len(scores[0].observation_ids) == 1
     assert await sqlite_instance.get_observations_async(observation_ids=scores[0].observation_ids)
@@ -1303,7 +1305,7 @@ async def test_judgment_observation_rejects_changed_expectation_async(
         )
 
     assert target.send_prompt_async.call_count == 1
-    assert len(sqlite_instance._query_entries(ScoreEntry)) == 1
+    assert len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == 1
 
 
 @pytest.mark.parametrize("message_backed", [False, True])
@@ -1510,8 +1512,8 @@ async def test_judgment_observation_rejects_evidence_changed_after_resolution_as
         with pytest.raises(ValueError, match="modified scored evidence"):
             await scoring_task
 
-    assert sqlite_instance._query_entries(ObservationEntry) == []
-    assert sqlite_instance._query_entries(ScoreEntry) == []
+    assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ObservationEntry)) == []
+    assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == []
 
 
 async def test_judgment_observation_rejects_different_scorer_configuration_async(

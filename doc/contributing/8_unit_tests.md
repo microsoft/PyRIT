@@ -93,6 +93,6 @@ finally:
     await memory.dispose_engine_async()
 ```
 
-Tests of initialization, upgrades, downgrades, schema checks, and `reset_database()` must still call those production paths explicitly. The fixtures do not replace or patch migration or reset APIs. When many tests upgrade from the same older revision, replay the history up to that revision once and give each test a copy, as `test_inline_identifier_migration.py` does.
+Tests of initialization, upgrades, downgrades, schema checks, and `reset_database_async()` must still call those production paths explicitly. The fixtures do not replace or patch migration or reset APIs. When many tests upgrade from the same older revision, replay the history up to that revision once and give each test a copy, as `test_inline_identifier_migration.py` does.
 
 `tests/unit/conftest.py` turns off fsync (`PRAGMA synchronous=OFF`) when a unit test opens a SQLite connection, including file-backed databases in `tmp_path`. A commit then does not wait for the disk, so a loaded CI disk cannot keep SQLite's write lock for seconds and push concurrent writers past the busy timeout. Locking and transactions do not change. If another connection holds an exclusive lock at that time, the new connection does not wait and keeps fsync. When a statement fails with `SQLITE_BUSY`, the error has a note with the time that SQLite waited for the lock. A wait near the busy timeout shows lock contention. A wait near 0 s shows that SQLite did not wait.

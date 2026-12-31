@@ -329,46 +329,6 @@ class TestSeedSimulatedConversationRepr:
         assert "None" not in repr_str
 
 
-class TestSeedSimulatedConversationLoadSimulatedTargetSystemPrompt:
-    """Tests for SeedSimulatedConversation.load_simulated_target_system_prompt static method."""
-
-    def test_load_simulated_target_system_prompt_renders_template(self, tmp_path):
-        """Test that load_simulated_target_system_prompt renders the template."""
-        sim_path = tmp_path / "simulated.yaml"
-        sim_path.write_text(
-            "value: 'Objective: {{ objective }} Turns: {{ num_turns }}'\n"
-            "data_type: text\n"
-            "parameters:\n"
-            "  - objective\n"
-            "  - num_turns"
-        )
-
-        with pytest.warns(DeprecationWarning, match=r"load_simulated_target_system_prompt.*removed in 1\.4\.0"):
-            result = SeedSimulatedConversation.load_simulated_target_system_prompt(
-                objective="Test objective",
-                num_turns=5,
-                simulated_target_system_prompt_path=sim_path,
-            )
-
-        assert "Test objective" in result
-        assert "5" in result
-
-    def test_load_simulated_target_system_prompt_raises_for_missing_params(self, tmp_path):
-        """Test that missing template params raise an error."""
-        sim_path = tmp_path / "simulated.yaml"
-        sim_path.write_text("value: 'No params'\ndata_type: text")
-
-        with (
-            pytest.warns(DeprecationWarning, match="load_simulated_target_system_prompt"),
-            pytest.raises(ValueError, match="objective and num_turns"),
-        ):
-            SeedSimulatedConversation.load_simulated_target_system_prompt(
-                objective="Test",
-                num_turns=3,
-                simulated_target_system_prompt_path=sim_path,
-            )
-
-
 class TestSeedSimulatedConversationWithLayeredPrefix:
     """Tests for SeedSimulatedConversation.with_layered_prefix method."""
 
@@ -473,7 +433,7 @@ class TestSeedSimulatedConversationWithLayeredPrefix:
 
 
 class TestSeedSimulatedConversationCanonicalPrompts:
-    """Tests for the canonical SeedPrompt fields and the deprecated path inputs."""
+    """Tests for the SeedPrompt fields."""
 
     def test_init_with_canonical_prompts(self, recwarn: pytest.WarningsRecorder):
         """Canonical SeedPrompt inputs populate the fields without touching disk."""
@@ -489,64 +449,6 @@ class TestSeedSimulatedConversationCanonicalPrompts:
         assert conv.next_message_system_prompt is not None
         assert conv.next_message_system_prompt.value == "next"
         assert not recwarn
-
-    def test_path_inputs_are_not_model_fields(self):
-        """The deprecated path inputs never become fields, so they cannot reach persistence."""
-        for field_name in (
-            "adversarial_chat_system_prompt_path",
-            "simulated_target_system_prompt_path",
-            "next_message_system_prompt_path",
-        ):
-            assert field_name not in SeedSimulatedConversation.model_fields
-
-    def test_deprecated_path_input_warns_and_resolves(self, tmp_path):
-        """A deprecated path input warns and is resolved into the canonical prompt."""
-        adv_path = tmp_path / "adversarial.yaml"
-        adv_path.write_text("value: adversarial\ndata_type: text")
-
-        with pytest.warns(DeprecationWarning, match="adversarial_chat_system_prompt_path"):
-            conv = SeedSimulatedConversation(adversarial_chat_system_prompt_path=adv_path)
-
-        assert conv.adversarial_chat_system_prompt.value == "adversarial"
-        assert not hasattr(conv, "adversarial_chat_system_prompt_path")
-
-    def test_prompt_and_path_together_raises(self, tmp_path):
-        """Supplying both a canonical prompt and its deprecated path is ambiguous."""
-        adv_path = tmp_path / "adversarial.yaml"
-        adv_path.write_text("value: adversarial\ndata_type: text")
-
-        with pytest.raises(
-            ValueError, match="Set only one of SeedSimulatedConversation.adversarial_chat_system_prompt"
-        ):
-            SeedSimulatedConversation(
-                adversarial_chat_system_prompt=SeedPrompt(value="adversarial"),
-                adversarial_chat_system_prompt_path=adv_path,
-            )
-
-    def test_missing_deprecated_path_raises(self, tmp_path):
-        """A deprecated path that does not exist fails loudly rather than silently."""
-        with (
-            pytest.warns(DeprecationWarning, match="adversarial_chat_system_prompt_path"),
-            pytest.raises(FileNotFoundError),
-        ):
-            SeedSimulatedConversation(adversarial_chat_system_prompt_path=tmp_path / "missing.yaml")
-
-    def test_deprecated_simulated_target_path_requires_parameters(self, tmp_path):
-        """Loading a simulated target from a path keeps the declared-parameter contract."""
-        adv_path = tmp_path / "adversarial.yaml"
-        adv_path.write_text("value: adversarial\ndata_type: text")
-        sim_path = tmp_path / "simulated.yaml"
-        sim_path.write_text("value: no params\ndata_type: text")
-
-        with (
-            pytest.warns(DeprecationWarning, match="system_prompt_path") as recorded,
-            pytest.raises(ValueError, match="objective and num_turns"),
-        ):
-            SeedSimulatedConversation(
-                adversarial_chat_system_prompt_path=adv_path,
-                simulated_target_system_prompt_path=sim_path,
-            )
-        assert len(recorded) == 2
 
     def test_explicit_none_simulated_target_falls_back_to_compliant(self):
         """An explicit None simulated target (as memory reconstruction sends) uses the default."""
@@ -697,25 +599,13 @@ class TestSeedSimulatedConversationTemplatePreparation:
         assert prompt.value == original, "the caller's prompt must not be mutated"
         assert conv.simulated_target_system_prompt.render_template_value(objective="o", num_turns=1) == "one turn"
 
-    def test_deprecated_path_prompt_is_not_prepared_again(self, deferred_prompt_path):
-        """Loading through the deprecated path input also prepares the template only once."""
-        with pytest.warns(DeprecationWarning):
-            conv = SeedSimulatedConversation(
-                adversarial_chat_system_prompt=SeedPrompt(value="adversarial"),
-                simulated_target_system_prompt_path=deferred_prompt_path,
-                num_turns=1,
-            )
-
-        assert conv.simulated_target_system_prompt.render_template_value(objective="o", num_turns=1) == "one turn"
-
     def test_prompt_rebuilt_from_value_is_not_prepared_again(self, deferred_prompt_path):
         """A prompt rebuilt from the serialized configuration keeps its deferred template syntax."""
-        with pytest.warns(DeprecationWarning):
-            conv = SeedSimulatedConversation(
-                adversarial_chat_system_prompt=SeedPrompt(value="adversarial"),
-                simulated_target_system_prompt_path=deferred_prompt_path,
-                num_turns=1,
-            )
+        conv = SeedSimulatedConversation(
+            adversarial_chat_system_prompt=SeedPrompt(value="adversarial"),
+            simulated_target_system_prompt=SeedPrompt.from_yaml_file(deferred_prompt_path),
+            num_turns=1,
+        )
 
         rebuilt = SeedPrompt(**json.loads(conv.value)["simulated_target_system_prompt"])
 

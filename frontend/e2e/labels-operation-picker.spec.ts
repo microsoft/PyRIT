@@ -92,10 +92,8 @@ async function setupMocks(
     if (path === "/labels") {
       return route.fulfill(json({
         source: "attacks",
-        labels: {
-          operator: options.operatorLabels ?? ["roakey"],
-          operation: operationLabels,
-        },
+        labels: { operation: operationLabels },
+        operators: options.operatorLabels ?? ["roakey"],
       }));
     }
     if (path === "/operations") {

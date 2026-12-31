@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import { attacksApi } from '@/services/api'
 import type { AddMessageResponse, ConversationSaveInput, NewAttackContext, SaveConversationRequest } from '@/types'
+import { splitOperatorLabel } from '@/utils/attackAttribution'
 import { generateClientId } from '@/utils/clientId'
 import { serializeDraft } from '@/utils/conversationDraft'
 
@@ -49,9 +50,8 @@ export function useConversationSave(newAttackContext?: NewAttackContext) {
         objective: destination === 'new_attack' || updatesObjective ? objective : undefined,
         target_registry_name: input.target?.target_registry_name,
         ...(input.target?.binding ? { target_binding: input.target.binding } : {}),
-        operator: labels?.operator,
+        ...splitOperatorLabel(labels),
         operation_id: operationId,
-        labels,
         messages,
         ...(destination === 'new_attack' && currentContext?.chatScorer !== undefined
           && (objective || currentContext.chatScorerExplicit || currentContext.chatScorer === null)

@@ -46,7 +46,6 @@ from pyrit.backend.services.history_replay import HistoryReplayError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
 from pyrit.backend.services.media_persistence import InvalidMediaValueError, MediaAccessDeniedError
 from pyrit.backend.services.operation_service import OperationService
-from pyrit.common import print_deprecation_message
 from pyrit.memory.memory_interface import AttackStateConflictError
 
 logger = logging.getLogger(__name__)
@@ -117,25 +116,6 @@ async def get_saved_conversation_async(conversation_id: IdentifierStr) -> AddMes
     if response is None:
         raise HTTPException(status_code=404, detail="Saved chat conversation not found")
     return response
-
-
-def _reconcile_legacy_filter(*, legacy_name: str, dedicated: list[str] | None, legacy: list[str]) -> None:
-    """
-    Reconcile a legacy label alias with its dedicated query parameter.
-
-    The legacy values arrive through label parsing rather than the dedicated
-    parameter's field constraints, so the dedicated limit is enforced here, and
-    the conflict check compares the values as a set because the two spellings
-    of one filter list their values in any order.
-    """
-    overlong = [value for value in legacy if len(value) > 128]
-    if overlong:
-        raise HTTPException(
-            status_code=422,
-            detail=f"{legacy_name} values must be at most 128 characters",
-        )
-    if dedicated is not None and set(dedicated) != set(legacy):
-        raise HTTPException(status_code=422, detail=f"{legacy_name} conflicts with legacy label={legacy_name} filter")
 
 
 @router.get(
@@ -211,34 +191,6 @@ async def list_attacks(  # pyrit-async-suffix-exempt
     Returns:
         AttackListResponse: Paginated list of attack summaries.
     """
-    labels = parse_label_query_params(label) or {}
-    # TODO(PyRIT 1.4): Remove legacy attribution aliases from label query parameters.
-    legacy_operator = labels.pop("operator", None)
-    legacy_operation = labels.pop("operation", None)
-    if legacy_operator is not None:
-        print_deprecation_message(
-            old_item="GET /attacks?label=operator:...",
-            new_item="GET /attacks?operator=...",
-            removed_in="1.4.0",
-        )
-        _reconcile_legacy_filter(
-            legacy_name="operator",
-            dedicated=operator,
-            legacy=legacy_operator,
-        )
-        operator = legacy_operator
-    if legacy_operation is not None:
-        print_deprecation_message(
-            old_item="GET /attacks?label=operation:...",
-            new_item="GET /attacks?operation=...",
-            removed_in="1.4.0",
-        )
-        _reconcile_legacy_filter(
-            legacy_name="operation",
-            dedicated=operation,
-            legacy=legacy_operation,
-        )
-        operation = legacy_operation
     # Strip empty strings from the list-valued query params. The service layer
     # coerces an all-empty ``converter_types`` list to None ("no filter"); the
     # "attacks with no converters" case is expressed through ``has_converters``.
@@ -257,7 +209,7 @@ async def list_attacks(  # pyrit-async-suffix-exempt
         operator=operator,
         operation=operation,
         operation_ids=operation_id,
-        labels=labels or None,
+        labels=parse_label_query_params(label),
         min_turns=min_turns,
         max_turns=max_turns,
         limit=limit,

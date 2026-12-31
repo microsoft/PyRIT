@@ -188,7 +188,7 @@ async def test_scorer_and_target_filters_combine(sqlite_instance: MemoryInterfac
 
 async def test_unsupported_identifier_filters_are_rejected(sqlite_instance: MemoryInterface):
     with pytest.raises(
-        ValueError, match=r"get_scenario_results does not support identifier type .*Supported: SCORER, TARGET"
+        ValueError, match=r"get_scenario_results_async does not support identifier type .*Supported: SCORER, TARGET"
     ):
         await sqlite_instance.get_scenario_results_async(
             identifier_filters=[

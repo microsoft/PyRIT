@@ -94,7 +94,7 @@ from pyrit.models import (
 )
 from pyrit.models.operation import operation_name_key
 from pyrit.models.request_limits import MAX_DATASET_NAME_LENGTH
-from pyrit.models.results.attack_result import normalize_legacy_attack_attribution
+from pyrit.models.results.attack_result import check_attack_attribution
 from pyrit.models.seeds.seed_record import _build_seed
 
 logger = logging.getLogger(__name__)
@@ -2701,7 +2701,7 @@ class AttackResultEntry(Base):
             entry (AttackResult): The attack result object to convert into a database entry.
 
         Raises:
-            ValueError: If mutated legacy attribution labels are invalid or conflict.
+            ValueError: If the labels name an operator or Operation, or a mutated attribution value is invalid.
         """
         self.id = uuid.UUID(entry.attack_result_id)
         self.conversation_id = entry.conversation_id
@@ -2722,15 +2722,12 @@ class AttackResultEntry(Base):
         self.outcome = entry.outcome.value
         self.outcome_reason = entry.outcome_reason
         self.attack_metadata = self.filter_json_serializable_metadata(entry.metadata)
-        remaining_labels, operator, operation = normalize_legacy_attack_attribution(
-            labels=entry.labels or {},
-            operator=entry.operator,
-            operation=entry.operation,
-        )
-        self.operator = operator
-        self.operation = operation
+        labels = dict(entry.labels or {})
+        check_attack_attribution(labels=labels, operator=entry.operator, operation=entry.operation)
+        self.operator = entry.operator
+        self.operation = entry.operation
         self.operation_id = entry.operation_id
-        self.labels = remaining_labels
+        self.labels = labels
         self.targeted_harm_categories = entry.targeted_harm_categories or None
 
         # Persist conversation references by type
@@ -2902,6 +2899,10 @@ class AttackResultEntry(Base):
 
             retry_events = [RetryEvent.model_validate(evt_dict) for evt_dict in json.loads(self.retry_events_json)]
 
+        # Updating a row's labels in PyRIT 1.2 could leave its attribution in them.
+        labels = dict(self.labels or {})
+        label_operator, label_operation = labels.pop("operator", None), labels.pop("operation", None)
+
         return AttackResult(
             conversation_id=self.conversation_id,
             attack_result_id=str(self.id),
@@ -2917,10 +2918,10 @@ class AttackResultEntry(Base):
             related_conversations=related_conversations,
             metadata=self.attack_metadata or {},
             timestamp=self.timestamp or datetime.now(tz=UTC),
-            operator=self.operator,
-            operation=self.operation,
+            operator=self.operator or label_operator,
+            operation=self.operation or label_operation,
             operation_id=self.operation_id,
-            labels=self.labels or {},
+            labels=labels,
             targeted_harm_categories=self.targeted_harm_categories or [],
             error_message=self.error_message,
             error_type=self.error_type,
@@ -2968,7 +2969,7 @@ class ScenarioResultEntry(Base):
 
     Methods:
         get_scenario_result(): Returns a ScenarioResult object with scenario metadata.
-            Note: attack_results will be empty. Use memory_interface.get_scenario_results()
+            Note: attack_results will be empty. Use memory_interface.get_scenario_results_async()
             to automatically populate AttackResults from the database.
         __str__(): Returns a human-readable string representation.
     """
@@ -3085,7 +3086,7 @@ class ScenarioResultEntry(Base):
         Convert the database entry back to a ScenarioResult object.
 
         Note: This returns a ScenarioResult with empty attack_results.
-        Use memory_interface.get_scenario_results() to automatically populate
+        Use memory_interface.get_scenario_results_async() to automatically populate
         the full AttackResults by querying the database.
 
         Returns:

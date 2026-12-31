@@ -80,7 +80,7 @@ class TestIntermediateScores:
         assert result.get_value() is False
         # The threshold's float describes the uninverted verdict, so only the retained threshold result keeps it.
         assert "original_float_value" not in (result.score_metadata or {})
-        entries = sqlite_instance._query_entries(ScoreEntry)
+        entries = await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)
         stored = [entry.get_score() for entry in entries]
         assert len(stored) == 4
         assert len({score.id for score in stored}) == 4
@@ -158,7 +158,7 @@ class TestIntermediateScores:
         )
 
         assert removed == 1
-        entries = sqlite_instance._query_entries(ScoreEntry)
+        entries = await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)
         assert len(entries) == 2
         assert all(entry.prompt_request_response_id is None for entry in entries)
         assert sum(entry.is_intermediate for entry in entries) == 1
@@ -314,10 +314,10 @@ class TestIntermediateScores:
             with pytest.raises(asyncio.CancelledError if cancelled else RuntimeError):
                 await scorer.score_async(scorable=ContentScorable(value="evidence"))
 
-        assert sqlite_instance._query_entries(ScoreEntry) == []
+        assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == []
         roots = await leaf.score_text_async(text="evidence")
         assert len(roots) == 1
-        assert len(sqlite_instance._query_entries(ScoreEntry)) == 1
+        assert len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == 1
         assert [score.id for score in await sqlite_instance.get_scores_async(score_type="true_false")] == [roots[0].id]
 
     async def test_root_and_intermediates_roll_back_together_async(self, sqlite_instance: MemoryInterface) -> None:
@@ -331,5 +331,7 @@ class TestIntermediateScores:
             with pytest.raises(ValueError, match="failed transaction"):
                 await scorer.score_async(scorable=ContentScorable(value="evidence"))
 
-        assert sqlite_instance._query_entries(ScoreEntry) == []
-        assert sqlite_instance._query_entries(ScorableContentEntry) == []
+        assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == []
+        assert (
+            await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScorableContentEntry)
+        ) == []

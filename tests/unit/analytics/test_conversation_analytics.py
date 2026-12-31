@@ -87,22 +87,18 @@ async def test_embedding_search_skips_missing_vectors_and_includes_threshold_bou
     )
     entries = [missing, different_dimension, matching, orthogonal]
     mock_memory_interface.get_all_embeddings_async.return_value = entries
-    mock_memory_interface.get_all_embeddings.return_value = entries
     analytics = ConversationAnalytics(memory_interface=mock_memory_interface)
 
     with caplog.at_level(logging.DEBUG, logger="pyrit.analytics.conversation_analytics"):
         actual = await analytics.get_similar_chat_messages_by_embedding_async(
             chat_message_embedding=[1.0, 0.0], threshold=1.0
         )
-        with pytest.warns(DeprecationWarning, match="get_similar_chat_messages_by_embedding"):
-            legacy = analytics.get_similar_chat_messages_by_embedding(chat_message_embedding=[1.0, 0.0], threshold=1.0)
     skip_messages = [record.message for record in caplog.records if "does not match query dimension" in record.message]
-    assert len(skip_messages) == 2  # one per entry point
-    for matches in (actual, legacy):
-        assert len(matches) == 1
-        assert matches[0].uuid == matching.id
-        assert matches[0].score == 1.0
-        assert matches[0].metric == "cosine_similarity"
+    assert len(skip_messages) == 1
+    assert len(actual) == 1
+    assert actual[0].uuid == matching.id
+    assert actual[0].score == 1.0
+    assert actual[0].metric == "cosine_similarity"
     mock_memory_interface.get_all_embeddings_async.assert_awaited_once()
 
 

@@ -15,6 +15,7 @@ from alembic.config import Config
 from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from pyrit.memory import AttackResultEntry, MemoryInterface, SQLiteMemory
 from pyrit.memory.memory_interface import OperationInUseError
@@ -28,7 +29,7 @@ from pyrit.models import (
     OperationUsage,
     ScenarioResult,
 )
-from unit.mocks import make_scenario_result
+from unit.mocks import add_legacy_attack_results_async, make_scenario_result
 
 REVISION = "c8d3e5f7a901"
 PARENT = "901e6c7bf9d4"
@@ -90,23 +91,12 @@ async def test_require_operation_does_not_create_async(sqlite_instance: MemoryIn
     assert (await sqlite_instance.require_operation_async(operation_id=operation.id)).id == operation.id
 
 
-async def test_resolve_operation_id_prefers_id_and_matches_deprecated_names_async(
-    sqlite_instance: MemoryInterface,
-) -> None:
-    first = await sqlite_instance.add_operation_async(Operation(name="First"))
-    second = await sqlite_instance.add_operation_async(Operation(name="Second"))
+async def test_resolve_operation_id_async(sqlite_instance: MemoryInterface) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="First"))
     assert await sqlite_instance.resolve_operation_id_async(operation_id=None) is None
-    assert await sqlite_instance.resolve_operation_id_async(operation_id=str(first.id).upper()) == first.id
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        assert (
-            await sqlite_instance.resolve_operation_id_async(operation_id=None, operation_name=" SECOND ") == second.id
-        )
-        assert (
-            await sqlite_instance.resolve_operation_id_async(operation_id=first.id, operation_name="Second") == first.id
-        )
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        assert await sqlite_instance.resolve_operation_id_async(operation_id=None, operation_name="missing") is None
-    assert len(await sqlite_instance.get_operations_async()) == 2
+    assert await sqlite_instance.resolve_operation_id_async(operation_id=str(operation.id).upper()) == operation.id
+    with pytest.raises(LookupError, match="Operation"):
+        await sqlite_instance.resolve_operation_id_async(operation_id=uuid4())
 
 
 async def test_scenario_history_id_filter_excludes_legacy_name_match_async(sqlite_instance: MemoryInterface) -> None:
@@ -115,7 +105,7 @@ async def test_scenario_history_id_filter_excludes_legacy_name_match_async(sqlit
     assigned.operation_id = operation.id
     legacy = _scenario()
     await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[assigned, legacy])
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.execute(
             sa.update(ScenarioResultEntry)
             .where(ScenarioResultEntry.id == legacy.id)
@@ -141,7 +131,7 @@ async def test_attack_id_filter_excludes_legacy_name_match_async(sqlite_instance
     assigned = AttackResult(conversation_id="assigned", objective="objective", operation_id=operation.id)
     legacy = AttackResult(conversation_id="legacy", objective="objective", operation=operation.name)
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=[assigned])
-    with sqlite_instance._get_session() as session:
+    with Session(sqlite_instance.engine) as session:
         session.add(AttackResultEntry(entry=legacy))
         session.commit()
 
@@ -186,46 +176,58 @@ async def test_persisted_operation_id_cannot_be_changed_async(sqlite_instance: M
         await sqlite_instance.update_scenario_result_async(scenario_result=scenario)
 
 
-async def test_new_name_only_activity_is_saved_with_deprecation_warning_async(sqlite_instance: MemoryInterface) -> None:
-    attack = AttackResult(conversation_id="name", objective="objective", operation="Old name")
+async def test_new_activity_cannot_be_saved_with_an_operation_name_async(sqlite_instance: MemoryInterface) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Saved"))
     scenario = _scenario()
-    scenario.labels = {"operation": "Old name"}
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
-    found = await sqlite_instance.get_attack_results_async(operation=["Old name"])
-    assert [(result.attack_result_id, result.operation_id) for result in found] == [(attack.attack_result_id, None)]
-    assert (await sqlite_instance.get_scenario_results_async())[0].labels == {"operation": "Old name"}
+    scenario.labels = {"operation": "Saved"}
+    for operation_id in (None, operation.id):
+        attack = AttackResult(
+            conversation_id="name", objective="objective", operation="Saved", operation_id=operation_id
+        )
+        with pytest.raises(ValueError, match="Operation name 'Saved'. Set operation_id"):
+            await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+        scenario.operation_id = operation_id
+        with pytest.raises(ValueError, match="Operation name 'Saved'. Set operation_id"):
+            await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    assert await sqlite_instance.get_attack_results_async() == []
+    assert await sqlite_instance.get_scenario_results_async() == []
 
 
-async def test_operation_name_changes_only_on_activity_without_an_id_async(sqlite_instance: MemoryInterface) -> None:
-    legacy = _scenario()
-    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[legacy])
+@pytest.mark.parametrize("linked", [False, True])
+async def test_saved_operation_names_load_and_cannot_change_async(
+    sqlite_instance: MemoryInterface, linked: bool
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Linked"))
+    attack = AttackResult(
+        conversation_id="saved", objective="objective", operation="Old", operation_id=operation.id if linked else None
+    )
+    scenario = _scenario()
+    scenario.operation_id = attack.operation_id
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[attack])
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
     with sqlite_instance.engine.begin() as connection:
         connection.execute(
             sa.text("UPDATE ScenarioResultEntries SET labels = :labels WHERE id = :id"),
-            {"labels": '{"operation": "Legacy"}', "id": str(legacy.id)},
+            {"labels": '{"operation": "Old"}', "id": str(scenario.id)},
         )
+
+    # Other updates keep the name.
     stored = (await sqlite_instance.get_scenario_results_async())[0]
     await sqlite_instance.update_scenario_result_async(scenario_result=stored)
-    stored.labels = {"operation": "Changed"}
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        await sqlite_instance.update_scenario_result_async(scenario_result=stored)
-    assert (await sqlite_instance.get_scenario_results_async())[0].labels == {"operation": "Changed"}
-
-    operation = await sqlite_instance.add_operation_async(Operation(name="Linked"))
-    attack = AttackResult(
-        conversation_id="linked", objective="objective", operation="Linked", operation_id=operation.id
+    await sqlite_instance.update_attack_result_by_id_async(
+        attack_result_id=attack.attack_result_id, update_fields={"labels": {"team": "red"}}
     )
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+    stored.labels = {"operation": "Renamed"}
+    with pytest.raises(ValueError, match="immutable"):
+        await sqlite_instance.update_scenario_result_async(scenario_result=stored)
     with pytest.raises(ValueError, match="immutable"):
         await sqlite_instance.update_attack_result_by_id_async(
             attack_result_id=attack.attack_result_id, update_fields={"operation": "Renamed"}
         )
-    assert (await sqlite_instance.get_attack_results_async(attack_result_ids=[attack.attack_result_id]))[
-        0
-    ].operation == "Linked"
+
+    assert (await sqlite_instance.get_scenario_results_async())[0].labels == {"operation": "Old"}
+    saved = (await sqlite_instance.get_attack_results_async(operation="Old"))[0]
+    assert (saved.attack_result_id, saved.operation, saved.labels) == (attack.attack_result_id, "Old", {"team": "red"})
 
 
 def _insert_legacy_attack(connection: sa.Connection, *, index: int, operation: str | None, timestamp: str) -> None:
@@ -351,8 +353,7 @@ async def test_delete_operation_keeps_name_only_activity_and_other_operations_as
     other = await sqlite_instance.add_operation_async(Operation(name="Other"))
     await _refer_to_operation_async(sqlite_instance, operation_id=other.id, reference="attack")
     legacy = AttackResult(conversation_id="legacy", objective="objective", operation=operation.name)
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[legacy])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[legacy])
     empty = OperationUsage(findings=0, attacks=0, scenario_runs=0)
     assert await sqlite_instance.get_operation_usage_async(operation_id=operation.id) == empty
     await sqlite_instance.delete_operation_async(operation_id=operation.id)

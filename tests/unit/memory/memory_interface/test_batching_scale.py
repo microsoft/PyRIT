@@ -648,7 +648,8 @@ class TestEffectiveBatchSize:
 
         all_ids = [piece.id for piece in pieces]
         with patch.object(sqlite_instance, "_query_entries", side_effect=spy_query):
-            results = sqlite_instance._execute_batched_query(
+            results = await sqlite_instance._run_database_operation_async(
+                sqlite_instance._execute_batched_query,
                 PromptMemoryEntry,
                 batch_column=PromptMemoryEntry.id,
                 batch_values=all_ids,

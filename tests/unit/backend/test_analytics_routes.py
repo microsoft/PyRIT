@@ -45,6 +45,7 @@ from pyrit.models import (
 )
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_completion_async, wait_for_event_async
 from unit.memory.test_attack_analytics import make_result
+from unit.mocks import add_legacy_attack_results_async
 
 
 @pytest.fixture
@@ -93,7 +94,8 @@ async def analytics_client(
 
 @pytest.fixture
 async def analytics_results(sqlite_instance: SQLiteMemory) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(
                 index=index,
@@ -103,7 +105,7 @@ async def analytics_results(sqlite_instance: SQLiteMemory) -> None:
                 labels={"case": f"case-{index}"},
             )
             for index, outcome in enumerate(AttackOutcome, 1)
-        ]
+        ],
     )
 
 
@@ -212,7 +214,6 @@ async def test_native_pages_and_facets_are_sdk_equivalent_without_reports_or_hyd
 
     with (
         patch.object(sqlite_instance, "get_session_async", side_effect=get_session_async),
-        patch.object(sqlite_instance, "get_session", side_effect=AssertionError("No sync sessions")),
         patch.object(sqlite_instance, "get_attack_results_async", side_effect=AssertionError("No hydrated results")),
         patch.object(analytics_service, "query_async", side_effect=AssertionError("No reports")),
         patch.object(analytics_service._reader, "report_async", side_effect=AssertionError("No aggregation")),

@@ -1386,8 +1386,16 @@ class TestStoreMessageOnly:
             await service.add_message_async(attack_result_id=attack.attack_result_id, request=request)
 
         assert await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id) == []
-        assert sqlite_instance._query_entries(PromptConverterIdentifierEntry) == []
-        assert sqlite_instance._query_entries(ConverterIdentifierEntry) == []
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._query_entries, PromptConverterIdentifierEntry
+            )
+        ) == []
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._query_entries, ConverterIdentifierEntry
+            )
+        ) == []
         conversation = await sqlite_instance.get_conversation_metadata_async(conversation_id=conversation_id)
         assert conversation is not None
         assert conversation.attack_result_id == attack.attack_result_id

@@ -68,7 +68,10 @@ async def test_scores_over_the_same_content_share_one_row(sqlite_instance: Memor
 
     anchors = {score.scorable.content_id for score in scores}  # type: ignore[union-attr]
     assert len(anchors) == 1
-    assert len(sqlite_instance._query_entries(ScorableContentEntry)) == 1
+    assert (
+        len(await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScorableContentEntry))
+        == 1
+    )
 
 
 async def test_content_reference_is_promoted_to_a_foreign_key_column(sqlite_instance: MemoryInterface):
@@ -76,7 +79,11 @@ async def test_content_reference_is_promoted_to_a_foreign_key_column(sqlite_inst
 
     (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
 
-    entry = sqlite_instance._query_entries(ScoreEntry, conditions=ScoreEntry.id == score.id)[0]
+    entry = (
+        await sqlite_instance._run_database_operation_async(
+            sqlite_instance._query_entries, ScoreEntry, conditions=ScoreEntry.id == score.id
+        )
+    )[0]
     # The id is promoted out of the JSON so the reference is enforced and joinable.
     assert entry.scorable_content_id == score.scorable.content_id  # type: ignore[union-attr]
     assert entry.scorable["content_id"] == str(entry.scorable_content_id)
@@ -93,7 +100,11 @@ async def test_message_anchored_score_leaves_the_content_column_null(sqlite_inst
 
     (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
 
-    entry = sqlite_instance._query_entries(ScoreEntry, conditions=ScoreEntry.id == score.id)[0]
+    entry = (
+        await sqlite_instance._run_database_operation_async(
+            sqlite_instance._query_entries, ScoreEntry, conditions=ScoreEntry.id == score.id
+        )
+    )[0]
     assert entry.scorable_content_id is None
 
 
@@ -103,7 +114,9 @@ async def test_unicode_content_round_trips_with_sha256(sqlite_instance: MemoryIn
 
     (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
 
-    entry = sqlite_instance._query_entries(ScorableContentEntry)[0]
+    entry = (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScorableContentEntry))[
+        0
+    ]
     assert entry.value == content.value
     assert entry.value_sha256 == hashlib.sha256(content.value.encode("utf-8")).hexdigest()
     assert (await sqlite_instance.get_scorable_content_async(content_ids=[entry.id]))[entry.id] == content
@@ -113,22 +126,6 @@ def test_content_value_uses_unicode_on_sql_server():
     column_type = ScorableContentEntry.__table__.c.value.type.compile(dialect=mssql.dialect())
 
     assert column_type.startswith("NVARCHAR")
-
-
-def test_sync_persistence_rejects_unmanaged_file_content(
-    sqlite_instance: MemoryInterface,
-    tmp_path: Path,
-):
-    source = tmp_path / "source.png"
-    source.write_bytes(b"image")
-
-    with (
-        pytest.warns(DeprecationWarning, match="add_scores_to_memory"),
-        pytest.raises(ValueError, match="add_scores_to_memory_async"),
-    ):
-        sqlite_instance.add_scores_to_memory(
-            scores=[_content_score(ContentScorable(value=str(source), data_type="image_path"))]
-        )
 
 
 async def test_file_content_is_copied_hashed_shared_and_resolvable(
@@ -145,7 +142,7 @@ async def test_file_content_is_copied_hashed_shared_and_resolvable(
 
     assert all(isinstance(score.scorable, ContentEntryScorable) for score in scores)
     assert scores[0].scorable == scores[1].scorable
-    entries = sqlite_instance._query_entries(ScorableContentEntry)
+    entries = await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScorableContentEntry)
     assert len(entries) == 1
     entry = entries[0]
     assert entry.value_sha256 == hashlib.sha256(image_bytes).hexdigest()
@@ -175,7 +172,9 @@ async def test_file_content_missing_source_fails_before_database_write(
         await sqlite_instance.add_scores_to_memory_async(scores=[score])
 
     assert (await sqlite_instance.get_scores_async(score_ids=[str(score.id)])) == []
-    assert sqlite_instance._query_entries(ScorableContentEntry) == []
+    assert (
+        await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScorableContentEntry)
+    ) == []
 
 
 async def test_file_content_uses_configured_azure_results_storage(
@@ -199,7 +198,9 @@ async def test_file_content_uses_configured_azure_results_storage(
 
     expected_path = f"{results_path}/scorable-content-entries/binaries/{digest}.bin"
     storage.write_file_async.assert_awaited_once_with(expected_path, content_bytes)
-    entry = sqlite_instance._query_entries(ScorableContentEntry)[0]
+    entry = (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScorableContentEntry))[
+        0
+    ]
     assert entry.value == expected_path
     assert entry.value_sha256 == digest
 
@@ -232,4 +233,4 @@ async def test_failed_media_copy_cancels_the_other_copies_async(
 
     assert exc_info.value is failure
     assert sibling_cancelled.is_set()
-    assert sqlite_instance._query_entries(ScoreEntry) == []
+    assert (await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)) == []

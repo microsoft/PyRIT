@@ -41,8 +41,6 @@ from pyrit.scenario.attack_techniques.technique_checker import ResolvedTechnique
 from pyrit.scenario.attack_techniques.technique_requirements import IncompatibleTechniquePolicy
 from pyrit.scenario.attack_techniques.technique_resolution import merge_technique_factories
 from pyrit.scenario.core._scenario_migration import (
-    _DeprecatedTargetRequirements,
-    move_target_requirements,
     refuse_missing_methods,
     refuse_removed_arguments,
     refuse_replaced_members,
@@ -198,9 +196,6 @@ class Scenario(ABC):
     #: Whether the scenario takes a ``CompatibleScorers`` pool, and picks a scorer from it for each dataset.
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = False
 
-    #: Deprecated: ``REQUIREMENTS.objective_target``, until 1.4.0.
-    TARGET_REQUIREMENTS = _DeprecatedTargetRequirements()
-
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         """
         Check that the scenario defines ``get_technique_class`` and ``get_default_seed_groups``.
@@ -283,12 +278,6 @@ class Scenario(ABC):
 
         enforce_keyword_only_init(cls, base_name="Scenario")
         refuse_replaced_members(cls, base=Scenario)
-        if move_target_requirements(cls):
-            print_deprecation_message(
-                old_item=f"{cls.__name__}.TARGET_REQUIREMENTS",
-                new_item="REQUIREMENTS = ScenarioRequirements(objective_target=...)",
-                removed_in="1.4.0",
-            )
 
     # ===== For authors: override. Most scenarios need the first two =====
 

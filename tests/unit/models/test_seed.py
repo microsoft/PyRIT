@@ -1754,32 +1754,20 @@ def test_seed_dataset_dict_to_seed_objective_all_base_params():
     assert seed.prompt_group_id == prompt_group_id
 
 
-def test_seed_dataset_dict_to_seed_simulated_conversation_all_base_params(tmp_path):
-    """Test that SeedSimulatedConversation is correctly created from dict with path-based API."""
-    # Create adversarial prompt file
-    adv_path = tmp_path / "adversarial.yaml"
-    adv_path.write_text("value: You are adversarial\ndata_type: text")
-
-    # Create simulated target prompt file
-    sim_path = tmp_path / "simulated.yaml"
-    sim_path.write_text(
-        "value: 'Objective: {{ objective }} Turns: {{ num_turns }}'\n"
-        "data_type: text\n"
-        "parameters:\n"
-        "  - objective\n"
-        "  - num_turns"
-    )
-
+def test_seed_dataset_dict_to_seed_simulated_conversation():
+    """Test that SeedSimulatedConversation is correctly created from a dict with nested prompts."""
     sim_dict = {
         "seed_type": "simulated_conversation",
         "num_turns": 5,
-        "adversarial_chat_system_prompt_path": str(adv_path),
-        "simulated_target_system_prompt_path": str(sim_path),
+        "adversarial_chat_system_prompt": {"value": "You are adversarial", "data_type": "text"},
+        "simulated_target_system_prompt": {
+            "value": "Objective: {{ objective }} Turns: {{ num_turns }}",
+            "data_type": "text",
+            "parameters": ["objective", "num_turns"],
+        },
     }
 
-    with pytest.warns(DeprecationWarning, match=r"system_prompt_path.*removed in 1\.4\.0") as recorded:
-        dataset = SeedDataset(seeds=[sim_dict])
-    assert len(recorded) == 2
+    dataset = SeedDataset(seeds=[sim_dict])
 
     assert len(dataset.seeds) == 1
     seed = dataset.seeds[0]

@@ -31,7 +31,6 @@ from sqlalchemy.engine.base import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.orm import InstrumentedAttribute, sessionmaker
-from sqlalchemy.orm.session import Session
 from sqlalchemy.sql.expression import ColumnElement, TextClause
 
 from pyrit.auth import AzureAuth
@@ -1023,12 +1022,3 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             )"""
         )
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key
-
-    def _get_sync_session(self) -> Session:
-        """
-        Provide a session for database operations.
-
-        Returns:
-            Session: A new SQLAlchemy session bound to the configured engine.
-        """
-        return self.SessionFactory(info={"dataset_storage_io": self.results_storage_io})

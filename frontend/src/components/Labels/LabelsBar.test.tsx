@@ -583,7 +583,8 @@ describe('LabelsBar', () => {
     // behind must not put the half-typed value back.
     mockedLabelsApi.getLabels.mockResolvedValueOnce({
       source: 'attacks',
-      labels: { operator: ['alice'] },
+      labels: {},
+      operators: ['alice'],
     })
 
     const onChange = jest.fn()
@@ -612,7 +613,8 @@ describe('LabelsBar', () => {
     // that finished early lets the one before it through with a stale value.
     mockedLabelsApi.getLabels.mockResolvedValueOnce({
       source: 'attacks',
-      labels: { operator: ['alice'], team: ['blue'] },
+      labels: { team: ['blue'] },
+      operators: ['alice'],
     })
 
     const onChange = jest.fn()
@@ -898,8 +900,8 @@ describe('LabelsBar', () => {
   it('should show suggestion chips from fetched labels when adding', async () => {
     mockedLabelsApi.getLabels.mockResolvedValueOnce({
       source: 'attacks',
+      operators: ['alice', 'bob'],
       labels: {
-        operator: ['alice', 'bob'],
         team: ['red', 'blue'],
         env: ['prod', 'staging'],
       },
@@ -931,8 +933,8 @@ describe('LabelsBar', () => {
   it('should show value suggestions when a known key is typed', async () => {
     mockedLabelsApi.getLabels.mockResolvedValueOnce({
       source: 'attacks',
+      operators: ['alice', 'bob'],
       labels: {
-        operator: ['alice', 'bob'],
         team: ['red', 'blue'],
       },
     })
@@ -966,10 +968,8 @@ describe('LabelsBar', () => {
   it('should show edit dropdown suggestions when editing a label', async () => {
     mockedLabelsApi.getLabels.mockResolvedValueOnce({
       source: 'attacks',
-      labels: {
-        operator: ['alice', 'bob', 'charlie'],
-        operation: ['op_one', 'op_two'],
-      },
+      operators: ['alice', 'bob', 'charlie'],
+      labels: {},
     })
 
     const onChange = jest.fn()
@@ -1004,9 +1004,8 @@ describe('LabelsBar', () => {
   it('should select a suggestion from edit dropdown', async () => {
     mockedLabelsApi.getLabels.mockResolvedValueOnce({
       source: 'attacks',
-      labels: {
-        operator: ['alice', 'bob'],
-      },
+      operators: ['alice', 'bob'],
+      labels: {},
     })
 
     const onChange = jest.fn()
@@ -1433,7 +1432,8 @@ describe('LabelsBar', () => {
       const onChange = jest.fn()
       mockedLabelsApi.getLabels.mockResolvedValue({
         source: 'attacks',
-        labels: { operation: OPERATIONS, operator: ['alice'] },
+        labels: { operation: OPERATIONS },
+        operators: ['alice'],
       })
       render(
         <TestWrapper>
@@ -1634,7 +1634,8 @@ describe('LabelsBar', () => {
       const many = Array.from({ length: 250 }, (_, i) => `op_2026_08_run_${String(i).padStart(4, '0')}`)
       mockedLabelsApi.getLabels.mockResolvedValue({
         source: 'attacks',
-        labels: { operation: many, operator: ['alice'] },
+        labels: { operation: many },
+        operators: ['alice'],
       })
       jest.mocked(operationsApi.list).mockResolvedValue({
         items: many.map((name, index) => ({ id: `op-${index}`, name, created_at: '2026-10-07T16:00:00Z' })),
@@ -1769,7 +1770,8 @@ describe('LabelsBar', () => {
       const onChange = jest.fn()
       mockedLabelsApi.getLabels.mockResolvedValue({
         source: 'attacks',
-        labels: { operation: [], operator: ['alice'] },
+        labels: { operation: [] },
+        operators: ['alice'],
       })
       jest.mocked(operationsApi.list).mockResolvedValue({ items: [] })
       render(

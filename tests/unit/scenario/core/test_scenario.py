@@ -5,6 +5,7 @@
 
 import asyncio
 import gc
+import json
 import re
 import uuid
 from typing import Any, ClassVar
@@ -403,81 +404,60 @@ def test_context_passes_on_the_converters_it_was_given(by_member: bool) -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_fresh_run_resolves_deprecated_operation_name_async(
-    sqlite_instance: MemoryInterface, mock_objective_target
+@pytest.mark.parametrize("with_id", [False, True])
+@pytest.mark.parametrize("source", ["memory_labels", "GLOBAL_MEMORY_LABELS"])
+async def test_new_run_rejects_an_operation_name_async(
+    sqlite_instance: MemoryInterface, mock_objective_target, source: str, with_id: bool
 ) -> None:
-    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    operation = await sqlite_instance.add_operation_async(Operation(name="Saved"))
+    labels = {"operation": "Saved"}
     scenario = ConcreteScenario()
     scenario.set_params_from_args(
-        args={"objective_target": mock_objective_target, "memory_labels": {"operation": " ENGAGEMENT", "other": "x"}}
+        args={
+            "objective_target": mock_objective_target,
+            "operation_id": operation.id if with_id else None,
+            "memory_labels": labels if source == "memory_labels" else None,
+        }
     )
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-    stored = (await sqlite_instance.get_scenario_results_async())[0]
-    assert (stored.operation_id, stored.labels) == (operation.id, {"other": "x", "operation": " ENGAGEMENT"})
-    resumed = ConcreteScenario()
-    resumed.set_params_from_args(
-        args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Engagement"}}
-    )
-    resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
-    await resumed_runner.prepare_async()
-    assert resumed_runner._operation_id == operation.id
-    context = resumed_runner._create_context({}, scenario_result_id=resumed_runner.scenario_result_id)
-    assert context.memory_labels == {"operation": " ENGAGEMENT"}
+    environment = {source: str(labels)} if source == "GLOBAL_MEMORY_LABELS" else {}
+    with (
+        patch.dict("os.environ", environment),
+        pytest.raises(ValueError, match=f"{source} contains 'operation'.*Remove it from {source}.*operation_id"),
+    ):
+        await ScenarioRunner(scenario).prepare_async()
+    assert await sqlite_instance.get_scenario_results_async() == []
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("explicit", [False, True])
-async def test_global_operation_name_applies_only_without_supplied_attribution_async(
-    sqlite_instance: MemoryInterface, mock_objective_target, explicit: bool
+@pytest.mark.parametrize(
+    ("saved_name", "message"),
+    [("Legacy", "immutable on resume"), (None, "memory_labels contains 'operation'.*Remove it from memory_labels")],
+)
+async def test_resume_rejects_an_operation_name_it_was_not_saved_with_async(
+    sqlite_instance: MemoryInterface, mock_objective_target, saved_name: str | None, message: str
 ) -> None:
-    global_operation = await sqlite_instance.add_operation_async(Operation(name="Global"))
-    chosen = await sqlite_instance.add_operation_async(Operation(name="Chosen"))
-    scenario = ConcreteScenario()
-    scenario.set_params_from_args(
-        args={"objective_target": mock_objective_target, "operation_id": chosen.id if explicit else None}
-    )
-    with patch.dict("os.environ", {"GLOBAL_MEMORY_LABELS": '{"operation": "global"}'}):
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-    assert runner._operation_id == (chosen.id if explicit else global_operation.id)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_unknown_operation_name_is_kept_without_an_id_async(
-    sqlite_instance: MemoryInterface, mock_objective_target
-) -> None:
-    scenario = ConcreteScenario()
-    scenario.set_params_from_args(args={"objective_target": mock_objective_target, "memory_labels": {"operation": "x"}})
-    with pytest.warns(DeprecationWarning, match="operation_id"):
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-    stored = (await sqlite_instance.get_scenario_results_async())[0]
-    assert (stored.operation_id, stored.labels) == (None, {"operation": "x"})
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_resume_rejects_a_different_operation_name_async(
-    sqlite_instance: MemoryInterface, mock_objective_target
-) -> None:
-    await sqlite_instance.add_operation_async(Operation(name="Other"))
     scenario = ConcreteScenario()
     scenario.set_params_from_args(args={"objective_target": mock_objective_target})
     runner = ScenarioRunner(scenario)
     await runner.prepare_async()
     stored = (await sqlite_instance.get_scenario_results_async())[0]
+    if saved_name:
+        with sqlite_instance.engine.begin() as connection:
+            connection.execute(
+                sa.text("UPDATE ScenarioResultEntries SET labels = :labels WHERE id = :id"),
+                {"labels": json.dumps({"operation": saved_name}), "id": str(stored.id)},
+            )
     resumed = ConcreteScenario()
     resumed.set_params_from_args(
         args={"objective_target": mock_objective_target, "memory_labels": {"operation": "Other"}}
     )
     resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
-    with pytest.raises(ValueError, match="immutable"):
+    with pytest.raises(ValueError, match=message):
         await resumed_runner.prepare_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_legacy_resume_dispatches_null_without_rewriting_name_async(
+async def test_resume_keeps_a_saved_operation_name_on_the_run_only_async(
     sqlite_instance: MemoryInterface, mock_objective_target
 ) -> None:
     scenario = ConcreteScenario()
@@ -497,10 +477,7 @@ async def test_legacy_resume_dispatches_null_without_rewriting_name_async(
     resumed_runner = ScenarioRunner(resumed, scenario_result_id=str(stored.id))
     await resumed_runner.prepare_async()
     context = resumed_runner._create_context({}, scenario_result_id=resumed_runner.scenario_result_id)
-    assert context.memory_labels == {
-        "operation": "Legacy",
-        "other": "retained",
-    }
+    assert context.memory_labels == {"other": "retained"}
     assert resumed_runner._operation_id is None
     retained = (await sqlite_instance.get_scenario_results_async())[0]
     assert retained.labels == {"operation": "Legacy", "other": "retained"}

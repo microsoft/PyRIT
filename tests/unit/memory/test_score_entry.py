@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from pyrit.memory import CentralMemory
 from pyrit.memory.memory_models import ScoreEntry
@@ -16,7 +17,9 @@ async def _stored_entry(score: Score) -> ScoreEntry:
     """Persist a score and load its entry back, with the linked scorer identifier row."""
     memory = CentralMemory.get_memory_instance()
     await memory.add_scores_to_memory_async(scores=[score])
-    (entry,) = memory._query_entries(ScoreEntry, conditions=ScoreEntry.id == score.id)
+    (entry,) = await memory._run_database_operation_async(
+        memory._query_entries, ScoreEntry, conditions=ScoreEntry.id == score.id
+    )
     return entry
 
 
@@ -187,7 +190,7 @@ class TestScoreEntryRoundtrip:
         )
         memory = CentralMemory.get_memory_instance()
         await memory.add_scores_to_memory_async(scores=[first, second])
-        with memory._get_session() as session:
+        with Session(memory.engine) as session:
             older = session.get(ScoreEntry, second.id)
             older.scorer_eval_hash = "b" * 64
             older.pyrit_version = "1.0.0"
@@ -195,7 +198,11 @@ class TestScoreEntryRoundtrip:
 
         entries = {
             entry.id: entry
-            for entry in memory._query_entries(ScoreEntry, conditions=ScoreEntry.id.in_([first.id, second.id]))
+            for entry in (
+                await memory._run_database_operation_async(
+                    memory._query_entries, ScoreEntry, conditions=ScoreEntry.id.in_([first.id, second.id])
+                )
+            )
         }
         shared_row = dict(entries[first.id].scorer_identifier_entry.identifier_json)
         exported = {score_id: entry.to_dict()["scorer_class_identifier"] for score_id, entry in entries.items()}

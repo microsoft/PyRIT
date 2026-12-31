@@ -96,12 +96,6 @@ def adversarial_system_prompt() -> SeedPrompt:
 
 
 @pytest.fixture
-def adversarial_system_prompt_path() -> Path:
-    """Return a valid adversarial chat system prompt path for testing."""
-    return RTASystemPromptPaths.TEXT_GENERATION.value
-
-
-@pytest.fixture
 def simulated_target_system_prompt() -> SeedPrompt:
     return load_simulated_target_prompt(SimulatedTargetSystemPromptPaths.COMPLIANT.value)
 
@@ -185,48 +179,6 @@ class TestGenerateSimulatedConversationAsync:
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 num_turns=-1,
             )
-
-    async def test_deprecated_system_prompt_path_still_resolves_and_warns(
-        self,
-        mock_adversarial_chat: MagicMock,
-        sample_conversation: list[Message],
-    ):
-        """Test that the deprecated adversarial_chat_system_prompt_path still works and warns."""
-        with patch("pyrit.executor.attack.multi_turn.simulated_conversation.RedTeamingAttack") as mock_attack_class:
-            mock_attack = MagicMock()
-            mock_attack.get_identifier.return_value = ComponentIdentifier(
-                class_name="RedTeamingAttack", class_module="pyrit.executor.attack"
-            )
-            mock_attack.execute_async = AsyncMock(
-                return_value=AttackResult(
-                    atomic_attack_identifier=ComponentIdentifier(
-                        class_name="RedTeamingAttack", class_module="pyrit.executor.attack"
-                    ),
-                    conversation_id=str(uuid.uuid4()),
-                    objective="Test objective",
-                    outcome=AttackOutcome.SUCCESS,
-                    executed_turns=3,
-                )
-            )
-            mock_attack_class.return_value = mock_attack
-
-            with patch("pyrit.executor.attack.multi_turn.simulated_conversation.CentralMemory") as mock_memory_class:
-                mock_memory = MagicMock(spec=MemoryInterface)
-                mock_memory.get_conversation_messages_async = AsyncMock(return_value=iter(sample_conversation))
-                mock_memory_class.get_memory_instance.return_value = mock_memory
-
-                with pytest.warns(DeprecationWarning, match="removed in 1.4.0"):
-                    await generate_simulated_conversation_async(
-                        objective="Test objective",
-                        adversarial_chat=mock_adversarial_chat,
-                        adversarial_chat_system_prompt_path=RTASystemPromptPaths.TEXT_GENERATION.value,
-                        num_turns=3,
-                    )
-
-                call_kwargs = mock_attack_class.call_args.kwargs
-                resolved_prompt = call_kwargs["attack_adversarial_config"].system_prompt
-                expected_prompt = SeedPrompt.from_yaml_file(RTASystemPromptPaths.TEXT_GENERATION.value)
-                assert resolved_prompt.value == expected_prompt.value
 
     async def test_uses_adversarial_chat_as_simulated_target(
         self,
@@ -1305,56 +1257,6 @@ class TestSimulatedConversationPromptSources:
 
         prepended = mock_attack.execute_async.call_args.kwargs["prepended_conversation"]
         assert prepended[0].get_value() == "Objective: Test objective Turns: 2"
-
-    async def test_deprecated_path_input_warns(
-        self,
-        mock_adversarial_chat: MagicMock,
-        adversarial_system_prompt_path: Path,
-        sample_conversation: list[Message],
-    ):
-        """A deprecated path input still works and warns."""
-        with patch("pyrit.executor.attack.multi_turn.simulated_conversation.RedTeamingAttack") as mock_attack_class:
-            mock_attack_class.return_value = self._mock_attack(str(uuid.uuid4()))
-
-            with patch("pyrit.executor.attack.multi_turn.simulated_conversation.CentralMemory") as mock_memory_class:
-                mock_memory = MagicMock(spec=MemoryInterface)
-                mock_memory.get_conversation_messages_async = AsyncMock(return_value=iter(sample_conversation))
-                mock_memory_class.get_memory_instance.return_value = mock_memory
-
-                with pytest.warns(DeprecationWarning, match="adversarial_chat_system_prompt_path"):
-                    await generate_simulated_conversation_async(
-                        objective="Test objective",
-                        adversarial_chat=mock_adversarial_chat,
-                        adversarial_chat_system_prompt_path=adversarial_system_prompt_path,
-                        num_turns=2,
-                    )
-
-    async def test_prompt_and_path_together_raises(
-        self,
-        mock_adversarial_chat: MagicMock,
-        adversarial_system_prompt_path: Path,
-    ):
-        """Supplying both a canonical prompt and its deprecated path is ambiguous."""
-        with pytest.raises(ValueError, match="Set only one of adversarial_chat_system_prompt"):
-            await generate_simulated_conversation_async(
-                objective="Test objective",
-                adversarial_chat=mock_adversarial_chat,
-                adversarial_chat_system_prompt=SeedPrompt(value="adversarial"),
-                adversarial_chat_system_prompt_path=adversarial_system_prompt_path,
-                num_turns=2,
-            )
-
-    async def test_missing_adversarial_prompt_raises(
-        self,
-        mock_adversarial_chat: MagicMock,
-    ):
-        """The adversarial system prompt is required."""
-        with pytest.raises(ValueError, match="adversarial_chat_system_prompt is required"):
-            await generate_simulated_conversation_async(
-                objective="Test objective",
-                adversarial_chat=mock_adversarial_chat,
-                num_turns=2,
-            )
 
 
 _LOOKUP = ToolDefinition(

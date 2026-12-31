@@ -122,10 +122,9 @@ print(df.to_string(index=False))
 #
 # ### Custom scorer migration
 #
-# Concrete judge constructors still accept `chat_target`. Generic `Scorer` and message-family
-# bases accept it with a deprecation warning until 1.4.0. This parameter only validates target
-# requirements; it does not store a target or create a judge. To migrate, remove the target
-# argument from the base call, initialize the message validator through the base, then compose
+# Concrete judge constructors accept `chat_target`. `Scorer` and the message-family bases don't.
+# To migrate, remove the target argument from the base call, initialize the message validator
+# through the base, then compose
 # `TargetJudge(target=chat_target, requirements=self.TARGET_REQUIREMENTS)` at the concrete scorer.
 # Keep `_prompt_target` for `get_chat_target()` compatibility. Pass the effective expectation
 # in `JudgmentRequest` from `_score_piece_with_expectation_async`; keep prompt rendering and

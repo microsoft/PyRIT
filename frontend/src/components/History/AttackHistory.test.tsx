@@ -890,10 +890,8 @@ describe('AttackHistory', () => {
     })
     mockedLabelsApi.getLabels.mockResolvedValue({
       source: 'attacks',
-      labels: {
-        operator: ['alice', 'bob'],
-        operation: ['op_one'],
-      },
+      operators: ['alice', 'bob'],
+      labels: {},
     })
 
     const onFiltersChange = jest.fn()
@@ -929,7 +927,8 @@ describe('AttackHistory', () => {
     })
     mockedLabelsApi.getLabels.mockResolvedValue({
       source: 'attacks',
-      labels: { operator: [], operation: ['legacy_name_only'] },
+      labels: { operation: ['legacy_name_only'] },
+      operators: [],
     })
     mockedOperationsApi.list.mockResolvedValue({
       items: [

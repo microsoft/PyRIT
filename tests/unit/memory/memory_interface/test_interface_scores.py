@@ -10,7 +10,6 @@ import pytest
 
 from pyrit.memory import MemoryInterface, PromptMemoryEntry
 from pyrit.models import (
-    AttackResult,
     ComponentIdentifier,
     IdentifierFilter,
     IdentifierType,
@@ -29,7 +28,9 @@ def _test_scorer_id(name: str = "TestScorer") -> ComponentIdentifier:
     )
 
 
-async def test_get_scores_by_label(sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece]):
+async def test_get_prompt_scores_returns_the_stored_score_async(
+    sqlite_instance: MemoryInterface, sample_conversations: Sequence[MessagePiece]
+):
     # create list of scores that are associated with sample conversation entries
     # assert that that list of scores is the same as expected :-)
 
@@ -51,17 +52,7 @@ async def test_get_scores_by_label(sqlite_instance: MemoryInterface, sample_conv
 
     (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
 
-    # Fetch the score we just added by label
-    labels = {"sample": "label"}
-    conversation_id = sample_conversations[0].conversation_id
-    assert conversation_id is not None
-    (
-        await sqlite_instance.add_attack_results_to_memory_async(
-            attack_results=[AttackResult(conversation_id=conversation_id, objective="Test objective", labels=labels)]
-        )
-    )
-    with pytest.warns(DeprecationWarning, match=r"get_prompt_scores_async\(labels=\.\.\.\)"):
-        db_score = await sqlite_instance.get_prompt_scores_async(labels=labels)
+    db_score = await sqlite_instance.get_prompt_scores_async(prompt_ids=[str(prompt_id)])
 
     assert len(db_score) == 1
     assert db_score[0].score_value == score.score_value
@@ -77,10 +68,6 @@ async def test_get_scores_by_label(sqlite_instance: MemoryInterface, sample_conv
     assert len(db_score) == 1
     assert db_score[0].score_value == score.score_value
 
-    with pytest.warns(DeprecationWarning, match=r"get_prompt_scores_async\(labels=\.\.\.\)"):
-        db_score = await sqlite_instance.get_prompt_scores_async(labels={"x": "y"})
-    assert len(db_score) == 0
-
     db_score = await sqlite_instance.get_scores_async()
     assert len(db_score) == 0
 
@@ -94,7 +81,9 @@ async def test_add_score_get_score(
     prompt_id = sample_conversation_entries[0].id
     assert prompt_id is not None, "Prompt ID should not be None"
 
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
 
     score_value = str(True) if score_type == "true_false" else "0.8"
 
@@ -138,7 +127,9 @@ async def test_scorer_identifier_persists_graph_and_dedupes(
     )
 
     prompt_id = sample_conversation_entries[0].id
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
     prompt_target = ComponentIdentifier(
         class_name="OpenAIChatTarget",
         class_module="pyrit.prompt_target",
@@ -173,7 +164,9 @@ async def test_scorer_identifier_persists_graph_and_dedupes(
 
     (await sqlite_instance.add_scores_to_memory_async(scores=scores))
 
-    scorer_rows = sqlite_instance._query_entries(ScorerIdentifierEntry)
+    scorer_rows = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, ScorerIdentifierEntry
+    )
     scorers_by_hash = {row.hash: row for row in scorer_rows}
     assert set(scorers_by_hash) == {composite.hash, sub_scorer.hash}
     assert scorers_by_hash[composite.hash].scorer_type == "true_false"
@@ -182,12 +175,16 @@ async def test_scorer_identifier_persists_graph_and_dedupes(
     assert scorers_by_hash[sub_scorer.hash].prompt_target_hash == prompt_target.hash
     assert ComponentIdentifier.model_validate(scorers_by_hash[composite.hash].identifier_json) == composite
 
-    score_rows = sqlite_instance._query_entries(ScoreEntry)
+    score_rows = await sqlite_instance._run_database_operation_async(sqlite_instance._query_entries, ScoreEntry)
     assert {row.scorer_identifier_hash for row in score_rows} == {composite.hash}
 
-    target_rows = sqlite_instance._query_entries(TargetIdentifierEntry)
+    target_rows = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, TargetIdentifierEntry
+    )
     assert [row.hash for row in target_rows] == [prompt_target.hash]
-    scorer_edges = sqlite_instance._query_entries(ScorerIdentifierChildEntry)
+    scorer_edges = await sqlite_instance._run_database_operation_async(
+        sqlite_instance._query_entries, ScorerIdentifierChildEntry
+    )
     assert [(edge.parent_hash, edge.position, edge.child_hash) for edge in scorer_edges] == [
         (composite.hash, 0, sub_scorer.hash)
     ]
@@ -302,55 +299,6 @@ async def test_get_prompt_scores_finds_secondary_message_anchor(sqlite_instance:
     assert [stored_score.id for stored_score in scores] == [score.id]
 
 
-async def test_get_scores_by_memory_labels(sqlite_instance: MemoryInterface):
-    prompt_id = uuid4()
-    conversation_id = str(uuid4())
-    pieces = [
-        MessagePiece(
-            id=prompt_id,
-            role="user",
-            original_value="original prompt text",
-            converted_value="Hello, how are you?",
-            sequence=0,
-            conversation_id=conversation_id,
-        )
-    ]
-    (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces))
-
-    score = Score(
-        score_value=str(0.8),
-        score_value_description="High score",
-        score_type="float_scale",
-        score_category=["test"],
-        score_rationale="Test score",
-        score_metadata={"test": "metadata"},
-        scorer_class_identifier=_test_scorer_id("TestScorer"),
-        message_piece_id=prompt_id,
-    )
-    (await sqlite_instance.add_scores_to_memory_async(scores=[score]))
-    (
-        await sqlite_instance.add_attack_results_to_memory_async(
-            attack_results=[
-                AttackResult(conversation_id=conversation_id, objective="Test objective", labels={"sample": "label"})
-            ]
-        )
-    )
-
-    # Fetch the score we just added
-    with pytest.warns(DeprecationWarning, match=r"get_prompt_scores_async\(labels=\.\.\.\)"):
-        db_score = await sqlite_instance.get_prompt_scores_async(labels={"sample": "label"})
-
-    assert len(db_score) == 1
-    assert db_score[0].score_value == score.score_value
-    assert db_score[0].score_value_description == score.score_value_description
-    assert db_score[0].score_type == score.score_type
-    assert db_score[0].score_category == score.score_category
-    assert db_score[0].score_rationale == score.score_rationale
-    assert db_score[0].score_metadata == score.score_metadata
-    assert db_score[0].scorer_class_identifier == score.scorer_class_identifier
-    assert db_score[0].message_piece_id == prompt_id
-
-
 async def test_get_seeds_no_filters(sqlite_instance: MemoryInterface):
     seed_prompts = [
         SeedPrompt(value="prompt1", dataset_name="dataset1", data_type="text"),
@@ -369,7 +317,9 @@ async def test_get_scores_by_scorer_identifier_filter(
     sample_conversation_entries: Sequence[PromptMemoryEntry],
 ):
     prompt_id = sample_conversation_entries[0].id
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
 
     score_a = Score(
         score_value="0.9",
@@ -455,7 +405,9 @@ async def test_get_scores_by_score_category_matches_array_membership(
     sample_conversation_entries: Sequence[PromptMemoryEntry],
 ):
     prompt_id = sample_conversation_entries[0].id
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
 
     def _make_score(*, value: str, categories: list[str]) -> Score:
         return Score(
@@ -493,7 +445,9 @@ async def test_get_scores_by_score_category(
     sample_conversation_entries: Sequence[PromptMemoryEntry],
 ):
     prompt_id = sample_conversation_entries[0].id
-    sqlite_instance._insert_entries(entries=sample_conversation_entries)
+    await sqlite_instance._run_database_operation_async(
+        sqlite_instance._insert_entries, entries=sample_conversation_entries
+    )
 
     def make_score(value: str, categories: list[str] | None, score_type: str = "float_scale") -> Score:
         return Score(

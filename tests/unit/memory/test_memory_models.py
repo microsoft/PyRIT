@@ -476,7 +476,9 @@ class TestPromptMemoryEntry:
         piece = _make_message_piece()
         memory = CentralMemory.get_memory_instance()
         await memory.add_message_pieces_to_memory_async(message_pieces=[piece])
-        (entry,) = memory._query_entries(PromptMemoryEntry, conditions=PromptMemoryEntry.id == piece.id)
+        (entry,) = await memory._run_database_operation_async(
+            memory._query_entries, PromptMemoryEntry, conditions=PromptMemoryEntry.id == piece.id
+        )
         recovered = entry.get_message_piece()
         assert recovered.original_value == piece.original_value
         assert recovered.converted_value == piece.converted_value
@@ -509,7 +511,9 @@ class TestScoreEntry:
         score = _make_score()
         memory = CentralMemory.get_memory_instance()
         await memory.add_scores_to_memory_async(scores=[score])
-        (entry,) = memory._query_entries(ScoreEntry, conditions=ScoreEntry.id == score.id)
+        (entry,) = await memory._run_database_operation_async(
+            memory._query_entries, ScoreEntry, conditions=ScoreEntry.id == score.id
+        )
         recovered = entry.get_score()
         assert recovered.score_value == score.score_value
         assert recovered.score_type == score.score_type
@@ -746,8 +750,7 @@ class TestSeedEntry:
         )
         entry.value_sha256 = "stale-path-hash"
 
-        with pytest.warns(DeprecationWarning, match="adversarial_chat_system_prompt_path"):
-            recovered = entry.get_seed()
+        recovered = entry.get_seed()
 
         assert isinstance(recovered, SeedSimulatedConversation)
         assert recovered.adversarial_chat_system_prompt.value == "legacy adversarial"
@@ -778,10 +781,7 @@ class TestSeedEntry:
             separators=(",", ":"),
         )
 
-        with (
-            pytest.warns(DeprecationWarning, match="adversarial_chat_system_prompt_path"),
-            pytest.raises(ValueError, match="stale-technique"),
-        ):
+        with pytest.raises(ValueError, match="stale-technique"):
             entry.get_seed()
 
     def test_roundtrip_seed_simulated_conversation_strips_reserved_key(self):

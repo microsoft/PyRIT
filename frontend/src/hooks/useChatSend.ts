@@ -54,6 +54,7 @@ import type {
   SendIssue,
 } from '@/utils/chatSendState'
 import type { ConversationMessages } from '@/hooks/useConversationMessages'
+import { splitOperatorLabel } from '@/utils/attackAttribution'
 import { generateClientId } from '@/utils/clientId'
 import { backendMessagesToFrontend, buildMessagePieces } from '@/utils/messageMapper'
 import { conversationPieceSignature } from '@/utils/promptRestore'
@@ -821,9 +822,7 @@ export function useChatSend({
           target_registry_name: activeTarget.target_registry_name,
           ...(selectedTarget.binding ? { target_binding: selectedTarget.binding } : {}),
           ...(pendingObjective ? { objective: pendingObjective } : {}),
-          // TODO(PyRIT 1.4): Pass only dedicated attribution after legacy label aliases are removed.
-          // The create-attack API normalizes these aliases through _AttackAttributionInput.
-          ...(newAttack.labels ? { labels: newAttack.labels } : {}),
+          ...splitOperatorLabel(newAttack.labels),
           ...(newAttack.operationId ? { operation_id: newAttack.operationId } : {}),
           ...(newAttack.supportsSystemPrompt && newAttack.systemPrompt.trim()
             ? { system_prompt: newAttack.systemPrompt.trim() } : {}),

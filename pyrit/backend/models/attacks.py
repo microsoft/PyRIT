@@ -34,7 +34,6 @@ from pyrit.backend.models.common import (
     PaginationInfo,
     TextStr,
 )
-from pyrit.common import print_deprecation_message
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
@@ -50,7 +49,7 @@ from pyrit.models import (
     TargetCapabilities,
 )
 from pyrit.models.component_spec import RegisteredComponentReference, TargetBinding
-from pyrit.models.results.attack_result import ManualContinuation, ScoringFailure, normalize_legacy_attack_attribution
+from pyrit.models.results.attack_result import ManualContinuation, ScoringFailure, reject_attribution_labels
 
 
 class TargetInfo(BaseModel):
@@ -530,40 +529,22 @@ PrependedMessageRequest = MessageRequest
 
 
 class _AttackAttributionInput(BaseModel):
-    """Shared first-class attribution input with temporary legacy label aliases."""
+    """Attribution shared by the requests that create attacks."""
 
     operator: str | None = Field(None, max_length=128, description="Operator responsible for the attack")
-    # TODO(PyRIT 1.4): Remove with Operation name attribution.
-    operation: str | None = Field(None, max_length=128, description="Deprecated saved Operation name; use operation_id")
     operation_id: uuid.UUID | None = Field(None, description="Saved Operation reference, or unassigned")
     labels: LabelDict | None = Field(None, description="Arbitrary user-defined labels for filtering")
 
     @model_validator(mode="before")
     @classmethod
-    def _normalize_legacy_attribution_labels(cls, data: Any) -> Any:
-        """
-        Normalize deprecated label aliases without mutating the caller's dictionaries.
-
-        TODO(PyRIT 1.4): Remove this validator with legacy attribution label aliases.
-
-        Returns:
-            The normalized model input.
-
-        Raises:
-            ValueError: If an alias is not a string or conflicts with a dedicated field.
-        """
-        if not isinstance(data, dict) or not isinstance(data.get("labels"), dict):
+    def _refuse_replaced_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
             return data
-        normalized = dict(data)
-        remaining, operator, operation = normalize_legacy_attack_attribution(
-            labels=normalized["labels"],
-            operator=normalized.get("operator"),
-            operation=normalized.get("operation"),
-        )
-        normalized["labels"] = remaining
-        normalized["operator"] = operator
-        normalized["operation"] = operation
-        return normalized
+        if data.get("operation") is not None:
+            raise ValueError("operation was replaced by operation_id. Send the ID of a saved Operation.")
+        if isinstance(labels := data.get("labels"), dict):
+            reject_attribution_labels(labels)
+        return data
 
 
 _TARGET_BINDING_LIMITED_FIELDS = ("source_name", "source_hash", "effective_hash")
@@ -614,8 +595,6 @@ class CreateAttackRequest(_AttackAttributionInput):
     Request to create a new manual attack.
 
     ``objective`` is the goal, not the strategy type or a display name.
-    The deprecated ``name`` input aliases ``objective`` when it is omitted
-    or null. If both are non-null, they must match exactly, including empty strings.
 
     For branching from an existing conversation into a new attack, provide
     ``source_conversation_id`` and ``cutoff_index``.  The backend will
@@ -625,12 +604,6 @@ class CreateAttackRequest(_AttackAttributionInput):
     """
 
     objective: TextStr | None = Field(None, description="Attack objective; omitted or null means no objective")
-    name: TextStr | None = Field(
-        None,
-        description="Deprecated input alias for objective, not a display name or strategy type. "
-        "Used when objective is omitted or null; non-null values must match when both are supplied.",
-        json_schema_extra={"deprecated": True},
-    )
     target_binding: TargetBindingInput | None = None
     chat_scorer: RegisteredComponentReference | None = None
     target_registry_name: IdentifierStr | None = Field(
@@ -651,27 +624,12 @@ class CreateAttackRequest(_AttackAttributionInput):
         None, description="Messages to prepend (system prompts, branching context)", max_length=200
     )
 
-    @model_validator(mode="after")
-    def _normalize_legacy_objective(self) -> Self:
-        """
-        Normalize the deprecated name input.
-
-        Returns:
-            The request with its resolved objective.
-
-        Raises:
-            ValueError: If non-null name and objective values disagree.
-        """
-        if self.name is not None:
-            print_deprecation_message(
-                old_item="CreateAttackRequest.name",
-                new_item="CreateAttackRequest.objective",
-                removed_in="1.4.0",
-            )
-            if self.objective is not None and self.objective != self.name:
-                raise ValueError("name and objective must match when both are supplied")
-            self.objective = self.name
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_name(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("name") is not None:
+            raise ValueError("name was replaced by objective.")
+        return data
 
 
 class CreateAttackResponse(BaseModel):

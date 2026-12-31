@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.analytics import TechniqueAttempts, compute_outcome_statistics, compute_technique_stats_async
-from pyrit.analytics.technique_analysis import compute_technique_stats
 from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
@@ -20,6 +19,7 @@ from pyrit.models import (
     OutcomeStatistics,
 )
 from unit.memory.test_attack_analytics import make_result
+from unit.mocks import add_legacy_attack_results_async
 
 
 def _make_result(*, eval_hash: str | None, outcome: AttackOutcome) -> MagicMock:
@@ -85,20 +85,12 @@ class TestComputeTechniqueStats:
                 technique_eval_hashes=["a"], include_outcome_statistics=include_outcome_statistics
             )
 
-    def test_sync_wrapper_keeps_existing_deprecation_and_result_shape(self, _patch_memory) -> None:
-        _patch_memory.get_attack_results.return_value = [_make_result(eval_hash="a", outcome=AttackOutcome.SUCCESS)]
-        with pytest.warns(DeprecationWarning, match=r"compute_technique_stats.*1\.4\.0"):
-            statistics = compute_technique_stats(technique_eval_hashes=["a"])
-        assert type(statistics["a"]) is AttackStats
-        assert len(asdict(statistics["a"])) == 6
-        assert statistics["a"].success_rate_decided == 1.0
-
     async def test_rich_statistics_from_real_saved_results(self, sqlite_instance: SQLiteMemory) -> None:
         first = make_result()
         second = make_result(index=2, outcome=AttackOutcome.ERROR)
         first.conversation_id = "first"
         second.conversation_id = "second"
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[first, second])
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=[first, second])
         eval_hash = first.atomic_attack_identifier.eval_hash
         statistics = await compute_technique_stats_async(
             memory=sqlite_instance, technique_eval_hashes=[eval_hash], include_outcome_statistics=True
@@ -113,7 +105,7 @@ class TestComputeTechniqueStats:
         chat = make_result(target_class_name="OpenAIChatTarget")
         response = make_result(index=2, outcome=AttackOutcome.FAILURE, target_class_name="OpenAIResponseTarget")
         response.conversation_id = "response"
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[chat, response])
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=[chat, response])
         eval_hash = AtomicAttackEvaluationIdentifier(chat.atomic_attack_identifier).eval_hash
 
         statistics = await compute_technique_stats_async(memory=sqlite_instance, technique_eval_hashes=[eval_hash])
@@ -348,7 +340,7 @@ class TestComputeTechniqueStatsByAttempt:
                 result_role=AttackResultRole.TARGET_FACING, attempt_index=attempt_index
             ).to_metadata()
             saved.append(result)
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=saved)
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=saved)
         eval_hash = saved[0].atomic_attack_identifier.eval_hash
 
         first = await compute_technique_stats_async(

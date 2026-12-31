@@ -122,6 +122,7 @@ from pyrit.models.catalog import (
     ScenarioRunSummary,
 )
 from pyrit.models.catalog.scenario import ScenarioOverloadSummary, ScenarioScorerSummary, ScenarioTargetSummary
+from pyrit.models.operation import reject_operation_label
 from pyrit.models.saved_dataset_settings import convert_saved_dataset_settings, has_saved_dataset_fields
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.output.scorer.json import format_scorer_type
@@ -581,7 +582,6 @@ class ScenarioRunService:
         *,
         request: RunScenarioRequest,
         metadata: Any,
-        configured_techniques: list[Any] | None,
         local_factory: Any | None,
     ) -> list[Any | None]:
         """
@@ -599,24 +599,21 @@ class ScenarioRunService:
         technique_class = metadata.technique_class
         if not isinstance(technique_class, type):
             return [local_factory] if local_factory is not None else []
-        if configured_techniques is None:
-            selectors = None
-            if request.techniques:
-                selectors, _ = ScenarioConfigurationResolver.resolve_techniques_and_converters(
-                    tokens=request.techniques,
-                    technique_class=technique_class,
-                    scenario_name=request.scenario_name,
-                )
-            configured_techniques = technique_class.resolve(selectors, default=technique_class.default())
-        else:
-            configured_techniques = technique_class.resolve(configured_techniques, default=technique_class.default())
+        selectors = None
+        if request.techniques:
+            selectors, _ = ScenarioConfigurationResolver.resolve_techniques_and_converters(
+                tokens=request.techniques,
+                technique_class=technique_class,
+                scenario_name=request.scenario_name,
+            )
+        techniques = technique_class.resolve(selectors, default=technique_class.default())
 
         factories = merge_technique_factories(
             registered=AttackTechniqueRegistry.get_registry_singleton().get_factories(),
             technique_class=technique_class,
             extra_factories={local_factory.name: local_factory} if local_factory is not None else None,
         )
-        return [factories.get(technique.value) for technique in configured_techniques]
+        return [factories.get(technique.value) for technique in techniques]
 
     def _launch_uses_default_adversarial_target(
         self,
@@ -624,7 +621,6 @@ class ScenarioRunService:
         request: RunScenarioRequest,
         metadata: Any,
         local_factory: Any | None,
-        configured_techniques: list[Any] | None = None,
     ) -> bool:
         """
         Check target requirements for this run's selected factories, not its catalog.
@@ -635,7 +631,6 @@ class ScenarioRunService:
         factories = self._selected_launch_factories(
             request=request,
             metadata=metadata,
-            configured_techniques=configured_techniques,
             local_factory=local_factory,
         )
         if any(factory is not None and factory.uses_default_adversarial_target for factory in factories):
@@ -655,32 +650,6 @@ class ScenarioRunService:
         from pyrit.backend.services.technique_edit_service import TechniqueEditService
 
         return TechniqueEditService.resolve(request.technique_override)
-
-    def _capture_launch_references(
-        self, *, request: RunScenarioRequest, scenario_class: type[Scenario], init_kwargs: dict[str, Any]
-    ) -> dict[str, str]:
-        """
-        Pin launch-time component identities before scenario initialization.
-
-        Returns:
-            dict[str, str]: Component hashes needed to detect rerun drift.
-        """
-        metadata = ScenarioRegistry.get_registry_singleton().get_class_metadata(scenario_class)
-        scorer_hash = self._launch_objective_scorer_identifier(request=request, metadata=metadata)
-        references = {"objective_scorer_hash": scorer_hash} if scorer_hash is not None else {}
-        local_factory = init_kwargs.get("local_technique_factory")
-        if self._launch_uses_default_adversarial_target(
-            request=request,
-            metadata=metadata,
-            local_factory=local_factory,
-            configured_techniques=init_kwargs.get("scenario_techniques"),
-        ):
-            target = self._configuration_resolver.resolve_adversarial_target(
-                target_name=request.adversarial_target_name
-            )
-            target = target if target is not None else get_default_adversarial_target()
-            references["adversarial_target_hash"] = target.get_identifier().hash
-        return references
 
     async def get_conversation_async(
         self, *, scenario_result_id: str, conversation_id: str
@@ -1152,15 +1121,12 @@ class ScenarioRunService:
         """
         Check the saved reference before initializers or provider-backed preparation.
 
-        A fresh run's explicit ID wins over a deprecated ``labels.operation`` name, which is then removed.
-        Otherwise the name stays for the scenario to resolve.
-
         Returns:
             The request carrying its stored run attribution when resuming, or its checked ID.
 
         Raises:
             LookupError: If a supplied Operation ID does not exist.
-            ValueError: If continuation attempts to change attribution.
+            ValueError: If continuation attempts to change attribution, or a new run's labels name an Operation.
         """
         if request.scenario_result_id:
             stored = await self._memory.get_scenario_result_header_async(scenario_result_id=request.scenario_result_id)
@@ -1169,12 +1135,9 @@ class ScenarioRunService:
             if request.operation_id is not None and request.operation_id != stored.operation_id:
                 raise ValueError("Operation attribution is immutable on continuation")
             return request.model_copy(update={"operation_id": stored.operation_id})
-        if request.operation_id is None:
-            return request
-        await self._memory.require_operation_async(operation_id=request.operation_id)
-        # TODO(PyRIT 1.4): Remove with Operation name attribution, which the scenario resolves until then.
-        labels = {key: value for key, value in (request.labels or {}).items() if key != "operation"}
-        return request.model_copy(update={"labels": labels if request.labels is not None else None})
+        reject_operation_label(request.labels or {}, source="labels")
+        await self._memory.resolve_operation_id_async(operation_id=request.operation_id)
+        return request
 
     async def _prepare_run_async(
         self,

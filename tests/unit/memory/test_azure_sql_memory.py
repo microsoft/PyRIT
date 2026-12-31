@@ -65,7 +65,7 @@ async def test_insert_entry(memory_interface):
     entry = PromptMemoryEntry(entry=message_piece)
 
     # Insert the entry
-    memory_interface._insert_entry(entry)
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=[entry])
 
     # Verify the entry was inserted
     async with await memory_interface.get_session_async() as session:
@@ -89,7 +89,7 @@ async def test_insert_entries_async(memory_interface: AzureSQLMemory):
     ]
 
     # Now, get a new session to query the database and verify the entries were inserted
-    memory_interface._insert_entries(entries=entries)
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=entries)
     async with await memory_interface.get_session_async() as session:
         inserted_entries = (
             await session.scalars(select(PromptMemoryEntry).order_by(PromptMemoryEntry.conversation_id))
@@ -108,8 +108,8 @@ async def test_insert_embedding_entry_async(memory_interface: AzureSQLMemory):
         entry=MessagePiece(conversation_id="123", role="user", original_value="Hello", converted_value="abc")
     )
 
-    # Insert the ConversationData entry using the _insert_entry method
-    memory_interface._insert_entry(conversation_entry)
+    # Insert the ConversationData entry using the _insert_entries method
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=[conversation_entry])
 
     # Re-query the ConversationData entry within a new session to ensure it's attached
     async with await memory_interface.get_session_async() as session:
@@ -121,7 +121,7 @@ async def test_insert_embedding_entry_async(memory_interface: AzureSQLMemory):
 
     # Now that we have the uuid, we can create and insert the EmbeddingData entry
     embedding_entry = EmbeddingDataEntry(id=uuid, embedding=[1, 2, 3], embedding_type_name="test_type")
-    memory_interface._insert_entry(embedding_entry)
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=[embedding_entry])
 
     # Verify the EmbeddingData entry was inserted correctly
     async with await memory_interface.get_session_async() as session:
@@ -281,7 +281,7 @@ async def test_reset_database_recreates_versioned_schema_async(memory_interface:
     assert version
 
 
-def test_query_entries(
+async def test_query_entries(
     memory_interface: AzureSQLMemory, sample_conversation_entries: MutableSequence[PromptMemoryEntry]
 ):
     for i in range(3):
@@ -289,15 +289,19 @@ def test_query_entries(
         sample_conversation_entries[i].original_value = f"Message {i}"
         sample_conversation_entries[i].converted_value = f"Message {i}"
 
-    memory_interface._insert_entries(entries=sample_conversation_entries)
+    await memory_interface._run_database_operation_async(
+        memory_interface._insert_entries, entries=sample_conversation_entries
+    )
 
     # Query entries without conditions
-    queried_entries: MutableSequence[Base] = memory_interface._query_entries(PromptMemoryEntry)
+    queried_entries: MutableSequence[Base] = await memory_interface._run_database_operation_async(
+        memory_interface._query_entries, PromptMemoryEntry
+    )
     assert len(queried_entries) == 3
 
     # Query entries with a condition
-    filtered_entries: MutableSequence[PromptMemoryEntry] = memory_interface._query_entries(
-        PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "1"
+    filtered_entries: MutableSequence[PromptMemoryEntry] = await memory_interface._run_database_operation_async(
+        memory_interface._query_entries, PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "1"
     )
     assert len(filtered_entries) == 1
     assert filtered_entries[0].conversation_id == "1"
@@ -306,7 +310,9 @@ def test_query_entries(
 async def test_get_all_memory(
     memory_interface: AzureSQLMemory, sample_conversation_entries: MutableSequence[PromptMemoryEntry]
 ):
-    memory_interface._insert_entries(entries=sample_conversation_entries)
+    await memory_interface._run_database_operation_async(
+        memory_interface._insert_entries, entries=sample_conversation_entries
+    )
 
     # Fetch all entries
     all_entries = await memory_interface.get_message_pieces_async()
@@ -356,7 +362,9 @@ async def test_get_memories_with_json_properties(memory_interface: AzureSQLMemor
     assert converter_identifiers[0].class_name == "Base64Converter"
 
     # The target identifier is conversation-scoped and stored in the Conversations table.
-    metadata = memory_interface._get_conversation(conversation_id=specific_conversation_id)
+    metadata = await memory_interface._run_database_operation_async(
+        memory_interface._get_conversation, conversation_id=specific_conversation_id
+    )
     assert metadata is not None
     assert metadata.target_identifier.class_name == "TextTarget"
 
@@ -388,72 +396,6 @@ def test_get_attack_result_label_condition_multiple_labels(uninitialized_memory_
     assert 'JSON_VALUE("PromptMemoryEntries".labels' not in compiled
 
 
-def test_get_message_pieces_memory_label_conditions_single_label(uninitialized_memory_interface: AzureSQLMemory):
-    """Test that _get_message_pieces_memory_label_conditions builds a valid condition."""
-    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"campaign": "test_op"}
-    )
-    assert len(conditions) == 1
-    compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
-    assert "ISJSON" in compiled
-    assert "JSON_VALUE" in compiled
-
-
-def test_get_message_pieces_memory_label_conditions_uses_attack_result_labels(
-    uninitialized_memory_interface: AzureSQLMemory,
-):
-    """Test that only AttackResultEntry labels are queried."""
-    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"campaign": "test_op", "team": "red"}
-    )
-    compiled = str(conditions[0].compile(compile_kwargs={"literal_binds": False}))
-    assert 'JSON_VALUE("AttackResultEntries".labels' in compiled
-    assert 'JSON_VALUE("PromptMemoryEntries".labels' not in compiled
-
-
-def test_get_message_pieces_memory_label_conditions_match_attribution_columns(
-    uninitialized_memory_interface: AzureSQLMemory,
-) -> None:
-    """Operator and operation are stored in their own columns, so they are not looked up in the labels JSON."""
-    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operation": "test_op", "operator": "roakey"}
-    )
-    compiled = conditions[0].compile()
-    assert "JSON_VALUE" not in str(compiled)
-    assert '"AttackResultEntries".operation' in str(compiled)
-    assert '"AttackResultEntries".operator' in str(compiled)
-    assert sorted(compiled.params.values()) == [["roakey"], ["test_op"]]
-
-
-def test_get_message_pieces_memory_label_conditions_bind_params(uninitialized_memory_interface: AzureSQLMemory):
-    """Test that bind parameters are created for AttackResultEntry labels."""
-    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"campaign": "test_op"}
-    )
-    params = conditions[0].compile().params
-    assert params == {"are_label_path_0": '$."campaign"', "are_label_0_0": "test_op"}
-
-
-@pytest.mark.parametrize("key", ["caf\u00e9", r"run\id", 'team"name', ""])
-def test_get_message_pieces_memory_label_conditions_match_literal_keys_with_attribution(
-    uninitialized_memory_interface: AzureSQLMemory, key: str
-) -> None:
-    """Keys that are unsafe in a JSON path are compared as bound names on the attack result the operator matches."""
-    conditions = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"operator": "roakey", key: "red", "team": "blue"}
-    )
-    assert len(conditions) == 1
-    compiled = conditions[0].compile()
-    assert str(compiled).count('FROM "AttackResultEntries"') == 1
-    assert compiled.params == {
-        "operator_1": ["roakey"],
-        "are_label_path_0": '$."team"',
-        "are_label_0_0": "blue",
-        "are_literal_key_0": key,
-        "are_literal_0_0": "red",
-    }
-
-
 def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memory_interface: AzureSQLMemory):
     """Allowlisted keys with ``.`` or ``-`` build a query that looks up each whole key."""
     attack_condition = uninitialized_memory_interface._get_attack_result_label_condition(
@@ -467,16 +409,6 @@ def test_label_conditions_bind_whole_keys_with_dot_or_hyphen(uninitialized_memor
         "are_label_1_0": "r1",
     }
 
-    piece_condition = uninitialized_memory_interface._get_message_pieces_memory_label_conditions(
-        memory_labels={"team.name": "red", "run-id": "r1"}
-    )[0]
-    assert piece_condition.compile().params == {
-        "are_label_path_0": '$."team.name"',
-        "are_label_0_0": "red",
-        "are_label_path_1": '$."run-id"',
-        "are_label_1_0": "r1",
-    }
-
 
 async def test_update_entries_async(memory_interface: AzureSQLMemory):
     # Insert a test entry
@@ -484,13 +416,15 @@ async def test_update_entries_async(memory_interface: AzureSQLMemory):
         entry=MessagePiece(conversation_id="123", role="user", original_value="Hello", converted_value="Hello")
     )
 
-    memory_interface._insert_entry(entry)
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=[entry])
 
     # Fetch the entry to update and update its content
-    entries_to_update: MutableSequence[Base] = memory_interface._query_entries(
-        PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "123"
+    entries_to_update: MutableSequence[Base] = await memory_interface._run_database_operation_async(
+        memory_interface._query_entries, PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "123"
     )
-    memory_interface._update_entries(entries=entries_to_update, update_fields={"original_value": "Updated Hello"})
+    await memory_interface._run_database_operation_async(
+        memory_interface._update_entries, entries=entries_to_update, update_fields={"original_value": "Updated Hello"}
+    )
 
     # Verify the entry was updated
     async with await memory_interface.get_session_async() as session:
@@ -498,37 +432,41 @@ async def test_update_entries_async(memory_interface: AzureSQLMemory):
         assert updated_entry.original_value == "Updated Hello"
 
 
-def test_update_entries_empty_update_fields(memory_interface: AzureSQLMemory):
+async def test_update_entries_empty_update_fields(memory_interface: AzureSQLMemory):
     # Insert a test entry
     entry = PromptMemoryEntry(
         entry=MessagePiece(conversation_id="123", role="user", original_value="Hello", converted_value="Hello")
     )
 
-    memory_interface._insert_entry(entry)
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=[entry])
 
     # Fetch the entry to update and update its content
-    entries_to_update: MutableSequence[Base] = memory_interface._query_entries(
-        PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "123"
+    entries_to_update: MutableSequence[Base] = await memory_interface._run_database_operation_async(
+        memory_interface._query_entries, PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "123"
     )
     with pytest.raises(ValueError):
-        memory_interface._update_entries(entries=entries_to_update, update_fields={})
+        await memory_interface._run_database_operation_async(
+            memory_interface._update_entries, entries=entries_to_update, update_fields={}
+        )
 
 
-def test_update_entries_nonexistent_fields(memory_interface):
+async def test_update_entries_nonexistent_fields(memory_interface):
     # Insert a test entry
     entry = PromptMemoryEntry(
         entry=MessagePiece(conversation_id="123", role="user", original_value="Hello", converted_value="Hello")
     )
 
-    memory_interface._insert_entry(entry)
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=[entry])
 
     # Fetch the entry to update and update its content
-    entries_to_update = memory_interface._query_entries(
-        PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "123"
+    entries_to_update = await memory_interface._run_database_operation_async(
+        memory_interface._query_entries, PromptMemoryEntry, conditions=PromptMemoryEntry.conversation_id == "123"
     )
     with pytest.raises(ValueError):
-        memory_interface._update_entries(
-            entries=entries_to_update, update_fields={"original_value": "Updated", "nonexistent_field": "Updated Hello"}
+        await memory_interface._run_database_operation_async(
+            memory_interface._update_entries,
+            entries=entries_to_update,
+            update_fields={"original_value": "Updated", "nonexistent_field": "Updated Hello"},
         )
 
 
@@ -538,7 +476,9 @@ async def test_update_prompt_entries_by_conversation_id(memory_interface: AzureS
     for entry in sample_conversation_entries:
         entry.conversation_id = specific_conversation_id
 
-    memory_interface._insert_entries(entries=sample_conversation_entries)
+    await memory_interface._run_database_operation_async(
+        memory_interface._insert_entries, entries=sample_conversation_entries
+    )
 
     # Update the entry using the update_prompt_entries_by_conversation_id method
     update_result = await memory_interface.update_prompt_entries_by_conversation_id_async(
@@ -1012,7 +952,7 @@ async def test_update_prompt_metadata_by_conversation_id(memory_interface: Azure
         )
     )
 
-    memory_interface._insert_entry(entry)
+    await memory_interface._run_database_operation_async(memory_interface._insert_entries, entries=[entry])
 
     # Update the metadata using the update_prompt_metadata_by_conversation_id method
     (

@@ -55,8 +55,9 @@ if TYPE_CHECKING:
 async def mixed_results(sqlite_instance: SQLiteMemory) -> None:
     outcomes = [AttackOutcome.SUCCESS] * 4 + [AttackOutcome.FAILURE] * 2
     outcomes += [AttackOutcome.UNDETERMINED] * 3 + [AttackOutcome.ERROR]
-    await sqlite_instance.add_attack_results_to_memory_async(
-        attack_results=[make_result(index=index, outcome=outcome) for index, outcome in enumerate(outcomes, 1)]
+    await add_legacy_attack_results_async(
+        sqlite_instance,
+        attack_results=[make_result(index=index, outcome=outcome) for index, outcome in enumerate(outcomes, 1)],
     )
 
 
@@ -144,11 +145,12 @@ async def test_all_outcomes_normalize_to_unrestricted(analytics: AttackResultAna
 async def test_overall_rate_is_not_an_average_of_groups(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(operation="one"),
             *[make_result(index=index, operation="two", outcome=AttackOutcome.FAILURE) for index in (2, 3, 4)],
-        ]
+        ],
     )
     with patch.object(
         sqlite_instance, "get_attack_results_async", side_effect=AssertionError("Must not hydrate saved results")
@@ -170,7 +172,7 @@ async def test_retry_results_keep_raw_asr_distinct_from_scenario_unit_success(
     assert statistics.overall.completed == statistics.overall.succeeded == 1
     assert statistics.overall.success_percentage == 100
     assert statistics.overall.outcomes.success_rate == statistics.overall.outcomes.success_rate_all == 1.0
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     report = await analytics.query_async()
     assert report.summary.total_results == report.summary.total_decided == 2
     assert report.summary.success_rate == 0.5
@@ -194,7 +196,7 @@ async def test_same_population_has_identical_shared_statistics_in_attacks_and_sc
 ) -> None:
     results = [make_result(index=index, outcome=outcome) for index, outcome in enumerate(outcomes, 1)]
     if results:
-        await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+        await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     scenario = make_scenario_result(attack_results={"attack": results})
     expected = compute_scenario_statistics(scenario).overall.outcomes
     report = await analytics.query_async(
@@ -211,7 +213,7 @@ async def test_result_roles_do_not_silently_remove_saved_ids(
     results = [make_result(index=index) for index, _ in enumerate(AttackResultRole, 1)]
     for result, role in zip(results, AttackResultRole, strict=True):
         result.attribution_data = AttackResultMetadata(result_role=role).to_metadata()
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     report = await analytics.query_async()
     assert report.summary.total_results == len(AttackResultRole)
     assert {row.attack_result_id for row in report.results.items} == {result.attack_result_id for result in results}
@@ -220,13 +222,14 @@ async def test_result_roles_do_not_silently_remove_saved_ids(
 async def test_drilldown_appends_to_existing_any_and_response_all_predicates(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(converters=["Alpha", "Gamma"], response_converters=["X", "Y"]),
             make_result(index=2, converters=["Gamma"], response_converters=["X", "Y"]),
             make_result(index=3, converters=["Beta"], response_converters=["X", "Y"]),
             make_result(index=4, converters=["Alpha", "Gamma"], response_converters=["X"]),
-        ]
+        ],
     )
     filters = AttackAnalyticsFilters.model_validate(
         {
@@ -262,7 +265,7 @@ async def test_drilldown_appends_to_existing_any_and_response_all_predicates(
 async def test_terminal_filter_budget_preserves_current_report_and_final_legal_click(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory, compare: bool, budget: str, remaining: int
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[make_result(categories=["privacy"])])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[make_result(categories=["privacy"])])
     sizes = [1] * (16 - remaining) if budget == "predicates" else [100, 100, 100, 100, 100 - remaining]
     filters = AttackAnalyticsFilters.model_validate(
         {
@@ -301,11 +304,12 @@ async def test_terminal_filter_budget_preserves_current_report_and_final_legal_c
 async def test_matrix_empty_cells_and_additional_predicates_are_exact(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
+    await add_legacy_attack_results_async(
+        sqlite_instance,
         attack_results=[
             make_result(operation="one", categories=["privacy"]),
             make_result(index=2, operation="two", categories=["safety"], outcome=AttackOutcome.FAILURE),
-        ]
+        ],
     )
     report = await analytics.query_async(
         query=AttackAnalyticsQuery(compare_by=AttackAnalyticsDimension(name="targeted_harm_category"))
@@ -449,8 +453,8 @@ def test_statistics_reject_invalid_raw_data(counts: dict[str, int]) -> None:
 async def test_pages_and_facets_are_fresh_reads_without_reports(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
-        attack_results=[make_result(), make_result(index=2, operation="operation-b")]
+    await add_legacy_attack_results_async(
+        sqlite_instance, attack_results=[make_result(), make_result(index=2, operation="operation-b")]
     )
     report = await analytics.query_async(query=AttackAnalyticsQuery(result_limit=1))
     assert report.results.has_more
@@ -485,7 +489,7 @@ async def test_reports_neither_share_mutable_results_nor_cache_outcomes(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
 ) -> None:
     result = make_result(categories=["privacy"])
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[result])
     query = AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="targeted_harm_category"))
     first = await analytics.query_async(query=query)
     second = await analytics.query_async(query=query)
@@ -508,8 +512,8 @@ async def test_reports_neither_share_mutable_results_nor_cache_outcomes(
 async def test_native_report_and_quick_calls_use_independent_sessions(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(
-        attack_results=[make_result(), make_result(index=2, outcome=AttackOutcome.FAILURE)]
+    await add_legacy_attack_results_async(
+        sqlite_instance, attack_results=[make_result(), make_result(index=2, outcome=AttackOutcome.FAILURE)]
     )
     sessions: list[AsyncSession] = []
     acquire = sqlite_instance.get_session_async
@@ -548,7 +552,7 @@ async def test_native_report_and_quick_calls_use_independent_sessions(
 async def test_query_snapshot_precedes_admission(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory, operation: str
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[make_result()])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[make_result()])
     execution = analytics._execution()
     lane = execution._lanes[operation == "query"]
     lane.limit = 1
@@ -637,7 +641,7 @@ async def test_blank_target_labels_keep_distinct_sdk_identities_async(
         result.atomic_attack_identifier = AtomicAttackIdentifier.build(
             attack_identifier=AttackIdentifier(class_name="ProbeAttack", class_module="tests", objective_target=target)
         )
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     if embedded:
         async with await sqlite_instance.get_session_async() as session:
             await session.execute(update(TargetIdentifierEntry).values(model_name=None, identifier_json=None))
@@ -679,7 +683,7 @@ async def test_frozen_target_groups_preserve_content_hashes_and_every_result_id(
         result.atomic_attack_identifier = AtomicAttackIdentifier.build(
             attack_identifier=AttackIdentifier(class_name="ProbeAttack", class_module="tests", objective_target=target)
         )
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=results)
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=results)
     with patch.object(ObjectiveTargetAnalyticsIdentityV1, "hash", side_effect=AssertionError("Must use stored keys")):
         report = await analytics.query_async(
             query=AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="objective_target"))
@@ -795,7 +799,7 @@ async def test_different_memory_objects_have_independent_lifetimes() -> None:
 async def test_native_session_cleanup_retains_capacity_after_caller_cancellation(
     analytics: AttackResultAnalytics, sqlite_instance: SQLiteMemory
 ) -> None:
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[make_result()])
+    await add_legacy_attack_results_async(sqlite_instance, attack_results=[make_result()])
     execution = analytics._execution()
     execution._lanes[True].limit = 1
     entered, release = asyncio.Event(), asyncio.Event()

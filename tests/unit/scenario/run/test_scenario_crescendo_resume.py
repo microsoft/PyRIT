@@ -393,7 +393,7 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
 
     malformed_adversarial = malformed_result.get_conversations_by_type(ConversationType.ADVERSARIAL)
     assert len(malformed_adversarial) == 1
-    malformed_conversation = memory._get_conversation(
+    malformed_conversation = await memory.get_conversation_metadata_async(
         conversation_id=malformed_adversarial[0].conversation_id,
     )
     assert malformed_conversation is not None

@@ -495,7 +495,7 @@ class PromptNormalizer:
 
         Use when a target assembles a Message outside the ``send_prompt_async`` flow
         (e.g. streaming sessions that yield per-turn Messages directly). Register the
-        conversation once via ``MemoryInterface.add_conversation_to_memory`` before
+        conversation once via ``MemoryInterface.add_conversation_to_memory_async`` before
         persisting its messages.
 
         Args:

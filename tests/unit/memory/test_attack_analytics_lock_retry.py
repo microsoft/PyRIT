@@ -28,6 +28,7 @@ from pyrit.models import (
     AttackResult,
 )
 from unit.async_utils import wait_for_completion_async
+from unit.mocks import add_legacy_attack_results_async
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -62,7 +63,8 @@ async def file_memory(*, migrated_db_path: Path, tmp_path: Path) -> AsyncGenerat
         memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     memory.results_path = str(tmp_path)
     try:
-        await memory.add_attack_results_to_memory_async(
+        await add_legacy_attack_results_async(
+            memory,
             attack_results=[
                 AttackResult(
                     conversation_id="lock-retry",
@@ -70,7 +72,7 @@ async def file_memory(*, migrated_db_path: Path, tmp_path: Path) -> AsyncGenerat
                     operation="lock-test",
                     outcome=AttackOutcome.SUCCESS,
                 )
-            ]
+            ],
         )
         yield memory
     finally:

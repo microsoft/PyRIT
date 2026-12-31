@@ -45,6 +45,7 @@ from pyrit.converter import (
     CaesarConverter,
     ColloquialWordswapConverter,
     ImageCompressionConverter,
+    PromptTemplateConverter,
     QRCodeConverter,
     RepeatTokenConverter,
     RolePlayToolCallConverter,
@@ -814,26 +815,6 @@ class TestCreateConverter:
         assert result.converter_id == "my-base64"
         assert result.identifier.class_name == "Base64Converter"
         assert result.is_llm_based is False
-
-    async def test_create_converter_supports_deprecated_task_framing_converter(self) -> None:
-        """Deprecated TaskFramingConverter stays creatable by type until its removal in 1.4.0."""
-        service = ConverterService()
-
-        request = CreateConverterRequest(
-            name="task-framing",
-            type="TaskFramingConverter",
-            params={"task_template": "Example {{ prompt }}"},
-        )
-
-        with pytest.warns(
-            DeprecationWarning, match=r"TaskFramingConverter is deprecated and will be removed in 1\.4\.0"
-        ):
-            result = await service.create_converter_async(request=request)
-
-        assert result.identifier.class_name == "TaskFramingConverter"
-        converter_obj = service.get_converter_object(converter_id=result.converter_id)
-        converted = await converter_obj.convert_async(prompt="x")
-        assert converted.output_text == "Example x"
 
     async def test_create_converter_registers_in_registry(self) -> None:
         """Test that create_converter registers object in registry."""
@@ -2696,6 +2677,34 @@ class TestPersistConverter:
         restored = ConverterRegistry.get_registry_singleton().instances.get("caesar_converter")
         assert restored is not None
         assert restored.get_identifier().hash == saved_hash
+
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            ({}, "TASK is 'say 'hi''"),
+            ({"task_template": "Do {{ prompt }} now", "strip_characters": "'"}, "Do say hi now"),
+        ],
+    )
+    async def test_restores_a_task_framing_converter_saved_by_an_older_pyrit(
+        self, tmp_path: Path, params: dict[str, Any], expected: str
+    ) -> None:
+        folder = tmp_path / "converters"
+        folder.mkdir()
+        document = {
+            "schema_version": 1,
+            "class_module": "pyrit.converter.task_framing_converter",
+            "class_name": "TaskFramingConverter",
+            "params": params,
+        }
+        (folder / "framing.json").write_text(json.dumps(document))
+        ConverterRegistry.reset_registry_singleton()
+
+        report = await _restore(tmp_path)
+
+        assert report.failures == []
+        restored = ConverterRegistry.get_registry_singleton().instances.get("framing")
+        assert isinstance(restored, PromptTemplateConverter)
+        assert (await restored.convert_async(prompt="say 'hi'")).output_text == expected
 
     async def test_saves_without_an_owner_when_sign_in_is_off(
         self, upload_service: ConverterService, tmp_path: Path

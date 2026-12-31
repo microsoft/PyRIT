@@ -686,10 +686,10 @@ async def test_sqlite_memory_batched_reads_and_projections_parity(sqlite_instanc
     await set_message_piece_sha256_async(piece_user)
     await set_message_piece_sha256_async(piece_assistant)
     await sqlite_instance._run_database_operation_async(
-        sqlite_instance._insert_entry, PromptMemoryEntry(entry=piece_user)
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece_user)]
     )
     await sqlite_instance._run_database_operation_async(
-        sqlite_instance._insert_entry, PromptMemoryEntry(entry=piece_assistant)
+        sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece_assistant)]
     )
 
     # 1. Test batched delta reads
@@ -1130,7 +1130,9 @@ async def test_sqlite_bounded_multimodal_conversation_projection_async(
 
     for p in [p0_text, p0_img, p1, p2]:
         await set_message_piece_sha256_async(p)
-        await sqlite_instance._run_database_operation_async(sqlite_instance._insert_entry, PromptMemoryEntry(entry=p))
+        await sqlite_instance._run_database_operation_async(
+            sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=p)]
+        )
 
     reader = SavedConversationReadService(memory=sqlite_instance)
     references = await reader.list_conversations_async(attack_result_id=ar_id)
@@ -1411,7 +1413,7 @@ async def test_sqlite_message_pieces_bounding(sqlite_instance: SQLiteMemory) -> 
         )
         await set_message_piece_sha256_async(piece)
         await sqlite_instance._run_database_operation_async(
-            sqlite_instance._insert_entry, PromptMemoryEntry(entry=piece)
+            sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
         )
 
     reader = SavedConversationReadService(memory=sqlite_instance)
@@ -1793,7 +1795,7 @@ async def test_selected_node_uses_canonical_saved_stats_and_tree_defers_conversa
         )
         await set_message_piece_sha256_async(piece)
         await sqlite_instance._run_database_operation_async(
-            sqlite_instance._insert_entry, PromptMemoryEntry(entry=piece)
+            sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
         )
 
     service = ScenarioRunService(memory=sqlite_instance)
@@ -1980,7 +1982,7 @@ async def test_clipped_tree_defers_stats_until_the_selected_node_is_opened_async
         )
         await set_message_piece_sha256_async(piece)
         await sqlite_instance._run_database_operation_async(
-            sqlite_instance._insert_entry, PromptMemoryEntry(entry=piece)
+            sqlite_instance._insert_entries, entries=[PromptMemoryEntry(entry=piece)]
         )
 
     child_conv_id = str(uuid.uuid4())

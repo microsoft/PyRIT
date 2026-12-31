@@ -177,7 +177,11 @@ class TestAtomicConversationBranching:
         assert [piece.converted_value for piece in saved] == ["converted-0", "converted-1"]
         assert [piece.prompt_metadata for piece in saved] == [{"piece_index": 0}, {"piece_index": 1}]
         assert saved[1].timestamp > saved[0].timestamp
-        assert sqlite_instance._get_conversation(conversation_id=branch.conversation_id) == branch
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=branch.conversation_id
+            )
+        ) == branch
         assert [piece.original_value_sha256 for piece in saved] == ["original-hash-0", "original-hash-1"]
         assert [piece.converted_value_sha256 for piece in saved] == ["converted-hash-0", "converted-hash-1"]
         assert [piece.converter_identifiers for piece in saved] == [converters, converters]
@@ -225,7 +229,11 @@ class TestAtomicConversationBranching:
             source.conversation_id,
             *(item.conversation_id for item in branches),
         }
-        assert all(sqlite_instance._get_conversation(conversation_id=item.conversation_id) == item for item in branches)
+        for branch in branches:
+            stored = await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=branch.conversation_id
+            )
+            assert stored == branch
 
     @pytest.mark.parametrize("source_registered", [False, True])
     async def test_failed_piece_insert_rolls_back_conversations_references_and_identifiers(
@@ -262,10 +270,16 @@ class TestAtomicConversationBranching:
                     message_pieces=[copied_piece, conflicting_piece],
                 )
             )
-        assert sqlite_instance._get_conversation(conversation_id=branch.conversation_id) is None
-        assert sqlite_instance._get_conversation(conversation_id=source.conversation_id) == (
-            source if source_registered else None
-        )
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=branch.conversation_id
+            )
+        ) is None
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=source.conversation_id
+            )
+        ) == (source if source_registered else None)
         current = (await sqlite_instance.get_attack_results_async(attack_result_ids=[attack.attack_result_id]))[0]
         assert current.related_conversations == set()
         assert current.timestamp == attack.timestamp
@@ -313,7 +327,11 @@ class TestAtomicConversationBranching:
                     message_pieces=[],
                 )
             )
-        assert sqlite_instance._get_conversation(conversation_id=branch.conversation_id) is None
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=branch.conversation_id
+            )
+        ) is None
 
     @pytest.mark.parametrize("request_fingerprint", [None, "fingerprint"])
     async def test_a_branch_cannot_take_an_id_already_registered_outside_an_attack(
@@ -334,7 +352,9 @@ class TestAtomicConversationBranching:
             )
         [stored] = await sqlite_instance.get_attack_results_async(attack_result_ids=[attack.attack_result_id])
         assert stored.related_conversations == set()
-        registered = sqlite_instance._get_conversation(conversation_id=taken.conversation_id)
+        registered = await sqlite_instance._run_database_operation_async(
+            sqlite_instance._get_conversation, conversation_id=taken.conversation_id
+        )
         assert registered is not None
         assert registered.attack_result_id is None
         assert await sqlite_instance.get_message_pieces_async(conversation_id=taken.conversation_id) == []
@@ -346,7 +366,11 @@ class TestAtomicConversationBranching:
                 attack_result_id=str(uuid.uuid4()), conversations=[branch], message_pieces=[]
             )
         )
-        assert sqlite_instance._get_conversation(conversation_id=branch.conversation_id) is None
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=branch.conversation_id
+            )
+        ) is None
 
     async def test_source_target_conflict_rolls_back_branch(self, sqlite_instance: SQLiteMemory) -> None:
         attack, source = await _store_attack_async(sqlite_instance)
@@ -371,8 +395,16 @@ class TestAtomicConversationBranching:
                 )
             )
 
-        assert sqlite_instance._get_conversation(conversation_id=branch.conversation_id) is None
-        assert sqlite_instance._get_conversation(conversation_id=source.conversation_id) == source
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=branch.conversation_id
+            )
+        ) is None
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=source.conversation_id
+            )
+        ) == source
         current = (await sqlite_instance.get_attack_results_async(attack_result_ids=[attack.attack_result_id]))[0]
         assert current.get_active_conversation_ids() == {source.conversation_id}
 
@@ -395,7 +427,11 @@ class TestAtomicConversationBranching:
                     message_pieces=pieces,
                 )
             )
-        assert sqlite_instance._get_conversation(conversation_id=branch.conversation_id) is None
+        assert (
+            await sqlite_instance._run_database_operation_async(
+                sqlite_instance._get_conversation, conversation_id=branch.conversation_id
+            )
+        ) is None
 
     async def test_concurrent_branch_creation_and_promotions_preserve_membership(
         self, file_memory: SQLiteMemory

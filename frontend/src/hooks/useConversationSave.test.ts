@@ -119,7 +119,7 @@ describe('useConversationSave', () => {
     expect(attacksApi.saveConversation).not.toHaveBeenCalled()
     await act(async () => { await result.current.save(input, 'same_attack') })
     expect(attacksApi.saveConversation).toHaveBeenCalledWith(expect.objectContaining({
-      destination: 'same_attack', labels: input.labels,
+      destination: 'same_attack', operator: 'owner', labels: {},
     }))
     expect(jest.mocked(attacksApi.saveConversation).mock.calls[0][0].operation_id).toBeUndefined()
   })
@@ -158,7 +158,7 @@ describe('useConversationSave', () => {
     }))
     await act(async () => { await result.current.save({ ...input, labels: { team: 'old' } }, 'new_attack') })
     expect(attacksApi.saveConversation).toHaveBeenCalledWith(expect.objectContaining({
-      operator: 'owner', operation_id: 'refreshed-id', labels: { operator: 'owner', team: 'refreshed' },
+      operator: 'owner', operation_id: 'refreshed-id', labels: { team: 'refreshed' },
     }))
   })
 })

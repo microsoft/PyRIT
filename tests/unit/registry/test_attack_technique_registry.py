@@ -653,37 +653,6 @@ class TestScorerOverrideTypeInference:
         finally:
             CentralMemory.set_memory_instance(None)  # type: ignore[arg-type]
 
-    def test_prompt_sending_factory_accepts_tap_scoring_config(self):
-        """PromptSendingAttack accepts TAPAttackScoringConfig (subclass of base) — passes through."""
-        from pyrit.executor.attack import PromptSendingAttack
-        from pyrit.executor.attack.multi_turn.tree_of_attacks import TAPAttackScoringConfig
-        from pyrit.memory import CentralMemory
-        from pyrit.score import FloatScaleThresholdScorer
-
-        factory = AttackTechniqueFactory(
-            name="ps_tap",
-            attack_class=PromptSendingAttack,
-            scorer_override_policy=ScorerOverridePolicy.RAISE,
-        )
-
-        mock_scorer = MagicMock(spec=FloatScaleThresholdScorer)
-        mock_scorer.threshold = 0.7
-        with pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig is deprecated"):
-            tap_config = TAPAttackScoringConfig(objective_scorer=mock_scorer)
-        target = MagicMock(spec=PromptTarget)
-
-        mock_memory = MagicMock(spec=MemoryInterface)
-        CentralMemory.set_memory_instance(mock_memory)
-        try:
-            # TAPAttackScoringConfig is-a AttackScoringConfig, so it passes isinstance check
-            technique = factory.create(
-                objective_target=target,
-                attack_scoring_config=tap_config,
-            )
-            assert technique is not None
-        finally:
-            CentralMemory.set_memory_instance(None)  # type: ignore[arg-type]
-
     def test_factory_raises_when_attack_has_no_scoring_param_and_policy_raise(self):
         """Factory raises when attack doesn't accept attack_scoring_config and policy is RAISE."""
         factory = AttackTechniqueFactory(

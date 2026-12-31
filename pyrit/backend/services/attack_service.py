@@ -230,7 +230,7 @@ class AttackService:
             operation: Filter by dedicated operation values.
             operation_ids: Filter by saved Operation IDs. Legacy attacks that only carry an
                 operation name never match.
-            labels: Filter by labels. See ``MemoryInterface.get_attack_results`` for
+            labels: Filter by labels. See ``MemoryInterface.get_attack_results_async`` for
                 semantics (AND across label names; string equality or sequence OR within
                 each name).
             min_turns: Filter by minimum executed turns.
@@ -711,16 +711,7 @@ class AttackService:
         Raises:
             ValueError: If the target is not found.
         """
-        operation_id = await self._memory.resolve_operation_id_async(
-            operation_id=request.operation_id, operation_name=request.operation
-        )
-        # TODO(PyRIT 1.4): Store only the ID with Operation name attribution; an explicit ID wins until then.
-        request = request.model_copy(
-            update={
-                "operation_id": operation_id,
-                "operation": request.operation if request.operation_id is None else None,
-            }
-        )
+        await self._memory.resolve_operation_id_async(operation_id=request.operation_id)
         target_identifier = await self._get_save_target_async(
             registry_name=request.target_registry_name, binding=request.target_binding
         )
@@ -860,7 +851,6 @@ class AttackService:
             outcome=AttackOutcome.UNDETERMINED,
             timestamp=now,
             operator=request.operator,
-            operation=request.operation,
             operation_id=request.operation_id,
             labels={"source": "gui", **(request.labels or {})},
             metadata={
@@ -972,16 +962,7 @@ class AttackService:
             The stored attack and conversation.
         """
         if request.destination == "new_attack":
-            operation_id = await self._memory.resolve_operation_id_async(
-                operation_id=request.operation_id, operation_name=request.operation
-            )
-            # TODO(PyRIT 1.4): Store only the ID with Operation name attribution; an explicit ID wins until then.
-            request = request.model_copy(
-                update={
-                    "operation_id": operation_id,
-                    "operation": request.operation if request.operation_id is None else None,
-                }
-            )
+            await self._memory.resolve_operation_id_async(operation_id=request.operation_id)
         fingerprint_values = request.model_dump(mode="json", exclude={"default_chat_scorer"})
         if request.default_chat_scorer is not None:
             fingerprint_values["default_chat_scorer"] = request.default_chat_scorer.model_dump(mode="json")

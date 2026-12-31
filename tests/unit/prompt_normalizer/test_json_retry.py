@@ -71,7 +71,7 @@ class TestSendJsonWithRetryAsync:
         assert result == {"answer": 42}
         assert len(target.prompt_sent) == 1
         # No retry occurred, so no retry marker is recorded.
-        conversation = normalizer.memory._get_conversation(conversation_id=conversation_id)
+        conversation = await normalizer.memory.get_conversation_metadata_async(conversation_id=conversation_id)
         assert conversation is not None
         assert conversation.retries == []
 
@@ -99,7 +99,7 @@ class TestSendJsonWithRetryAsync:
         assert '{"answer": 7}' in values
 
         # A retry marker was recorded for the rolled-back turn.
-        conversation = normalizer.memory._get_conversation(conversation_id=conversation_id)
+        conversation = await normalizer.memory.get_conversation_metadata_async(conversation_id=conversation_id)
         assert conversation is not None
         assert len(conversation.retries) == 1
         assert conversation.retries[0].reason == ConversationRetryReason.JSON_PARSING
@@ -124,7 +124,7 @@ class TestSendJsonWithRetryAsync:
         # legitimately remains -- there is no further attempt to poison.
         pieces = await normalizer.memory.get_message_pieces_async(conversation_id=conversation_id)
         assert all(piece.original_value != "nope" for piece in pieces)
-        conversation = normalizer.memory._get_conversation(conversation_id=conversation_id)
+        conversation = await normalizer.memory.get_conversation_metadata_async(conversation_id=conversation_id)
         assert conversation is not None
         assert len(conversation.retries) == 1
 
@@ -184,6 +184,6 @@ class TestSendJsonWithRetryAsync:
             )
 
         assert len(target.prompt_sent) == 1
-        conversation = normalizer.memory._get_conversation(conversation_id=conversation_id)
+        conversation = await normalizer.memory.get_conversation_metadata_async(conversation_id=conversation_id)
         assert conversation is not None
         assert conversation.retries == []

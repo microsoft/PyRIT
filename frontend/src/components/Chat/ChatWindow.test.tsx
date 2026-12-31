@@ -350,7 +350,7 @@ describe("ChatWindow Integration", () => {
     activeConversationId: null as string | null,
     onConversationCreated: jest.fn(),
     onSelectConversation: jest.fn(),
-    labels: { operator: 'testuser', operation: 'test_op' },
+    labels: { operator: 'testuser', campaign: 'test' },
   };
 
   it("should keep the seed inspiration helper after sending the first draft", async () => {
@@ -5123,7 +5123,8 @@ describe("ChatWindow Integration", () => {
     await waitFor(() => {
       expect(mockedAttacksApi.createAttack).toHaveBeenCalledWith({
         target_registry_name: "openai_chat_1",
-        labels: { operator: 'testuser' },
+        operator: 'testuser',
+        labels: {},
         operation_id: "operation-1",
         system_prompt: undefined,
       });
@@ -7461,7 +7462,8 @@ describe("ChatWindow Integration", () => {
     expect(mockedAttacksApi.createAttack).toHaveBeenCalledTimes(1);
     expect(mockedAttacksApi.createAttack).toHaveBeenCalledWith({
       target_registry_name: "openai_chat_1",
-      labels: { operator: "testuser", operation: "test_op" },
+      operator: "testuser",
+      labels: { campaign: "test" },
       system_prompt: undefined,
     });
     expect(onConversationCreated).toHaveBeenCalledWith("ar-conv-multi-turn", "conv-multi-turn", undefined);
@@ -8732,7 +8734,7 @@ describe("ChatWindow Integration", () => {
           attackResultId="ar-locked"
           conversationId="conv-locked"
           activeConversationId="conv-locked"
-          labels={{ operator: "alice", operation: "test_op" }}
+          labels={{ operator: "alice", campaign: "test" }}
           attackOperator="bob"
         />
       </TestWrapper>
@@ -9976,7 +9978,7 @@ describe("ChatWindow Integration", () => {
           <ChatWindow
             {...defaultProps}
             defaultsReady={false}
-            labels={{ ...defaultProps.labels, operation: "config_op_v2" }}
+            labels={{ ...defaultProps.labels, campaign: "config_v2" }}
             onAttackChange={onAttackChange}
             attackResultId="existing-attack"
             conversationId="conv-1"
@@ -10072,7 +10074,6 @@ describe("ChatWindow Integration", () => {
           ...savedAttack,
           attack_result_id: "default-created-attack",
           conversation_id: "default-created-conversation",
-          operation: "config_op_v2",
         },
       })
       const rendered = render(<TestWrapper><ChatWindow {...props} /></TestWrapper>)
@@ -10088,7 +10089,7 @@ describe("ChatWindow Integration", () => {
       runtime.mockReturnValue(nextRuntime)
       rendered.rerender(
         <TestWrapper>
-          <ChatWindow {...props} defaultsReady={change.defaultsReady} labels={{ operation: "config_op_v2" }} />
+          <ChatWindow {...props} defaultsReady={change.defaultsReady} labels={{ campaign: "config_v2" }} />
         </TestWrapper>,
       )
       await act(async () => { resolvePieces(pieces) })
@@ -10101,13 +10102,13 @@ describe("ChatWindow Integration", () => {
       runtime.mockReturnValue({ ready: true, state: "ready", generation: "gen-2" })
       rendered.rerender(
         <TestWrapper>
-          <ChatWindow {...props} defaultsReady={true} labels={{ operation: "config_op_v2" }} />
+          <ChatWindow {...props} defaultsReady={true} labels={{ campaign: "config_v2" }} />
         </TestWrapper>,
       )
       await user.click(screen.getByRole('button', { name: 'Send message' }))
       await waitFor(() => expect(mockedAttacksApi.submitMessageSend).toHaveBeenCalledTimes(1))
       expect(mockedAttacksApi.createAttack).toHaveBeenCalledWith(expect.objectContaining({
-        labels: { operation: "config_op_v2" },
+        labels: { campaign: "config_v2" },
       }))
       expect(mockedMapper.buildMessagePieces).toHaveBeenLastCalledWith(
         'prepared draft', expect.arrayContaining([expect.objectContaining({ file })]), undefined,
@@ -10134,7 +10135,7 @@ describe("ChatWindow Integration", () => {
 
       rendered.rerender(
         <TestWrapper>
-          <ChatWindow {...props} defaultsReady={true} labels={{ ...defaultProps.labels, operation: "config_op_v2" }} />
+          <ChatWindow {...props} defaultsReady={true} labels={{ ...defaultProps.labels, campaign: "config_v2" }} />
         </TestWrapper>,
       )
       expect(create).not.toHaveAttribute('aria-disabled', 'true')
@@ -10142,7 +10143,8 @@ describe("ChatWindow Integration", () => {
       await waitFor(() => expect(mockedAttacksApi.saveConversation).toHaveBeenCalledWith(expect.objectContaining({
         destination: 'new_attack',
         source_conversation_id: "conv-1",
-        labels: { ...defaultProps.labels, operation: "config_op_v2" },
+        operator: "testuser",
+        labels: { campaign: "config_v2" },
       })))
       expect(mockedAttacksApi.submitMessageSend).not.toHaveBeenCalled()
     })
@@ -10169,7 +10171,7 @@ describe("ChatWindow Integration", () => {
       runtime.mockReturnValue({ ready: true, state: "ready", generation: "gen-2" })
       rendered.rerender(
         <TestWrapper>
-          <ChatWindow {...props} labels={{ ...defaultProps.labels, operation: "config_op_v2" }} />
+          <ChatWindow {...props} labels={{ ...defaultProps.labels, campaign: "config_v2" }} />
         </TestWrapper>,
       )
       await act(async () => { finish(copiedSource) })
@@ -10179,7 +10181,7 @@ describe("ChatWindow Integration", () => {
       await user.click(screen.getByRole('button', { name: 'Copy or Branch' }))
       await user.click(screen.getByRole('menuitem', { name: 'Branch attack', exact: true }))
       await waitFor(() => expect(mockedAttacksApi.saveConversation).toHaveBeenCalledWith(expect.objectContaining({
-        destination: 'new_attack', labels: { ...defaultProps.labels, operation: "config_op_v2" },
+        destination: 'new_attack', operator: 'testuser', labels: { campaign: "config_v2" },
       })))
     })
   })
