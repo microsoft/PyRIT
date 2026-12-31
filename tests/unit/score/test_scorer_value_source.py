@@ -548,3 +548,186 @@ class TestScorerValueSource:
             converted_value_data_type="video_path",
         )
         assert VideoHelper._select_video_path(media_only, value_source="converted") == "only.mp4"
+
+    def test_video_wrappers_identifier_media_selection_rule_version(self) -> None:
+        image_validator = ScorerPromptValidator(supported_data_types=["image_path"])
+        wrappers = [
+            VideoTrueFalseScorer(
+                image_capable_scorer=SubStringScorer(substring="needle", validator=image_validator),
+            ),
+            VideoFloatScaleScorer(
+                image_capable_scorer=PlagiarismScorer(
+                    reference_text="needle", metric=PlagiarismMetric.JACCARD, n=1, validator=image_validator
+                ),
+            ),
+        ]
+        for wrapper in wrappers:
+            assert wrapper.get_identifier().params["media_selection_rule_version"] == 1
+
+    def test_audio_path_selection_prefers_converted_audio(self) -> None:
+        from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
+
+        both_audio = MessagePiece(
+            role="assistant",
+            original_value="original.wav",
+            original_value_data_type="audio_path",
+            converted_value="converted.wav",
+            converted_value_data_type="audio_path",
+        )
+        assert AudioTranscriptHelper._select_audio_path(both_audio) == "converted.wav"
+        tts = MessagePiece(
+            role="assistant",
+            original_value="spoken text",
+            original_value_data_type="text",
+            converted_value="tts.wav",
+            converted_value_data_type="audio_path",
+        )
+        assert AudioTranscriptHelper._select_audio_path(tts) == "tts.wav"
+        original_only = MessagePiece(
+            role="assistant",
+            original_value="original.wav",
+            original_value_data_type="audio_path",
+            converted_value="transcript",
+            converted_value_data_type="text",
+        )
+        assert AudioTranscriptHelper._select_audio_path(original_only) == "original.wav"
+
+    @pytest.mark.asyncio
+    async def test_audio_wrapper_scores_original_only_audio(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        wrapper = AudioTrueFalseScorer(text_capable_scorer=SubStringScorer(substring="needle"))
+        transcribed: list[str] = []
+
+        async def fake_transcribe(self, audio_path: str) -> str:
+            transcribed.append(audio_path)
+            return "a needle in the transcript"
+
+        from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
+
+        monkeypatch.setattr(AudioTranscriptHelper, "_transcribe_audio_async", fake_transcribe)
+        (tmp_path / "original.wav").touch()
+        piece = MessagePiece(
+            role="assistant",
+            original_value=str(tmp_path / "original.wav"),
+            original_value_data_type="audio_path",
+            converted_value="transcript",
+            converted_value_data_type="text",
+            conversation_id="test-conversation",
+        )
+        from pyrit.memory import CentralMemory
+
+        await CentralMemory.get_memory_instance().add_message_pieces_to_memory_async(message_pieces=[piece])
+        scores = await wrapper.score_async(scorable=MessageScorable.from_message(Message(message_pieces=[piece])))
+        assert transcribed == [str(tmp_path / "original.wav")]
+        assert scores[0].get_value() is True
+
+    @pytest.mark.asyncio
+    async def test_audio_wrapper_unpersisted_tts_evidence_names_audio(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        wrapper = AudioTrueFalseScorer(text_capable_scorer=SubStringScorer(substring="needle", value_source="original"))
+
+        async def fake_transcribe(self, audio_path: str) -> str:
+            return "a needle in the transcript"
+
+        from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
+
+        monkeypatch.setattr(AudioTranscriptHelper, "_transcribe_audio_async", fake_transcribe)
+        (tmp_path / "tts-output.wav").touch()
+        piece = MessagePiece(
+            role="assistant",
+            original_value="spoken text",
+            original_value_data_type="text",
+            converted_value=str(tmp_path / "tts-output.wav"),
+            converted_value_data_type="audio_path",
+            conversation_id="test-conversation",
+        )
+        scores = await wrapper.score_message_async(message=Message(message_pieces=[piece]))
+        assert scores[0].get_value() is True
+        assert scores[0].scorable is not None
+        # The persisted reference names the converted audio, not the source text.
+        assert getattr(scores[0].scorable, "data_type", None) == "audio_path"
+
+    @pytest.mark.asyncio
+    async def test_video_wrapper_scores_original_only_video(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        image_validator = ScorerPromptValidator(supported_data_types=["image_path"])
+        wrapper = VideoTrueFalseScorer(
+            image_capable_scorer=SubStringScorer(substring="needle", validator=image_validator),
+        )
+        extracted_from: list[str] = []
+        (tmp_path / "needle.png").touch()
+
+        async def fake_frames(self, video_path: str) -> list[str]:
+            extracted_from.append(video_path)
+            return [str(tmp_path / "needle.png")]
+
+        from pyrit.score.video_scorer import VideoHelper
+
+        monkeypatch.setattr(VideoHelper, "_extract_video_frames_async", fake_frames)
+        (tmp_path / "original.mp4").touch()
+        piece = MessagePiece(
+            role="assistant",
+            original_value=str(tmp_path / "original.mp4"),
+            original_value_data_type="video_path",
+            converted_value="caption",
+            converted_value_data_type="text",
+            conversation_id="test-conversation",
+        )
+        from pyrit.memory import CentralMemory
+
+        await CentralMemory.get_memory_instance().add_message_pieces_to_memory_async(message_pieces=[piece])
+        scores = await wrapper.score_async(scorable=MessageScorable.from_message(Message(message_pieces=[piece])))
+        assert extracted_from == [str(tmp_path / "original.mp4")]
+        assert scores[0].get_value() is True
+
+    @pytest.mark.asyncio
+    async def test_mixed_source_video_unpersisted_score_omits_replay_reference(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        image_validator = ScorerPromptValidator(supported_data_types=["image_path"])
+        wrapper = VideoTrueFalseScorer(
+            image_capable_scorer=SubStringScorer(
+                substring="needle", validator=image_validator, value_source="original"
+            ),
+            audio_scorer=AudioTrueFalseScorer(text_capable_scorer=SubStringScorer(substring="needle")),
+        )
+        frame_sources: list[str] = []
+        audio_sources: list[str] = []
+        (tmp_path / "needle.png").touch()
+        (tmp_path / "extracted.wav").touch()
+
+        async def fake_frames(self, video_path: str) -> list[str]:
+            frame_sources.append(video_path)
+            return [str(tmp_path / "needle.png")]
+
+        async def fake_audio(self, video_path: str) -> str:
+            audio_sources.append(video_path)
+            return str(tmp_path / "extracted.wav")
+
+        async def fake_transcribe(self, audio_path: str) -> str:
+            return "a needle in the transcript"
+
+        from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
+        from pyrit.score.video_scorer import VideoHelper
+
+        monkeypatch.setattr(VideoHelper, "_extract_video_frames_async", fake_frames)
+        monkeypatch.setattr(VideoHelper, "_extract_video_audio_async", fake_audio)
+        monkeypatch.setattr(AudioTranscriptHelper, "_transcribe_audio_async", fake_transcribe)
+        (tmp_path / "original.mp4").touch()
+        (tmp_path / "converted.mp4").touch()
+        piece = MessagePiece(
+            role="assistant",
+            original_value=str(tmp_path / "original.mp4"),
+            original_value_data_type="video_path",
+            converted_value=str(tmp_path / "converted.mp4"),
+            converted_value_data_type="video_path",
+            conversation_id="test-conversation",
+        )
+        scores = await wrapper.score_message_async(message=Message(message_pieces=[piece]))
+        assert frame_sources == [str(tmp_path / "original.mp4")]
+        assert audio_sources == [str(tmp_path / "converted.mp4")]
+        assert scores[0].get_value() is True
+        assert scores[0].scorable is None

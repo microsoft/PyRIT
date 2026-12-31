@@ -100,6 +100,7 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
             params={
                 "num_sampled_frames": self._video_helper.num_sampled_frames,
                 "has_audio_scorer": self.audio_scorer is not None,
+                "media_selection_rule_version": 1,
                 "image_objective_template": self._video_helper.image_objective_template,
                 "audio_objective_template": self._video_helper.audio_objective_template,
             },
@@ -127,6 +128,28 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
         # representations; the child scorer applies its own value_source to
         # the derived transcript/frame/audio piece.
         return message
+
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        scoring_message = super()._build_scoring_message(message=message)
+        if scoring_message is None:
+            return None
+        return self._project_media_scoring_message(scoring_message, data_type="video_path")
+
+    def _ephemeral_evidence_value_source(self, *, message: Message) -> ScoringValueSource | None:
+        if len(message.message_pieces) != 1:
+            return self._value_source
+        piece = message.message_pieces[0]
+        original_is_video = piece.original_value_data_type == "video_path"
+        converted_is_video = piece.converted_value_data_type == "video_path"
+        if original_is_video and converted_is_video and piece.original_value != piece.converted_value:
+            sources = {child.value_source for child in self._get_child_scorers()}
+            # Mixed branches read different files; one reference cannot name both.
+            return next(iter(sources)) if len(sources) == 1 else None
+        if converted_is_video:
+            return "converted"
+        if original_is_video:
+            return "original"
+        return self._value_source
 
     def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
         """

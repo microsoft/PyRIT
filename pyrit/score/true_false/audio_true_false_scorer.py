@@ -75,6 +75,22 @@ class AudioTrueFalseScorer(MessageTrueFalseScorer):
         # the derived transcript/frame/audio piece.
         return message
 
+    def _build_scoring_message(self, *, message: Message) -> Message | None:
+        scoring_message = super()._build_scoring_message(message=message)
+        if scoring_message is None:
+            return None
+        return self._project_media_scoring_message(scoring_message, data_type="audio_path")
+
+    def _ephemeral_evidence_value_source(self, *, message: Message) -> ScoringValueSource | None:
+        # Evidence must name the audio that was transcribed, not source text.
+        if len(message.message_pieces) == 1:
+            piece = message.message_pieces[0]
+            if piece.converted_value_data_type == "audio_path":
+                return "converted"
+            if piece.original_value_data_type == "audio_path":
+                return "original"
+        return self._value_source
+
     def with_value_source(self, *, value_source: ScoringValueSource) -> Self:
         """
         Delegate ``value_source`` configuration to the transcript scorer.

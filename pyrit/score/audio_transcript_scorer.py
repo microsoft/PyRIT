@@ -164,6 +164,15 @@ class AudioTranscriptHelper:
                 "ContentScorable. Use a text scorer, or a wrapper whose scorers all accept loose content."
             )
 
+    @staticmethod
+    def _select_audio_path(message_piece: MessagePiece) -> str:
+        # Keep converted audio as the default (e.g. after a volume conversion) and
+        # fall back to the original only when the converted view is not audio (TTS).
+        # Input selection stays independent of the transcript scorer value_source.
+        if message_piece.converted_value_data_type == "audio_path":
+            return message_piece.converted_value
+        return message_piece.original_value
+
     async def _score_audio_async(
         self, *, message_piece: MessagePiece, expectation: ScoringExpectation | None
     ) -> list[Score]:
@@ -183,12 +192,7 @@ class AudioTranscriptHelper:
             Exception: Whatever the transcription step raises when it fails; the
                 original exception is re-raised as-is (see ``_transcribe_audio_async``).
         """
-        # Input selection is independent of the transcript scorer value_source:
-        # transcribe whichever representation actually holds the audio (e.g. TTS output).
-        if message_piece.original_value_data_type == "audio_path":
-            audio_path = message_piece.original_value
-        else:
-            audio_path = message_piece.converted_value
+        audio_path = self._select_audio_path(message_piece)
 
         if not await asyncio.to_thread(Path(audio_path).exists):
             raise FileNotFoundError(f"Audio file not found: {audio_path}")

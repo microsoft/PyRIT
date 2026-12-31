@@ -655,6 +655,16 @@ class MessageScorer(Scorer):
             if message is not None
             else cast("Scorable", scorable)
         )
+        message_anchor: ScorableUnion | None = None
+        if message is not None:
+            evidence_value_source = self._ephemeral_evidence_value_source(message=message)
+            if evidence_value_source is not None:
+                message_anchor = self._scorable_from_message(
+                    message,
+                    persisted_piece_ids=(await self._get_persisted_piece_ids_async(message=message)),
+                    value_source=evidence_value_source,
+                    should_score_blocked_content=self.should_score_blocked_content,
+                )
         with _scoring_collection() as collector:
             with _scoring_scorable_context(context_scorable):
                 # The deprecated parameter hands over the message itself, so scoring it must not
@@ -664,12 +674,7 @@ class MessageScorer(Scorer):
                         message=message,
                         expectation=expectation,
                         infer_objective_from_request=infer_objective_from_request,
-                        anchor=self._scorable_from_message(
-                            message,
-                            persisted_piece_ids=(await self._get_persisted_piece_ids_async(message=message)),
-                            value_source=self._value_source,
-                            should_score_blocked_content=self.should_score_blocked_content,
-                        ),
+                        anchor=message_anchor,
                         role_filter=role_filter,
                         skip_on_error_result=skip_on_error_result,
                     )
@@ -732,9 +737,12 @@ class MessageScorer(Scorer):
         if pieces and matches_storage:
             return MessageScorable.from_message(message)
         if len(pieces) == 1:
+            value_source = self._ephemeral_evidence_value_source(message=message)
+            if value_source is None:
+                return None
             return self._ephemeral_content_scorable(
                 piece=pieces[0],
-                value_source=self._value_source,
+                value_source=value_source,
                 should_score_blocked_content=self.should_score_blocked_content,
             )
         return None
@@ -1358,14 +1366,25 @@ class MessageScorer(Scorer):
             scores=scores,
             persisted_piece_ids=persisted_piece_ids,
         )
-        self._stamp_scorable(
-            message=message,
-            scores=scores,
-            anchor=anchor,
-            persisted_piece_ids=persisted_piece_ids,
-            value_source=self._value_source,
-            should_score_blocked_content=self.should_score_blocked_content,
-        )
+        value_source = self._ephemeral_evidence_value_source(message=message)
+        if (
+            value_source is None
+            and anchor is None
+            and not all(piece.id in persisted_piece_ids for piece in message.message_pieces)
+        ):
+            # One content reference cannot name every view this scorer read, so a
+            # replay reference would silently score different evidence. Omit it.
+            for score in scores:
+                score.scorable = None
+        else:
+            self._stamp_scorable(
+                message=message,
+                scores=scores,
+                anchor=anchor,
+                persisted_piece_ids=persisted_piece_ids,
+                value_source=value_source or self._value_source,
+                should_score_blocked_content=self.should_score_blocked_content,
+            )
         self._stamp_scored_expectation(scores=scores, expectation=expectation)
 
     async def _score_prepared_message_async(
@@ -1650,6 +1669,38 @@ class MessageScorer(Scorer):
             if not _is_blocked_media_with_output(piece=piece)
             or self._validator.is_message_piece_supported(message_piece=piece)
         ]
+
+    def _ephemeral_evidence_value_source(self, *, message: Message) -> ScoringValueSource | None:
+        """
+        Name the single piece view an unpersisted score can point at for replay.
+
+        Returns:
+            ScoringValueSource | None: The view to name, or None when no single
+                view represents everything the scorer read.
+        """
+        return self._value_source
+
+    @staticmethod
+    def _project_media_scoring_message(message: Message, *, data_type: str) -> Message:
+        # Validate and filter against the view holding the required media. When
+        # only the original view has it, project it into the converted view while
+        # keeping the original; when both views hold media, keep both paths.
+        pieces: list[MessagePiece] = []
+        changed = False
+        for piece in message.message_pieces:
+            if piece.converted_value_data_type != data_type and piece.original_value_data_type == data_type:
+                pieces.append(
+                    piece.model_copy(
+                        update={
+                            "converted_value": piece.original_value,
+                            "converted_value_data_type": piece.original_value_data_type,
+                        }
+                    )
+                )
+                changed = True
+            else:
+                pieces.append(piece)
+        return Message(message_pieces=pieces) if changed else message
 
     def _apply_value_source_substitution(self, message: Message, *, raw_message: Message) -> Message:
         """
