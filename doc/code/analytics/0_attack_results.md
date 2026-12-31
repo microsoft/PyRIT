@@ -354,10 +354,12 @@ with fewer than two clusters or zero variance, and are clamped to [-1, 1].
 `None` when a cluster holds more than one decided pair, since the exact test assumes
 independent pairs. With `seed_group_id` clusters, one objective with several decided
 pairs, such as a baseline and a technique, is enough to leave no p-value. To get one,
-compare one atomic group at a time, such as a single technique, by keeping only the
-units with that `atomic_group_id`. With few changed pairs the two can disagree: if 4 of
-1,000 pairs go from failure to success, the interval is about [0.0001, 0.0079] yet the
-p-value is 0.125. The 95% level is nominal, as for `compute_clustered_success_rate_ci`.
+keep only the units of one technique, or of the baseline, and of one trial when a run
+repeats trials. Those units can span several atomic groups; each group in the run plan
+has a `technique_label` and a `trial_index`. With few changed pairs the two can
+disagree: if 4 of 1,000 pairs go from failure to success, the interval is about
+[0.0001, 0.0079] yet the p-value is 0.125. The 95% level is nominal, as for
+`compute_clustered_success_rate_ci`.
 
 The function does not check that the runs are comparable. A unit's ID records the
 objective target's `temperature` and `reasoning_effort` arguments, so runs that differ
