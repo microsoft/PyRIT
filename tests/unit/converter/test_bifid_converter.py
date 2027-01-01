@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import BifidConverter, ConverterResult
@@ -148,3 +150,15 @@ async def test_bifid_converter_to_ascii_equivalent_round_trips_through_cipher():
     original = await converter.convert_async(prompt="Camel jockey", input_type="text")
     folded = await converter.convert_async(prompt=BifidConverter.to_ascii_equivalent(text="Camel jockey"))
     assert folded.output_text == original.output_text
+
+
+async def test_bifid_converter_enciphers_canonically_equivalent_text_the_same():
+    # A decomposed accented letter must be dropped like its precomposed form, so the two
+    # spellings of the same text encipher identically.
+    converter = BifidConverter(key=WIKIPEDIA_KEY)
+    composed = unicodedata.normalize("NFC", "café")
+    decomposed = unicodedata.normalize("NFD", "café")
+
+    assert (await converter.convert_async(prompt=decomposed)).output_text == (
+        await converter.convert_async(prompt=composed)
+    ).output_text
