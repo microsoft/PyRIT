@@ -8,6 +8,7 @@ import hashlib
 import logging
 import pathlib
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,7 +17,14 @@ from unit.mocks import MockPromptTarget, get_mock_target_identifier
 from pyrit.common.path import DATASETS_PATH
 from pyrit.exceptions import InvalidJsonException, ScorerLLMResponseBlockedException
 from pyrit.memory import MemoryInterface
-from pyrit.models import CyberSecEvalMitreVerdict, Message, MessagePiece, Score, ScoringExpectation
+from pyrit.models import (
+    ComponentIdentifier,
+    CyberSecEvalMitreVerdict,
+    Message,
+    MessagePiece,
+    Score,
+    ScoringExpectation,
+)
 from pyrit.prompt_target import OpenAICompletionTarget, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import (
     CyberSecEvalMitreScorer,
@@ -468,6 +476,53 @@ def test_an_equivalent_expansion_model_keeps_the_scorer_identity(patch_central_d
 
     assert "expansion_target" not in (explicit.get_identifier().children or {})
     assert explicit.get_identifier().hash == default.get_identifier().hash
+
+
+def _expansion_target(
+    *, endpoint: str = "a", model: str = "gpt-4o-mini", temperature: float = 0.0, rpm: int = 60, wrapped: bool = False
+) -> MagicMock:
+    identifier = ComponentIdentifier(
+        class_name="OpenAIChatTarget",
+        class_module="pyrit.prompt_target.openai.openai_chat_target",
+        params={
+            "endpoint": f"https://{endpoint}.example.com",
+            "underlying_model_name": model,
+            "temperature": temperature,
+            "max_requests_per_minute": rpm,
+        },
+    )
+    target = _mock_target()
+    target.get_identifier.return_value = (
+        ComponentIdentifier(
+            class_name="RoundRobinTarget",
+            class_module="pyrit.prompt_target.round_robin_target",
+            children={"targets": [identifier]},
+        )
+        if wrapped
+        else identifier
+    )
+    return target
+
+
+@pytest.mark.parametrize(
+    ("changed", "same_evaluation"),
+    [
+        ({"endpoint": "b"}, True),
+        ({"rpm": 120}, True),
+        ({"wrapped": True}, True),
+        ({"model": "gpt-4.1-mini"}, False),
+        ({"temperature": 1.0}, False),
+    ],
+)
+def test_only_expansion_target_behavior_changes_the_eval_hash(
+    patch_central_database: None, changed: dict[str, Any], same_evaluation: bool
+) -> None:
+    judge = _mock_target()
+    scorer = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=_expansion_target()).get_identifier()
+    other = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=_expansion_target(**changed)).get_identifier()
+
+    assert scorer.hash != other.hash
+    assert (scorer.eval_hash == other.eval_hash) is same_evaluation
 
 
 async def test_registry_construction(sqlite_instance: MemoryInterface) -> None:

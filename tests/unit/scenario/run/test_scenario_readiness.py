@@ -47,6 +47,7 @@ from pyrit.scenario.scenarios.garak import Doctor
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import (
     CompatibleScorers,
+    CyberSecEvalMitreScorer,
     FloatScaleThresholdScorer,
     PlagiarismScorer,
     ScorerCandidate,
@@ -283,6 +284,39 @@ class TestScenarioReadiness:
             with pytest.raises(ValueError, match=r"saved scenario dependencies changed: objective_scorer\."):
                 await ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id).prepare_async()
         resolve.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("judge_url", "expansion_url", "resumes"),
+        [
+            ("https://judge", "https://a", True),
+            ("https://moved", "https://a", False),
+            ("https://judge", "https://b", False),
+        ],
+        ids=["unchanged", "judge moved", "expansion model moved"],
+    )
+    async def test_python_resume_rejects_a_scorer_model_on_another_endpoint_async(
+        self, judge_url: str, expansion_url: str, resumes: bool
+    ) -> None:
+        def target(url: str) -> MockPromptTarget:
+            target = MockPromptTarget()
+            target._endpoint = url
+            return target
+
+        def scorer(*, judge: str, expansion: str) -> CyberSecEvalMitreScorer:
+            return CyberSecEvalMitreScorer(chat_target=target(judge), expansion_target=target(expansion))
+
+        original = configured_execute(scorer=scorer(judge="https://judge", expansion="https://a"))
+        runner = ScenarioRunner(original)
+        await runner.prepare_async()
+        resumed = Execute(objective_scorer=scorer(judge=judge_url, expansion=expansion_url))
+        resumed.set_params_from_args(args=original.params)
+        resumed_runner = ScenarioRunner(resumed, scenario_result_id=runner.scenario_result_id)
+
+        if resumes:
+            await resumed_runner.prepare_async()
+            return
+        with pytest.raises(ValueError, match=r"saved scenario dependencies changed: objective_scorer\."):
+            await resumed_runner.prepare_async()
 
     def test_objective_capabilities_match_selected_factory(self) -> None:
         scenario = configured_execute(technique="crescendo")

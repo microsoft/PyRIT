@@ -8,9 +8,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from pyrit.models import (
+    ComponentType,
     ScenarioEvaluationIdentifier,
     ScenarioIdentifier,
     ScorerEvaluationIdentifier,
+    ScorerIdentifier,
     config_hash,
 )
 from pyrit.scenario.core.scenario_parameters import _COMMON_PARAMETER_NAMES
@@ -122,12 +124,18 @@ def _hash_role_bindings(bindings: Sequence[ScenarioRoleBinding]) -> dict[str, st
 
 
 def _hash_scorer(identifier: ComponentIdentifier) -> str:
-    # What the scorer decides and the target it asks, leaving out settings that change neither.
+    # What the scorer decides and the targets it asks, leaving out settings that change neither.
     target = identifier.get_child("prompt_target")
+    other_targets = {
+        name: other.hash
+        for name, kind in ScorerIdentifier.constructor_references.items()
+        if kind is ComponentType.TARGET and (other := identifier.get_child(name)) is not None
+    }
     return config_hash(
         {
             "evaluation": ScorerEvaluationIdentifier(identifier).eval_hash,
             "target": target.hash if target is not None else None,
             "sub_scorers": sorted(_hash_scorer(child) for child in identifier.get_child_list("sub_scorers")),
+            **other_targets,
         }
     )

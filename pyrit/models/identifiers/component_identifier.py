@@ -278,7 +278,8 @@ class ComponentIdentifier(BaseModel):
     #: identity fields, keyed by argument name. A promoted child field gets its own
     #: persistence column, so a reference whose identity is already carried in
     #: ``children`` (e.g. a scorer's observation ``source``) is declared here
-    #: instead, which leaves stored identities and their schema unchanged.
+    #: instead, which leaves stored identities and their schema unchanged. A target
+    #: declared here counts toward evaluation the way a promoted target field does.
     constructor_references: ClassVar[Mapping[str, ComponentType]] = MappingProxyType({})
 
     #: Whether params without a declared field still feed the eval hash once a declared param

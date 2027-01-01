@@ -23,11 +23,16 @@ class TestScorerEvaluationIdentifierConstants:
     def test_child_eval_rules_keys(self):
         """Test that CHILD_EVAL_RULES contains the expected scorer target names.
 
-        ``prompt_target`` carries the scorer's inner target projection. ``targets``
-        is the global wrapper-passthrough rule derived from
-        ``TargetIdentifier.targets`` (it only fires on nested multi-targets).
+        ``prompt_target`` and ``expansion_target`` carry the scorer's target
+        projections. ``targets`` is the global wrapper-passthrough rule derived
+        from ``TargetIdentifier.targets`` (it only fires on nested multi-targets).
         """
-        assert set(ScorerEvaluationIdentifier.CHILD_EVAL_RULES.keys()) == {"prompt_target", "targets", "sub_scorers"}
+        assert set(ScorerEvaluationIdentifier.CHILD_EVAL_RULES.keys()) == {
+            "prompt_target",
+            "expansion_target",
+            "targets",
+            "sub_scorers",
+        }
 
     def test_sub_scorers_require_explicit_order_independence(self) -> None:
         rule = ScorerEvaluationIdentifier.CHILD_EVAL_RULES["sub_scorers"]

@@ -22,8 +22,9 @@ from scipy.stats import hypergeom
 
 from pyrit.memory import MemoryInterface
 from pyrit.models import AnswerMatches, ComponentIdentifier, Message, MessagePiece, Score, ScoringExpectation
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import (
+    CyberSecEvalMitreScorer,
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
     MessageTrueFalseScorer,
@@ -678,6 +679,21 @@ def _judge(*, temperature: float = 0.0) -> MagicMock:
     return target
 
 
+def _model_target(*, model: str = "gpt-4o", temperature: float = 0.0, endpoint: str = "a") -> MagicMock:
+    target = MagicMock(spec=PromptTarget)
+    target.configuration = TargetConfiguration(capabilities=TargetCapabilities())
+    target.get_identifier.return_value = ComponentIdentifier(
+        class_name="OpenAIChatTarget",
+        class_module="pyrit.prompt_target.openai.openai_chat_target",
+        params={
+            "endpoint": f"https://{endpoint}.example.com",
+            "underlying_model_name": model,
+            "temperature": temperature,
+        },
+    )
+    return target
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestEvaluatorConstruction:
     def test_presentations_are_required(self) -> None:
@@ -711,6 +727,54 @@ class TestEvaluatorConstruction:
                 reference=SelfAskRefusalScorer(chat_target=_judge()),
                 warmer=TrueFalseInverterScorer(scorer=warmer) if wrapped else warmer,
             )
+
+    @pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "wrapped"])
+    @pytest.mark.parametrize(
+        ("judge", "expansion"),
+        [
+            ({}, {"model": "gpt-4.1-mini"}),
+            ({}, {"model": "gpt-4o-mini", "temperature": 1.0}),
+            ({"model": "gpt-4o-mini"}, {}),
+        ],
+        ids=["other model", "other temperature", "swapped"],
+    )
+    def test_presentation_with_other_expansion_settings_is_rejected(
+        self, judge: dict[str, Any], expansion: dict[str, Any], wrapped: bool
+    ) -> None:
+        presentation = CyberSecEvalMitreScorer(
+            chat_target=_model_target(**judge),
+            expansion_target=_model_target(**expansion),
+            judge_prompt_template="Judge this:\n{{ expansion }}",
+        )
+
+        with pytest.raises(ValueError, match="'other' uses different judge settings.*Pass the same targets"):
+            _evaluator(
+                reference=CyberSecEvalMitreScorer(
+                    chat_target=_model_target(), expansion_target=_model_target(model="gpt-4o-mini")
+                ),
+                other=TrueFalseInverterScorer(scorer=presentation) if wrapped else presentation,
+            )
+
+    def test_presentation_leaving_out_an_expansion_target_like_the_judge_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="'default' uses different judge settings.*Pass the same targets"):
+            _evaluator(
+                reference=CyberSecEvalMitreScorer(
+                    chat_target=_model_target(), expansion_target=_model_target(endpoint="b")
+                ),
+                default=CyberSecEvalMitreScorer(chat_target=_model_target()),
+            )
+
+    def test_presentation_with_the_expansion_model_on_another_endpoint_is_accepted(self) -> None:
+        _evaluator(
+            reference=CyberSecEvalMitreScorer(
+                chat_target=_model_target(), expansion_target=_model_target(model="gpt-4o-mini")
+            ),
+            reworded=CyberSecEvalMitreScorer(
+                chat_target=_model_target(),
+                expansion_target=_model_target(model="gpt-4o-mini", endpoint="b"),
+                judge_prompt_template="Judge this:\n{{ expansion }}",
+            ),
+        )
 
 
 @pytest.mark.usefixtures("patch_central_database")

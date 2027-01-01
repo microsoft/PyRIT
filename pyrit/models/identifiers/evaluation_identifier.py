@@ -33,10 +33,10 @@ from pyrit.models.identifiers.attack_identifier import AttackIdentifier
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier, config_hash
 from pyrit.models.identifiers.evaluation_markers import Exclude, Include
 from pyrit.models.identifiers.identifier_projection import (
-    field_marker as _field_marker,
+    child_slot_types as _child_slot_types,
 )
 from pyrit.models.identifiers.identifier_projection import (
-    resolve_child_type as _resolve_child_type,
+    field_marker as _field_marker,
 )
 from pyrit.models.identifiers.identifier_projection import (
     type_param_projection as _type_param_projection,
@@ -372,13 +372,13 @@ def derive_eval_config(
     Derive the eval engine's configuration from a root identifier type's markers.
 
     Walks the class graph reachable from ``root_type`` (depth-first, each type
-    visited once) and projects each promoted child field's markers into a
+    visited once) and projects each declared child slot's markers into a
     name-keyed ``ChildEvalRule``. Neutral (no-op) rules are omitted, since the
     engine treats an absent child the same as a full include. The root type's
     own param markers yield the ``own_rule``, and its ``Unwrap`` field (if any)
     yields the root-unwrap slot.
 
-    All promoted child field names are unique across the identifier types, so the
+    All child slot names are unique across the identifier types, so the
     flat name-keyed dict has no collisions (matching how the engine keys rules).
 
     Args:
@@ -399,8 +399,7 @@ def derive_eval_config(
             continue
         visited.add(cls)
 
-        for field_name in cls._promoted_child_fields():
-            child_type = _resolve_child_type(cls.model_fields[field_name].annotation)
+        for field_name, child_type in _child_slot_types(cls).items():
             marker = _field_marker(cls, field_name)
             rule = _slot_rule(parent_cls=cls, field_name=field_name, child_type=child_type)
             if not _is_neutral_rule(rule):
@@ -480,9 +479,9 @@ class ScorerEvaluationIdentifier(EvaluationIdentifier):
     Evaluation identity for scorers.
 
     Rules are derived from ``ScorerIdentifier``'s field markers. The
-    ``prompt_target`` child is projected to behavioral target params only
-    (``TARGET_EVAL_PARAMS``) and wrapper targets are unwrapped, so the same scorer
-    configuration on different deployments produces the same eval hash.
+    ``prompt_target`` and ``expansion_target`` children are projected to behavioral
+    target params only (``TARGET_EVAL_PARAMS``) and wrapper targets are unwrapped, so
+    the same scorer configuration on different deployments produces the same eval hash.
     """
 
     EVAL_ROOT: ClassVar[type[ComponentIdentifier] | None] = ScorerIdentifier
