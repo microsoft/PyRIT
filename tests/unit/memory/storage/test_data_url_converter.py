@@ -113,3 +113,22 @@ async def test_convert_file_sends_unknown_type_as_octet_stream(tmp_path: Path, f
     result = await convert_local_file_to_data_url_async(str(file_path))
 
     assert result == f"data:application/octet-stream;base64,{base64.b64encode(b'data').decode()}"
+
+
+@pytest.mark.parametrize("name", ["plot.PNG", "plot;v2.PNG", "plot%3Bv2.PNG", "plot%2EPNG"])
+async def test_signed_image_uses_path_for_format_and_original_url_for_storage_async(name: str) -> None:
+    url = f"https://example.blob.core.windows.net/images/{name}?sv=example&sig=demo"
+    serializer = AsyncMock()
+    serializer.read_data_base64_async.return_value = "AAAA"
+    with patch("pyrit.memory.storage.data_url_converter.data_serializer_factory", return_value=serializer) as factory:
+        assert await convert_local_image_to_data_url_async(url) == "data:image/png;base64,AAAA"
+    assert factory.call_args.kwargs["value"] == url
+    assert factory.call_args.kwargs["extension"] == ".PNG"
+
+
+async def test_query_suffix_cannot_change_unsupported_image_format_async() -> None:
+    url = "https://example.blob.core.windows.net/images/plot.bmp?download=plot.png"
+    with patch("pyrit.memory.storage.data_url_converter.data_serializer_factory") as factory:
+        with pytest.raises(ValueError, match=r"Unsupported image format: \.bmp"):
+            await convert_local_image_to_data_url_async(url)
+    factory.assert_not_called()

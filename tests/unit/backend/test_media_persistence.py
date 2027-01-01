@@ -205,6 +205,7 @@ def test_validate_blob_media_url_accepts_results_container_media(url: str, expec
         f"{RESULTS_CONTAINER}/prompt-memory-entries",
         f"{RESULTS_CONTAINER}/prompt-memory-entries/",
         f"{RESULTS_CONTAINER}//prompt-memory-entries/a.png",
+        f"{RESULTS_CONTAINER}/prompt-memory-entries/plot;v2%2Fpart.png",
         f"{RESULTS_CONTAINER}/prompt-memory-entries/../config.yaml",
         f"{RESULTS_CONTAINER}/prompt-memory-entries/%2e%2e/config.yaml",
         f"{RESULTS_CONTAINER}/prompt-memory-entries/a%2F..%2F..%2Fconfig.yaml",

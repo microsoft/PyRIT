@@ -15,7 +15,7 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import ParseResult, parse_qs, unquote, urlparse
+from urllib.parse import SplitResult, parse_qs, unquote, urlparse, urlsplit
 
 from pyrit.backend.models import DEFAULT_MEDIA_EXTENSIONS
 from pyrit.backend.services.manual_send_scheduler import complete_owned_write_async
@@ -143,7 +143,7 @@ def results_container_url() -> str | None:
     return str(memory.results_path)
 
 
-def _has_container_origin(*, url: ParseResult, container: ParseResult) -> bool:
+def _has_container_origin(*, url: SplitResult, container: SplitResult) -> bool:
     """
     Return whether a media URL has the results container's host and port, and no user info.
 
@@ -151,8 +151,8 @@ def _has_container_origin(*, url: ParseResult, container: ParseResult) -> bool:
     parse on either URL never matches.
 
     Args:
-        url (ParseResult): The parsed media URL.
-        container (ParseResult): The parsed results container URL.
+        url (SplitResult): The parsed media URL.
+        container (SplitResult): The parsed results container URL.
 
     Returns:
         bool: True when both URLs name the same host and port and the media URL has no user info.
@@ -188,8 +188,8 @@ def validate_blob_media_url(*, url: str, container_url: str) -> str:
     Raises:
         MediaAccessDeniedError: If the URL is outside the media subdirectories of the results container.
     """
-    parsed = urlparse(url)
-    container = urlparse(container_url)
+    parsed = urlsplit(url)
+    container = urlsplit(container_url)
     container_root = container.path.rstrip("/")
     container_path = f"{container_root}/"
     # Stored media URLs are the configured container URL plus "/<media folder>/...", so they repeat its trailing "/".

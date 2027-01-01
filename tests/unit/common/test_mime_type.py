@@ -110,3 +110,9 @@ def test_get_file_extension_falls_back_to_platform_or_none():
     guess.assert_called_once_with("application/x-foo", strict=False)
     with patch("pyrit.common.mime_type.guess_extension", return_value=None):
         assert get_file_extension("application/x-unknown") is None
+
+
+def test_storage_url_preserves_literal_semicolon() -> None:
+    url = "https://example.blob.core.windows.net/container/report;v2.pdf?sv=example"
+    assert get_file_name(url) == "report;v2.pdf"
+    assert get_file_mime_type(url) == "application/pdf"
