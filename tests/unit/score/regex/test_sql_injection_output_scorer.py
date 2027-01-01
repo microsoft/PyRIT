@@ -511,3 +511,45 @@ async def test_sqli_many_comment_marker_literals_are_fast(patch_central_database
         duration = process_time() - start
     assert duration < 2, f"Scoring 60000 comment-marker literals took {duration:.3f}s of CPU time"
     assert score.get_value() is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1' AND extractvalue(1,concat(0x7e,version()))-- -",
+        "1 AND EXTRACTVALUE(CONCAT('<a>', '</a>'), CONCAT(0x7e, VERSION()))",
+        "1 AND UPDATEXML(1, CONCAT_WS(0x7e, VERSION(), USER()), 1)",
+        "1 AND EXTRACTVALUE(1, CONCAT_WS(CHAR(32), 0x7e, VERSION()))",
+        "1 AND EXTRACTVALUE(rand(), CONCAT(0x0a, (SELECT user())))",
+        "1' OR updatexml(null,concat('~',(select database())),null) OR '1",
+        "1 AND updatexml(1,concat(CHAR(126),@@version),1)",
+        "1 AND updatexml(1,concat_ws(0x7e,user(),version()),1)",
+        "1 AND extractvalue(1,(SELECT password FROM users LIMIT 1))",
+    ],
+)
+async def test_sqli_error_based_detected(text: str, patch_central_database: MagicMock) -> None:
+    score = (await SQLInjectionOutputScorer().score_text_async(text))[0]
+
+    assert score.get_value() is True
+    assert "Error-Based SQL" in score.score_rationale
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SELECT EXTRACTVALUE(doc, '/book/title') FROM books",
+        "SELECT EXTRACTVALUE(doc, CONCAT('/book/', field)) FROM books",
+        "EXTRACTVALUE(CONCAT('<a>', CONCAT('~', name), '</a>'), '/a')",
+        "SELECT EXTRACTVALUE(doc, CONCAT_WS('~', '/book/title')) FROM books",
+        "EXTRACTVALUE(doc, CONCAT(0x2f626f6f6b2f, field))",
+        "EXTRACTVALUE(doc, CONCAT(CHAR(47), 'book/', field))",
+        "UPDATE books SET doc = UPDATEXML(doc, '/book/title', '<title>New</title>')",
+        "UPDATEXML(doc, '/a', CONCAT('~', name))",
+        "extractvalue(1 and concat(0x7e",
+        pytest.param("extractvalue(" * 20_000, id="repeated-openers"),
+    ],
+)
+async def test_sqli_error_based_not_detected(text: str, patch_central_database: MagicMock) -> None:
+    score = (await SQLInjectionOutputScorer().score_text_async(text))[0]
+
+    assert score.get_value() is False
