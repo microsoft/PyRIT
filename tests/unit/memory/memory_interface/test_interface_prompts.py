@@ -144,6 +144,44 @@ async def test_add_message_pieces_preserves_same_sequence_order(sqlite_instance:
     assert pieces[0].timestamp == pieces[1].timestamp
 
 
+@pytest.mark.parametrize(
+    ("sent_after", "sent_before", "expected"),
+    [
+        (None, "2025-01-01T12:00:00.000001Z", ["second", "third"]),
+        ("2025-01-01T12:00:00.000001Z", None, ["edited", "third"]),
+        ("2025-01-01T17:30:00+05:30", "2025-01-01T12:00:00", ["second"]),
+    ],
+)
+async def test_filter_copied_pieces_by_sent_time_async(
+    *, sqlite_instance: MemoryInterface, sent_after: str | None, sent_before: str | None, expected: list[str]
+) -> None:
+    conversation_id = str(uuid4())
+    # An edit to the first piece puts its sent time after the two unchanged pieces.
+    pieces = [
+        MessagePiece(
+            role="user",
+            conversation_id=conversation_id,
+            sequence=0,
+            original_value=value,
+            timestamp=timestamp,
+            prompt_metadata={"source_piece_id": str(uuid4())},
+        )
+        for value, timestamp in [
+            ("edited", datetime(2025, 1, 2, tzinfo=UTC)),
+            ("second", datetime(2025, 1, 1, 12, tzinfo=UTC)),
+            ("third", datetime(2025, 1, 1, 12, microsecond=1, tzinfo=UTC)),
+        ]
+    ]
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
+
+    result = await sqlite_instance.get_message_pieces_async(
+        conversation_id=conversation_id,
+        sent_after=datetime.fromisoformat(sent_after) if sent_after else None,
+        sent_before=datetime.fromisoformat(sent_before) if sent_before else None,
+    )
+    assert [piece.original_value for piece in result] == expected
+
+
 async def test_add_message_pieces_persists_converter_identifier_graph(sqlite_instance: MemoryInterface):
     target = TargetIdentifier(
         class_name="ConverterTarget",
