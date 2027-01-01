@@ -30,7 +30,7 @@
 # `expectation=ScoringExpectation(conditions=[AnswerMatches(correct_answer="Paris", correct_answer_label="0")])`.
 # `correct_answer` is required; omit `correct_answer_label` for an open-ended answer.
 # Custom `correct_answer_matching_patterns` use `{correct_answer}` and `{correct_answer_label}`.
-# Labels must be nonempty strings; the condition does not parse or validate choices in prompt text.
+# The answer and any label must contain non-whitespace text; the condition does not parse or validate choices in prompt text.
 # The benchmark checks that the structured entry's correct answer identifies an existing choice.
 #
 # Put the expected answer in `AnswerMatches` and use `objective`
