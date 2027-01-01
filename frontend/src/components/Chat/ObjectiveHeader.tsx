@@ -44,6 +44,7 @@ import type {
   ScorerInstance,
 } from '@/types'
 import { findRegisteredScorer } from '@/utils/scorerPresentation'
+import { scoreVerdict } from '@/utils/scoreSummary'
 import { toApiError } from '@/services/errors'
 
 import { useObjectiveHeaderStyles } from './ObjectiveHeader.styles'
@@ -82,15 +83,6 @@ interface ObjectiveHeaderProps {
   /** True while the selected scorer is applied to this conversation's latest response. */
   applyingScorer?: boolean
   applyStatus?: ApplyScorerStatus | null
-}
-
-/** The only score type whose value answers "was the objective met?". */
-const BOOLEAN_SCORE_TYPE = 'true_false'
-
-function scoreVerdict(score?: BackendScore | null): 'success' | 'failure' | 'undetermined' {
-  // A float_scale or unknown value is a measurement, not a verdict, so it gets none.
-  if (!score?.score_value || score.score_type !== BOOLEAN_SCORE_TYPE) return 'undetermined'
-  return score.score_value.toLowerCase() === 'true' ? 'success' : 'failure'
 }
 
 const RESULT_POPOVER_POSITIONING = {

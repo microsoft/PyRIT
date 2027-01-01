@@ -5,6 +5,7 @@ env_akv_ref: []
 initializers:
   - technique
   - name: load_datasets
+    background: false
     args:
       dataset_names:
         - jailbreak_templates

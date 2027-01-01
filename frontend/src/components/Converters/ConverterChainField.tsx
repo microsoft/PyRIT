@@ -121,8 +121,9 @@ export default function ConverterChainField({
           }}
       />
     })}
-    {createOpen && <CreateConverterDialog open onClose={() => setCreateOpen(false)}
-      onCreated={(name: string, isCurrentOpening: boolean) => {
+    {createOpen && <CreateConverterDialog open onClose={() => setCreateOpen(false)} job={{
+      kind: 'create',
+      onCreated: (name: string, isCurrentOpening: boolean) => {
         if (!active.current) return
         if (isCurrentOpening) setCreateOpen(false)
         add(name)
@@ -133,17 +134,18 @@ export default function ConverterChainField({
         }).catch((err: unknown) => {
           if (active.current) setError(toApiError(err).detail)
         })
-      }}
-    />}
-    {settings && <CreateConverterDialog open editing={settings.editing} allowUploads={false}
-      onClose={() => setSettings(undefined)}
-      onCreated={() => { throw new Error('Temporary settings must not register a converter.') }}
-      onTemporary={(spec: SourceInstanceSpec, identifier: ConverterIdentifier) => {
+      },
+    }} />}
+    {settings && <CreateConverterDialog open onClose={() => setSettings(undefined)} job={{
+      kind: 'run',
+      ...settings.editing,
+      allowUploads: false,
+      onTemporary: (spec: SourceInstanceSpec, identifier: ConverterIdentifier) => {
         onChange(value.map((entry, index) => index === settings.index
           ? { ...spec, effective_hash: identifier.hash } : entry))
         setSettings(undefined)
-      }}
-    />}
+      },
+    }} />}
     {saving && saving.generation === generation && <SaveConverterDialog
       converterType={saving.converterType} source={saving.source}
       onClose={() => setSaving(undefined)}

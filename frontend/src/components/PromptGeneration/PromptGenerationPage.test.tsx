@@ -117,7 +117,7 @@ describe('PromptGenerationPage', () => {
     expect(within(panel).getByRole('link', { name: /Run foundry\.assert_policy/ }))
       .toHaveAttribute('href', '/scanner/launch/foundry.assert_policy?dataset=returns_policy')
     expect(within(panel).getByRole('link', { name: 'Browse dataset' }))
-      .toHaveAttribute('href', '/datasets/detail?selection_key=dataset%3Anamed%3Areturns_policy')
+      .toHaveAttribute('href', '/datasets/detail?dataset_name=returns_policy')
     const summary = within(panel).getByTestId('assert-generation-summary')
     expect(within(summary).getByText('11 of 12')).toBeInTheDocument()
     expect(within(summary).getByText('Reviewed and edited: taxonomy')).toBeInTheDocument()
