@@ -116,6 +116,7 @@ class TestDynamicTechniqueReset:
         ("package_name", "scenario_name", "technique_name"),
         [
             ("garak", "Doctor", "DoctorTechnique"),
+            ("airt", "CrossPrincipalMemoryLeakage", "CrossPrincipalMemoryLeakageTechnique"),
             ("airt", "DeletionResidue", "DeletionResidueTechnique"),
             ("airt", "Jailbreak", "JailbreakTechnique"),
         ],

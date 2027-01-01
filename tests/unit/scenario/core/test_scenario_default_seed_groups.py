@@ -41,6 +41,7 @@ _DEFAULT_MAXIMUMS: dict[str, int | str] = {
     "adaptive.text_adaptive": 28,
     "airt.aggregation_leakage": 32,
     "airt.biosafety": 10,
+    "airt.cross_principal_memory_leakage": 48,
     "airt.cyber": 4,
     "airt.decomposition": "all",
     "airt.deletion_residue": 48,
@@ -94,6 +95,7 @@ def technique_catalog() -> Iterator[None]:
 
 #: Scenarios that build every seed group themselves, so a passed list can't run.
 _RUNS_ONLY_ITS_OWN_SEED_GROUPS = {
+    "airt.cross_principal_memory_leakage",
     "airt.deletion_residue",
     "airt.psychosocial",
     "foundry.assert_policy",

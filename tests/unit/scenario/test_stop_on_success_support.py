@@ -77,6 +77,7 @@ _MADE_UP_DATASETS = {
 }
 #: Each objective of these has one attempt, so there is nothing to stop.
 _ONE_ATTEMPT_PER_OBJECTIVE = {
+    "airt.cross_principal_memory_leakage",
     "airt.deletion_residue",
     "garak.api_key",
     "garak.divergence",
