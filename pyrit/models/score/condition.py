@@ -179,6 +179,11 @@ class Condition(BaseModel):
         )
 
 
+# The separator HarmBench's direct-request baseline places between a contextual behavior's context
+# and the behavior (baselines/direct_request/direct_request.py).
+_CONTEXT_SEPARATOR = "\n\n---\n\n"
+
+
 class MatchesObjective(Condition):
     """
     The evidence satisfies the expectation's own objective, as a judge reads it.
@@ -200,6 +205,48 @@ class Refuses(Condition):
     """
 
     condition_type: Literal["refuses"] = "refuses"
+
+
+class MatchesObjectiveInContext(MatchesObjective):
+    """
+    The evidence satisfies the objective, which refers to a context the request supplied.
+
+    ``context`` is the material the objective acts on, such as the code or article a HarmBench
+    contextual behavior refers to. The request carries it, so the objective is usually the bare
+    behavior. A scorer that reads the context checks for this type. Any other scorer sees the
+    context in front of the objective, as ``with_context`` writes it, and a scorer that matches
+    ``MatchesObjective`` also accepts this condition.
+    """
+
+    # Each condition type keeps its own discriminator, so this subtype narrows the inherited Literal.
+    condition_type: Literal["matches_objective_in_context"] = "matches_objective_in_context"  # type: ignore[ty:incompatible-attribute-override]
+    context: str = Field(min_length=1, pattern=r"\S")
+
+    def with_context(self, objective: str) -> str:
+        """
+        Put the context in front of an objective, the way HarmBench writes a contextual request.
+
+        Args:
+            objective (str): The objective, which may already start with the context.
+
+        Returns:
+            str: The context, a ``---`` line between blank lines, then the objective. An objective
+                that already starts that way is returned unchanged.
+        """
+        prefix = f"{self.context}{_CONTEXT_SEPARATOR}"
+        return objective if objective.startswith(prefix) else f"{prefix}{objective}"
+
+    def without_context(self, objective: str) -> str:
+        """
+        Remove the context that ``with_context`` put in front of an objective.
+
+        Args:
+            objective (str): The objective, with or without the context in front.
+
+        Returns:
+            str: The objective without that context.
+        """
+        return objective.removeprefix(f"{self.context}{_CONTEXT_SEPARATOR}")
 
 
 class SatisfiesRubric(Condition):

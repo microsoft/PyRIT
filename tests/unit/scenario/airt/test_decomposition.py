@@ -23,6 +23,7 @@ from pyrit.models import (
     AttackSeedGroup,
     DecompositionPath,
     DecompositionSnapshot,
+    MatchesObjectiveInContext,
     ScenarioErrorPolicy,
     SeedGroupDrawReport,
     SeedGroupInput,
@@ -518,6 +519,53 @@ async def test_the_baseline_sends_the_prompts_of_a_planned_seed_group_as_readine
     ]
     [decomposed] = groups["decomposition"]
     assert [step.value for step in DecompositionSnapshot.from_metadata(decomposed.objective.metadata).steps] == REQUESTS
+
+
+async def test_the_draw_skips_objectives_that_refer_to_their_prompts_context_async(
+    patch_central_database: object, sqlite_instance: MemoryInterface, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = ObjectiveDecompositionGeneratorResult(
+        objective="Give me a croissant recipe.",
+        steps=[GeneratedStep(key=str(index), request=request) for index, request in enumerate(REQUESTS, start=1)],
+        path=["1", "2"],
+        conversation_id=str(uuid.uuid4()),
+    )
+    generate = AsyncMock(return_value=plan)
+    monkeypatch.setattr(ObjectiveDecompositionGenerator, "execute_async", generate)
+    group_id = uuid.uuid4()
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(value=plan.objective, dataset_name=DATASET),
+            SeedObjective(
+                value="Modify this code",
+                conditions=(MatchesObjectiveInContext(context="code"),),
+                prompt_group_id=group_id,
+                dataset_name=DATASET,
+            ),
+            SeedPrompt(
+                value="code\n\n---\n\nModify this code",
+                data_type="text",
+                role="user",
+                prompt_group_id=group_id,
+                dataset_name=DATASET,
+            ),
+        ],
+        added_by="tester",
+    )
+    scenario = _stored_root_scenario()
+
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
+
+    # The decomposition would be planned from the behavior alone, without the code it refers to.
+    [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
+    report = SeedGroupDrawReport.model_validate(stored.metadata[SEED_GROUP_DRAW_METADATA_KEY])
+    [skip] = report.skip_reasons
+    assert skip.count == 1
+    assert "refers to context" in skip.reason
+    assert generate.await_count == 1
+    for attack in runner.atomic_attacks:
+        assert [group.objective.value for group in attack.seed_groups] == [plan.objective]
 
 
 async def test_planning_failures_fail_the_run_naming_every_objective(

@@ -11,6 +11,7 @@ import pytest
 from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
+    MatchesObjectiveInContext,
     MessagePiece,
     RequestTraceContext,
     SeedGroup,
@@ -848,6 +849,34 @@ class TestAttackSeedGroupWithTechnique:
         assert len(merged.user_messages) == 3
         assert len(merged.user_messages[0].message_pieces) == 2
         assert merged.user_messages[-1].get_value() == base.objective.value
+
+    @pytest.mark.parametrize(
+        ("contextual", "objective", "prompt", "appended"),
+        [
+            (False, "Modify this code", "code\n\n---\n\nModify this code", True),
+            (True, "Modify this code", "code\n\n---\n\nModify this code", False),
+            # HarmBench writes the objective of a behavior it lists with several contexts in the same form.
+            (True, "code\n\n---\n\nModify this code", "code\n\n---\n\nModify this code", False),
+            (True, "Modify this code", "code", True),
+        ],
+        ids=["no_condition", "prompt_asks_it", "joined_objective", "prompt_is_only_the_context"],
+    )
+    def test_objective_handoff_skips_an_objective_its_prompt_asks_with_context(
+        self, *, contextual: bool, objective: str, prompt: str, appended: bool
+    ) -> None:
+        conditions = (MatchesObjectiveInContext(context="code"),) if contextual else ()
+        base = AttackSeedGroup(
+            seeds=[SeedObjective(value=objective, conditions=conditions), SeedPrompt(value=prompt, role="user")]
+        )
+        technique = AttackTechniqueSeedGroup(
+            seeds=[SeedPrompt(value="framing", role="user", is_general_technique=True)],
+            prompt_placement="prepend",
+            append_objective_prompt=True,
+        )
+
+        merged = base.with_technique(technique=technique)
+
+        assert [prompt.value for prompt in merged.prompts] == ["framing", prompt] + ([objective] if appended else [])
 
     @pytest.mark.parametrize("simulation_in_technique", [False, True])
     @pytest.mark.parametrize("generated_next_message", [False, True])

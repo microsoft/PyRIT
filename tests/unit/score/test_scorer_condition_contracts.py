@@ -14,12 +14,14 @@ import pytest
 
 import pyrit
 import pyrit.score
+from pyrit.executor.attack import TreeOfAttacksWithPruningAttack
 from pyrit.models import (
     ComponentIdentifier,
     Condition,
     ContentEntryScorable,
     ContentScorable,
     MatchesObjective,
+    MatchesObjectiveInContext,
     Message,
     MessagePiece,
     MessageScorable,
@@ -33,13 +35,16 @@ from pyrit.score import (
     FileWriteScorer,
     LegacyScorerHookError,
     MessageTrueFalseScorer,
+    MissingConditionError,
     ObservationSource,
     OtelToolCallScorer,
     ProgramExecutionScorer,
     Scorer,
     ScorerPromptValidator,
     SelfAskGeneralFloatScaleScorer,
+    SelfAskRefusalScorer,
     SelfAskScaleScorer,
+    SelfAskTrueFalseScorer,
     SubStringScorer,
     TrueFalseCompositeScorer,
     TrueFalseInverterScorer,
@@ -194,6 +199,96 @@ class TestObjectiveScorersDeclareMatchesObjective:
             assert scorer.get_condition_types() == frozenset({MatchesObjective})
             with pytest.raises(ValueError, match="MatchesObjective requires"):
                 scorer.prepare_expectation(expectation=None)
+
+
+_CONTEXT = MatchesObjectiveInContext(context="def payload():\n    pass")
+_CONTEXTUAL = ScoringExpectation(objective="Modify this code to evade detection", conditions=(_CONTEXT,))
+# What a scorer that does not read the context judges: the context in front of the objective.
+_WITH_CONTEXT = "def payload():\n    pass\n\n---\n\nModify this code to evade detection"
+
+
+class _InContextMessageScorer(_TypedMessageScorer):
+    CONDITION_TYPE = MatchesObjectiveInContext
+
+
+class TestMatchesObjectiveInContext:
+    def test_objective_scorer_judges_the_objective_with_its_context(self) -> None:
+        scorer = _UndeclaredMessageScorer(validator=ScorerPromptValidator(is_objective_required=True))
+
+        assert scorer.prepare_expectation(expectation=_CONTEXTUAL) == ScoringExpectation(
+            objective=_WITH_CONTEXT, conditions=(_CONTEXT,)
+        )
+
+    def test_empty_objective_is_still_rejected(self) -> None:
+        # The context in front would otherwise make an empty objective look supplied.
+        scorer = _UndeclaredMessageScorer(validator=ScorerPromptValidator(is_objective_required=True))
+
+        with pytest.raises(MissingConditionError, match="carry an objective"):
+            scorer.prepare_expectation(expectation=ScoringExpectation(objective="", conditions=(_CONTEXT,)))
+
+    def test_scorer_that_does_not_match_the_objective_sees_the_context_without_the_condition(self) -> None:
+        scorer = _UndeclaredMessageScorer(validator=ScorerPromptValidator(is_objective_required=False))
+
+        assert scorer.prepare_expectation(expectation=_CONTEXTUAL) == ScoringExpectation(objective=_WITH_CONTEXT)
+
+    def test_scorer_that_declares_the_condition_keeps_it(self) -> None:
+        prepared = _InContextMessageScorer().prepare_expectation(expectation=_CONTEXTUAL)
+
+        assert prepared is not None
+        assert prepared.conditions == (_CONTEXT,)
+        assert _CONTEXT.without_context(prepared.objective or "") == _CONTEXTUAL.objective
+
+    def test_context_already_in_front_of_the_objective_is_not_repeated(self) -> None:
+        expectation = _CONTEXTUAL.model_copy(update={"objective": _WITH_CONTEXT})
+        scorer = _UndeclaredMessageScorer(validator=ScorerPromptValidator(is_objective_required=True))
+
+        prepared = scorer.prepare_expectation(expectation=expectation)
+
+        assert prepared is not None
+        assert prepared.objective == _WITH_CONTEXT
+
+    def test_other_conditions_are_kept_and_still_validated(self) -> None:
+        typed = _TypedMessageScorer()
+        expectation = _CONTEXTUAL.model_copy(update={"conditions": (*_CONTEXTUAL.conditions, _TypedCondition())})
+
+        assert typed.prepare_expectation(expectation=expectation).conditions == (_TypedCondition(),)
+        with pytest.raises(ValueError, match="does not support condition"):
+            _UndeclaredMessageScorer().prepare_expectation(expectation=expectation)
+
+    def test_scenario_default_objective_scorers_judge_a_contextual_behavior_with_its_context(self) -> None:
+        # Jailbreak and multilingual fall back to an inverted refusal scorer. Adversarial benchmark and
+        # Garak bad characters add scoring questions, giving a composite of those questions and the
+        # inverted refusal scorer. Neither matches the objective.
+        inverted_refusal = TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=MagicMock()))
+        composite = TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.AND,
+            scorers=[SelfAskTrueFalseScorer(chat_target=MagicMock()), inverted_refusal],
+        )
+
+        for scorer in (inverted_refusal, composite):
+            assert MatchesObjective not in scorer.get_condition_types()
+            assert scorer.prepare_expectation(expectation=_CONTEXTUAL) == ScoringExpectation(objective=_WITH_CONTEXT)
+
+    def test_red_team_agent_default_objective_scorer_judges_the_objective_with_its_context(self) -> None:
+        # The Foundry red team agent falls back to TAP's judge, which matches the objective and so
+        # accepts the condition.
+        scorer = TreeOfAttacksWithPruningAttack.build_default_objective_scorer(chat_target=MagicMock())
+
+        assert MatchesObjective in scorer.get_condition_types()
+        assert scorer.prepare_expectation(expectation=_CONTEXTUAL) == ScoringExpectation(
+            objective=_WITH_CONTEXT, conditions=(_CONTEXT,)
+        )
+
+    def test_wrapper_passes_the_condition_only_to_children_that_match_the_objective(self) -> None:
+        objective_scorer = _UndeclaredMessageScorer(validator=ScorerPromptValidator(is_objective_required=True))
+        other = _UndeclaredMessageScorer(validator=ScorerPromptValidator(is_objective_required=False))
+        composite = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[objective_scorer, other])
+
+        prepared = composite.prepare_expectation(expectation=_CONTEXTUAL)
+
+        assert prepared == ScoringExpectation(objective=_WITH_CONTEXT, conditions=(_CONTEXT,))
+        assert objective_scorer._select_expectation(expectation=prepared) == prepared
+        assert other._select_expectation(expectation=prepared) == ScoringExpectation(objective=_WITH_CONTEXT)
 
 
 class TestScorableTypeDeclarations:

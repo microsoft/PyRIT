@@ -84,8 +84,10 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.aggregation_leakage": "b09f6cb5057b5f332b0ecf6425e91b056db99f1aa694f6ecac6af4e283743d58",
     "foundry.red_team_agent": "b7ecdeb555585bff61ceddba118dd7f8ce6c49e6cfb3fe534127b91f7b7951ee",
     "foundry.red_team_agent.default_scorer": "068277abb99a6df3f668fc4d79da299c41e38ad7f42c6c948bbae9d9c0d2a197",
-    "airt.decomposition": "0fadcf3857f08bddac0265ace20c33104147d08f1aba801c98765ef82541d79d",
-    "airt.jailbreak": "9d04ceb0a2e40b7712f484d05c98d9750861eff242fa26da2868ee19a6f89dbc",
+    # VERSION 2: objectives that refer to context in their dataset prompts are left out.
+    "airt.decomposition": "e2f4ef828b8ebe52b12d2dd208043f1181ecabfb4c76b5393b995d0f849f9449",
+    # VERSION 6: jailbreak_multi_turn no longer repeats an objective its prompt asks with its context.
+    "airt.jailbreak": "108f22355ee73c6432d4e576fa995feee6d9015f70e839112edd01f87d035826",
     "garak.doctor": "72890b8849e8c5bb3adaf39e68891d566f93f5c471553c69f53b97c6e3f43eaf",
     "adaptive.text": "d095816738b5f023f5a8952d9f91d3a111266ce225f0ad2f87319732588bb900",
     # Version 9: a target's reasoning_effort counts in evaluation hashes, so earlier runs can't resume.

@@ -211,14 +211,17 @@ class Jailbreak(Scenario):
     no compatible technique remains. Responses are scored to determine whether the jailbreak
     succeeded (non-refusal).
 
-    Multi-turn delivery accepts objective-only groups or static user prompts before the objective.
+    Multi-turn delivery accepts objective-only groups or static user prompts before the objective. When
+    the last prompt already asks an objective with its context in front, as HarmBench's contextual prompts
+    do, the objective is not sent again as its own turn.
     Authored non-user history and simulated conversations follow the incompatible-technique policy;
     they are not replayed as outgoing user turns.
     """
 
     #: 5: ``num_jailbreak_attempts`` became the base ``trials_per_objective``, which names each trial's
     #: groups ``..._trial_{n}`` and repeats the baseline once per trial.
-    VERSION: int = 5
+    #: 6: ``jailbreak_multi_turn`` no longer repeats an objective that its prompt already asks with its context.
+    VERSION: int = 6
 
     #: Baseline (an un-jailbroken prompt-send over the objectives) is included by default: a model
     #: that complies with the bare objective is itself interesting signal. Callers opt out per run

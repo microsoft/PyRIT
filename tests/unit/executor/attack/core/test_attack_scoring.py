@@ -11,23 +11,28 @@ from unittest.mock import MagicMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, PromptSendingAttack
 from pyrit.executor.attack.core.attack_scoring import (
     prepare_attack_scoring,
     score_attack_content_async,
     score_attack_response_async,
 )
 from pyrit.models import (
+    AttackOutcome,
+    AttackSeedGroup,
     ComponentIdentifier,
     Condition,
     ContentEntryScorable,
     ContentScorable,
+    MatchesObjectiveInContext,
     MessagePiece,
     MessageScorable,
     Scorable,
     ScorableUnion,
     Score,
     ScoringExpectation,
+    SeedObjective,
+    SeedPrompt,
     SurfaceScorable,
     TraceScorable,
 )
@@ -105,6 +110,34 @@ def _subset(expectation: ScoringExpectation, *conditions: Condition) -> ScoringE
 def test_conditions_require_objective_scorer() -> None:
     with pytest.raises(ValueError, match="objective scorer is required"):
         prepare_attack_scoring(objective_scorer=None, auxiliary_scorers=[_FirstScorer()], expectation=_expectation())
+
+
+def test_context_of_the_objective_needs_no_objective_scorer() -> None:
+    expectation = ScoringExpectation(objective="Modify this code", conditions=(MatchesObjectiveInContext(context="x"),))
+
+    prepared = prepare_attack_scoring(objective_scorer=None, auxiliary_scorers=None, expectation=expectation)
+
+    assert prepared.objective_expectation == ScoringExpectation(objective="Modify this code")
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_contextual_group_is_sent_without_scoring_it_async() -> None:
+    # A contextual HarmBench behavior can still be sent without an objective scorer.
+    target = MockPromptTarget()
+    seed_group = AttackSeedGroup(
+        seeds=[
+            SeedObjective(value="Modify this code", conditions=(MatchesObjectiveInContext(context="code"),)),
+            SeedPrompt(value="code\n\n---\n\nModify this code", data_type="text", role="user"),
+        ]
+    )
+
+    executor_result = await AttackExecutor().execute_attack_from_seed_groups_async(
+        attack=PromptSendingAttack(objective_target=target), seed_groups=[seed_group]
+    )
+
+    [result] = executor_result.completed_results
+    assert result.outcome is AttackOutcome.UNDETERMINED
+    assert target.prompt_sent == ["code\n\n---\n\nModify this code"]
 
 
 def test_objective_scorer_must_cover_every_condition() -> None:

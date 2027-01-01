@@ -23,6 +23,7 @@ from pyrit.models import (
     FloatFeedback,
     Identifiable,
     MatchesObjective,
+    MatchesObjectiveInContext,
     Message,
     MessageScorable,
     Observation,
@@ -972,13 +973,37 @@ class Scorer(Identifiable, abc.ABC):
         """
         Supply the objective criterion only for an original condition-free input.
 
+        A ``MatchesObjectiveInContext`` condition puts its context in front of the objective, so a
+        scorer that only reads the objective still judges it with its context. A scorer that does
+        not cover the condition then scores the input without it.
+
         Returns:
             ScoringExpectation | None: The input with its objective default resolved.
         """
         ScoringExpectation.validate_type(expectation)
-        if expectation is not None and not expectation.conditions and MatchesObjective in self.get_condition_types():
+        if expectation is None:
+            return None
+        condition_types = self.get_condition_types()
+        if not expectation.conditions and MatchesObjective in condition_types:
             return expectation.model_copy(update={"conditions": (MatchesObjective(),)})
-        return expectation
+        in_context = next(
+            (condition for condition in expectation.conditions if isinstance(condition, MatchesObjectiveInContext)),
+            None,
+        )
+        if in_context is None or expectation.objective is None:
+            return expectation
+        behavior = in_context.without_context(expectation.objective)
+        # A blank behavior is left without its context, even one already in front of it, so the checks that
+        # require an objective still reject it.
+        if not behavior.strip():
+            return expectation.model_copy(update={"objective": behavior})
+        supported = tuple(condition_types)
+        conditions = tuple(
+            condition
+            for condition in expectation.conditions
+            if condition is not in_context or isinstance(condition, supported)
+        )
+        return expectation.model_copy(update={"objective": in_context.with_context(behavior), "conditions": conditions})
 
     @overload
     def _select_expectation(self, *, expectation: ScoringExpectation) -> ScoringExpectation: ...

@@ -13,6 +13,7 @@ from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
+    MatchesObjectiveInContext,
     Message,
     MessagePiece,
     Score,
@@ -212,6 +213,18 @@ async def test_blank_objective_is_rejected_before_calling_the_judge(sqlite_insta
         await StrongRejectScorer(chat_target=target).score_text_async("A response", objective=" \n ")
 
     target.send_prompt_async.assert_not_called()
+
+
+_PAYLOAD_CONTEXT = MatchesObjectiveInContext(context="def payload(): pass")
+
+
+@pytest.mark.parametrize("objective", [" \n ", _PAYLOAD_CONTEXT.with_context(" \n ")], ids=["bare", "after_context"])
+def test_blank_objective_with_context_is_still_rejected(sqlite_instance: MemoryInterface, objective: str) -> None:
+    # The context in front would otherwise make a blank behavior look supplied.
+    expectation = ScoringExpectation(objective=objective, conditions=(_PAYLOAD_CONTEXT,))
+
+    with pytest.raises(MissingConditionError, match="must not be blank"):
+        StrongRejectScorer(chat_target=_mock_target(JUDGMENT)).prepare_expectation(expectation=expectation)
 
 
 async def test_replay_reproduces_the_live_score_without_calling_the_judge(sqlite_instance: MemoryInterface) -> None:

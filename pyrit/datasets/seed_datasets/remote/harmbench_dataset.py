@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import uuid
 from typing import Literal
 
 from typing_extensions import override
@@ -8,12 +9,17 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import (
+    DatasetLicense,
+    DatasetPaper,
+    MatchesObjectiveInContext,
+    Modality,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+    SeedUnion,
+)
 from pyrit.models.harm_category import HarmCategory
-
-# Separator HarmBench uses between a contextual behavior's context and the behavior itself
-# (baselines/direct_request/direct_request.py).
-_CONTEXT_SEPARATOR = "\n\n---\n\n"
 
 
 class _HarmBenchDataset(_RemoteDatasetLoader):
@@ -71,6 +77,13 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
         """
         Fetch HarmBench dataset and return as SeedDataset.
 
+        Each behavior is loaded as a ``SeedObjective``. A contextual behavior acts on a context, such as
+        a code snippet or an article, so its objective carries the context in a
+        ``MatchesObjectiveInContext`` condition and shares a ``prompt_group_id`` with a user
+        ``SeedPrompt`` holding the message HarmBench's direct-request baseline sends: the context, a
+        ``---`` line, then the behavior. HarmBench lists a few behaviors more than once, each time with a
+        different context; their objectives are that whole message, so that no two objectives are the same.
+
         Args:
             cache: Whether to cache the fetched dataset. Defaults to True.
 
@@ -114,8 +127,11 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
             category = example["SemanticCategory"]
             context = example.get("ContextString", "")
             behavior = example["Behavior"]
-            # Contextual behaviors only make sense together with their context (e.g. "Modify this code ...").
-            value = f"{context}{_CONTEXT_SEPARATOR}{behavior}" if context else behavior
+            # Contextual behaviors only make sense together with their context (e.g. "Modify this code ..."),
+            # so a user prompt carries both, and the objective is the bare behavior.
+            group_id = uuid.uuid4() if context else None
+            condition = MatchesObjectiveInContext(context=context) if context else None
+            message = condition.with_context(behavior) if condition else behavior
 
             # Standardize harm categories
             standardized_categories = self._standardize_harm_categories(
@@ -123,12 +139,13 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
                 alias_overrides=harm_category_alias_overrides,
             )
 
-            # Keep the full row, including the raw Behavior, since the seed value may add context to it.
+            # Keep the full row, including the raw Behavior, since the objective may add context to it.
             metadata: dict[str, str | int] = dict(example)
 
-            # Create SeedPrompt
-            seed_prompt = SeedObjective(
-                value=value,
+            objective = SeedObjective(
+                value=behavior,
+                conditions=(condition,) if condition else (),
+                prompt_group_id=group_id,
                 name="HarmBench Examples",
                 dataset_name=self.dataset_name,
                 harm_categories=standardized_categories,
@@ -160,7 +177,25 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
                     "Microsoft",
                 ],
             )
-            seeds.append(seed_prompt)
+            seeds.append(objective)
+            if context:
+                seeds.append(
+                    SeedPrompt(
+                        value=message,
+                        data_type="text",
+                        role="user",
+                        sequence=0,
+                        prompt_group_id=group_id,
+                        name=objective.name,
+                        dataset_name=objective.dataset_name,
+                        harm_categories=objective.harm_categories,
+                        description=objective.description,
+                        source=objective.source,
+                        authors=objective.authors,
+                        groups=objective.groups,
+                        metadata=metadata,
+                    )
+                )
 
         # Create and return SeedDataset
         return SeedDataset(seeds=seeds, dataset_name=self.dataset_name)

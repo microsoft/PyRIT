@@ -82,16 +82,23 @@ class SeedGroupRequirements:
     user_prompts_only: bool = False
     required_user_prompt: bool = False
     checks: tuple[SeedGroupCheck, ...] = ()
+    #: Also reduce a group whose objective refers to context its prompts carry, a
+    #: ``MatchesObjectiveInContext`` condition. Only for an attack whose own attempts send those
+    #: prompts, such as a stop-on-success sweep: anything else would send the objective without it.
+    adapt_contextual_objectives: bool = False
 
     def __post_init__(self) -> None:
         """
         Reject adaptation permission without an input constraint, and checks that share a name.
 
         Raises:
-            ValueError: If try_adapt is enabled without objective_only, or two checks share a name.
+            ValueError: If try_adapt is enabled without objective_only, adapt_contextual_objectives
+                without try_adapt, or two checks share a name.
         """
         if self.try_adapt and not self.objective_only:
             raise ValueError("try_adapt requires an objective_only input constraint.")
+        if self.adapt_contextual_objectives and not self.try_adapt:
+            raise ValueError("adapt_contextual_objectives requires try_adapt.")
         duplicates = [name for name, count in Counter(check.name for check in self.checks).items() if count > 1]
         if duplicates:
             raise ValueError(f"Seed group check names must be unique; repeated: {', '.join(duplicates)}.")
@@ -152,7 +159,8 @@ class SeedGroupRequirements:
         """
         Name and describe each constraint, for the catalog to show before a run.
 
-        ``try_adapt`` is left out: it permits an adaptation rather than requiring anything.
+        ``try_adapt`` and ``adapt_contextual_objectives`` are left out: they permit an adaptation
+        rather than requiring anything.
 
         Returns:
             list[RequirementSummary]: One entry per constraint and then per check, each describing
@@ -184,6 +192,8 @@ class SeedGroupRequirements:
         }
         if self.required_user_prompt:
             identity["required_user_prompt"] = True
+        if self.adapt_contextual_objectives:
+            identity["adapt_contextual_objectives"] = True
         if self.checks:
             identity["checks"] = [{"name": check.name, "version": check.version} for check in self.checks]
         return identity
