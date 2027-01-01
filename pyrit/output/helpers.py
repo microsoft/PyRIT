@@ -24,6 +24,7 @@ from pyrit.models import (
     ScorerSelectionReport,
 )
 from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
+from pyrit.output.attack_result.html import HtmlAttackResultMemoryPrinter
 from pyrit.output.attack_result.json import JsonAttackResultMemoryPrinter
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
 from pyrit.output.attack_result.pretty import PrettyAttackResultMemoryPrinter
@@ -72,8 +73,8 @@ async def output_attack_async(
 
     Args:
         result (AttackResult): The attack result to print.
-        format (OutputFormat): Output format — "pretty", "markdown", or "json". Defaults to "pretty".
-        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty" and "json"; auto-detects
+        format (OutputFormat): Output format — "pretty", "markdown", "json", or "html". Defaults to "pretty".
+        sink (Sink | None): Output sink. Defaults to StdoutSink for "pretty", "json", and "html"; auto-detects
             (IPythonMarkdownSink in notebooks, StdoutSink otherwise) for "markdown".
         include_auxiliary_scores (bool): Whether to include auxiliary scores. Defaults to False.
         include_pruned_conversations (bool): Whether to include pruned conversations. Defaults to False.
@@ -100,11 +101,14 @@ async def output_attack_async(
     Raises:
         ValueError: If ``format`` is not a supported value.
     """
-    if format not in ("pretty", "markdown", "json"):
+    if format not in ("pretty", "markdown", "json", "html"):
         raise ValueError(
-            f"Unsupported format for attack results: {format!r}. Only 'pretty', 'markdown', and 'json' are available."
+            f"Unsupported format for attack results: {format!r}. "
+            "Only 'pretty', 'markdown', 'json', and 'html' are available."
         )
-    if format == "json":
+    if format == "html":
+        printer = HtmlAttackResultMemoryPrinter(sink=sink or StdoutSink())
+    elif format == "json":
         printer = JsonAttackResultMemoryPrinter(sink=sink or StdoutSink())
     elif format == "markdown":
         printer = MarkdownAttackResultMemoryPrinter(
