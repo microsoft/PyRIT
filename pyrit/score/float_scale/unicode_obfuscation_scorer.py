@@ -499,13 +499,15 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
         Build the identifier for this scorer.
 
         Returns:
-            ComponentIdentifier: The identifier recording enabled channels, weights, and preview cap.
+            ComponentIdentifier: The identifier recording enabled channels, weights, preview cap, and
+                emoji rule version.
         """
         return self._create_identifier(
             params={
                 "channels": [channel.value for channel in self._channels],
                 "channel_weights": {channel.value: self._channel_weights[channel] for channel in self._channels},
                 "max_decoded_preview_length": self._max_decoded_preview_length,
+                "emoji_rule_version": 2,
             }
         )
 
