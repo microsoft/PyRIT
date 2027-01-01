@@ -118,7 +118,7 @@ class PromptfooRubricScorer(SelfAskTrueFalseScorer):
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
-            children={"response_handler": self._response_handler.get_identifier()},
+            children=self._response_handler._identifier_children(),
         )
 
     async def _score_piece_with_expectation_async(

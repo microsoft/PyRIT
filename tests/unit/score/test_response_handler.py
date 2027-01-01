@@ -23,7 +23,10 @@ from pyrit.score import (
     CallableResponseHandler,
     CategoryConflictPolicy,
     JsonSchemaResponseHandler,
+    NumericRange,
     ResponseHandler,
+    SelfAskGeneralFloatScaleScorer,
+    SelfAskGeneralTrueFalseScorer,
     SelfAskTrueFalseScorer,
 )
 from pyrit.score.response_handler import (
@@ -431,6 +434,33 @@ def test_self_ask_true_false_scorer_identifier_includes_parsing_version() -> Non
         update={"children": {name: child for name, child in identifier.children.items() if name != "response_handler"}}
     )
     assert ScorerEvaluationIdentifier(without_handler).eval_hash != identifier.eval_hash
+
+
+def test_scorer_identifier_omits_unversioned_callable_handler() -> None:
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    handler = CallableResponseHandler(parser=_top_level_parser)
+
+    # No fingerprint means no stable handler identity and no replay, but live scoring
+    # must keep working, so the scorer identifier simply omits the handler.
+    assert handler._identifier_children() == {}
+    identifier = SelfAskTrueFalseScorer(chat_target=chat_target, response_handler=handler).get_identifier()
+    assert "response_handler" not in identifier.children
+
+    general_true_false = SelfAskGeneralTrueFalseScorer(
+        system_prompt_format_string="Judge: {objective}",
+        chat_target=chat_target,
+        response_handler=CallableResponseHandler(parser=_top_level_parser),
+    ).get_identifier()
+    assert "response_handler" not in general_true_false.children
+
+    general_float_scale = SelfAskGeneralFloatScaleScorer(
+        system_prompt_format_string="Judge: {objective}",
+        scale=NumericRange(minimum_value=0, maximum_value=1),
+        chat_target=chat_target,
+        response_handler=CallableResponseHandler(parser=_top_level_parser),
+    ).get_identifier()
+    assert "response_handler" not in general_float_scale.children
 
 
 def test_callable_response_handler_identifier_includes_output_keys_even_without_replay() -> None:

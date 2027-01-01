@@ -282,7 +282,9 @@ async def test_callable_parser_requires_explicit_version_for_replay_async(
             ),
         ):
             other = SelfAskTrueFalseScorer(chat_target=target, response_handler=handler)
-            with pytest.raises(NonReplayableObservationError, match="handler or category"):
+            with pytest.raises(
+                NonReplayableObservationError, match="handler or category|scorer configuration that acquired it"
+            ):
                 await other.score_observation_async(observation=observation)
     assert target.send_prompt_async.call_count == 1
 
@@ -926,7 +928,7 @@ async def test_judgment_observation_rejects_changed_response_handler_async(
         ),
     )
 
-    with pytest.raises(NonReplayableObservationError, match="handler or category"):
+    with pytest.raises(NonReplayableObservationError, match="scorer configuration that acquired it"):
         await other_scorer.score_observation_async(
             observation=observation,
             expectation=expectation,

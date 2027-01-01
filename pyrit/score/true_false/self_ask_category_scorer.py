@@ -167,7 +167,7 @@ class _ContentClassifierResponseHandler(ResponseHandler):
                 "category_names": sorted(self._category_names),
                 "fallback_category": self._fallback_category,
             },
-            children={"response_handler": self._response_handler.get_identifier()},
+            children=self._response_handler._identifier_children(),
         )
 
     def _replay_identifier(self) -> dict[str, object] | None:
@@ -381,7 +381,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
-            children={"response_handler": self._response_handler.get_identifier()},
+            children=self._response_handler._identifier_children(),
         )
 
     async def _score_piece_with_expectation_async(

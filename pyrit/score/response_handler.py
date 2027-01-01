@@ -203,6 +203,10 @@ def _build_unvalidated_score(
     )
 
 
+class _MissingParserFingerprintError(ValueError):
+    """A callable response handler has no fingerprint to identify it by."""
+
+
 class ResponseHandler(Identifiable, abc.ABC):
     """
     Owns the response contract for a scoring target.
@@ -225,6 +229,24 @@ class ResponseHandler(Identifiable, abc.ABC):
             ComponentIdentifier: The frozen identity snapshot.
         """
         return ComponentIdentifier.of(self)
+
+    def _identifier_children(self) -> dict[str, ComponentIdentifier]:
+        """
+        Return this handler as a scorer-identifier child, when it can identify itself.
+
+        A callable handler without a parser fingerprint cannot be identified, but it can
+        still score; only replay is disabled for it. Omitting it here keeps live scoring
+        working for such handlers, while identifiable handlers are recorded so parsing
+        changes move the scorer identity.
+
+        Returns:
+            dict[str, ComponentIdentifier]: The ``response_handler`` child, or empty when
+                the handler has no stable identity.
+        """
+        try:
+            return {"response_handler": self.get_identifier()}
+        except _MissingParserFingerprintError:
+            return {}
 
     @property
     def json_response_config(self) -> JsonResponseConfig:
@@ -817,10 +839,11 @@ class CallableResponseHandler(ResponseHandler):
             ComponentIdentifier: The frozen identity snapshot.
 
         Raises:
-            ValueError: If the parser has no non-empty explicit behavioral fingerprint.
+            _MissingParserFingerprintError: If the parser has no non-empty explicit
+                behavioral fingerprint.
         """
         if not self._parser_fingerprint or not self._parser_fingerprint.strip():
-            raise ValueError(
+            raise _MissingParserFingerprintError(
                 "parser_fingerprint is required to identify a callable response handler. "
                 "Provide a non-secret, versioned fingerprint for the parser and its behavioral configuration."
             )

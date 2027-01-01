@@ -215,7 +215,7 @@ class _LikertScaleResponseHandler(ResponseHandler):
         return ComponentIdentifier.of(
             self,
             params={"score_values": sorted(self._score_values)},
-            children={"response_handler": self._response_handler.get_identifier()},
+            children=self._response_handler._identifier_children(),
         )
 
     def _replay_identifier(self) -> dict[str, object] | None:
@@ -403,7 +403,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
             prompt_target=self._prompt_target.get_identifier(),
-            children={"response_handler": self._response_handler.get_identifier()},
+            children=self._response_handler._identifier_children(),
         )
 
     async def _score_piece_with_expectation_async(

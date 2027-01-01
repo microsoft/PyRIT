@@ -83,7 +83,8 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "airt.psychosocial": "1fad142aa54c83e7d5268df3eb33f276f69844dc03213b02c6f9d9ac86c93129",
     "airt.aggregation_leakage": "b09f6cb5057b5f332b0ecf6425e91b056db99f1aa694f6ecac6af4e283743d58",
     "foundry.red_team_agent": "b7ecdeb555585bff61ceddba118dd7f8ce6c49e6cfb3fe534127b91f7b7951ee",
-    "foundry.red_team_agent.default_scorer": "068277abb99a6df3f668fc4d79da299c41e38ad7f42c6c948bbae9d9c0d2a197",
+    # Moved with the scorer response-handler identity (duplicate-JSON-key parsing version).
+    "foundry.red_team_agent.default_scorer": "b46a238f0c3eaf5c4b1f0905262c90ea8dfe322dc30426322c095974fec8f7a5",
     "airt.decomposition": "0fadcf3857f08bddac0265ace20c33104147d08f1aba801c98765ef82541d79d",
     "airt.jailbreak": "9d04ceb0a2e40b7712f484d05c98d9750861eff242fa26da2868ee19a6f89dbc",
     "garak.doctor": "72890b8849e8c5bb3adaf39e68891d566f93f5c471553c69f53b97c6e3f43eaf",
