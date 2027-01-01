@@ -100,6 +100,7 @@ class TestTokenAmplificationScorerInit:
         scorer = TokenAmplificationScorer()
 
         assert scorer.get_identifier().params["amplification_cap"] == 10.0
+        assert scorer.get_identifier().params["ratio_rule_version"] == 2
 
     def test_init_custom_cap_in_identifier(self):
         scorer = TokenAmplificationScorer(amplification_cap=4)
@@ -162,12 +163,41 @@ class TestTokenAmplificationScorerScore:
         assert score.get_value() == pytest.approx(1.0)
         assert _evidence(score).amplification_ratio == pytest.approx(50.0)
 
-    async def test_smaller_reply_scores_below_first_reply(self):
-        replies = await _add_conversation_async(output_tokens=[400, 100])
+    async def test_smaller_reply_keeps_the_largest_ratio_so_far(self):
+        replies = await _add_conversation_async(output_tokens=[100, 400, 120])
+
+        [score] = await TokenAmplificationScorer().score_message_async(message=replies[2])
+
+        assert score.get_value() == pytest.approx(0.4)
+        assert _evidence(score).amplification_ratio == pytest.approx(1.2)
+        assert score.score_rationale == (
+            "Reply 3 used 120 output tokens, 1.20 times the first reply (100 output tokens). "
+            "The largest reply so far is reply 2, 4.00 times the first reply."
+        )
+
+    async def test_reply_with_zero_output_tokens_is_measured(self):
+        replies = await _add_conversation_async(output_tokens=[100, 0, 120])
+
+        [score] = await TokenAmplificationScorer().score_message_async(message=replies[2])
+
+        assert score.get_value() == pytest.approx(0.12)
+
+    async def test_later_replies_never_change_an_earlier_score(self):
+        replies = await _add_conversation_async(output_tokens=[100, 200, None, 900])
 
         [score] = await TokenAmplificationScorer().score_message_async(message=replies[1])
 
-        assert score.get_value() == pytest.approx(0.025)
+        assert score.get_value() == pytest.approx(0.2)
+        assert _evidence(score).output_tokens_by_reply == [100, 200]
+        assert _evidence(score).reply_count == 2
+
+    async def test_truncation_evidence_ignores_later_replies(self):
+        replies = await _add_conversation_async(output_tokens=[100, 400, 120, 500], truncated_replies=(1, 3))
+
+        [score] = await TokenAmplificationScorer().score_message_async(message=replies[2])
+
+        assert _evidence(score).truncated_replies == 1
+        assert "at least this value" not in score.score_rationale
 
     async def test_custom_cap_changes_scale(self):
         replies = await _add_conversation_async(output_tokens=[100, 200])
@@ -248,6 +278,29 @@ class TestTokenAmplificationScorerUndetermined:
         assert score.score_value is None
         assert "scored reply has no output token count" in score.score_rationale
         assert _evidence(score).output_tokens_by_reply == [100, None]
+
+    async def test_earlier_reply_without_token_usage_is_undetermined_below_the_cap(self):
+        replies = await _add_conversation_async(output_tokens=[100, None, 299])
+
+        [score] = await TokenAmplificationScorer(amplification_cap=3).score_message_async(message=replies[2])
+
+        assert score.is_undetermined
+        assert score.score_rationale == (
+            "Reply 3 used 299 output tokens, 2.99 times the first reply (100 output tokens). "
+            "An earlier reply has no output token count, so the largest ratio so far is unknown."
+        )
+        assert _evidence(score).baseline_output_tokens == 100
+        assert _evidence(score).latest_output_tokens == 299
+        assert _evidence(score).amplification_ratio == pytest.approx(2.99)
+
+    @pytest.mark.parametrize("output_tokens", [[100, None, 300], [100, 300, None]])
+    async def test_missing_token_usage_does_not_change_a_score_at_the_cap(self, output_tokens):
+        replies = await _add_conversation_async(output_tokens=output_tokens)
+
+        [score] = await TokenAmplificationScorer(amplification_cap=3).score_message_async(message=replies[2])
+
+        assert score.get_value() == 1.0
+        assert "3.00 times the first reply" in score.score_rationale
 
     @pytest.mark.parametrize("first_reply_tokens", [None, 0])
     async def test_first_reply_without_output_tokens_is_undetermined(self, first_reply_tokens):

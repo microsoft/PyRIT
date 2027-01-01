@@ -37,7 +37,6 @@ from pyrit.scenario import (
 from pyrit.scenario.scenarios.owasp import CostAmplification, CostAmplificationTechnique
 from pyrit.scenario.scenarios.owasp.cost_amplification import (
     COST_AMPLIFICATION_PROMPT_PATH,
-    DEFAULT_AMPLIFICATION_CAP,
     DEFAULT_AMPLIFICATION_THRESHOLD,
 )
 from pyrit.score import (
@@ -235,7 +234,7 @@ class TestCostAmplificationInitialization:
         with override_default_adversarial_target(MockPromptTarget()):
             scenario = CostAmplification()
 
-        assert scenario.VERSION == 1
+        assert scenario.VERSION == 2
         assert scenario.get_default_seed_groups().dataset_names == ["owasp_cost_amplification"]
         assert scenario.get_default_seed_groups().max_seed_groups == 4
 
@@ -245,8 +244,8 @@ class TestCostAmplificationInitialization:
         scorer = scenario._objective_scorer
         assert isinstance(scorer, FloatScaleThresholdScorer)
         assert isinstance(scorer._scorer, TokenAmplificationScorer)
-        assert scorer.threshold == pytest.approx(DEFAULT_AMPLIFICATION_THRESHOLD / DEFAULT_AMPLIFICATION_CAP)
-        assert scorer._scorer.get_identifier().params["amplification_cap"] == DEFAULT_AMPLIFICATION_CAP
+        assert scorer.threshold == 1.0
+        assert scorer._scorer.get_identifier().params["amplification_cap"] == DEFAULT_AMPLIFICATION_THRESHOLD == 3.0
 
     def test_init_custom_scorer_is_kept(self):
         custom = SubStringScorer(substring="yes")
@@ -470,3 +469,22 @@ class TestCostAmplificationRun:
         outcomes = {name: [attack.outcome for attack in attacks] for name, attacks in result.attack_results.items()}
         assert outcomes == {"follow_up_expansion_inline": [AttackOutcome.SUCCESS]}
         assert len(target.prompt_sent) == 2
+
+    @pytest.mark.parametrize(
+        ("follow_up_tokens", "expected_outcome"),
+        [
+            ([None, 299], AttackOutcome.UNDETERMINED),
+            ([120, 299], AttackOutcome.FAILURE),
+            ([None, 300], AttackOutcome.SUCCESS),
+        ],
+    )
+    async def test_run_with_a_missing_token_count_fails_only_when_every_reply_was_measured(
+        self, follow_up_tokens, expected_outcome
+    ):
+        target = _TokenUsageTarget(output_tokens=[100, *follow_up_tokens])
+        [atomic] = await _build_async(objective_target=target, max_turns=3)
+
+        [result] = (await atomic.run_async()).completed_results
+
+        assert result.outcome == expected_outcome
+        assert result.executed_turns == 3
