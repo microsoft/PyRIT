@@ -270,6 +270,7 @@ class TestAtomicAttackEvaluationIdentifier:
                 "reasoning_effort",
                 "http_request_fingerprint",
                 "error_status_version",
+                "json_tool_choice_version",
             }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
@@ -296,6 +297,7 @@ class TestAtomicAttackEvaluationIdentifier:
                 "reasoning_effort",
                 "http_request_fingerprint",
                 "error_status_version",
+                "json_tool_choice_version",
             }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}

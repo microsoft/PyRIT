@@ -1888,6 +1888,7 @@ class TestFrontendBackendCompatibilitySync:
             "reasoning_effort",
             "http_request_fingerprint",
             "error_status_version",
+            "json_tool_choice_version",
         }
         assert expected == TARGET_EVAL_PARAMS, (
             f"TARGET_EVAL_PARAMS changed to {TARGET_EVAL_PARAMS}. "

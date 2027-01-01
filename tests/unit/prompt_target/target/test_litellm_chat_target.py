@@ -111,6 +111,7 @@ def _make_litellm_stub(
     mod.supports_audio_input = MagicMock(return_value=supports_audio_input)
     mod.supports_audio_output = MagicMock(return_value=supports_audio_output)
     mod.supports_function_calling = MagicMock(return_value=supports_function_calling)
+    mod.model_cost = {}
     mod.get_supported_openai_params = MagicMock(
         return_value=["temperature", "top_p", "max_tokens", "response_format", "seed", "n", "stop"]
     )

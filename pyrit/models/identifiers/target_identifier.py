@@ -66,6 +66,9 @@ class TargetIdentifier(ComponentIdentifier):
     #: How an HTTP target handles error statuses. Results saved without it can be error pages that were
     #: scored as answers, so it is part of evaluation. It is set by the target, never a constructor argument.
     error_status_version: Annotated[int | None, Evaluate.Include(), Param.Exclude()] = None
+    #: Set when a Claude target asks for thinking. Results saved without it can come from a judge that was forced
+    #: to skip its thinking, so it is part of evaluation. It is set by the target, never a constructor argument.
+    json_tool_choice_version: Annotated[int | None, Evaluate.Include(), Param.Exclude()] = None
     #: Inner targets of a multi-target (e.g., ``RoundRobinTarget``), typed
     #: recursively. An included constructor parameter (the ctor arg is also
     #: ``targets``, a list) resolved by name from the target registry.

@@ -11,7 +11,13 @@ import httpx
 import pytest
 from unit.prompt_target.target.test_litellm_chat_target import _make_litellm_stub, _mock_response, _user_message
 
-from pyrit.models import JsonResponseConfig, Message, MessagePiece
+from pyrit.models import (
+    ComponentIdentifier,
+    JsonResponseConfig,
+    Message,
+    MessagePiece,
+    ObjectiveTargetEvaluationIdentifier,
+)
 from pyrit.prompt_target import ClaudeChatTarget, TargetCapabilities, TargetConfiguration, tool
 from pyrit.registry import TargetRegistry
 
@@ -340,6 +346,111 @@ class TestClaudeChatTarget:
             assert piece.converted_value == "Here is the result."
             assert not any(key.startswith("token_usage_") or key == "finish_reason" for key in piece.prompt_metadata)
         assert post.await_count == 1
+
+    @pytest.mark.parametrize(
+        ("model", "settings", "expected"),
+        [
+            pytest.param("claude-sonnet-4-6", {}, "tool", id="no-thinking"),
+            pytest.param("claude-sonnet-4-6", {"thinking": {"type": "disabled"}}, "tool", id="thinking-disabled"),
+            pytest.param("claude-haiku-4-5", {"reasoning_effort": "none"}, "tool", id="effort-none"),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {"thinking": {"type": "enabled", "budget_tokens": 1024}},
+                "auto",
+                id="extended-thinking",
+            ),
+            pytest.param("claude-sonnet-4-6", {"thinking": {"type": "adaptive"}}, "auto", id="adaptive-thinking"),
+            pytest.param("claude-haiku-4-5", {"reasoning_effort": "low"}, "auto", id="reasoning-effort"),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {"extra_body": {"thinking": {"type": "enabled", "budget_tokens": 1024}}},
+                "auto",
+                id="nested-extended-thinking",
+            ),
+            pytest.param(
+                "claude-sonnet-4-6",
+                {
+                    "thinking": {"type": "enabled", "budget_tokens": 1024},
+                    "extra_body": {"thinking": {"type": "disabled"}},
+                },
+                "tool",
+                id="nested-thinking-disabled",
+            ),
+            pytest.param("claude-rejects-forced", {}, "auto", id="model-rejects-forced-calls"),
+            pytest.param("claude-rejects-forced", {"drop_params": False}, "auto", id="model-rejects-strict"),
+            pytest.param("claude-not-in-model-map", {}, "auto", id="unknown-model"),
+        ],
+    )
+    async def test_json_output_forces_the_formatter_only_when_accepted_async(
+        self, *, model: str, settings: dict[str, Any], expected: str
+    ) -> None:
+        litellm = pytest.importorskip("litellm")
+        from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
+
+        response = httpx.Response(
+            200,
+            request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+            json={
+                "id": "msg_json",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "text", "text": '{"answer": 8}'}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 2},
+            },
+        )
+        rejects_forced = {**litellm.model_cost["claude-sonnet-4-6"], "supports_forced_tool_use": False}
+        with (
+            patch.dict(litellm.model_cost, {"claude-rejects-forced": rejects_forced}),
+            patch.object(AsyncHTTPHandler, "post", new_callable=AsyncMock, return_value=response) as post,
+        ):
+            target = ClaudeChatTarget(
+                model_name=model, api_key="test-key", max_tokens=4096, extra_body_parameters=settings
+            )
+            replies = await target.send_prompt_async(
+                message=MessagePiece(
+                    role="user",
+                    original_value="Return JSON.",
+                    prompt_metadata=JsonResponseConfig(enabled=True).to_metadata(),
+                ).to_message()
+            )
+        body = post.call_args.kwargs["json"]
+        assert body["tool_choice"]["type"] == expected
+        assert [definition["name"] for definition in body["tools"]] == [ClaudeChatTarget._JSON_OUTPUT_TOOL_NAME]
+        assert json.loads(replies[-1].get_value()) == {"answer": 8}
+
+    @pytest.mark.parametrize(
+        "extra_body",
+        [
+            {"thinking": {"type": "adaptive"}},
+            {"reasoning_effort": "high"},
+            {"extra_body": {"thinking": {"type": "adaptive"}}},
+        ],
+        ids=["thinking", "reasoning-effort", "nested-extra-body"],
+    )
+    def test_thinking_judge_matches_neither_its_earlier_results_nor_a_plain_judge(
+        self, extra_body: dict[str, Any]
+    ) -> None:
+        """Results saved without the version can come from a judge that was forced to skip its thinking."""
+        identifier = ClaudeChatTarget(model_name="claude-sonnet-4-6", extra_body_parameters=extra_body).get_identifier()
+        params = {name: value for name, value in identifier.params.items() if name != "json_tool_choice_version"}
+        before = ComponentIdentifier(
+            class_name=identifier.class_name, class_module=identifier.class_module, params=params
+        )
+        plain = ClaudeChatTarget(model_name="claude-sonnet-4-6").get_identifier()
+        eval_hash = ObjectiveTargetEvaluationIdentifier(identifier).eval_hash
+
+        assert identifier.hash != before.hash
+        assert eval_hash != ObjectiveTargetEvaluationIdentifier(before).eval_hash
+        assert eval_hash != ObjectiveTargetEvaluationIdentifier(plain).eval_hash
+
+    @pytest.mark.parametrize("extra_body", [None, {"thinking": {"type": "disabled"}}, {"reasoning_effort": "none"}])
+    def test_judge_without_thinking_keeps_its_identity(self, extra_body: dict[str, Any] | None) -> None:
+        """Its requests didn't change, so saved results still match."""
+        target = ClaudeChatTarget(model_name="claude-sonnet-4-6", extra_body_parameters=extra_body)
+
+        assert "json_tool_choice_version" not in target.get_identifier().params
 
     async def test_real_anthropic_explicit_schema_async(self) -> None:
         pytest.importorskip("litellm")

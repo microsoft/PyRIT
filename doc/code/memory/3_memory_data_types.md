@@ -207,6 +207,8 @@ Earlier versions included some of these headers, so after upgrading, a target th
 
 Every `HTTPTarget` and `HTTPXAPITarget` also gets a new hash after upgrading, because their identifiers now record how they handle error statuses, so register those targets again too. Their evaluation hash changes for the same reason: an earlier result can be an error page that was scored as an answer, so PyRIT doesn't reuse earlier results for these targets, or scorer metrics where one is the judge.
 
+A `ClaudeChatTarget` that asks for thinking also gets a new hash and evaluation hash, because earlier versions could skip its thinking, so register it again too.
+
 ### Composite Identifiers
 
 For atomic attacks, `AtomicAttackIdentifier.build` composes a tree of identifiers:
@@ -260,4 +262,4 @@ A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_targ
 For now, PyRIT doesn't follow these rules in two places:
 
 - **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
-- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, and an HTTP target's request and error-status version.
+- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, an HTTP target's request and error-status version, and the JSON tool-choice version of a Claude target that asks for thinking.
