@@ -31,8 +31,11 @@ These tests cover the new contract:
   persistence -> SQL filter -> objective-target filter -> outcome filter.
 """
 
+import json
 import logging
 import uuid
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -44,7 +47,7 @@ from unit.mocks import MockPromptTarget, make_scenario_context, store_message_as
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.common.utils import to_sha256
-from pyrit.exceptions import ScenarioRunInProgressException
+from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException
 from pyrit.executor.attack import (
     AttackScoringConfig,
     AttackStrategy,
@@ -65,9 +68,11 @@ from pyrit.models import (
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
     ComponentIdentifier,
+    Message,
     MessagePiece,
     ObjectiveTargetEvaluationIdentifier,
     Operation,
+    ScenarioErrorPolicy,
     ScenarioIdentifier,
     ScenarioResult,
     ScenarioRunPlan,
@@ -83,7 +88,7 @@ from pyrit.models import (
     SeedSimulatedConversation,
     TargetIdentifier,
 )
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import HTTPTarget, HTTPXAPITarget, PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
@@ -109,6 +114,7 @@ from pyrit.scenario.scenarios.benchmark.adversarial import (
 from pyrit.score import (
     MessageScorable,
     ScorerRequirements,
+    SubStringScorer,
     TrueFalseCompositeScorer,
     TrueFalseInverterScorer,
     TrueFalseScorer,
@@ -291,12 +297,68 @@ def _prepared_runner(
     """Return a runner as ``prepare_async`` leaves it, for a test of the run alone."""
     runner = ScenarioRunner(bench)
     runner._prepared = True
+    runner._scenario_error_policy = bench.settings.scenario_error_policy
+    runner._planned_objectives = Counter()
     runner.scenario_result_id = scenario_result_id or str(uuid.uuid4())
     runner.atomic_attacks = list(atomic_attacks)
     runner._components = SimpleNamespace(
         settings=bench.settings, technique_checker=SimpleNamespace(adversarial_chat=None)
     )
     return runner
+
+
+class _Model(MockPromptTarget):
+    """An adversarial model that answers as its technique asks, or always raises."""
+
+    def __init__(self, *, name: str, broken: bool) -> None:
+        super().__init__()
+        self.set_model_name(model_name=name)
+        self._broken = broken
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        if self._broken:
+            raise RuntimeError("This model is broken.")
+        reply = json.dumps({"next_message": "hi", "rationale": "r", "last_response_summary": "s"})
+        conversation_id = normalized_conversation[-1].get_piece().conversation_id
+        return [MessagePiece(role="assistant", original_value=reply, conversation_id=conversation_id).to_message()]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("broken", ["model_a", "model_b"])
+async def test_a_broken_model_is_skipped_and_the_others_finish_async(broken: str) -> None:
+    models = ["model_a", "model_b", "model_c"]
+    for name in models:
+        TargetRegistry.get_registry_singleton().instances.register(_Model(name=name, broken=name == broken), name=name)
+    # The objective target answers "default", so each attack that can write a message succeeds on its first turn.
+    bench = AdversarialBenchmark(objective_scorer=SubStringScorer(substring="default"), use_cached=False)
+    bench.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "adversarial_targets": models,
+            "scenario_techniques": [bench.technique_class("red_teaming")],
+            "seed_groups": [group for number in range(10) for group in _harmbench_groups(f"objective {number}")],
+            "max_concurrency": 1,
+            "scenario_error_policy": ScenarioErrorPolicy(),
+        }
+    )
+    runner = ScenarioRunner(bench)
+
+    with pytest.raises(ScenarioPartialFailureException):
+        await runner.run_async()
+
+    [stored] = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[str(runner.scenario_result_id)]
+    )
+    groups = {attack.atomic_attack_name: attack.display_group for attack in runner.atomic_attacks}
+    finished = Counter(
+        groups[name]
+        for name, results in stored.attack_results.items()
+        for result in results
+        if result.outcome is AttackOutcome.SUCCESS
+    )
+    assert finished == {name: 10 for name in models if name != broken}
+    skipped = f"Skipped technique 'red_teaming' for '{broken}': 2 of its 10 attacks had errors"
+    assert skipped in str(stored.error_message)
 
 
 def _make_trials_bench(*, trials: int, use_cached: bool) -> AdversarialBenchmark:
@@ -350,9 +412,9 @@ async def test_cache_reuse_cannot_be_combined_with_trials_async() -> None:
 class TestAdversarialBenchmarkMetadata:
     """Tests for class-level metadata that doesn't depend on any runtime state."""
 
-    def test_version_is_8(self) -> None:
-        """VERSION 8 prevents reuse of runs that substituted TAP's objective judge."""
-        assert AdversarialBenchmark.VERSION == 8
+    def test_version_is_9(self) -> None:
+        """VERSION 9 prevents reuse of runs saved under hashes that ignore a target's reasoning effort."""
+        assert AdversarialBenchmark.VERSION == 9
 
     def test_baseline_attack_policy_is_forbidden(self):
         """A baseline contributes no signal to a model-comparison benchmark, so it is forbidden."""
@@ -1779,6 +1841,38 @@ class TestCollectCachedCompletionPairsWithRealMemory:
         result = await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate])
 
         assert result == set()
+
+    @pytest.mark.parametrize(
+        "make_target",
+        [
+            lambda: HTTPTarget(http_request="POST /v1/chat HTTP/1.1\nHost: example.com\n\n{PROMPT}"),
+            lambda: HTTPXAPITarget(http_url="https://example.com/v1/chat"),
+        ],
+        ids=["HTTPTarget", "HTTPXAPITarget"],
+    )
+    async def test_filters_out_http_results_saved_before_error_statuses_were_checked(
+        self, sqlite_instance, make_target: Callable[[], PromptTarget]
+    ):
+        """An error page could be scored as a success then, so those results run again."""
+        current = make_target().get_identifier()
+        before = ComponentIdentifier(
+            class_name=current.class_name,
+            class_module=current.class_module,
+            params={name: value for name, value in current.params.items() if name != "error_status_version"},
+        )
+        bench = _make_bench_with_real_memory(sqlite_instance, current)
+        candidate = _make_candidate(technique_eval_hash=_technique_eval_hash_for(current))
+        assert _technique_eval_hash_for(before) == candidate.technique_eval_hash
+
+        await _persist_attack_result_async(
+            sqlite_instance, before, outcome=AttackOutcome.SUCCESS, atomic_attack_name="attack_a"
+        )
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == set()
+
+        await _persist_attack_result_async(
+            sqlite_instance, current, outcome=AttackOutcome.SUCCESS, atomic_attack_name="attack_a"
+        )
+        assert await bench._collect_cached_completion_pairs_async(atomic_attacks=[candidate]) == {"attack_a"}
 
     async def test_filters_out_persisted_results_with_different_technique_hash(self, sqlite_instance):
         """A row whose technique eval hash differs is rejected by the SQL filter."""

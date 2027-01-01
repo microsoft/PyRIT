@@ -28,10 +28,6 @@ if TYPE_CHECKING:
         AttackTechniqueFactory,
         ScorerOverridePolicy,
     )
-    from pyrit.scenario.attack_techniques.first_success_atomic_attack_builder import (
-        build_first_success_atomic_attacks_async,
-        estimate_first_success_atomic_attacks,
-    )
     from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
         MatrixAtomicAttackBuilder,
         MatrixCombo,
@@ -80,22 +76,17 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_requirements import (
         ScenarioRequirements,
     )
+    from pyrit.scenario.core.scenario_settings import (
+        INLINE_DATASET_NAME,
+    )
     from pyrit.scenario.core.scenario_target_defaults import (
         get_default_adversarial_target,
         get_default_scorer_target,
         override_default_adversarial_target,
     )
-    from pyrit.scenario.datasets.dataset_configuration import (
-        INLINE_DATASET_NAME,
-        CompoundDatasetAttackConfiguration,
-        DatasetAttackConfiguration,
-        DatasetConfiguration,
+    from pyrit.scenario.datasets.dataset_errors import (
         DatasetConstraintError,
-        DatasetSource,
-        DatasetSourceKind,
         MissingDatasetError,
-        ResolvedDataset,
-        require_nonempty,
     )
     from pyrit.scenario.run.scenario_runner import (
         ScenarioRunner,
@@ -160,14 +151,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackTechnique": "pyrit.scenario.attack_techniques.attack_technique",
     "AttackTechniqueFactory": "pyrit.scenario.attack_techniques.attack_technique_factory",
     "BaselineAttackPolicy": "pyrit.scenario.core.scenario",
-    "CompoundDatasetAttackConfiguration": "pyrit.scenario.datasets.dataset_configuration",
-    "DatasetAttackConfiguration": "pyrit.scenario.datasets.dataset_configuration",
-    "DatasetConfiguration": "pyrit.scenario.datasets.dataset_configuration",
-    "DatasetSource": "pyrit.scenario.datasets.dataset_configuration",
-    "DatasetSourceKind": "pyrit.scenario.datasets.dataset_configuration",
     "ObjectiveScorerSelector": "pyrit.scenario.core.objective_scorer_selector",
     "Parameter": "pyrit.models.parameter",
-    "ResolvedDataset": "pyrit.scenario.datasets.dataset_configuration",
     "ResolvedTechnique": "pyrit.scenario.attack_techniques.technique_checker",
     "Scenario": "pyrit.scenario.core.scenario",
     "ScenarioContext": "pyrit.scenario.core.scenario_context",
@@ -188,14 +173,12 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "owasp": ("pyrit.scenario.scenarios.owasp", None),
     "promptfoo": ("pyrit.scenario.scenarios.promptfoo", None),
     "technique": ("pyrit.scenario.scenarios.technique", None),
-    "build_first_success_atomic_attacks_async": "pyrit.scenario.attack_techniques.first_success_atomic_attack_builder",
-    "estimate_first_success_atomic_attacks": "pyrit.scenario.attack_techniques.first_success_atomic_attack_builder",
     "build_matrix_atomic_attacks_async": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "CONVERTER_MODIFIER_PREFIX": "pyrit.scenario.attack_techniques.technique_tokens",
-    "DatasetConstraintError": "pyrit.scenario.datasets.dataset_configuration",
-    "MissingDatasetError": "pyrit.scenario.datasets.dataset_configuration",
+    "DatasetConstraintError": "pyrit.scenario.datasets.dataset_errors",
+    "MissingDatasetError": "pyrit.scenario.datasets.dataset_errors",
     "ScenarioConfigurationError": "pyrit.models.scenario_readiness",
-    "INLINE_DATASET_NAME": "pyrit.scenario.datasets.dataset_configuration",
+    "INLINE_DATASET_NAME": "pyrit.scenario.core.scenario_settings",
     "MatrixAtomicAttackBuilder": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "MatrixCombo": "pyrit.scenario.attack_techniques.matrix_atomic_attack_builder",
     "ScorerOverridePolicy": "pyrit.scenario.attack_techniques.attack_technique_factory",
@@ -212,7 +195,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "merge_technique_factories": "pyrit.scenario.attack_techniques.technique_resolution",
     "override_default_adversarial_target": "pyrit.scenario.core.scenario_target_defaults",
     "parse_technique_token": "pyrit.scenario.attack_techniques.technique_tokens",
-    "require_nonempty": "pyrit.scenario.datasets.dataset_configuration",
     "resolve_preset_techniques": "pyrit.scenario.attack_techniques.technique_tokens",
     "resolve_technique_factories": "pyrit.scenario.attack_techniques.technique_resolution",
     "resolve_technique_tokens": "pyrit.scenario.attack_techniques.technique_tokens",

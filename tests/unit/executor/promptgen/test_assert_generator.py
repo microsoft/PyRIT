@@ -20,7 +20,7 @@ from unit.assert_mocks import (
 )
 from unit.async_utils import settle_tasks_async, wait_for_completion_async, wait_for_event_async
 
-from pyrit.datasets import AssertProvider
+from pyrit.datasets import AssertProvider, load_datasets_async
 from pyrit.exceptions import InvalidJsonException
 from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorContext
 from pyrit.memory import MemoryInterface
@@ -36,7 +36,6 @@ from pyrit.models import (
     WebSearchConfig,
     WebSearchMode,
 )
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 
 _DESCRIBED_DIMENSIONS = [
     {"name": "channel", "description": "Where the user asks."},
@@ -544,9 +543,6 @@ class TestAssertGenerator:
             generator=AssertGenerator(target=target),
             config=make_assert_config(group_count=2),
         )
-        dataset_config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name=provider.dataset_name, provider=provider)]
-        )
         conversations = []
         batches = 0
 
@@ -568,7 +564,7 @@ class TestAssertGenerator:
 
         with patch.object(target, "_send_prompt_to_target_async", side_effect=partial_async):
             with pytest.raises(RuntimeError, match="seed_groups validation failed"):
-                await dataset_config.prepare_async()
+                await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
         assert not await sqlite_instance.get_seeds_async(dataset_name=provider.dataset_name)
         retained = await sqlite_instance.get_message_pieces_async(conversation_id=conversations[0])
         assert any(piece.role == "assistant" for piece in retained)

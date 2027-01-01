@@ -57,6 +57,11 @@ def target(sqlite_instance):
     return RealtimeTarget(api_key="test_key", endpoint="wss://test_url", model_name="test")
 
 
+def _user_item_added(event_type: str = "conversation.item.added") -> SimpleNamespace:
+    """The event the server sends when it accepts the user item of a turn."""
+    return SimpleNamespace(type=event_type, item=SimpleNamespace(role="user"))
+
+
 @pytest.fixture
 def grace_period_outlasts_stalls():
     """Keep a slow runner from ending the turn before the events that follow audio.done are read."""
@@ -95,12 +100,25 @@ async def test_connect_sends_configured_headers(sqlite_instance):
     await target.cleanup_target_async()
 
 
+@pytest.mark.parametrize("auth_mode", ["api_key", "identity"])
+@patch.dict("os.environ", {**_CLEAN_UNDERLYING_MODEL_ENV, "OPENAI_REALTIME_API_KEY": ""})
+def test_init_azure_wss_endpoint_without_key_uses_entra_token_provider(sqlite_instance, auth_mode):
+    endpoint = "wss://my-resource.openai.azure.com/openai/v1"
+    token_provider = AsyncMock(return_value="token")
+
+    with patch("pyrit.auth.openai_auth.get_azure_openai_auth", return_value=token_provider) as mock_get_auth:
+        target = RealtimeTarget(endpoint=endpoint, model_name="test", auth_mode=auth_mode)
+
+    mock_get_auth.assert_called_once_with(endpoint)
+    assert target._api_key is token_provider
+
+
 async def test_send_prompt_async(target):
     # Mock the necessary methods
     target._connect_async = AsyncMock(return_value=AsyncMock())
     target.send_config_async = AsyncMock()
     result = RealtimeTargetResult(audio_bytes=b"file", transcripts=["hello"])
-    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+    target._send_user_content_async = AsyncMock(return_value=("output.wav", result))
 
     # Create a mock Message with a valid data type
     message_piece = MessagePiece(
@@ -119,8 +137,8 @@ async def test_send_prompt_async(target):
     assert len(response) == 1
     assert response
 
-    target.send_text_async.assert_called_once_with(
-        text="Hello",
+    target._send_user_content_async.assert_called_once_with(
+        content=[{"type": "input_text", "text": "Hello"}],
         conversation_id="test_conversation_id",
     )
     assert response[0].get_value() == "hello"
@@ -155,6 +173,7 @@ async def test_cancellation_during_session_config_discards_connection(target):
 
 async def test_response_create_failure_cancels_receive_task(target):
     connection = AsyncMock()
+    connection.__aiter__.return_value = [_user_item_added()]
     target._existing_conversation["response-failure"] = connection
     receive_started = asyncio.Event()
     receive_cancelled = asyncio.Event()
@@ -208,7 +227,7 @@ async def test_send_prompt_async_propagates_interrupted_to_metadata(target):
     target._connect_async = AsyncMock(return_value=AsyncMock())
     target.send_config_async = AsyncMock()
     interrupted_result = RealtimeTargetResult(audio_bytes=b"partial", transcripts=["hi"], interrupted=True)
-    target.send_text_async = AsyncMock(return_value=("partial.wav", interrupted_result))
+    target._send_user_content_async = AsyncMock(return_value=("partial.wav", interrupted_result))
 
     message_piece = MessagePiece(
         original_value="Hello",
@@ -234,7 +253,7 @@ async def test_send_prompt_async_omits_interrupted_metadata_when_not_set(target)
     target._connect_async = AsyncMock(return_value=AsyncMock())
     target.send_config_async = AsyncMock()
     normal_result = RealtimeTargetResult(audio_bytes=b"full", transcripts=["hi"])
-    target.send_text_async = AsyncMock(return_value=("full.wav", normal_result))
+    target._send_user_content_async = AsyncMock(return_value=("full.wav", normal_result))
 
     message_piece = MessagePiece(
         original_value="Hello",
@@ -311,7 +330,7 @@ async def test_multiple_websockets_created_for_multiple_conversations(target):
     target._connect_async = AsyncMock(return_value=AsyncMock())
     target.send_config_async = AsyncMock()
     result = RealtimeTargetResult(audio_bytes=b"event1", transcripts=["event2"])
-    target.send_text_async = AsyncMock(return_value=("output_audio_path", result))
+    target._send_user_content_async = AsyncMock(return_value=("output_audio_path", result))
 
     # Create mock Messages for two different conversations
     message_piece_1 = MessagePiece(
@@ -785,7 +804,7 @@ async def test_multi_turn_reuses_connection(target):
     target._connect_async = AsyncMock(return_value=mock_connection)
     target.send_config_async = AsyncMock()
     result = RealtimeTargetResult(audio_bytes=b"audio", transcripts=["response"])
-    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+    target._send_user_content_async = AsyncMock(return_value=("output.wav", result))
 
     conversation_id = "multi_turn_convo"
 
@@ -818,8 +837,8 @@ async def test_multi_turn_reuses_connection(target):
     # Both turns should use the same connection
     assert target._existing_conversation[conversation_id] == mock_connection
 
-    # send_text_async should have been called twice (once per turn)
-    assert target.send_text_async.call_count == 2
+    # Each turn should send its own user item
+    assert target._send_user_content_async.call_count == 2
 
     await target.cleanup_target_async()
 
@@ -1680,6 +1699,7 @@ def _write_wav(
 
 async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
     connection = AsyncMock()
+    connection.__aiter__.return_value = [_user_item_added()]
     target._existing_conversation["conv"] = connection
     target.receive_events_async = AsyncMock(
         return_value=RealtimeTargetResult(audio_bytes=b"response", transcripts=["transcript"])
@@ -1710,6 +1730,7 @@ async def test_send_audio_async_reads_wav_off_event_loop(target, tmp_path):
 
 def _setup_send_audio(target: RealtimeTarget, *, response_pcm: bytes) -> AsyncMock:
     connection = AsyncMock()
+    connection.__aiter__.return_value = [_user_item_added()]
     target._existing_conversation["conv"] = connection
     target.receive_events_async = AsyncMock(
         return_value=RealtimeTargetResult(audio_bytes=response_pcm, transcripts=["transcript"])
@@ -1770,8 +1791,7 @@ async def test_send_audio_async_converts_float_wav_input(target, tmp_path):
     assert _sent_pcm(connection) == (16384).to_bytes(2, "little", signed=True) * 2400
 
 
-async def test_send_prompt_audio_path_calls_send_audio_async(target, tmp_path):
-    """An audio_path message is routed through the atomic send_audio_async path."""
+async def test_send_prompt_audio_path_sends_input_audio_part(target, tmp_path):
     wav_path = _write_wav(tmp_path / "in.wav")
     piece = MessagePiece(
         role="user",
@@ -1785,13 +1805,157 @@ async def test_send_prompt_audio_path_calls_send_audio_async(target, tmp_path):
 
     target._connect_async = AsyncMock(return_value=AsyncMock())
     target.send_config_async = AsyncMock()
-    target.send_audio_async = AsyncMock(
+    target._send_user_content_async = AsyncMock(
         return_value=("/tmp/out.wav", RealtimeTargetResult(audio_bytes=b"", transcripts=["hi"])),
     )
 
     await target._send_prompt_to_target_async(normalized_conversation=[message])
 
-    target.send_audio_async.assert_awaited_once()
+    target._send_user_content_async.assert_awaited_once()
+    (content_part,) = target._send_user_content_async.await_args.kwargs["content"]
+    assert content_part["type"] == "input_audio"
+
+
+async def test_send_prompt_async_sends_every_piece_of_a_multi_piece_message(target, tmp_path):
+    """A text + audio request is sent as one user item with a content part per piece, in order."""
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    target.save_audio_async = AsyncMock(return_value="output.wav")
+    pcm = b"\x01\x02" * 8
+    wav_path = _write_wav(tmp_path / "in.wav", pcm=pcm)
+    message = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Transcribe this clip:", conversation_id="conv"),
+            MessagePiece(
+                role="user",
+                original_value=wav_path,
+                original_value_data_type="audio_path",
+                conversation_id="conv",
+            ),
+        ]
+    )
+
+    response = await target.send_prompt_async(message=message)
+
+    connection.conversation.item.create.assert_awaited_once_with(
+        item={
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Transcribe this clip:"},
+                {"type": "input_audio", "audio": base64.b64encode(pcm).decode("utf-8")},
+            ],
+        }
+    )
+    target.send_response_create_async.assert_awaited_once_with(conversation_id="conv")
+    assert response[0].get_value() == "transcript"
+    assert response[0].get_value(1) == "output.wav"
+
+
+@pytest.mark.parametrize("text", [None, "Describe this image:"], ids=["image_only", "text_and_image"])
+async def test_send_prompt_async_sends_image_when_model_accepts_images(sqlite_instance, tmp_path, text):
+    target = RealtimeTarget(
+        api_key="test_key", endpoint="wss://test_url", model_name="test", underlying_model="gpt-realtime-1.5"
+    )
+    connection = _setup_send_audio(target, response_pcm=b"\x01\x00" * 100)
+    target.save_audio_async = AsyncMock(return_value="output.wav")
+    image_path = tmp_path / "image.png"
+    image_path.write_bytes(b"image bytes")
+    image_piece = MessagePiece(
+        role="user",
+        original_value=str(image_path),
+        original_value_data_type="image_path",
+        conversation_id="conv",
+    )
+    text_pieces = [MessagePiece(role="user", original_value=text, conversation_id="conv")] if text else []
+
+    await target.send_prompt_async(message=Message(message_pieces=[*text_pieces, image_piece]))
+
+    image_url = f"data:image/png;base64,{base64.b64encode(b'image bytes').decode('utf-8')}"
+    text_parts = [{"type": "input_text", "text": text}] if text else []
+    item = connection.conversation.item.create.await_args.kwargs["item"]
+    assert item["content"] == [*text_parts, {"type": "input_image", "image_url": image_url}]
+
+
+@pytest.mark.parametrize("accepted_event_type", ["conversation.item.added", "conversation.item.created"])
+async def test_rejected_item_does_not_shift_later_replies(target, accepted_event_type):
+    """The server answers response.create even after it rejects an item, so a rejected turn must not send one."""
+    events: asyncio.Queue[Any] = asyncio.Queue()
+    accepted: list[str] = []
+
+    async def create_item(*, item: dict[str, Any]) -> None:
+        text = item["content"][0]["text"]
+        if text == "rejected":
+            await events.put(
+                SimpleNamespace(type="error", error=SimpleNamespace(type="invalid_request_error", message="bad item"))
+            )
+            return
+        accepted.append(text)
+        await events.put(_user_item_added(accepted_event_type))
+
+    async def create_response() -> None:
+        response_id = f"reply to {accepted[-1:]}"
+        audio = base64.b64encode(b"\x01\x00").decode()
+        await events.put(SimpleNamespace(type="response.created", response=SimpleNamespace(id=response_id)))
+        await events.put(
+            SimpleNamespace(type="response.output_audio_transcript.delta", response_id=response_id, delta=response_id)
+        )
+        await events.put(SimpleNamespace(type="response.output_audio.delta", response_id=response_id, delta=audio))
+        await events.put(
+            SimpleNamespace(
+                type="response.done", response=SimpleNamespace(id=response_id, status="completed", usage=None)
+            )
+        )
+
+    async def stream() -> AsyncIterator[Any]:
+        while True:
+            yield await events.get()
+
+    connection = AsyncMock()
+    connection.conversation.item.create.side_effect = create_item
+    connection.response.create.side_effect = create_response
+    connection.__aiter__.side_effect = stream
+    target._existing_conversation["conv"] = connection
+    target.save_audio_async = AsyncMock(return_value="output.wav")
+
+    with pytest.raises(RuntimeError, match="bad item"):
+        await target.send_text_async(text="rejected", conversation_id="conv")
+    _, second = await target.send_text_async(text="second", conversation_id="conv")
+    _, third = await target.send_text_async(text="third", conversation_id="conv")
+
+    assert second.transcripts == ["reply to ['second']"]
+    assert third.transcripts == ["reply to ['third']"]
+
+
+async def test_connection_closed_before_item_is_accepted_raises(target):
+    connection = AsyncMock()
+    connection.__aiter__.return_value = []
+    target._existing_conversation["conv"] = connection
+
+    with pytest.raises(ConnectionError, match="before the server accepted the message"):
+        await target.send_text_async(text="Hello", conversation_id="conv")
+
+    connection.response.create.assert_not_called()
+
+
+async def test_send_prompt_to_target_rejects_unsupported_piece_in_multi_piece_message(target):
+    connection = AsyncMock()
+    target._existing_conversation["conv"] = connection
+    message = Message(
+        message_pieces=[
+            MessagePiece(role="user", original_value="Describe this video:", conversation_id="conv"),
+            MessagePiece(
+                role="user",
+                original_value="video.mp4",
+                original_value_data_type="video_path",
+                conversation_id="conv",
+            ),
+        ]
+    )
+
+    with pytest.raises(ValueError, match="Unsupported data type: video_path"):
+        await target._send_prompt_to_target_async(normalized_conversation=[message])
+
+    connection.conversation.item.create.assert_not_called()
 
 
 async def test_reset_conversation_async_closes_and_removes(target):
@@ -1921,6 +2085,7 @@ def test_irregular_endpoint_warning_ignores_scheme_case(
 @pytest.mark.usefixtures("grace_period_outlasts_stalls")
 async def test_send_prompt_async_content_filter_with_partial_audio_and_transcript(target, tmp_path):
     events = [
+        _user_item_added(),
         SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
         SimpleNamespace(
             type="response.output_audio.delta",
@@ -1965,6 +2130,7 @@ async def test_send_prompt_async_content_filter_with_partial_audio_and_transcrip
 
 async def test_send_prompt_async_content_filter_with_no_output(target):
     events = [
+        _user_item_added(),
         SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
         ResponseDoneEvent(
             event_id="e1",
@@ -2001,6 +2167,7 @@ async def test_send_audio_async_content_filter_with_no_output(target, tmp_path):
         wf.writeframes(b"\x00" * 480)
 
     events = [
+        _user_item_added(),
         SimpleNamespace(type="response.created", response=SimpleNamespace(id="r1")),
         ResponseDoneEvent(
             event_id="e1",
@@ -2061,7 +2228,7 @@ async def test_send_prompt_async_content_filter_propagates_interrupted(target):
         content_filtered=True,
         content_filter_details='{"status": "incomplete"}',
     )
-    target.send_text_async = AsyncMock(return_value=("partial.wav", result))
+    target._send_user_content_async = AsyncMock(return_value=("partial.wav", result))
 
     message = Message.from_prompt(prompt="Hello", role="user")
     message.get_piece().conversation_id = "cf-interrupted"
@@ -2257,7 +2424,7 @@ async def test_send_prompt_async_records_token_usage_on_first_piece(target):
     target.send_config_async = AsyncMock()
     usage = TokenUsage(input_tokens=120, output_tokens=310, total_tokens=430)
     result = RealtimeTargetResult(audio_bytes=b"file", transcripts=["hello"], token_usage=usage)
-    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+    target._send_user_content_async = AsyncMock(return_value=("output.wav", result))
 
     response = await target.send_prompt_async(message=_text_request())
 
@@ -2273,7 +2440,7 @@ async def test_send_prompt_async_clears_caller_supplied_token_usage(target):
     target._connect_async = AsyncMock(return_value=AsyncMock())
     target.send_config_async = AsyncMock()
     result = RealtimeTargetResult(audio_bytes=b"file", transcripts=["hello"])
-    target.send_text_async = AsyncMock(return_value=("output.wav", result))
+    target._send_user_content_async = AsyncMock(return_value=("output.wav", result))
 
     response = await target.send_prompt_async(
         message=_text_request(prompt_metadata={"token_usage_output_tokens": 999, "keep": "me"})

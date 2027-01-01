@@ -48,7 +48,7 @@ from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
-from pyrit.scenario.datasets.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError
 from pyrit.score import (
     RefusalScorerPaths,
     ScorerPromptValidator,
@@ -151,16 +151,14 @@ class Decomposition(Scenario):
     """
 
     VERSION: int = 1
-    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
+    #: Comparing the ways to decompose an objective needs all of them to run.
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"stop_on_success", "technique_converters"})
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = True
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are
     #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
     #: step only to be blocked again.
     RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-    EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = (
-        "Decomposition selects the original objectives from named datasets itself, leaving out their steps."
-    )
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
     #: The scenario plans plain objectives on the adversarial chat. A decomposition runs a root's steps from its
@@ -467,21 +465,24 @@ class Decomposition(Scenario):
         """
         Replace the objective with its decomposition's root, carrying a snapshot of its tree.
 
-        A saved root is snapshotted as it is. A plain objective is planned first, when there's a planner; the
-        group then holds only the planned root, since the decomposition sends the steps instead.
+        A saved root is snapshotted as it is. A plain objective is planned first, when there's a planner. The
+        group's prompts stay, because the baseline sends them.
 
         Returns:
             AttackSeedGroup: The group, with its root snapshotted; a plain objective without a planner unchanged.
         """
         root = group.objective
         if is_decomposition_root(root):
-            snapshot = await DecompositionAttack.snapshot_root_async(root=root)
-            return AttackSeedGroup(seeds=[snapshot if seed is root else seed for seed in group.seeds])
-        if planner is None:
+            planned = root
+        elif planner is None:
             return group
-        planned = await planner.plan_async(objective=root)
+        else:
+            # The plan's root has the group ID it was saved with, which the group's prompts don't share.
+            planned = (await planner.plan_async(objective=root)).model_copy(
+                update={"prompt_group_id": root.prompt_group_id}
+            )
         snapshot = await DecompositionAttack.snapshot_root_async(root=planned)
-        return AttackSeedGroup(seeds=[snapshot])
+        return AttackSeedGroup(seeds=[snapshot if seed is root else seed for seed in group.seeds])
 
     @classmethod
     def _build_one_prompt_group(cls, *, root_group: AttackSeedGroup, template: SeedPrompt) -> AttackSeedGroup:
@@ -603,9 +604,9 @@ class Decomposition(Scenario):
                 atomic_attack_name=attack_name,
                 # An attack shares one display group across its datasets and repeated objectives.
                 display_group=name if attack_name != name else None,
+                technique_name=name,
                 attack_technique=technique,
                 seed_groups=population,
-                objective_scorer=context.objective_scorer,
                 memory_labels=context.memory_labels,
             )
             for attack_name, population, _ in split_seed_groups(name=f"{name}{suffix}", seed_groups=seed_groups)

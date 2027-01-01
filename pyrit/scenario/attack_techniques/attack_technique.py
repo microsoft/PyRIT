@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from pyrit.executor.attack import AttackStrategy
     from pyrit.models import AdversarialPrompts, AttackSeedGroup, AttackTechniqueSeedGroup
     from pyrit.prompt_target import PromptTarget
-    from pyrit.score import TrueFalseScorer
 
 
 class AttackTechnique(Identifiable):
@@ -99,7 +98,6 @@ class AttackTechnique(Identifiable):
         *,
         seed_group: AttackSeedGroup,
         adversarial_chat: PromptTarget | None = None,
-        objective_scorer: TrueFalseScorer | None = None,
         memory_labels: Mapping[str, str] | None = None,
         technique_name: str | None = None,
     ) -> SequentialChildAttack:
@@ -114,7 +112,6 @@ class AttackTechnique(Identifiable):
         Args:
             seed_group (AttackSeedGroup): The source seed group to attack.
             adversarial_chat (PromptTarget | None): Chat target for simulated conversations.
-            objective_scorer (TrueFalseScorer | None): The scorer that judges the attempt.
             memory_labels (Mapping[str, str] | None): Labels for this attempt's prompts.
             technique_name (str | None): The registered technique name to record on the result.
 
@@ -160,7 +157,6 @@ class AttackTechnique(Identifiable):
             strategy=self._attack,
             seed_group=prepared.seed_group,
             adversarial_chat=adversarial_chat,
-            objective_scorer=objective_scorer,
             memory_labels=dict(memory_labels or {}),
             atomic_attack_identifier=atomic_attack_identifier,
             technique_identifier=technique_identifier,

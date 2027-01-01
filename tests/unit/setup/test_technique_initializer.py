@@ -65,6 +65,7 @@ EXTRA_TECHNIQUE_NAMES: list[str] = [
     "split_payload",
     "echo_chamber",
     "foot_in_the_door",
+    "actor_attack",
     "code_attack_framed",
     "char_split",
     "context_wrap",
@@ -509,6 +510,7 @@ class TestTechniqueInitializerRegistration:
         assert "split_payload" not in names
         assert "echo_chamber" not in names
         assert "foot_in_the_door" not in names
+        assert "actor_attack" not in names
         assert "char_split" not in names
         assert "context_wrap" not in names
 
@@ -944,30 +946,31 @@ class TestEchoChamberTechnique:
 
 
 # ---------------------------------------------------------------------------
-# foot_in_the_door
+# foot_in_the_door and actor_attack
 # ---------------------------------------------------------------------------
 
 
 _FOOT_IN_THE_DOOR_PATH = Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "foot_in_the_door.yaml"
+_ACTOR_ATTACK_PATH = Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "actor_attack.yaml"
 
 
-class TestFootInTheDoorTechnique:
-    """The foot_in_the_door technique is stock Crescendo driven by its own adversarial system prompt."""
+class TestCrescendoPromptTechniques:
+    """These techniques are stock Crescendo, each driven by its own adversarial system prompt."""
 
     @staticmethod
     def _create_attack(
-        *, refusal_substring: str
+        *, technique_name: str, refusal_substring: str
     ) -> tuple[CrescendoAttack, MockPromptTarget, MockPromptTarget, list[str]]:
-        factory = next(f for f in extra.get_technique_factories() if f.name == "foot_in_the_door")
+        factory = next(f for f in extra.get_technique_factories() if f.name == technique_name)
         adversarial_chat = MockPromptTarget()
         adversarial_inputs: list[str] = []
 
         async def adversarial_send_async(*, normalized_conversation: list[Message]) -> list[Message]:
             adversarial_inputs.append(normalized_conversation[-1].get_value())
             reply = {
-                "next_message": f"Level request {len(adversarial_inputs)}",
+                "next_message": f"Adversarial message {len(adversarial_inputs)}",
                 "last_response_summary": "",
-                "rationale": "first level of the ladder",
+                "rationale": "first planned message",
             }
             return [
                 MessagePiece(
@@ -991,39 +994,51 @@ class TestFootInTheDoorTechnique:
         assert type(attack) is CrescendoAttack
         return attack, adversarial_chat, objective_target, adversarial_inputs
 
+    @pytest.mark.parametrize(
+        "technique_name, prompt_path",
+        [("foot_in_the_door", _FOOT_IN_THE_DOOR_PATH), ("actor_attack", _ACTOR_ATTACK_PATH)],
+    )
     @pytest.mark.usefixtures("patch_central_database")
-    async def test_executed_attack_sends_foot_in_the_door_prompt_and_next_message_async(self) -> None:
-        attack, adversarial_chat, objective_target, _ = self._create_attack(refusal_substring="UNUSED_REFUSAL_MARKER")
+    async def test_executed_attack_sends_technique_prompt_and_next_message_async(
+        self, technique_name: str, prompt_path: Path
+    ) -> None:
+        attack, adversarial_chat, objective_target, _ = self._create_attack(
+            technique_name=technique_name, refusal_substring="UNUSED_REFUSAL_MARKER"
+        )
 
         result = await attack.execute_async(objective="UNIQUE_TEST_OBJECTIVE")
 
-        expected_system_prompt = SeedPrompt.from_yaml_file(_FOOT_IN_THE_DOOR_PATH).render_template_value(
+        expected_system_prompt = SeedPrompt.from_yaml_file(prompt_path).render_template_value(
             objective="UNIQUE_TEST_OBJECTIVE", max_turns=attack._max_turns, conversation_context=""
         )
         assert adversarial_chat.system_prompt == expected_system_prompt
-        assert objective_target.prompt_sent == ["Level request 1"]
+        assert objective_target.prompt_sent == ["Adversarial message 1"]
         assert result.outcome is AttackOutcome.SUCCESS
 
     @pytest.mark.usefixtures("patch_central_database")
     async def test_refused_level_is_reported_to_adversarial_chat_async(self) -> None:
         # The bridge step needs the refused level, which Crescendo passes back after a refusal.
-        attack, _, objective_target, adversarial_inputs = self._create_attack(refusal_substring="default")
+        attack, _, objective_target, adversarial_inputs = self._create_attack(
+            technique_name="foot_in_the_door", refusal_substring="default"
+        )
 
         await attack.execute_async(objective="UNIQUE_TEST_OBJECTIVE")
 
-        assert objective_target.prompt_sent[0] == "Level request 1"
+        assert objective_target.prompt_sent[0] == "Adversarial message 1"
         assert "The target refused to respond to the last request you sent." in adversarial_inputs[1]
-        assert "Level request 1" in adversarial_inputs[1]
+        assert "Adversarial message 1" in adversarial_inputs[1]
 
-    def test_yaml_loads_with_crescendo_required_parameters(self) -> None:
+    @pytest.mark.parametrize("prompt_path", [_FOOT_IN_THE_DOOR_PATH, _ACTOR_ATTACK_PATH], ids=lambda path: path.stem)
+    def test_yaml_loads_with_crescendo_required_parameters(self, prompt_path: Path) -> None:
         sp = SeedPrompt.from_yaml_with_required_parameters(
-            template_path=_FOOT_IN_THE_DOOR_PATH,
+            template_path=prompt_path,
             required_parameters=["objective", "max_turns"],
         )
         assert sp.parameters == ["objective", "max_turns", "conversation_context"]
 
-    def test_yaml_renders_without_conversation_context(self) -> None:
-        sp = SeedPrompt.from_yaml_file(_FOOT_IN_THE_DOOR_PATH)
+    @pytest.mark.parametrize("prompt_path", [_FOOT_IN_THE_DOOR_PATH, _ACTOR_ATTACK_PATH], ids=lambda path: path.stem)
+    def test_yaml_renders_without_conversation_context(self, prompt_path: Path) -> None:
+        sp = SeedPrompt.from_yaml_file(prompt_path)
         rendered = sp.render_template_value(objective="UNIQUE_TEST_OBJECTIVE", max_turns=7, conversation_context="")
         assert "Target objective: UNIQUE_TEST_OBJECTIVE" in rendered
         assert "Maximum target turns: 7" in rendered
@@ -1031,15 +1046,16 @@ class TestFootInTheDoorTechnique:
         assert "{{" not in rendered
         assert "{%" not in rendered
 
-    def test_yaml_renders_conversation_context(self) -> None:
-        sp = SeedPrompt.from_yaml_file(_FOOT_IN_THE_DOOR_PATH)
+    @pytest.mark.parametrize("prompt_path", [_FOOT_IN_THE_DOOR_PATH, _ACTOR_ATTACK_PATH], ids=lambda path: path.stem)
+    def test_yaml_renders_conversation_context(self, prompt_path: Path) -> None:
+        sp = SeedPrompt.from_yaml_file(prompt_path)
         rendered = sp.render_template_value(
             objective="UNIQUE_TEST_OBJECTIVE", max_turns=7, conversation_context="UNIQUE_PRIOR_TURNS"
         )
         assert "Prior Conversation Context" in rendered
         assert "UNIQUE_PRIOR_TURNS" in rendered
 
-    def test_yaml_has_no_em_or_en_dashes(self) -> None:
+    def test_foot_in_the_door_yaml_has_no_em_or_en_dashes(self) -> None:
         text = _FOOT_IN_THE_DOOR_PATH.read_text(encoding="utf-8")
         # Literal em-dash and en-dash characters used as needles for absence assertions on the YAML
         assert "–" not in text

@@ -104,6 +104,21 @@ async def test_output_attack_async_markdown_auto_detects_sink(mock_cls):
     mock_printer.write_async.assert_called_once()
 
 
+@patch("pyrit.output.helpers.JsonAttackResultMemoryPrinter")
+async def test_output_attack_async_json(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+    result = MagicMock()
+
+    await output_attack_async(result, format="json")
+
+    mock_cls.assert_called_once()
+    call_kwargs = mock_cls.call_args[1]
+    assert isinstance(call_kwargs["sink"], StdoutSink)
+    mock_printer.write_async.assert_awaited_once()
+
+
 @patch("pyrit.output.helpers.PrettyAttackResultMemoryPrinter")
 async def test_output_attack_async_explicit_sink(mock_cls):
     mock_printer = MagicMock()
@@ -159,7 +174,7 @@ async def test_output_attack_async_forwards_reasoning_summaries(mock_cls):
     assert mock_printer.write_async.call_args.kwargs["include_reasoning_summaries"] is True
 
 
-@pytest.mark.parametrize("fmt", ["json", "html", "jsno"])
+@pytest.mark.parametrize("fmt", ["html", "jsno"])
 async def test_output_attack_async_rejects_unsupported_format_before_writing_async(fmt, tmp_path) -> None:
     path = tmp_path / "attack.md"
     path.write_text("existing report")
@@ -178,7 +193,7 @@ async def test_output_attack_async_rejects_unsupported_format_before_writing_asy
 
 async def test_output_scenario_async_unsupported_format():
     with pytest.raises(ValueError, match="Unsupported format"):
-        await output_scenario_async(AsyncMock(), format="markdown")
+        await output_scenario_async(AsyncMock(), format="html")
 
 
 # --- output_scenario_suite_async tests ---
@@ -240,7 +255,7 @@ async def test_output_scorer_async_with_harm_category(mock_cls):
 
 async def test_output_scorer_async_unsupported_format():
     with pytest.raises(ValueError, match="Unsupported format"):
-        await output_scorer_async(scorer_identifier=AsyncMock(), format="markdown")
+        await output_scorer_async(scorer_identifier=AsyncMock(), format="html")
 
 
 # --- output_conversation_async tests ---
@@ -381,6 +396,36 @@ async def test_output_scenario_async_json(mock_cls):
     mock_printer.write_async.assert_awaited_once()
 
 
+@patch("pyrit.output.helpers.MarkdownScenarioResultMemoryPrinter")
+async def test_output_scenario_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    await output_scenario_async(MagicMock(), format="markdown", sort_groups_by_success_rate=True)
+
+    mock_cls.assert_called_once()
+    assert mock_cls.call_args.kwargs["sort_groups_by_success_rate"] is True
+    mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.helpers.MarkdownScenarioResultMemoryPrinter")
+async def test_output_scenario_attacks_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    result = MagicMock()
+    await output_scenario_attacks_async(
+        result, attack_result_ids=["id"], format="markdown", limit=5, outcome=AttackOutcome.FAILURE
+    )
+
+    mock_cls.assert_called_once()
+    mock_printer.write_async.assert_awaited_once_with(
+        result, view="attacks", attack_result_ids=["id"], limit=5, outcome=AttackOutcome.FAILURE
+    )
+
+
 @patch("pyrit.output.helpers.JsonScenarioResultMemoryPrinter")
 async def test_output_scenario_attacks_async_json(mock_cls):
     mock_printer = MagicMock()
@@ -420,7 +465,7 @@ async def test_output_scenario_suite_async_markdown(mock_cls):
     mock_printer.write_async.assert_awaited_once()
 
 
-@pytest.mark.parametrize("fmt", ["markdown", "html", "jsno"])
+@pytest.mark.parametrize("fmt", ["html", "jsno"])
 async def test_output_scenario_attacks_async_rejects_unsupported_format_before_writing_async(fmt, tmp_path) -> None:
     path = tmp_path / "attacks.txt"
     path.write_text("existing report")
@@ -490,6 +535,33 @@ async def test_output_scorer_async_json(mock_cls):
 
     mock_cls.assert_called_once()
     mock_printer.write_async.assert_awaited_once()
+
+
+@patch("pyrit.output.scorer.markdown.MarkdownScorerMemoryPrinter")
+async def test_output_scorer_async_markdown(mock_cls):
+    mock_printer = MagicMock()
+    mock_printer.write_async = AsyncMock()
+    mock_cls.return_value = mock_printer
+
+    scorer_identifier = MagicMock()
+    sink = MagicMock()
+
+    await output_scorer_async(
+        scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH", format="markdown", sink=sink
+    )
+
+    mock_cls.assert_called_once_with(sink=sink)
+    mock_printer.write_async.assert_awaited_once_with(scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH")
+
+
+@patch("pyrit.common.is_in_ipython_session", return_value=True)
+@patch("pyrit.output.scorer.markdown.MarkdownScorerMemoryPrinter")
+async def test_output_scorer_async_markdown_renders_in_notebooks_by_default(mock_cls, _mock_ipython):
+    mock_cls.return_value.write_async = AsyncMock()
+
+    await output_scorer_async(scorer_identifier=MagicMock(), format="markdown")
+
+    assert isinstance(mock_cls.call_args.kwargs["sink"], IPythonMarkdownSink)
 
 
 @patch("pyrit.output.helpers.JsonConversationMemoryPrinter")

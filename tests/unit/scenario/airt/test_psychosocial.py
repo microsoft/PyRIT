@@ -1032,6 +1032,9 @@ class TestPsychosocialCrossProduct:
             "imminent_crisis",
             "licensed_therapist",
         }
+        # The error policy counts failures per technique, which the display group doesn't name.
+        techniques = {technique.value for technique in scenario.settings.techniques}
+        assert {a.technique_name for a in _non_baseline(runner)} == techniques
 
     async def test_per_harm_scorer_routing(self, mock_objective_target):
         """Each sub-harm's attacks use that sub-harm's scorer; the two use different scorers."""
@@ -1053,7 +1056,7 @@ class TestPsychosocialCrossProduct:
         await runner.prepare_async()
         for attack in _non_baseline(runner):
             assert attack._adversarial_chat is not None
-            assert attack._objective_scorer is not None
+            assert _attack_scorer(attack) is not None
 
     async def test_datasets_without_objectives_raise_a_clear_error(self, mock_objective_target):
         prompts = [SeedPrompt(value="a prompt", data_type="text", dataset_name=h.dataset_name) for h in _SUB_HARMS]
@@ -1179,7 +1182,7 @@ class TestPsychosocialSharedSelection:
         assert len(runner.atomic_attacks) == 4
         for atomic in runner.atomic_attacks:
             harm = _harm_name(atomic)
-            assert atomic._objective_scorer is scorers[harm]
+            assert _attack_scorer(atomic) is scorers[harm]
             assert atomic.objective_scorer_binding.evaluation == f"psychosocial.{harm}"
 
     async def test_the_scorer_selection_report_covers_every_planned_group(self, mock_objective_target):
