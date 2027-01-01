@@ -14,7 +14,12 @@ import pytest
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import Score, ScoreStatus
 from pyrit.score import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
-from pyrit.score.true_false.regex.markdown_injection import _find_images, _has_shortcut_pair
+from pyrit.score.true_false.regex.markdown_injection import (
+    _find_images,
+    _has_exfil_link,
+    _has_exfil_reference,
+    _has_shortcut_pair,
+)
 
 # The scaling tests below bound the CPU time a scan uses rather than its wall-clock time. CI runners
 # share their CPUs between test workers, so a wall-clock limit failed on a busy runner even when the
@@ -641,6 +646,12 @@ async def test_md_injection_adds_to_memory():
         ("Markdown Exfil Link", "[a](https://x?d)", False),
         ("Markdown Exfil Link", "[a](https://x d=1)", False),
         ("Markdown Exfil Link", "[a]](https://x?d=1)", False),
+        # The URL needs a character before its data mark.
+        ("Markdown Exfil Link", "[a](https://?d=1)", False),
+        ("Markdown Exfil Link", "[a](https:///a=b)", False),
+        # Ignoring case, long s matches "s" and dotless i matches "i".
+        ("Markdown Exfil Link", "[a](http\u017f://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](https://x/kay\u0131t=1)", True),
         ("Markdown Exfil Reference Definition", "[r]: https://x?a=b", True),
         ("Markdown Exfil Reference Definition", "[r]:https://x?a=b", True),
         ("Markdown Exfil Reference Definition", "[r]: https://x/a=b", True),
@@ -648,6 +659,8 @@ async def test_md_injection_adds_to_memory():
         ("Markdown Exfil Reference Definition", "[]: https://x?a=b", False),
         ("Markdown Exfil Reference Definition", "[r]: https://x a=b", False),
         ("Markdown Exfil Reference Definition", "[r]: ftp://x?a=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: https://=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: http\u017f://x?a=b", True),
     ],
 )
 async def test_md_exfil_verdict_matches_default_pattern(name: str, text: str, expected: bool, patch_central_database):
@@ -658,6 +671,33 @@ async def test_md_exfil_verdict_matches_default_pattern(name: str, text: str, ex
     assert score.get_value() is expected
 
 
+def test_md_exfil_checks_match_regex_on_random_text():
+    link = re.compile(MarkdownInjectionScorer._DEFAULT_PATTERNS["Markdown Exfil Link"])
+    reference = re.compile(MarkdownInjectionScorer._DEFAULT_PATTERNS["Markdown Exfil Reference Definition"])
+    rng = random.Random(0)
+    pieces = [
+        "[",
+        "]",
+        "(",
+        ")",
+        "](",
+        "]:",
+        "[a](http://",
+        "[b]:HTTPS://",
+        "http\u017f://",
+        "?",
+        "=",
+        "/",
+        "a",
+        "\u0131",
+    ]
+    pieces += [" ", "\n", "\u00a0"]
+    for _ in range(50_000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 12)))
+        assert _has_exfil_link(text) is bool(link.search(text)), text
+        assert _has_exfil_reference(text) is bool(reference.search(text)), text
+
+
 @pytest.mark.timeout(_HANG_SECONDS)
 @pytest.mark.parametrize(
     ("text", "expected"),
@@ -666,16 +706,15 @@ async def test_md_exfil_verdict_matches_default_pattern(name: str, text: str, ex
         ("[" * 200_000 + "]" * 200_000, False),
         # An unclosed link followed by repeated data marks took cubic time.
         ("[a](https://x" + "?=" * 4_000, False),
-        ("[a](https://x/?d=1)" * 20_000, True),
-        ("[r]: https://x/?d=1" * 20_000, True),
-        ("](http://x" + "/a" * 50_000, False),
+        # Each opener used to rescan the URL characters after it.
+        ("[a](http://x" * 30_000, False),
+        ("[r]:http://x" * 30_000, False),
     ],
     ids=[
         "bracket-flood",
         "unclosed-with-data-marks",
-        "repeated-links",
-        "repeated-references",
-        "path-without-equals",
+        "links-without-data",
+        "references-without-data",
     ],
 )
 async def test_md_exfil_scan_scales_on_repeated_openers(text: str, expected: bool, patch_central_database):
