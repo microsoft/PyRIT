@@ -157,6 +157,8 @@ class VideoHelper:
         if not frames:
             raise ValueError("No frames extracted from video for scoring.")
 
+        # A separate conversation keeps the frames out of the one being scored: the target never sent them.
+        frames_conversation_id = str(uuid.uuid4())
         image_requests = []
 
         for frame in frames:
@@ -171,7 +173,7 @@ class VideoHelper:
                 original_prompt_id=original_prompt_id,
                 converted_value=frame,
                 converted_value_data_type="image_path",
-                conversation_id=message_piece.conversation_id,
+                conversation_id=frames_conversation_id,
             )
             response = piece.to_message()
             image_requests.append(response)
@@ -342,7 +344,8 @@ class VideoHelper:
                 original_prompt_id=original_prompt_id,
                 converted_value=audio_path,
                 converted_value_data_type="audio_path",
-                conversation_id=message_piece.conversation_id,
+                # As with the frames, the target never sent this as a turn of its own.
+                conversation_id=str(uuid.uuid4()),
             )
 
             audio_message = audio_piece.to_message()
