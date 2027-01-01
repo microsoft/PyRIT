@@ -291,7 +291,7 @@ async def test_braille_converter_hyphen_resets_number_mode(prompt, expected):
     ],
     ids=["around-letter", "call", "around-number", "letter-after-closing"],
 )
-async def test_braille_converter_parentheses_are_distinct(prompt, expected):
+async def test_braille_converter_parentheses_are_distinct_async(prompt: str, expected: str) -> None:
     """Round parentheses are two-cell UEB signs (section 7, Punctuation): dot 5 with dots 126 opens and
     dot 5 with dots 345 closes. One shared cell for both (dots 2356) leaves the reader
     unable to tell an opening parenthesis from a closing one. A closing parenthesis ends
