@@ -2872,6 +2872,7 @@ export type ScenarioAttackTechniqueDetails = ScenarioComponentIdentity
 export interface ScenarioProgressResult {
   attack_result_id: string
   conversation_id: string
+  has_decomposition?: boolean
   atomic_group_id: string
   atomic_attack_name: string
   seed_group_id: string
@@ -3104,9 +3105,35 @@ export interface ScenarioOrchestrationParentSummary {
   retries_truncated: boolean
 }
 
+export interface ScenarioDecompositionStep {
+  index: number
+  status: string
+  objective: string | null
+  score: ScenarioProgressScore | null
+  error_message?: string | null
+  attack_result_id: string | null
+  conversation_id: string | null
+}
+
+export interface ScenarioDecompositionAnswer {
+  label: string
+  text: string
+  verdict: string | null
+  decides_outcome: boolean
+}
+
+export interface ScenarioDecompositionDetails {
+  steps: ScenarioDecompositionStep[]
+  answered_count: number
+  answers: ScenarioDecompositionAnswer[]
+  combine_error?: string | null
+}
+
 export interface ScenarioHierarchyNode {
   attack_result_id: string
   conversation_id: string
+  has_decomposition?: boolean
+  decomposition?: ScenarioDecompositionDetails | null
   parent_attack_result_id?: string | null
   /** Absolute position under the immediate parent. */
   child_index?: number | null

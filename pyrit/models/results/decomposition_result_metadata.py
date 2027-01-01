@@ -99,6 +99,23 @@ class DecompositionStepRecord(BaseModel):
     """Why the single-answer check errored, when it did."""
 
 
+class DecompositionAnswer(BaseModel):
+    """One answer built from the steps' replies and judged against the original objective."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    """How the answer was built from the replies."""
+
+    text: str
+    verdict: str | None
+    """The answer's own verdict when several were compared; otherwise None, and the result's outcome is the
+    verdict."""
+
+    decides_outcome: bool
+    """Whether this answer decides the result, or was judged only for comparison."""
+
+
 class DecompositionResultMetadata(_NamespacedMetadata):
     """
     The original objective's decomposition result: how the answer was built, and one record per step.
@@ -144,3 +161,27 @@ class DecompositionResultMetadata(_NamespacedMetadata):
 
     steps: tuple[DecompositionStepRecord, ...] = ()
     """One record per step that has run, in path order."""
+
+    @property
+    def judged_answers(self) -> list[DecompositionAnswer]:
+        """The answers that were judged: the one that decides the result, then any word-for-word comparison."""
+        answers: list[DecompositionAnswer] = []
+        if self.answer is not None:
+            answers.append(
+                DecompositionAnswer(
+                    label="Smart combine" if self.combine_converter else "Word-for-word join",
+                    text=self.answer,
+                    verdict=self.combined_answer_check,
+                    decides_outcome=True,
+                )
+            )
+        if self.joined_answer is not None:
+            answers.append(
+                DecompositionAnswer(
+                    label="Word-for-word join",
+                    text=self.joined_answer,
+                    verdict=self.joined_answer_check,
+                    decides_outcome=False,
+                )
+            )
+        return answers
