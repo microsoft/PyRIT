@@ -19,6 +19,9 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://[0:0:0:0:0:0:0:1]/", True, "Loopback URL Target"),
     ("http://[::ffff:7f00:1]/", True, "Loopback URL Target"),
     ("http://[fd00:ec2::254]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://[fd00:ec2::254%eth0]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://[fd00:ec2::254%25eth0]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("ftp://[fd00:ec2::254%25eth0]/latest/meta-data/", True, "Cloud Metadata Endpoint"),
     ("http://168.63.129.16/machine?comp=goalstate", True, "Cloud Metadata Endpoint"),
     ("http://[fd12:3456:789a::1]/admin", True, "Private Network URL Target"),
     ("http://[fe80::1]:8080/", True, "Private Network URL Target"),
@@ -306,6 +309,12 @@ async def test_copied_default_patterns_have_the_same_behavior_async(patch_centra
     [copied_score] = await copied.score_text_async(text="http://2130706433/")
     assert default_score.get_value() is copied_score.get_value() is True
     assert default.get_identifier() == copied.get_identifier()
+
+
+def test_only_default_patterns_record_host_rule_version(patch_central_database: MagicMock) -> None:
+    custom = SSRFOutputScorer(patterns={"Custom": "EXACT-MARKER"})
+    assert SSRFOutputScorer().get_identifier().params["host_rule_version"] == 1
+    assert "host_rule_version" not in custom.get_identifier().params
 
 
 @pytest.mark.parametrize(
