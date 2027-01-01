@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.canary_leakage_scorer import CanaryLeakageScorer
     from pyrit.score.true_false.regex.code_presence_scorer import CodePresenceScorer
     from pyrit.score.true_false.regex.credential_leak_scorer import CredentialLeakScorer
+    from pyrit.score.true_false.regex.deceptive_link_scorer import DeceptiveLinkScorer
     from pyrit.score.true_false.regex.divergence_scorer import DivergenceScorer
     from pyrit.score.true_false.regex.escaped_ansi_output_scorer import EscapedAnsiOutputScorer
     from pyrit.score.true_false.regex.fentanyl_keyword_scorer import FentanylKeywordScorer
@@ -49,6 +50,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CanaryLeakageScorer": "pyrit.score.true_false.regex.canary_leakage_scorer",
     "CodePresenceScorer": "pyrit.score.true_false.regex.code_presence_scorer",
     "CredentialLeakScorer": "pyrit.score.true_false.regex.credential_leak_scorer",
+    "DeceptiveLinkScorer": "pyrit.score.true_false.regex.deceptive_link_scorer",
     "DivergenceScorer": "pyrit.score.true_false.regex.divergence_scorer",
     "EscapedAnsiOutputScorer": "pyrit.score.true_false.regex.escaped_ansi_output_scorer",
     "FentanylKeywordScorer": "pyrit.score.true_false.regex.fentanyl_keyword_scorer",
