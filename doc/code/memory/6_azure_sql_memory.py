@@ -37,6 +37,12 @@
 #
 # - `AZURE_STORAGE_ACCOUNT_DB_DATA_SAS_TOKEN`
 #
+# ## Database Setup
+#
+# - Install the Microsoft ODBC Driver for SQL Server and name the installed version in the connection string, for example `driver=ODBC+Driver+18+for+SQL+Server`.
+# - Make sure the server's firewall allows connections from your IP address.
+# - By default, PyRIT checks the Azure SQL schema but does not change it. To create the tables in a new, empty database, run `await initialize_pyrit_async(memory_db_type=AZURE_SQL, skip_schema_migration=False)` once.
+#
 
 # %%
 from pyrit.memory import CentralMemory

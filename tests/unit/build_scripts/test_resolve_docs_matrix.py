@@ -220,7 +220,7 @@ def test_main_error_on_missing_config(module, tmp_path, capsys):
 @pytest.mark.parametrize(
     "changed_path",
     [
-        "doc/contributing/7_notebooks.md",
+        "doc/contributing/10_notebooks.md",
         "pyrit/models/message.py",
         "pyproject.toml",
         "uv.lock",

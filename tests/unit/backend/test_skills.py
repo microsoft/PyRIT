@@ -127,6 +127,20 @@ def test_skill_response_fields_exist_in_tool_responses(name: str) -> None:
     assert not missing
 
 
+def test_tool_guide_names_fields_of_the_scenario_run_progress() -> None:
+    operation = next(
+        operation
+        for operation in RestToolset(app=backend_app).operations
+        if operation.name == "get_scenario_run_progress"
+    )
+    document = backend_app.openapi()
+    schema = _response_schema(document, operation)
+    fields = re.findall(r"\b(?:run|summary)\.[a-z_.]+[a-z]", RestToolset.guide(read_only=True))
+
+    assert "summary.techniques.outcomes" in fields
+    assert not [field for field in fields if not _has_path(schema, field.split("."), document["components"]["schemas"])]
+
+
 @pytest.mark.parametrize("name", SKILL_NAMES)
 def test_skill_arguments_are_declared_tool_inputs(name: str) -> None:
     _, body = _read_skill(name)

@@ -1656,7 +1656,7 @@ class Scorer(Identifiable, abc.ABC):
         Score many scorables concurrently.
 
         Batching is concurrency and rate limiting only, so it says nothing about what kind of
-        evidence the scorables hold. ``MessageScorer`` builds its message batch API on this.
+        evidence the scorables hold.
 
         Args:
             scorables (Sequence[Scorable]): The evidence to score.
