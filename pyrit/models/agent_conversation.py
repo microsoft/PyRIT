@@ -22,7 +22,12 @@ from pydantic import (
 
 from pyrit.models.messages.message import Message
 from pyrit.models.messages.message_piece import MessagePiece
-from pyrit.models.messages.tool_content import FunctionArguments, FunctionCallContent, FunctionOutputContent
+from pyrit.models.messages.tool_content import (
+    FunctionArguments,
+    FunctionCallContent,
+    FunctionOutputContent,
+    pair_tool_calls,
+)
 from pyrit.models.target.tool_execution_metadata import ToolExecutionMetadata
 
 
@@ -347,9 +352,9 @@ class CoPyRITAgentMessageDetails(BaseModel):
         Describe each saved message: the operator's agent target, how a turn ended, whether an operator message
         follows an unanswered one, and the tool calls the agent made.
 
-        A saved result answers the latest call before it with its call ID, since a provider can reuse call IDs
-        across rounds. A call failed unless its result shows the tool loop ran it, and its output is neither an
-        MCP ``is_error`` result nor an ``{"error": ...}`` one.
+        A provider can reuse call IDs, so a saved result answers the latest message before it that used its ID,
+        and calls sharing an ID in one message are answered in order. A call failed unless its result shows the
+        tool loop ran it, and its output is neither an MCP ``is_error`` result nor an ``{"error": ...}`` one.
 
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first. Calls are matched to results
@@ -507,22 +512,18 @@ def _arguments(arguments: str) -> dict[str, Any]:
 
 
 def _tool_results(messages: Sequence[Message]) -> list[_ToolResult]:
-    calls: dict[str, tuple[MessagePiece, FunctionArguments]] = {}
     results: list[_ToolResult] = []
-    for piece in (piece for message in messages for piece in message.message_pieces):
-        if piece.converted_value_data_type == "function_call":
-            call = _parse_call(piece)
-            call_id = None if call is None else call.call_id or call.id
-            if call is not None and call_id:
-                calls[call_id] = (piece, call.validated_function())
-            continue
-        if piece.converted_value_data_type != "function_call_output":
-            continue
-        result = _parse_result(piece)
-        answered = None if result is None else calls.get(result.call_id)
-        if result is not None and answered is not None:
+    for call_piece, output_piece in pair_tool_calls(message.message_pieces for message in messages):
+        call = _parse_call(call_piece)
+        result = None if output_piece is None else _parse_result(output_piece)
+        if call is not None and output_piece is not None and result is not None:
             results.append(
-                _ToolResult(call_piece=answered[0], function=answered[1], output_piece=piece, output=result.output)
+                _ToolResult(
+                    call_piece=call_piece,
+                    function=call.validated_function(),
+                    output_piece=output_piece,
+                    output=result.output,
+                )
             )
     return results
 
