@@ -196,13 +196,14 @@ export const useScenarioDetailStyles = makeStyles({
   },
   costEstimateRow: {
     display: 'grid',
-    // Keep the label at least as wide as its longest word so long values wrap beside it.
-    gridTemplateColumns: 'minmax(min-content, 1fr) auto',
+    // A long value wraps beside its name, and a long name leaves room for a short value.
+    gridTemplateColumns: 'fit-content(60%) minmax(0, 1fr)',
     gap: tokens.spacingHorizontalL,
     padding: `${tokens.spacingVerticalS} 0`,
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
     '& > dt': {
       color: tokens.colorNeutralForeground2,
+      overflowWrap: 'anywhere',
     },
     '& > dd': {
       margin: 0,
