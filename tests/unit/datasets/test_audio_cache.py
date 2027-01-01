@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.datasets.seed_datasets.remote._audio_cache import cache_audio_bytes_async
-from pyrit.memory import MemoryInterface
+from pyrit.memory import MemoryInterface, StorageIO
 
 _FACTORY_PATH = "pyrit.datasets.seed_datasets.remote._audio_cache.data_serializer_factory"
 
@@ -22,7 +22,9 @@ def _make_mock_serializer(*, exists: bool = False) -> MagicMock:
     mock_storage_io.path_exists_async = AsyncMock(return_value=exists)
     mock_memory.results_storage_io = mock_storage_io
     mock_serializer._memory = mock_memory
-    mock_serializer.data_sub_directory = "/seed-prompt-entries/audio"
+    mock_serializer.get_data_filename_async = AsyncMock(
+        side_effect=lambda *, file_name: Path("/results/seed-prompt-entries/audio") / file_name
+    )
     mock_serializer.save_data_async = AsyncMock()
     return mock_serializer
 
@@ -45,8 +47,21 @@ async def test_writes_bytes_on_cache_miss_async() -> None:
     with patch(_FACTORY_PATH, return_value=mock_serializer):
         result = await cache_audio_bytes_async(filename="clip.wav", audio_bytes=b"audio-bytes")
 
-    mock_serializer.save_data_async.assert_called_once_with(data=b"audio-bytes", output_filename="clip")
+    mock_serializer.get_data_filename_async.assert_awaited_once_with(file_name="clip.wav")
+    mock_serializer.save_data_async.assert_awaited_once_with(data=b"audio-bytes")
     assert result == str(Path("/results") / "seed-prompt-entries" / "audio" / "clip.wav")
+
+
+async def test_rejects_non_filename_before_audio_cache_lookup_async(sqlite_instance: MemoryInterface) -> None:
+    storage = AsyncMock(spec=StorageIO)
+    with (
+        patch.object(sqlite_instance, "results_storage_io", storage),
+        pytest.raises(ValueError, match="single file name"),
+    ):
+        await cache_audio_bytes_async(filename=r"folder\clip.wav", audio_bytes=b"audio")
+
+    storage.path_exists_async.assert_not_awaited()
+    storage.write_file_async.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

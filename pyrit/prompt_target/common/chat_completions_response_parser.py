@@ -26,14 +26,17 @@ from pyrit.memory import data_serializer_factory
 from pyrit.models import (
     Message,
     MessagePiece,
-    ReasoningContentMetadata,
     TokenLogprobs,
     TokenUsage,
     construct_response_from_request,
     read_usage_int,
     read_usage_value,
 )
-from pyrit.prompt_target.common.utils import set_response_metadata, set_token_usage_metadata
+from pyrit.prompt_target.common.utils import (
+    set_reasoning_metadata,
+    set_response_metadata,
+    set_token_usage_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -365,25 +368,13 @@ def extract_reasoning_content(response: Any) -> str | None:
 
 def capture_reasoning_content(*, pieces: list[MessagePiece], response: Any) -> None:
     """
-    Copy the model's reasoning text into the first piece's metadata.
-
-    Read the stored text with ``ReasoningContentMetadata.from_metadata``. Keeping it in metadata
-    rather than a piece leaves outbound history unchanged. Response pieces inherit the request's
-    metadata, so reasoning is cleared from every piece first.
+    Copy the model's reasoning text into the first piece's metadata (see ``set_reasoning_metadata``).
 
     Args:
         pieces (list[MessagePiece]): The constructed response pieces.
         response (Any): The Chat Completions response object.
     """
-    if not pieces:
-        return
-
-    for piece in pieces:
-        ReasoningContentMetadata.clear_metadata(metadata=piece.prompt_metadata)
-
-    reasoning = extract_reasoning_content(response)
-    if reasoning:
-        pieces[0].prompt_metadata.update(ReasoningContentMetadata(content=reasoning).to_metadata())
+    set_reasoning_metadata(pieces=pieces, reasoning=extract_reasoning_content(response))
 
 
 def capture_token_logprobs(*, pieces: list[MessagePiece], response: Any) -> None:

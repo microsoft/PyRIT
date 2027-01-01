@@ -98,8 +98,8 @@ pyrit> run technique.sweep --target my_target --initializers target scorer --dat
 ### With Runtime Parameters
 
 ```bash
-# Set concurrency and retries
-pyrit> run foundry.red_team_agent --target my_target --initializers target --max-concurrency 10 --max-retries 3
+# Set concurrency, and allow more errors before the run stops
+pyrit> run foundry.red_team_agent --target my_target --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=30
 
 # Add memory labels for tracking
 pyrit> run garak.encoding --target my_target --initializers target --memory-labels '{"experiment":"test1","version":"v2"}'
@@ -126,20 +126,17 @@ and is otherwise kept as a plain name.
 --adversarial-target <name>               Adversarial target name
 --techniques, -t <t1> <t2> ...            Technique names (append ':converter.<name>' to attach converters)
 --max-concurrency <N>                     Maximum concurrent operations
---max-retries <N>                         Budget of unplanned failures before the run fails
+--scenario-error-policy KEY=VALUE ...     When to stop, or skip a technique, because of errors
 --memory-labels <JSON>                    JSON string of labels
 --operation-id <UUID>                     Saved Operation ID (see list-operations)
---datasets <name[:N|:all|:default]> ...   Select dataset sources and optional caps
---max-per-dataset <N|all|default>         Default per-source cap
---max-total <N|all|default>               Combined attack-group cap
---dataset-filters KEY=VALUE ...           Filter tokens (e.g. harm_categories=cyber data_types=text)
+--datasets <name> ...                     Datasets to draw objectives from
+--dataset-filters KEY=VALUE ...           Draw only seed groups that match (e.g. harm_categories=cyber data_types=text)
+--max-objectives <N|all>                  The most objectives to run, from all of them
 --<scenario-flag> <value>                 Scenario-declared parameters (see list-scenarios)
 ```
 
-Deprecated dataset options (cannot be mixed with `--datasets`, `--max-per-dataset`, or `--max-total`):
-
-- `--dataset-names <name> ...` — use `--datasets` instead
-- `--max-dataset-size <N|all|default>` — use `--max-total` instead
+PyRIT draws a random sample of the objectives the run can use, up to `--max-objectives`, and says what
+it kept and skipped. Each objective comes with its own prompts, if it has any; together they're a seed group. Anything you leave out comes from the scenario's default.
 
 ## Backend Run History
 
