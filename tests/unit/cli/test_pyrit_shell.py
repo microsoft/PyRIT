@@ -1473,7 +1473,7 @@ class TestSplitInitializerPaths:
 class TestSplitShellArgs:
     def test_posix_uses_standard_shlex_split(self):
         with patch.object(pyrit_shell.os, "name", "posix"):
-            assert pyrit_shell._split_shell_args('rid-1 --output "/a b/r.html"') == [
+            assert pyrit_shell._split_shell_args(r"rid-1 --output /a\ b/r.html") == [
                 "rid-1",
                 "--output",
                 "/a b/r.html",
