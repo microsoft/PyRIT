@@ -83,6 +83,29 @@ async def test_pretty_blurs_image_bytes_before_display(tmp_path, patch_central_d
     ipython_display.Image.assert_called_once_with(data=b"blurred-bytes")
 
 
+async def test_pretty_skips_unblurred_original_when_preview_fails(
+    tmp_path: Path, patch_central_database, caplog: pytest.LogCaptureFixture
+) -> None:
+    # CMYK JPEGs can be read, but the blurred result cannot be saved as a PNG.
+    source = tmp_path / "figure.jpg"
+    Image.new("CMYK", (8, 8)).save(source)
+    piece = MessagePiece(role="assistant", original_value=str(source), original_value_data_type="image_path")
+    printer = PrettyConversationMemoryPrinter(blur_images=True)
+    serializer = AsyncMock()
+    serializer.read_data_async.return_value = source.read_bytes()
+    display = MagicMock()
+    with (
+        patch("pyrit.common.is_in_ipython_session", return_value=True),
+        patch("pyrit.memory.ImagePathDataTypeSerializer", return_value=serializer),
+        patch.dict("sys.modules", {"IPython.display": display}),
+    ):
+        await printer._display_image_async(piece)
+    serializer.read_data_async.assert_awaited_once()
+    display.Image.assert_not_called()
+    display.display.assert_not_called()
+    assert "skipping inline display" in caplog.text
+
+
 async def test_pretty_does_not_blur_by_default(tmp_path, patch_central_database):
     image_bytes = _make_image_bytes()
     image_path = tmp_path / "img.png"

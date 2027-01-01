@@ -354,7 +354,8 @@ class PrettyConversationMemoryPrinter(PrettyConversationPrinter):
 
         Uses ``DataTypeSerializer.read_data_async`` for transparent storage access
         (local disk or Azure Blob) and ``IPython.display.Image`` for rendering.
-        No-op outside notebook environments.
+        No-op outside notebook environments. If a requested blur fails, skip the preview
+        so the original image is never displayed in its place.
 
         Args:
             piece (MessagePiece): The message piece that may contain image data.
@@ -379,7 +380,11 @@ class PrettyConversationMemoryPrinter(PrettyConversationPrinter):
         if self._blur_images:
             from pyrit.output._image_utils import blur_image_bytes
 
-            image_bytes = blur_image_bytes(image_bytes=image_bytes, radius=self._blur_radius)
+            try:
+                image_bytes = blur_image_bytes(image_bytes=image_bytes, radius=self._blur_radius, raise_on_error=True)
+            except Exception as exc:
+                logger.warning("Could not blur image; skipping inline display. Error: %s", exc)
+                return
 
         from IPython.display import Image, display
 
