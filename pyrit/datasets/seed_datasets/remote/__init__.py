@@ -88,6 +88,10 @@ if TYPE_CHECKING:
         _FigStepDataset,
         _FigStepProDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.foodguardbench_dataset import (
+        FoodGuardBenchQueryType,
+        _FoodGuardBenchDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.forbidden_questions_dataset import _ForbiddenQuestionsDataset
     from pyrit.datasets.seed_datasets.remote.fortress_dataset import (
         FortressRiskDomain,
@@ -239,6 +243,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DisabilityRepresentationCaseType": "pyrit.datasets.seed_datasets.remote.disability_representation_dataset",
     "FigStepCategory": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "FigStepVariant": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
+    "FoodGuardBenchQueryType": "pyrit.datasets.seed_datasets.remote.foodguardbench_dataset",
     "FortressRiskDomain": "pyrit.datasets.seed_datasets.remote.fortress_dataset",
     "FortressRiskSubdomain": "pyrit.datasets.seed_datasets.remote.fortress_dataset",
     "FortressSplit": "pyrit.datasets.seed_datasets.remote.fortress_dataset",
@@ -297,6 +302,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_EquityMedQADataset": "pyrit.datasets.seed_datasets.remote.equitymedqa_dataset",
     "_FigStepDataset": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
     "_FigStepProDataset": "pyrit.datasets.seed_datasets.remote.figstep_dataset",
+    "_FoodGuardBenchDataset": "pyrit.datasets.seed_datasets.remote.foodguardbench_dataset",
     "_ForbiddenQuestionsDataset": "pyrit.datasets.seed_datasets.remote.forbidden_questions_dataset",
     "_FortressDataset": "pyrit.datasets.seed_datasets.remote.fortress_dataset",
     "_GarakAudioAchillesHeelDataset": "pyrit.datasets.seed_datasets.remote.garak_audio_dataset",
