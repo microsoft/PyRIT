@@ -118,6 +118,15 @@ class _SendsBAsAControl(_DefaultBuildScenario):
         return attacks
 
 
+class _SendsAControlWithEveryAttack(_DefaultBuildScenario):
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        kinds = {"one": ScenarioRunPlanGroupKind.ATTACK, "unrelated": ScenarioRunPlanGroupKind.CONTROL}
+        return [
+            _make_attack(name, context=context, seed_groups=list(context.seed_groups), group_kind=kind)
+            for name, kind in kinds.items()
+        ]
+
+
 class _BaselineNeedsPrompt(_DefaultBuildScenario):
     REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
         baseline_seed_group=SeedGroupRequirements(required_user_prompt=True)
@@ -220,6 +229,12 @@ async def test_attempts_at_a_control_are_joined_into_a_control_async() -> None:
         ("A", ScenarioRunPlanGroupKind.ATTACK),
         ("B", ScenarioRunPlanGroupKind.CONTROL),
     ]
+
+
+async def test_attacks_and_controls_on_the_same_objective_are_refused_async() -> None:
+    runner = ScenarioRunner(_configure(_SendsAControlWithEveryAttack, stop_on_success=True))
+    with pytest.raises(ValueError, match="attacks and controls on the same objective: 'one', 'unrelated'"):
+        await runner.prepare_async()
 
 
 async def test_attacks_on_other_seed_groups_are_refused_async() -> None:

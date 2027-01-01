@@ -98,17 +98,27 @@ def test_objective_verdicts_come_from_attacks_only() -> None:
     assert [(objective.techniques, objective.succeeded) for objective in objectives] == [(1, 0), (1, 0)]
 
 
-def test_objective_verdicts_of_repeated_trials_leave_controls_out() -> None:
-    # Every objective succeeds in one trial of the first technique and in none of the second.
+@pytest.mark.parametrize("same_technique", [False, True], ids=["own-technique", "technique-of-the-attack"])
+@pytest.mark.parametrize(("control", "successes"), [("clean", 4), ("leak", 0)])
+def test_objective_verdicts_of_repeated_trials_leave_controls_out(
+    control: str, successes: int, same_technique: bool
+) -> None:
+    # Every objective succeeds in one trial of "leak" and in none of "clean".
     result = make_repeated_trial_scenario_result(objectives=4, trials=3, techniques=("leak", "clean"))
     for group in result.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]["atomic_groups"]:
-        if group["display_group"] == "clean":
+        if group["display_group"] == control:
             group["kind"] = ScenarioRunPlanGroupKind.CONTROL
+        if same_technique:
+            group |= {"technique_name": "sent", "technique_eval_hash": "e-sent"}
+            for attack in result.attack_results[group["atomic_attack_name"]]:
+                attack.attribution_data = {**(attack.attribution_data or {}), "parent_eval_hash": "e-sent"}
 
     verdicts = compute_scenario_statistics(result).attack_objective_verdicts
 
     assert verdicts is not None
-    assert (verdicts.outcomes.successes, verdicts.planned) == (4, 4)
+    assert (verdicts.outcomes.successes, verdicts.planned) == (successes, 4)
+    objectives = scenario_overview(result).objectives
+    assert [(objective.techniques, objective.succeeded) for objective in objectives] == [(1, successes // 4)] * 4
 
 
 async def test_json_report_flags_control_groups() -> None:

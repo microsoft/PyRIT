@@ -713,11 +713,12 @@ def compute_objective_summaries(
     Each trial names its latest result, so clients show the same latest results without choosing
     them from whatever results they have loaded. Trials count errors and retries the way
     ``count_execution_units`` counts a unit, so a display group's objectives add up to its counts.
+    An attack never shares a summary with a control, even when both send the seed with one technique.
 
     Returns:
         list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
     """
-    buckets: dict[tuple[str, str, str, str | None], list[ScenarioRunPlanAtomicGroup]] = {}
+    buckets: dict[tuple[str, str, str, str | None, bool], list[ScenarioRunPlanAtomicGroup]] = {}
     for group in plan.atomic_groups:
         binding = group.objective_scorer_binding
         for seed_id in group.seed_group_ids:
@@ -726,10 +727,11 @@ def compute_objective_summaries(
                 group.technique_label,
                 group.technique_eval_hash,
                 config_hash(binding.model_dump(mode="json")) if binding else None,
+                group.counts_as_attack,
             )
             buckets.setdefault(key, []).append(group)
     summaries: list[ScenarioObjectiveSummary] = []
-    for (seed_id, name, eval_hash, _), groups in buckets.items():
+    for (seed_id, name, eval_hash, *_), groups in buckets.items():
         latest: list[AttackOutcome] = []
         trials: list[ScenarioObjectiveTrial] = []
         for group in groups:
