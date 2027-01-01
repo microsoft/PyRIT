@@ -38,6 +38,7 @@ class JudgmentRequest:
     judgment_replay_identifier: Mapping[str, object] | None = None
     scorable: Scorable | None = None
     scored_message_piece: MessagePiece | None = None
+    joined_pieces: tuple[MessagePiece, ...] = ()
 
 
 class TargetJudge:

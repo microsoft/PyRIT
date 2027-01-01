@@ -99,6 +99,18 @@ def _content_scorable_digest(scorable: ContentScorable) -> str:
     return hashlib.sha256(scorable.value.encode("utf-8")).hexdigest()
 
 
+def _joined_evidence_digest(pieces: tuple[MessagePiece, ...]) -> str | None:
+    """
+    Bind one judgment to the individual inputs in the order they were joined.
+
+    Returns:
+        str | None: The ordered input digest, or None when media replay is deferred.
+    """
+    if any(piece.converted_value_data_type in MEDIA_PATH_DATA_TYPES for piece in pieces):
+        return None
+    return _digest_evidence({"joined": [_message_piece_digest(piece, include_id=True) for piece in pieces]})
+
+
 def _resolved_scored_evidence_digest(
     *,
     scorable: ScorableUnion,
@@ -154,6 +166,8 @@ class ScorerTargetResponsePayload(BaseModel):
     schema_version: Literal[1] = 1
     kind: Literal["scorer_target_response"] = "scorer_target_response"
     scored_piece_id: uuid.UUID
+    # A multi-piece message can include unsupported pieces. Only these inputs formed the judgment.
+    joined_piece_ids: tuple[uuid.UUID, ...] = Field(default=(), exclude_if=lambda ids: not ids)
     message_piece_ids: tuple[uuid.UUID, ...]
     message_piece_digests: tuple[str, ...]
     scored_evidence_digest: str = Field(min_length=64, max_length=64)
@@ -165,6 +179,7 @@ class ScorerTargetResponsePayload(BaseModel):
         *,
         scorable: ScorableUnion,
         scored_piece: MessagePiece | None = None,
+        message_pieces: Mapping[uuid.UUID, MessagePiece] | None = None,
         stored_content: tuple[ContentScorable, str] | None = None,
     ) -> None:
         """
@@ -173,12 +188,17 @@ class ScorerTargetResponsePayload(BaseModel):
         Raises:
             ValueError: If the evidence is missing, modified, or unsupported.
         """
-        digest = _resolved_scored_evidence_digest(
-            scorable=scorable,
-            scored_piece_id=self.scored_piece_id,
-            scored_piece=scored_piece,
-            stored_content=stored_content,
-        )
+        if self.joined_piece_ids:
+            if message_pieces is None or any(piece_id not in message_pieces for piece_id in self.joined_piece_ids):
+                raise ValueError("A scored message piece is missing from the joined judgment.")
+            digest = _joined_evidence_digest(tuple(message_pieces[piece_id] for piece_id in self.joined_piece_ids))
+        else:
+            digest = _resolved_scored_evidence_digest(
+                scorable=scorable,
+                scored_piece_id=self.scored_piece_id,
+                scored_piece=scored_piece,
+                stored_content=stored_content,
+            )
         if digest is None:
             raise ValueError("Media scorer target response observations are deferred.")
         if digest != self.scored_evidence_digest:
@@ -607,6 +627,14 @@ class Observation(BaseModel):
             and self.payload.scored_piece_id not in self.scorable.message_piece_ids
         ):
             raise ValueError("The scored piece must belong to the observation's MessageScorable.")
+        joined = self.payload.joined_piece_ids
+        if joined and (
+            not isinstance(self.scorable, MessageScorable)
+            or joined[0] != self.payload.scored_piece_id
+            or len(set(joined)) != len(joined)
+            or not set(joined).issubset(self.scorable.message_piece_ids)
+        ):
+            raise ValueError("Joined inputs must be distinct pieces of the message starting with the scored piece.")
         return self
 
     @model_validator(mode="after")
@@ -721,7 +749,10 @@ class Observation(BaseModel):
             return self.payload.message_piece_ids
         scored = self.scored_message_piece_id
         response_ids = self.response_message_piece_ids
-        return response_ids if scored is None or scored in response_ids else (*response_ids, scored)
+        if not isinstance(self.payload, ScorerTargetResponsePayload) or scored is None:
+            return response_ids
+        inputs = self.payload.joined_piece_ids or (scored,)
+        return tuple(dict.fromkeys((*response_ids, *inputs)))
 
     @property
     def scorable_content_id(self) -> uuid.UUID | None:
@@ -771,6 +802,7 @@ class Observation(BaseModel):
         payload.validate_scored_evidence(
             scorable=self.scorable,
             scored_piece=message_pieces.get(payload.scored_piece_id),
+            message_pieces=message_pieces,
             stored_content=stored_content,
         )
         for piece_id, expected_digest in zip(payload.message_piece_ids, payload.message_piece_digests, strict=True):

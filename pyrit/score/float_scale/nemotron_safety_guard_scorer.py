@@ -32,9 +32,8 @@ from pyrit.score.system_prompt import _render_system_prompt_template
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from uuid import UUID
 
-    from pyrit.models import MessageScorable, Observation, UnvalidatedScore
+    from pyrit.models import Observation, UnvalidatedScore
     from pyrit.score.observation.execution import _ObservationEvidence
 
 _DEFAULT_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "nemotron_safety_guard" / "nemotron_safety_guard_prompt.yaml"
@@ -180,6 +179,7 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
     RESPONSE_PARSER_FINGERPRINT: ClassVar[str] = "nemotron-safety-guard-response-v3"
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
 
+    _JOINS_SUPPORTED_PIECES = True
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(
         supported_data_types=["text"], supported_roles=["assistant"]
     )
@@ -298,15 +298,16 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
                 response_error=pieces[0].response_error,
             )
         )
-        return await self._score_piece_with_expectation_async(piece, expectation=expectation)
-
-    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[UUID]:
-        """Return only the first supported piece ID, where ``_score_async`` anchors the joined response."""
-        supported_ids = await super()._get_judged_piece_ids_async(scorable=scorable)
-        return supported_ids[:1]
+        return await self._score_piece_with_expectation_async(
+            piece, expectation=expectation, joined_pieces=tuple(pieces)
+        )
 
     async def _score_piece_with_expectation_async(
-        self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
+        self,
+        message_piece: MessagePiece,
+        *,
+        expectation: ScoringExpectation | None,
+        joined_pieces: tuple[MessagePiece, ...] = (),
     ) -> list[Score]:
         """
         Judge a response against its user prompt.
@@ -340,6 +341,7 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
                     value=request_prompt.value,
                     data_type="text",
                     scored_prompt_id=message_piece.id,
+                    joined_pieces=joined_pieces,
                     scorer_identifier=self.get_identifier(),
                     judgment_replay_identifier=self._get_judgment_replay_identifier(),
                     category=self.SCORE_CATEGORY,
