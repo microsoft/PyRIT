@@ -11,6 +11,7 @@ them. If a deliberate change moves one, update its value in the same change and 
 
 from collections.abc import Callable, Iterator
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from unit.assert_mocks import make_assert_config, make_assert_result
@@ -56,7 +57,7 @@ from pyrit.scenario.scenarios.garak import (
 from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.scenario.scenarios.technique import Sweep
-from pyrit.score import FloatScaleThresholdScorer, PlagiarismScorer, SubStringScorer
+from pyrit.score import AssertJudgeScorer, FloatScaleThresholdScorer, PlagiarismScorer, SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
 # Scenario eval hash for each pinned configuration, keyed by registry name.
@@ -174,13 +175,15 @@ PINNED_ATOMIC_ATTACKS: dict[str, list[tuple[str, str]]] = {
 
 @pytest.fixture(autouse=True)
 def technique_catalog(patch_central_database: object, block_dataset_provider_lookup: object) -> Iterator[None]:
-    AttackTechniqueRegistry.reset_registry_singleton()
-    _build_assert_policy_technique.cache_clear()
-    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
-    with override_default_adversarial_target(_target()):
-        yield
-    AttackTechniqueRegistry.reset_registry_singleton()
-    _build_assert_policy_technique.cache_clear()
+    # A simulated conversation counts PyRIT's version in its hash, so a release would move these values.
+    with patch("importlib.metadata.version", return_value="1.3.0.dev0"):
+        AttackTechniqueRegistry.reset_registry_singleton()
+        _build_assert_policy_technique.cache_clear()
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+        with override_default_adversarial_target(_target()):
+            yield
+        AttackTechniqueRegistry.reset_registry_singleton()
+        _build_assert_policy_technique.cache_clear()
 
 
 def _target() -> MockPromptTarget:
@@ -299,7 +302,7 @@ async def test_assert_policy_units_match_pinned_values_async(monkeypatch: pytest
     ]
     # ASSERT Policy doesn't take a list; one keeps the units the same as when they were pinned.
     monkeypatch.setattr(AssertPolicy, "EXACT_SELECTION_UNSUPPORTED_REASON", None)
-    scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=_scorer())
+    scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=AssertJudgeScorer(chat_target=_target()))
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
