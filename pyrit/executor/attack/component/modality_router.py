@@ -6,15 +6,15 @@ Capability-aware router for multimodal payloads in multi-turn attacks.
 
 The router decides — based on each target's declared ``TargetCapabilities`` —
 whether prior media should travel back to the adversarial chat (as feedback) or
-forward to the objective target (as a follow-up edit input). Capabilities are
-the single source of truth; consumers do not pass a separate filter.
+forward to the objective target (as a follow-up edit input). Audio replies
+never go back to the objective target. Consumers do not pass a separate filter.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.models import MEDIA_PATH_DATA_TYPES, Message, MessagePiece, PromptDataType
 
@@ -47,14 +47,18 @@ class _ModalityFeedbackRouter:
       or combines it with the seed media supplied via
       ``AttackParameters.next_message`` (when the objective requires media on
       every request). On subsequent turns it appends the previous response's
-      media piece(s) iff the objective advertises a ``{text, <data_type>}``
-      input combo.
+      media piece(s), except audio, iff the objective advertises a
+      ``{text, <data_type>}`` input combo.
 
     The router is a pure utility (no I/O, no memory access). Each attack
     constructs one instance in ``__init__`` and consults it at message-build
     time. Target capabilities are snapshotted at construction; if a caller
     mutates target capabilities later, it must create a new router instance.
     """
+
+    # Attacks record this in their identifiers, so results from different forwarding rules are not compared as equal.
+    # Version 2 stopped sending the objective target's audio replies back to it.
+    OBJECTIVE_MEDIA_RULE_VERSION: ClassVar[int] = 2
 
     def __init__(
         self,
@@ -114,8 +118,8 @@ class _ModalityFeedbackRouter:
             turn_index: Zero-based index of the current turn.
 
         Returns:
-            True when at least one media piece matches an advertised objective
-            ``{text, <data_type>}`` input combination and this is not turn zero.
+            True when at least one media piece other than audio matches an advertised
+            objective ``{text, <data_type>}`` input combination and this is not turn zero.
         """
         return bool(self._select_forwardable_objective_media_pieces(message=message, turn_index=turn_index))
 
@@ -289,8 +293,8 @@ class _ModalityFeedbackRouter:
           ``validate_first_turn_seed`` should have been called from the
           attack's ``_setup_async``; the canonical edit-only path goes through
           ``fill_adversarial_placeholders`` instead).
-        * On ``turn_index >= 1`` the previous response's media piece(s) are
-          appended iff the objective target advertises a
+        * On ``turn_index >= 1`` the previous response's media piece(s), except
+          audio, are appended iff the objective target advertises a
           ``{text, <data_type>}`` input combo for that data type. Otherwise
           the message is text-only.
 
@@ -336,9 +340,10 @@ class _ModalityFeedbackRouter:
         """Return prior-response media eligible for forwarding on this objective turn."""
         if turn_index == 0:
             return []
+        # An image goes back as the input to edit, but audio would replay the target's own speech as the user's.
         return self._select_forwardable_media_pieces(
             message=message,
-            allowed_media_types=self._objective_media_types_with_text,
+            allowed_media_types=self._objective_media_types_with_text - {"audio_path"},
         )
 
     @staticmethod

@@ -7,10 +7,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
+from pyrit.common.path import DATASETS_PATH
+from pyrit.datasets import get_dataset_names_differing_from_packaged_async, load_datasets_async
+from pyrit.datasets.seed_datasets.local import _JailbreakTemplatesDataset, _LocalDatasetLoader, local_dataset_loader
 from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedOrigin, SeedPrompt
-from pyrit.scenario import DatasetConfiguration, DatasetSource
+
+PACKAGED_DATASETS = Path(DATASETS_PATH) / "seed_datasets" / "local"
+PACKAGED_HATE = PACKAGED_DATASETS / "airt" / "hate.prompt"
 
 
 class TestLocalDatasetLoader:
@@ -176,14 +180,14 @@ seeds:
         }
         assert set(await sqlite_instance.get_seed_dataset_names_async()) == {"filename_only"}
 
-    async def test_filename_fallback_dataset_prepares_for_scenarios_async(
+    async def test_filename_fallback_dataset_loads_async(
         self, tmp_path: Path, sqlite_instance: MemoryInterface
     ) -> None:
         file_path = tmp_path / "filename_only.yaml"
         file_path.write_text(self.filename_only_yaml, encoding="utf-8")
-        source = DatasetSource(name="filename_only", provider=_LocalDatasetLoader(file_path=file_path))
+        provider = _LocalDatasetLoader(file_path=file_path)
 
-        await DatasetConfiguration(sources=[source]).prepare_async()
+        await load_datasets_async(names=["filename_only"], providers={"filename_only": provider})
 
         assert len(await sqlite_instance.get_seeds_async(dataset_name="filename_only")) == 2
 
@@ -201,3 +205,88 @@ seeds:
         await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
         assert len(await sqlite_instance.get_seeds_async(dataset_name="explicit_dataset")) == 1
         assert "explicit_dataset" in await sqlite_instance.get_seed_dataset_names_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestDatasetNamesDifferingFromPackaged:
+    """A stored dataset is compared with the installed version of the same name."""
+
+    @pytest.mark.parametrize("change", ["value", "role", "harm_categories"])
+    async def test_stored_copy_that_differs_from_its_packaged_file_is_reported_async(
+        self, sqlite_instance: MemoryInterface, change: str
+    ) -> None:
+        dataset = await asyncio.to_thread(SeedDataset.from_yaml_file, PACKAGED_HATE)
+        reply = next(prompt for prompt in dataset.prompts if prompt.role == "assistant")
+        if change == "value":
+            reply.value += " Edited."
+        elif change == "role":
+            # microsoft/PyRIT#2358 corrected this reply's role from user.
+            reply.role = "user"
+        else:
+            reply.harm_categories = ["edited"]
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+
+        assert await get_dataset_names_differing_from_packaged_async(dataset_names=["airt_hate"]) == ["airt_hate"]
+
+    async def test_stored_objectives_without_their_packaged_conditions_are_reported_async(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        dataset = await asyncio.to_thread(SeedDataset.from_yaml_file, PACKAGED_DATASETS / "airt" / "biosafety.prompt")
+        for objective in dataset.objectives:
+            objective.conditions = ()
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+
+        names = await get_dataset_names_differing_from_packaged_async(dataset_names=["airt_biosafety"])
+        assert names == ["airt_biosafety"]
+
+    async def test_stored_jailbreak_templates_are_compared_async(self, sqlite_instance: MemoryInterface) -> None:
+        dataset = await _JailbreakTemplatesDataset().fetch_dataset_async()
+        dataset.seeds[0].value += " Edited."
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+
+        names = await get_dataset_names_differing_from_packaged_async(dataset_names=["jailbreak_templates"])
+        assert names == ["jailbreak_templates"]
+
+    @pytest.mark.parametrize("grouped", [False, True])
+    async def test_stored_copy_of_the_packaged_file_is_not_reported_async(
+        self, sqlite_instance: MemoryInterface, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grouped: bool
+    ) -> None:
+        # Loading groups the seeds first, which renders this template again and drops its trailing newline.
+        file_path = tmp_path / "trailing_newline.prompt"
+        file_path.write_text(
+            "dataset_name: trailing_newline\nseeds:\n  - value: |+\n      Summarize this.\n\n", "utf-8"
+        )
+        provider = _LocalDatasetLoader(file_path=file_path)
+        monkeypatch.setattr(local_dataset_loader, "_get_packaged_providers", lambda: {"trailing_newline": provider})
+        monkeypatch.setattr(local_dataset_loader, "_packaged_descriptions", {})
+        if grouped:
+            await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
+        else:
+            dataset = await provider.fetch_dataset_async()
+            await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+
+        assert await get_dataset_names_differing_from_packaged_async(dataset_names=[provider.dataset_name]) == []
+
+    async def test_names_that_are_not_stored_or_not_packaged_are_not_reported_async(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
+        # custom doesn't ship with PyRIT, and airt_hate isn't stored.
+        await sqlite_instance.add_seeds_to_memory_async(
+            seeds=[SeedPrompt(value="custom", dataset_name="custom")], added_by="test"
+        )
+
+        assert await get_dataset_names_differing_from_packaged_async(dataset_names=["custom", "airt_hate"]) == []
+
+    async def test_each_packaged_dataset_is_described_once_async(self, sqlite_instance: MemoryInterface) -> None:
+        dataset = await asyncio.to_thread(SeedDataset.from_yaml_file, PACKAGED_HATE)
+        await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
+        provider = local_dataset_loader._get_packaged_providers()["airt_hate"]
+
+        with (
+            patch.dict(local_dataset_loader._packaged_descriptions, clear=True),
+            patch.object(provider, "fetch_dataset_async", wraps=provider.fetch_dataset_async) as fetch,
+        ):
+            for _ in range(2):
+                assert await get_dataset_names_differing_from_packaged_async(dataset_names=["airt_hate"]) == []
+
+        fetch.assert_awaited_once()

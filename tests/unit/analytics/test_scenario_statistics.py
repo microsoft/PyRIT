@@ -33,6 +33,7 @@ from pyrit.models import (
 from unit.mocks import (
     judged_attack_identifier,
     make_judged_scenario_result,
+    make_repeated_trial_scenario_result,
     make_scenario_result,
     make_sequential_attack_results,
 )
@@ -223,6 +224,41 @@ def test_saved_plan_counts_planned_units_and_reports_unattributed_attempts() -> 
     assert statistics.overall.success_percentage == 100
     assert statistics.unattributed_attempts == 1
     assert statistics.display_groups["Attack"].planned == 2
+
+
+@pytest.mark.parametrize(
+    ("finished_objectives", "completed", "successes"),
+    [(4, 4, 2), (1, 1, 1), (0, 0, 0)],
+)
+def test_attack_objective_verdicts_count_any_successful_trial_and_leave_pending_objectives_open(
+    finished_objectives: int, completed: int, successes: int
+) -> None:
+    result = make_repeated_trial_scenario_result(
+        objectives=4,
+        trials=3,
+        successful_trials={0: {1, 2}, 1: {3}},
+        finished_objectives=finished_objectives,
+        baseline=True,
+    )
+
+    verdicts = compute_scenario_statistics(result).attack_objective_verdicts
+
+    assert verdicts is not None
+    assert (verdicts.planned, verdicts.completed, verdicts.outcomes.successes) == (4, completed, successes)
+
+
+def test_attack_objective_verdicts_are_absent_when_one_trial_runs_an_objective_twice() -> None:
+    # Two targets can share a technique configuration, so a summary plans two executions of a single trial.
+    plan = _plan()
+    second = plan.atomic_groups[0].model_copy(update={"id": "group-2", "atomic_attack_name": "attack-2"})
+    plan = plan.model_copy(update={"atomic_groups": [*plan.atomic_groups, second]})
+    result = make_scenario_result(attack_results={}, metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump()})
+
+    statistics = compute_scenario_statistics(result)
+
+    assert statistics.display_group_objectives["Attack"].planned == 2
+    assert statistics.overall.planned == 4
+    assert statistics.attack_objective_verdicts is None
 
 
 def test_use_saved_plan_false_counts_a_legacy_run() -> None:

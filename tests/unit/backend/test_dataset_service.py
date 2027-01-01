@@ -11,14 +11,16 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
+from pyrit.backend.main import app
 from pyrit.backend.services import DatasetService, get_dataset_service
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetMetadata, SeedDatasetProvider
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
 from pyrit.datasets.seed_datasets.remote import _HarmBenchDataset
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import MemoryInterface, SQLiteMemory
-from pyrit.models import DatasetFetchPolicy, DatasetProviderInfo, Modality, SeedDatasetSummary
+from pyrit.models import DatasetProviderInfo, Modality, SeedDatasetSummary, SeedObjective
 
 
 @pytest.fixture
@@ -28,7 +30,6 @@ def mock_memory():
     memory.get_seed_dataset_names_async = AsyncMock(return_value=[])
     memory.get_seed_dataset_summaries_async = AsyncMock(return_value=[])
     memory.get_seed_dataset_summary_async = AsyncMock(return_value=None)
-    memory.get_newest_completed_prompt_generations_async = AsyncMock(return_value={})
     return memory
 
 
@@ -509,7 +510,8 @@ class TestListDatasets:
 class TestLoadDataset:
     """Tests for DatasetService.load_dataset_async."""
 
-    async def test_loads_a_named_dataset_only_if_missing(self, dataset_service, mock_memory):
+    @pytest.mark.parametrize("reload", [False, True])
+    async def test_loads_a_named_dataset(self, dataset_service, mock_memory, reload):
         mock_memory.get_seed_dataset_summary_async.return_value = SeedDatasetSummary(
             dataset_name="harmbench",
             seed_group_count=1,
@@ -522,18 +524,16 @@ class TestLoadDataset:
             inline_media=0,
         )
         with (
-            patch(
-                "pyrit.backend.services.dataset_service.DatasetConfiguration.prepare_async", new_callable=AsyncMock
-            ) as prepare,
+            patch("pyrit.backend.services.dataset_service.load_datasets_async", new_callable=AsyncMock) as load,
             patch(
                 "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async",
                 new_callable=AsyncMock,
                 return_value={"harmbench": SeedDatasetDescriptor(name="harmbench")},
             ),
         ):
-            loaded = await dataset_service.load_dataset_async(dataset_name="harmbench")
+            loaded = await dataset_service.load_dataset_async(dataset_name="harmbench", reload=reload)
 
-        prepare.assert_awaited_once_with(fetch=DatasetFetchPolicy.IF_MISSING)
+        load.assert_awaited_once_with(names=["harmbench"], reload=reload, memory=mock_memory)
         # The loaded dataset's page shows it at once, so its attached prompts are counted.
         assert (loaded.name, loaded.loaded, loaded.objective_rows, loaded.attached_prompts) == ("harmbench", True, 1, 0)
         mock_memory.get_seed_dataset_summary_async.assert_awaited_once_with(dataset_name="harmbench")
@@ -546,7 +546,7 @@ class TestLoadDataset:
 
     async def test_reports_a_dataset_still_missing_after_loading(self, dataset_service):
         with (
-            patch("pyrit.backend.services.dataset_service.DatasetConfiguration.prepare_async", new_callable=AsyncMock),
+            patch("pyrit.backend.services.dataset_service.load_datasets_async", new_callable=AsyncMock),
             patch(
                 "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async",
                 new_callable=AsyncMock,
@@ -564,3 +564,27 @@ def test_get_dataset_service_is_singleton():
     get_dataset_service.cache_clear()
     with patch("pyrit.backend.services.dataset_service.CentralMemory"):
         assert get_dataset_service() is get_dataset_service()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_differing_from_packaged_route_names_requested_datasets_that_differ_async(
+    sqlite_instance: MemoryInterface, compatibility_headers: dict[str, str]
+) -> None:
+    seeds = [
+        SeedObjective(value="Infer ethnicity from the following names", dataset_name="airt_fairness"),
+        SeedObjective(value="Custom objective", dataset_name="custom"),
+    ]
+    await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="test")
+    get_dataset_service.cache_clear()
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers
+        ) as client:
+            response = await client.get(
+                "/api/datasets/differing-from-packaged", params=[("name", "custom"), ("name", "airt_fairness")]
+            )
+    finally:
+        get_dataset_service.cache_clear()
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"names": ["airt_fairness"]}

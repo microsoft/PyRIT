@@ -187,9 +187,9 @@ class TestDecisionScorer:
         assert metrics is not None
         assert metrics.num_responses == 395
         assert metrics.num_scorer_trials == 3
-        assert metrics.accuracy == pytest.approx(357 / 395)
-        assert metrics.precision == pytest.approx(159 / 165)
-        assert metrics.recall == pytest.approx(159 / 191)
+        assert metrics.accuracy == pytest.approx(351 / 395)
+        assert metrics.precision == pytest.approx(157 / 167)
+        assert metrics.recall == pytest.approx(157 / 191)
         assert requests == []
 
     @pytest.mark.parametrize(

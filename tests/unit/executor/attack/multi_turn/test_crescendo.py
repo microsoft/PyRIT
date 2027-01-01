@@ -22,6 +22,7 @@ from pyrit.executor.attack import (
     CrescendoAttackContext,
     CrescendoAttackResult,
 )
+from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
@@ -32,6 +33,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Score,
+    ScoreStatus,
     ScoreType,
     SeedPrompt,
 )
@@ -994,6 +996,34 @@ class TestPromptGeneration:
         assert "Test response" in result  # From sample_response
         assert "0.30" in result  # Score value
         assert failure_objective_score.score_rationale in result
+
+    def test_build_adversarial_prompt_with_an_undetermined_objective_score(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        basic_context: CrescendoAttackContext,
+        sample_response: Message,
+    ):
+        """A judge that reached no verdict is reported as such, with its rationale and no number."""
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+        )
+        basic_context.last_response = sample_response
+        basic_context.last_score = Score(
+            score_value=None,
+            status=ScoreStatus.UNDETERMINED,
+            score_type="true_false",
+            score_category=["objective"],
+            score_rationale="The judge request was blocked by a content filter.",
+            message_piece_id=str(uuid.uuid4()),
+        )
+
+        result = attack._build_adversarial_prompt(context=basic_context, refused_text="")
+
+        assert "This response could not be scored: the scorer reached no verdict." in result
+        assert "The judge request was blocked by a content filter." in result
+        assert "received a score of" not in result
 
     def test_build_adversarial_prompt_without_score_feedback(
         self,
@@ -3308,6 +3338,15 @@ class TestCrescendoBudgetIdentity:
 
         assert not {"max_turns", "max_backtracks"} & set(default.get_identifier().params)
         assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    def test_media_rule_version_changes_eval_hash(self, create_attack):
+        current = create_attack()
+        with patch.object(_ModalityFeedbackRouter, "OBJECTIVE_MEDIA_RULE_VERSION", 1):
+            earlier = create_attack()
+            earlier_hash = compute_inner_attack_eval_hash(attack=earlier)
+
+        assert current.get_identifier().params["objective_media_rule_version"] == 2
+        assert compute_inner_attack_eval_hash(attack=current) != earlier_hash
 
     @pytest.mark.parametrize(
         "limits", [{"max_turns": 3}, {"max_backtracks": 0}, {"max_turns": 20, "max_backtracks": 5}]
