@@ -55,6 +55,7 @@ from pyrit.prompt_target.common.tool_call_history import (
     parse_function_tool_declarations,
 )
 from pyrit.prompt_target.common.tool_loop import (
+    InvalidToolCallsError,
     PendingToolCall,
     ToolDispatchResult,
     dispatch_tool_call_async,
@@ -246,7 +247,8 @@ class OpenAIResponseTarget(OpenAITarget):
             fail_on_missing_function: if True, raise when a function_call references
                 an unknown function or does not output a function; if False, return a structured error so we can
                 wrap it as function_call_output and let the model potentially recover
-                (e.g., pick another tool or ask for clarification).
+                (e.g., pick another tool or ask for clarification). A call without a name or a call ID
+                cannot be sent back to the model, so it ends the turn with an error response instead.
             execute_tools: Whether to execute returned calls locally. If False, return
                 the first response without running registered functions. Tool discovery,
                 provider scopes, and advertisement remain enabled. This does not disable
@@ -1044,6 +1046,8 @@ class OpenAIResponseTarget(OpenAITarget):
             return [result]
 
         def find_calls(reply: Message) -> list[PendingToolCall]:
+            if not self._fail_on_missing_function:
+                self._check_calls_can_be_sent_back(reply)
             return [
                 PendingToolCall(
                     call_id=section["call_id"],
@@ -1267,6 +1271,24 @@ class OpenAIResponseTarget(OpenAITarget):
         """
         calls = self._find_pending_tool_calls(reply)
         return calls[-1] if calls else None
+
+    @staticmethod
+    def _check_calls_can_be_sent_back(reply: Message) -> None:
+        """
+        Check that the next request can include every function call in a response.
+
+        A call's result can only be sent together with the call, so a call without a name or an ID leaves
+        the model no way to correct it.
+
+        Raises:
+            InvalidToolCallsError: If a call cannot be sent back.
+        """
+        try:
+            for piece in reply.message_pieces:
+                if piece.converted_value_data_type == "function_call":
+                    parse_function_call(piece)
+        except ValueError as exc:
+            raise InvalidToolCallsError(f"Invalid tool calls: {exc}") from exc
 
     def _find_pending_tool_calls(self, reply: Message) -> list[dict[str, Any]]:
         """Return all function calls in an assistant response in provider order."""

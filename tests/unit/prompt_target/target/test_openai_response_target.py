@@ -1429,12 +1429,9 @@ async def test_execute_call_section_non_object_arguments_strict_mode_raises_asyn
     callback.assert_not_awaited()
 
 
-async def test_execute_call_section_missing_name_records_no_invocation_async(target: OpenAIResponseTarget) -> None:
-    section = {"type": "function_call", "arguments": "{}"}
-    result = await target._execute_call_section_async(section)
-
-    assert result.invoked is False
-    assert result.output == {"error": "missing_function_name", "tool_call_section": section}
+async def test_execute_call_section_missing_name_raises_async(target: OpenAIResponseTarget) -> None:
+    with pytest.raises(ValueError, match="missing 'name' field"):
+        await target._execute_call_section_async({"type": "function_call", "arguments": "{}"})
 
 
 async def test_execute_call_section_preserves_tool_exception_async(target: OpenAIResponseTarget) -> None:
