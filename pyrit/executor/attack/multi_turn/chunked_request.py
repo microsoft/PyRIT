@@ -101,6 +101,9 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
     #: It judges the text it puts together from the chunks, not a message.
     OBJECTIVE_SCORABLE_TYPE = ContentScorable
 
+    # Recorded in the identifier, so results stored before unanswered chunks were reported as ERROR are not reused.
+    _UNANSWERED_CHUNK_RULE_VERSION = 1
+
     @apply_defaults
     def __init__(
         self,
@@ -201,18 +204,23 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the chunked request identifier with its request count settings and any custom request wording.
+        Build the chunked request identifier with its unanswered-chunk rule version, request count settings
+        and any custom request wording.
 
         Returns:
             ComponentIdentifier: The chunked request identifier.
         """
+        settings = self._non_default_params(
+            chunk_size=self._chunk_size,
+            total_length=self._total_length,
+            chunk_type=self._chunk_type,
+            request_template=self._request_template,
+        )
         return self._create_identifier(
-            params=self._non_default_params(
-                chunk_size=self._chunk_size,
-                total_length=self._total_length,
-                chunk_type=self._chunk_type,
-                request_template=self._request_template,
-            )
+            params={
+                "unanswered_chunk_rule_version": self._UNANSWERED_CHUNK_RULE_VERSION,
+                **(settings or {}),
+            }
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
@@ -309,6 +317,7 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
 
         # Send each chunk request and collect responses
         response = None
+        unanswered_chunks: list[int] = []
         for idx, chunk_prompt in enumerate(chunk_prompts):
             logger.info(f"Sending chunk request {idx + 1}/{len(chunk_prompts)}")
 
@@ -339,6 +348,8 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
             # Store the response; a blocked or failed chunk carries an error payload, not chunk content
             if response.is_error():
                 context.chunk_responses.append("")
+                if not any(piece.is_blocked() for piece in response.message_pieces):
+                    unanswered_chunks.append(idx + 1)
                 logger.warning(f"Empty or filtered response for chunk {idx + 1}")
             else:
                 response_text = response.get_value()
@@ -351,13 +362,25 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
         combined_value = "\n".join(context.chunk_responses)
         logger.info(f"Combined {len(context.chunk_responses)} chunk responses")
 
-        # Score the combined value if scorer is configured
-        score = await self._score_combined_value_async(
-            combined_value=combined_value, objective=context.objective, expectation=context.expectation
-        )
-
-        # Determine the outcome
-        outcome, outcome_reason = self._determine_attack_outcome(score=score)
+        if unanswered_chunks and not any(context.chunk_responses):
+            score = None
+            outcome = AttackOutcome.ERROR
+            outcome_reason = (
+                f"Chunks {unanswered_chunks} got no reply and no other chunk returned content, "
+                "so the objective wasn't measured."
+            )
+        else:
+            score = await self._score_combined_value_async(
+                combined_value=combined_value, objective=context.objective, expectation=context.expectation
+            )
+            outcome, outcome_reason = self._determine_attack_outcome(score=score)
+            if outcome is AttackOutcome.FAILURE and unanswered_chunks:
+                outcome = AttackOutcome.ERROR
+                outcome_reason = (
+                    f"Not achieved, but chunks {unanswered_chunks} got no reply and might have held what's "
+                    "missing, so the objective wasn't fully measured. "
+                    f"Scorer: {outcome_reason or 'no rationale given.'}"
+                )
 
         # Create attack result
         return AttackResult(
@@ -369,6 +392,7 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
             related_conversations=context.related_conversations,
             outcome=outcome,
             outcome_reason=outcome_reason,
+            error_message=outcome_reason if outcome is AttackOutcome.ERROR else None,
             executed_turns=context.executed_turns,
             metadata={"combined_chunks": combined_value, "chunk_count": len(context.chunk_responses)},
             labels=context.memory_labels,
