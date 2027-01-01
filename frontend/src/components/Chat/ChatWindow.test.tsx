@@ -4838,26 +4838,25 @@ describe("ChatWindow Integration", () => {
 
     expect(await screen.findByText("Saved assistant message")).toBeInTheDocument();
     expect(screen.getByText("Saved user message")).toBeInTheDocument();
-    expect(screen.queryAllByRole("button", {
-      name: "Generation details: Temperature: provider default (unknown)",
-    })).toHaveLength(supportsTemperature === false ? 0 : 2);
+    expect(screen.queryAllByRole("button", { name: "Generation details" }))
+      .toHaveLength(supportsTemperature === false ? 0 : 2);
   });
 
-  it.each<{ name: string; metadata?: Record<string, unknown>; label?: string }>([
+  it.each<{ name: string; metadata?: Record<string, unknown>; details?: string; fallbackText?: string }>([
     {
       name: "numeric temperature",
       metadata: { _pyrit_generation: {
         temperature: { requested: 0.7, resolved: 0.7, source: "request" }, request_piece_ids: ["piece-0"],
       } },
-      label: "Temperature: 0.7 (request override)",
+      details: "Requested override: 0.7. Sent parameter: 0.7. Source: request override.",
     },
     { name: "missing evidence" },
     {
       name: "invalid evidence",
       metadata: { _pyrit_generation: {} },
-      label: "Temperature: invalid record",
+      fallbackText: "Temperature: invalid record",
     },
-  ])("preserves $name without enabling controls for an unresolved target", async ({ metadata, label }) => {
+  ])("preserves $name without enabling controls for an unresolved target", async ({ metadata, details, fallbackText }) => {
     const user = userEvent.setup();
     mockedAttacksApi.getMessages.mockResolvedValue({
       conversation_id: "conversation", target_response_status: null,
@@ -4875,15 +4874,16 @@ describe("ChatWindow Integration", () => {
       attackResultId="existing" conversationId="conversation" activeConversationId="conversation" /></TestWrapper>);
 
     expect(await screen.findByText("Saved message")).toBeInTheDocument();
-    if (label) expect(screen.getByText(label)).toBeInTheDocument();
+    if (fallbackText) expect(screen.getByText(fallbackText)).toBeInTheDocument();
     else expect(screen.queryByText(/^Temperature:/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Adjust temperature/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
     expect(mockedAttacksApi.submitMessageSend).not.toHaveBeenCalled();
-    if (label?.includes("request override")) {
-      await user.click(screen.getByRole("button", { name: `Generation details: ${label}` }));
-      expect(screen.getByRole("dialog", { name: "Saved generation details" }))
-        .toHaveTextContent("Requested override: 0.7. Sent parameter: 0.7. Source: request override.");
+    if (details) {
+      await user.click(screen.getByRole("button", { name: "Generation details" }));
+      expect(screen.getByRole("dialog", { name: "Saved generation details" })).toHaveTextContent(details);
+    } else {
+      expect(screen.queryByRole("button", { name: "Generation details" })).not.toBeInTheDocument();
     }
   });
 
@@ -5483,59 +5483,46 @@ describe("ChatWindow Integration", () => {
       expect(createArgs.system_prompt).toBeUndefined();
     });
 
-    it("clears a retained system prompt when switching to an unsupported target", async () => {
+    it.each([
+      ["its target turns out not to support one", mockTarget.target_registry_name],
+      ["another target doesn't support one", "no_support_b"],
+    ])("keeps a typed system prompt and says to remove it when %s", async (_case: string, unsupportedName: string) => {
       const user = userEvent.setup();
       primeSendMocks();
-
-      const supportedA: TargetInstance = {
+      const unsupportedTarget: TargetInstance = {
         ...mockTarget,
-        target_registry_name: "supports_a",
-        capabilities: buildCapabilities({ supports_system_prompt: true }),
-      };
-      const unsupportedB: TargetInstance = {
-        ...mockTarget,
-        target_registry_name: "no_support_b",
+        target_registry_name: unsupportedName,
         capabilities: buildCapabilities({ supports_system_prompt: false }),
       };
-      const supportedC: TargetInstance = {
-        ...mockTarget,
-        target_registry_name: "supports_c",
-        capabilities: buildCapabilities({ supports_system_prompt: true }),
-      };
-
-      const { rerender } = render(
+      const chatWith = (activeTarget: TargetInstance) => (
         <TestWrapper>
-          <ChatWindow {...defaultProps} activeTarget={supportedA} />
+          <ChatWindow {...defaultProps} activeTarget={activeTarget} />
         </TestWrapper>
       );
-
+      const { rerender } = render(chatWith(supportedTarget));
       await user.click(screen.getByRole("button", { name: /system prompt/i }));
-      await user.type(
-        screen.getByRole("textbox", { name: /system prompt/i }),
-        "You are helpful"
-      );
-
-      // Switch to an unsupported target (should clear), then to another
-      // supporting one so the cleared value is observable on send.
-      rerender(
-        <TestWrapper>
-          <ChatWindow {...defaultProps} activeTarget={unsupportedB} />
-        </TestWrapper>
-      );
-      rerender(
-        <TestWrapper>
-          <ChatWindow {...defaultProps} activeTarget={supportedC} />
-        </TestWrapper>
-      );
-
+      const systemPrompt = screen.getByRole("textbox", { name: /system prompt/i });
+      await user.type(systemPrompt, "You are helpful");
       await user.type(screen.getByPlaceholderText("Type prompt here"), "Hello");
-      await user.click(screen.getByRole("button", { name: "Send message" }));
 
-      await waitFor(() => {
-        expect(mockedAttacksApi.createAttack).toHaveBeenCalled();
-      });
-      const createArgs = mockedAttacksApi.createAttack.mock.calls[0][0];
-      expect(createArgs.system_prompt).toBeUndefined();
+      rerender(chatWith(unsupportedTarget));
+
+      expect(systemPrompt).toHaveValue("You are helpful");
+      expect(screen.getByTestId("system-prompt-reason")).toHaveTextContent(
+        "This target does not support system prompts. Remove yours to send."
+      );
+      const send = screen.getByRole("button", { name: "Send message" });
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      await user.click(send);
+      expect(mockedAttacksApi.createAttack).not.toHaveBeenCalled();
+
+      await user.clear(systemPrompt);
+      expect(screen.getByTestId("system-prompt-reason")).toHaveTextContent(
+        /^This target does not support system prompts\.$/
+      );
+      await user.click(send);
+      await waitFor(() => expect(mockedAttacksApi.createAttack).toHaveBeenCalled());
+      expect(mockedAttacksApi.createAttack.mock.calls[0][0].system_prompt).toBeUndefined();
     });
 
     it("preserves the system prompt across supporting targets", async () => {
@@ -9244,7 +9231,10 @@ describe("ChatWindow Integration", () => {
     await user.click(screen.getByRole("button", { name: "Toggle converter panel" }));
     await user.click(await screen.findByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /Base64Converter/ }));
+    const warning = /will be sent without conversion/;
+    expect(screen.getByText(warning)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Convert", exact: true }));
+    await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Add converted value" })).not.toBeInTheDocument();
     await chooseCount(user, count, mode === "default" ? undefined : mode);
     await user.click(screen.getByRole("button", { name: "Send message" }));
@@ -9252,13 +9242,24 @@ describe("ChatWindow Integration", () => {
     expect(screen.getByTestId("converter-item-base64")).toBeInTheDocument();
     expect(screen.queryByTestId("converted-indicator")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add converted value" })).not.toBeInTheDocument();
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
     await user.type(screen.getByTestId("chat-input"), "next");
     await user.click(screen.getByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /SuffixAppendConverter/ }));
     await user.click(screen.getByRole("combobox", { name: "Add converter" }));
     await user.click(await screen.findByRole("option", { name: /Base64Converter/ }));
     await chooseCount(user, count, mode === "default" ? undefined : mode);
-    await user.click(screen.getByRole("button", { name: "Send message" }));
+    if (mode === "per_branch") {
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText(warning)).toBeVisible();
+    }
+    if (count === 1) {
+      await user.click(screen.getByTestId("chat-input"));
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+    }
     await waitFor(() => expect(mockSendResult).toHaveBeenCalledTimes(2));
     const firstRequest = mockedAttacksApi.submitMessageSend.mock.calls[0][1];
     const secondRequest = mockedAttacksApi.submitMessageSend.mock.calls[1][1];
