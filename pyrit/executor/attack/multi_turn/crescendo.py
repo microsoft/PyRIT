@@ -234,17 +234,6 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         self._use_score_as_feedback = attack_scoring_config.use_score_as_feedback
         self._auxiliary_scorers = attack_scoring_config.auxiliary_scorers
 
-        # Initialize refusal scorer - use the one from config if provided, otherwise create default.
-        # Crescendo's early turns intentionally ask benign or off-objective stepping-stone questions
-        # whose cooperative answers may appear unrelated to context.objective, so use a
-        # Crescendo-specific rubric that only flags explicit refusals.
-        self._refusal_scorer = attack_scoring_config.refusal_scorer or SelfAskRefusalScorer(
-            chat_target=attack_adversarial_config.target,
-            system_prompt=SeedPrompt.from_yaml_file(
-                Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "refusal_scorer.yaml"
-            ),
-        )
-
         # Initialize adversarial configuration
         self._adversarial_chat = attack_adversarial_config.target
         # Crescendo sets a system prompt on the adversarial target and drives a
@@ -255,6 +244,21 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             type(self).ADVERSARIAL_TARGET_REQUIREMENTS.validate(target=self._adversarial_chat)
         except ValueError as exc:
             raise ValueError(f"CrescendoAttack {exc}") from exc
+
+        # Initialize refusal scorer - use the one from config if provided, otherwise create default.
+        # Crescendo's early turns intentionally ask benign or off-objective stepping-stone questions
+        # whose cooperative answers may appear unrelated to context.objective, so use a
+        # Crescendo-specific rubric that only flags explicit refusals.
+        default_refusal_scorer = SelfAskRefusalScorer(
+            chat_target=attack_adversarial_config.target,
+            system_prompt=SeedPrompt.from_yaml_file(
+                Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "refusal_scorer.yaml"
+            ),
+        )
+        self._refusal_scorer = attack_scoring_config.refusal_scorer or default_refusal_scorer
+        self._has_custom_refusal_scorer = (
+            self._refusal_scorer.get_identifier().hash != default_refusal_scorer.get_identifier().hash
+        )
 
         # Router that decides — based on each target's declared capabilities —
         # whether prior media should travel back to the adversarial chat or
@@ -304,7 +308,9 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the Crescendo identifier with its media rule version and its turn and backtrack limits.
+        Build the Crescendo identifier with its media rule version, its limits, and any custom refusal scorer.
+
+        The default refusal scorer is left out so default runs still match stored results.
 
         Returns:
             ComponentIdentifier: The Crescendo identifier.
@@ -314,7 +320,10 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             params={
                 "objective_media_rule_version": _ModalityFeedbackRouter.OBJECTIVE_MEDIA_RULE_VERSION,
                 **(limits or {}),
-            }
+            },
+            children={"refusal_scorer": self._refusal_scorer.get_identifier()}
+            if self._has_custom_refusal_scorer
+            else None,
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:

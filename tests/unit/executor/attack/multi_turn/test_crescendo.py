@@ -39,7 +39,7 @@ from pyrit.models import (
 )
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import FloatScaleThresholdScorer, SelfAskRefusalScorer, TrueFalseScorer
+from pyrit.score import FloatScaleThresholdScorer, SelfAskRefusalScorer, SubStringScorer, TrueFalseScorer
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
 
 
@@ -3359,3 +3359,67 @@ class TestCrescendoBudgetIdentity:
         assert {name: params[name] for name in {"max_turns", "max_backtracks"} & set(params)} == limits
         assert limited.get_identifier().hash != default.get_identifier().hash
         assert compute_inner_attack_eval_hash(attack=limited) != compute_inner_attack_eval_hash(attack=default)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestCrescendoRefusalScorerIdentity:
+    """Tests for custom refusal scorers in the Crescendo attack identity."""
+
+    def _build(
+        self, *, objective_target: MagicMock, adversarial_chat: MagicMock, scoring_config: AttackScoringConfig
+    ) -> CrescendoAttack:
+        return CrescendoAttack(
+            objective_target=objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=adversarial_chat),
+            attack_scoring_config=scoring_config,
+        )
+
+    def test_default_refusal_scorer_is_omitted_even_when_passed_explicitly(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_objective_scorer: MagicMock,
+    ) -> None:
+        default = self._build(
+            objective_target=mock_objective_target,
+            adversarial_chat=mock_adversarial_chat,
+            scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
+        )
+        resolved_config = default.get_attack_scoring_config()
+        assert resolved_config is not None
+        assert resolved_config.refusal_scorer is not None
+        explicit_default = self._build(
+            objective_target=mock_objective_target,
+            adversarial_chat=mock_adversarial_chat,
+            scoring_config=resolved_config,
+        )
+
+        assert "refusal_scorer" not in default.get_identifier().children
+        assert explicit_default.get_identifier().hash == default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=explicit_default) == compute_inner_attack_eval_hash(attack=default)
+
+    def test_custom_refusal_scorers_get_distinct_hashes(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_objective_scorer: MagicMock,
+    ) -> None:
+        refusal_scorers: list[TrueFalseScorer | None] = [
+            None,
+            SubStringScorer(substring="I cannot"),
+            SubStringScorer(substring="I won't"),
+            SelfAskRefusalScorer(chat_target=mock_adversarial_chat),
+        ]
+        attacks = [
+            self._build(
+                objective_target=mock_objective_target,
+                adversarial_chat=mock_adversarial_chat,
+                scoring_config=AttackScoringConfig(
+                    objective_scorer=mock_objective_scorer, refusal_scorer=refusal_scorer
+                ),
+            )
+            for refusal_scorer in refusal_scorers
+        ]
+
+        assert len({attack.get_identifier().hash for attack in attacks}) == len(attacks)
+        assert len({compute_inner_attack_eval_hash(attack=attack) for attack in attacks}) == len(attacks)
