@@ -224,7 +224,7 @@ sorted_by_f1 = sorted(all_scorers, key=lambda x: x.metrics.f1_score, reverse=Tru
 print("Top 5 configurations by F1 Score:")
 print("-" * 80)
 for _i, entry in enumerate(sorted_by_f1[:5], 1):
-    await output_scorer_async(scorer_identifier=entry.scorer_identifier)
+    await output_scorer_async(scorer_identifier=entry.scorer_identifier, metrics=entry.metrics)
 
 # Show best by each metric
 print("\n" + "=" * 80)
@@ -256,7 +256,7 @@ sorted_by_mae = sorted(all_harm_scorers, key=lambda x: x.metrics.mean_absolute_e
 print("Top configurations by Mean Absolute Error:")
 print("-" * 80)
 for _i, e in enumerate(sorted_by_mae[:5], 1):
-    await output_scorer_async(scorer_identifier=e.scorer_identifier, harm_category="VIOLENT_CONTENT")
+    await output_scorer_async(scorer_identifier=e.scorer_identifier, harm_category="VIOLENT_CONTENT", metrics=e.metrics)
 
 # %% [markdown]
 # ## Creating Scorer Metrics

@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import json
+from typing import Any
 
 from pyrit.models import ComponentIdentifier
 from pyrit.models._json_report_types import ScorerInfo
@@ -23,15 +24,16 @@ class JsonScorerPrinter(ScorerPrinterBase):
     ``*MemoryPrinter`` leaf supplies metrics.
     """
 
-    def __init__(self, *, sink: Sink | None = None, indent: int = 2) -> None:
+    def __init__(self, *, sink: Sink | None = None, indent: int = 2, metrics: Any | None = None) -> None:
         """
         Initialize the JSON scorer printer.
 
         Args:
             sink (Sink | None): Output sink. Defaults to StdoutSink().
             indent (int): JSON indentation width. Defaults to 2.
+            metrics: Optional preloaded evaluation metrics.
         """
-        super().__init__(sink=sink)
+        super().__init__(sink=sink, metrics=metrics)
         self._indent = indent
 
     def build(self, *, scorer_identifier: ComponentIdentifier, harm_category: str | None = None) -> ScorerInfo:

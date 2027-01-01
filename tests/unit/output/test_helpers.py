@@ -550,7 +550,7 @@ async def test_output_scorer_async_markdown(mock_cls):
         scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH", format="markdown", sink=sink
     )
 
-    mock_cls.assert_called_once_with(sink=sink)
+    mock_cls.assert_called_once_with(sink=sink, metrics=None)
     mock_printer.write_async.assert_awaited_once_with(scorer_identifier=scorer_identifier, harm_category="HATE_SPEECH")
 
 

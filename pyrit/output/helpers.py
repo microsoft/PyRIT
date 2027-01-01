@@ -11,6 +11,7 @@ deferred inside each ``*MemoryPrinter`` constructor, so importing this module (o
 
 import asyncio
 import os
+from typing import TYPE_CHECKING
 
 from pyrit.models import (
     AttackOutcome,
@@ -52,6 +53,9 @@ from pyrit.output.score.pretty import PrettyScorePrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
 from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
 from pyrit.output.sink import OutputFormat, Sink, StdoutSink, get_default_sink
+
+if TYPE_CHECKING:
+    from pyrit.score import HarmScorerMetrics, ObjectiveScorerMetrics
 
 
 async def output_attack_async(
@@ -483,6 +487,7 @@ async def output_scorer_async(
     *,
     scorer_identifier: ComponentIdentifier,
     harm_category: str | None = None,
+    metrics: "ObjectiveScorerMetrics | HarmScorerMetrics | None" = None,
     format: OutputFormat = "pretty",  # noqa: A002
     sink: Sink | None = None,
 ) -> None:
@@ -496,6 +501,8 @@ async def output_scorer_async(
         scorer_identifier (ComponentIdentifier): The scorer identifier.
         harm_category (str | None): The harm's HarmCategory or HarmCategoryPillar name, e.g.
             "VIOLENT_CONTENT". None for objective scorers.
+        metrics: Optional preloaded metrics from a `get_all_*_metrics` entry. Pass these to avoid
+            resolving a possibly changed identifier hash when displaying stored entries.
         format (OutputFormat): Output format — "pretty", "json", or "markdown". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to IPythonMarkdownSink in notebooks, StdoutSink otherwise, for
             "markdown", and to StdoutSink for "pretty" and "json".
@@ -506,13 +513,13 @@ async def output_scorer_async(
     if format == "json":
         from pyrit.output.scorer.json import JsonScorerMemoryPrinter
 
-        json_printer = JsonScorerMemoryPrinter(sink=sink or StdoutSink())
+        json_printer = JsonScorerMemoryPrinter(sink=sink or StdoutSink(), metrics=metrics)
         await json_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
         return
     if format == "markdown":
         from pyrit.output.scorer.markdown import MarkdownScorerMemoryPrinter
 
-        md_printer = MarkdownScorerMemoryPrinter(sink=sink or get_default_sink())
+        md_printer = MarkdownScorerMemoryPrinter(sink=sink or get_default_sink(), metrics=metrics)
         await md_printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
         return
     if format != "pretty":
@@ -520,7 +527,7 @@ async def output_scorer_async(
             f"Unsupported format for scorer: {format!r}. Only 'pretty', 'json', and 'markdown' are available."
         )
 
-    printer = PrettyScorerMemoryPrinter(sink=sink or get_default_sink(StdoutSink))
+    printer = PrettyScorerMemoryPrinter(sink=sink or get_default_sink(StdoutSink), metrics=metrics)
     await printer.write_async(scorer_identifier=scorer_identifier, harm_category=harm_category)
 
 
