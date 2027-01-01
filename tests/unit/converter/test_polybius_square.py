@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter._polybius_square import (
@@ -52,6 +54,25 @@ def test_build_keyed_alphabet_append_adds_filler_symbol():
 def test_sanitize_to_alphabet_folds_and_drops_non_letters():
     alphabet_set = set(IJ_MERGED_ALPHABET)
     assert sanitize_to_alphabet("He llo, J!", alphabet_set=alphabet_set, merge=("J", "I")) == list("HELLOI")
+
+
+def test_sanitize_to_alphabet_drops_a_decomposed_accented_letter():
+    # "cafe" with a combining acute on the e is canonically the same text as "café", whose
+    # precomposed letter is not in the alphabet. Both forms have to reduce to the same letters.
+    alphabet_set = set(IJ_MERGED_ALPHABET)
+    composed = unicodedata.normalize("NFC", "café")
+    decomposed = unicodedata.normalize("NFD", "café")
+
+    assert sanitize_to_alphabet(composed, alphabet_set=alphabet_set) == ["C", "A", "F"]
+    assert sanitize_to_alphabet(decomposed, alphabet_set=alphabet_set) == ["C", "A", "F"]
+
+
+def test_sanitize_to_alphabet_still_folds_an_expanding_letter():
+    # Upper-casing is still applied per cluster, so a letter whose upper case is two ASCII
+    # letters keeps both, as before.
+    alphabet_set = set(IJ_MERGED_ALPHABET)
+
+    assert sanitize_to_alphabet("straße", alphabet_set=alphabet_set) == list("STRASSE")
 
 
 def test_polybius_square_lookups_roundtrip():
