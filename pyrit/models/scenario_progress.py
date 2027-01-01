@@ -21,6 +21,7 @@ from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.results.attack_result import AttackOutcome, AttackResultRole
 from pyrit.models.results.scenario_result import ScenarioRunState
 from pyrit.models.retry_event import RetryEvent
+from pyrit.models.scenario_dataset import SeedGroupDrawReport
 from pyrit.models.score.score import ScoreStatus
 
 SCENARIO_RUN_PLAN_METADATA_KEY = "run_plan"
@@ -191,6 +192,7 @@ class ScenarioProgressHeader(BaseModel):
     queue_position: int | None = Field(None, ge=1)
     active_scenario_result_id: str | None = None
     overload_summaries: list["ScenarioOverloadSummary"] = Field(default_factory=list)
+    seed_group_draw: SeedGroupDrawReport | None = None
 
 
 class ScenarioProgressScore(BaseModel):
@@ -237,6 +239,8 @@ class ScenarioProgressResult(BaseModel):
     result_role: AttackResultRole = AttackResultRole.UNKNOWN
     #: Ordered results this orchestration parent ran, as persisted by ``SequentialAttack``.
     child_attack_result_ids: list[str] = Field(default_factory=list)
+    #: Step evidence is available on demand, not part of the scenario's trial population.
+    has_decomposition: bool = False
     #: Related conversation IDs for this attack attempt (e.g. pruned, adversarial, preparation).
     related_conversation_ids: list[str] = Field(default_factory=list)
     #: 1-based position of this result among its orchestration parent's children.
@@ -360,19 +364,48 @@ class ScenarioObjectiveScorerStatistics(BaseModel):
     atomic_attacks: dict[str, ScenarioProgressCounts] = Field(default_factory=dict)
 
 
+class ScenarioObjectiveTrial(BaseModel):
+    """One planned trial of an objective, counted the way ``count_execution_units`` counts its unit."""
+
+    atomic_group_id: str
+    #: The trial's latest top-level result; None while the trial is pending.
+    latest_result_id: str | None = None
+    #: Historical retry pressure, including new executions of the trial.
+    retries: int = Field(default=0, ge=0)
+    #: Historical errored executions.
+    errors: int = Field(default=0, ge=0)
+    #: The most recent errored execution's error message, or its error type.
+    latest_error_message: str | None = None
+
+
 class ScenarioObjectiveSummary(BaseModel):
     """Read-time verdict and latest trial counts for one seed and technique configuration."""
 
     seed_group_id: str
     technique_name: str
     technique_eval_hash: str
-    atomic_group_ids: list[str]
+    #: Planned trials in trial order.
+    trials: list[ScenarioObjectiveTrial]
+    #: The display group of every trial; None when the trials span display groups.
+    display_group: str | None = None
     outcome: AttackOutcome | None = None
     planned: int = Field(ge=1)
     pending: int = Field(ge=0)
     outcomes: OutcomeStatistics
-    #: Historical retry pressure per trial, including new executions of the same unit.
-    trial_retries: dict[str, int] = Field(default_factory=dict)
+    #: The trials' retries combined.
+    retries: int = Field(default=0, ge=0)
+    #: The trials' errors combined.
+    errors: int = Field(default=0, ge=0)
+
+
+class ScenarioObjectiveCounts(BaseModel):
+    """Verdicts for a set of objectives, separate from their trial outcomes."""
+
+    #: Objectives, each counted once per technique configuration.
+    planned: int = Field(ge=1)
+    #: Objectives with a verdict.
+    completed: int = Field(ge=0)
+    outcomes: OutcomeStatistics
 
 
 class ScenarioExecutionStatistics(BaseModel):
@@ -401,6 +434,20 @@ class ScenarioExecutionStatistics(BaseModel):
     #: Whether one identified scorer judged every completed unit.
     objective_scorer_scope: ScenarioObjectiveScorerScope = ScenarioObjectiveScorerScope.NO_RESULTS
     objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
+    #: Objective verdicts keyed by display group label, from a complete saved plan.
+    display_group_objectives: dict[str, ScenarioObjectiveCounts] = Field(default_factory=dict)
+    #: Attack-only counts when explicit baseline groups exist; otherwise use ``overall``.
+    attack_counts: ScenarioProgressCounts | None = None
+    #: Explicit baseline counts, or None when the plan has no baseline groups.
+    baseline_counts: ScenarioProgressCounts | None = None
+    #: Attack-side attempts, retaining unattributed attempts and excluding duplicate envelopes.
+    attack_attempts: int = Field(default=0, ge=0)
+    #: Attack-side scorer statistics, attributed against the complete original plan.
+    attack_objective_scorers: list[ScenarioObjectiveScorerStatistics] = Field(default_factory=list)
+    attack_technique_count: int = Field(default=0, ge=0)
+    attack_objective_count: int = Field(default=0, ge=0)
+    #: Attack-side objective verdicts when the plan repeats trials; None for single-trial and legacy runs.
+    attack_objective_verdicts: ScenarioObjectiveCounts | None = None
 
 
 class ScenarioTechniqueProgress(ScenarioProgressCounts):
@@ -423,8 +470,8 @@ class ScenarioDisplayGroupProgress(ScenarioProgressCounts):
     atomic_attack_names: list[str]
     #: Member atomic group IDs, so clients can attribute attempts without matching display text.
     atomic_group_ids: list[str] = Field(default_factory=list)
-    #: Objective-verdict statistics from the complete saved plan, separate from trial outcomes.
-    objective_outcomes: OutcomeStatistics | None = None
+    #: Objective verdicts from the complete saved plan.
+    objectives: ScenarioObjectiveCounts | None = None
 
 
 class ScenarioSeedGroupProgress(ScenarioProgressCounts):

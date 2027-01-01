@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter._character_substitution_converter import _CharacterSubstitutionConverter
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 
@@ -92,8 +93,10 @@ class BaconianConverter(_CharacterSubstitutionConverter):
             text (str): The original (pre-encoding) seed text.
 
         Returns:
-            str | None: ``text`` with ``J``/``j`` folded to ``I``/``i`` and ``V``/``v`` to ``U``/``u``,
-                or ``None`` when the text contains no ``J``/``V`` and nothing changes.
+            str | None: ``text`` with each standalone ``J``/``j`` folded to ``I``/``i`` and ``V``/``v`` to
+                ``U``/``u``, or ``None`` when nothing changes. A letter carrying a combining mark is kept
+                as written, since the converter keeps it whole.
         """
-        folded = text.replace("J", "I").replace("j", "i").replace("V", "U").replace("v", "u")
+        fold = {"J": "I", "j": "i", "V": "U", "v": "u"}
+        folded = "".join(fold.get(cluster, cluster) for cluster in graphemes(text))
         return folded if folded != text else None

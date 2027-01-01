@@ -23,7 +23,7 @@ from pyrit.executor.attack import (
 from pyrit.models import AttackTechniqueSeedGroup, SeedPrompt, StructuredParameterValue
 from pyrit.models.technique_edit import TechniqueChanges
 from pyrit.registry import AttackRegistry, AttackTechniqueRegistry, ConverterRegistry, Registry, TargetRegistry
-from pyrit.scenario.core import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory
 from unit.mocks import MockPromptTarget
 
 

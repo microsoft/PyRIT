@@ -1,6 +1,6 @@
 import type { AxiosError } from 'axios'
 
-import type { Operation } from '@/types'
+import type { Operation, SeedGroupSelectionProblem } from '@/types'
 
 export function conflictingOperation(cause: unknown): Operation | null {
   if (!isAxiosError(cause) || cause.response?.status !== 409) return null
@@ -161,12 +161,47 @@ export function isNotSaveableError(error: ApiError): boolean {
   return error.status === 400 && error.type === NOT_SAVEABLE_ERROR_TYPE
 }
 
+/** Problem type the backend gives a write to a registry entry that changed since it was read. */
+const ENTRY_CHANGED_ERROR_TYPE = '/errors/entry-changed'
+
+/** Whether the backend refused a write because the entry changed since it was read, so it should be read again. */
+export function isEntryChangedError(error: ApiError): boolean {
+  return error.status === 409 && error.type === ENTRY_CHANGED_ERROR_TYPE
+}
+
 /** Why the backend refused to save an entry, without its note that the entry can still be created unsaved. */
 export function notSaveableReason(error: ApiError): string | null {
   if (!isNotSaveableError(error) || !isAxiosError(error.raw)) return null
   const data: unknown = error.raw.response?.data
   if (typeof data !== 'object' || data === null || !('not_saveable_reason' in data)) return null
   return typeof data.not_saveable_reason === 'string' ? data.not_saveable_reason : null
+}
+
+/** Problem type the backend gives an exact seed-group selection it can't use. */
+const SEED_GROUP_SELECTION_ERROR_TYPE = '/errors/seed-group-selection'
+
+function isSeedGroupSelectionProblem(value: unknown): value is SeedGroupSelectionProblem {
+  return typeof value === 'object' && value !== null
+    && 'index' in value && typeof value.index === 'number' && 'detail' in value && typeof value.detail === 'string'
+}
+
+/**
+ * The entries the backend named when it refused an exact seed-group selection: 409 for a changed or missing seed
+ * group, 400 for the rest. Empty when the refusal names no entry, and null for any other error.
+ */
+export function seedGroupSelectionProblems(error: ApiError): SeedGroupSelectionProblem[] | null {
+  if (error.type !== SEED_GROUP_SELECTION_ERROR_TYPE || !isAxiosError(error.raw)) return null
+  const data: unknown = error.raw.response?.data
+  if (typeof data !== 'object' || data === null || !('problems' in data) || !Array.isArray(data.problems)) return []
+  return data.problems.filter(isSeedGroupSelectionProblem)
+}
+
+/**
+ * What a refused selection says, each reason once and without the positions and IDs the error's detail names its
+ * entries by, since the form marks their rows. Null when the refusal names no entry.
+ */
+export function selectionProblemsMessage(problems: readonly SeedGroupSelectionProblem[]): string | null {
+  return [...new Set(problems.map(({ detail }) => detail))].join(' ') || null
 }
 
 /** Problem type the backend gives a scenario delete it refused because presets use the scenario. */
@@ -195,7 +230,7 @@ export function scenarioPresetInUse(error: ApiError): ScenarioPresetInUse | null
 /** Respect a server-directed cooldown before a user retries a busy read. */
 export function retryAfterMilliseconds(error: unknown): number {
   if (!isAxiosError(error) || error.response?.status !== 503) return 0
-  const header: unknown = error.response.headers?.['retry-after']
+  const header: unknown = error.response.headers['retry-after']
   if (typeof header !== 'string' && typeof header !== 'number') return 0
   const seconds = Number(header)
   if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000

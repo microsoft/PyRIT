@@ -15,9 +15,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import Boolean, String, Unicode, UnicodeText, literal
-from sqlalchemy.exc import CompileError
+from sqlalchemy import Boolean, Unicode, UnicodeText, literal
+from sqlalchemy.exc import CompileError, UnsupportedCompilationError
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.compiler import StrSQLCompiler
 from sqlalchemy.sql.elements import BindParameter
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import Join, Lateral
@@ -252,46 +253,6 @@ class JsonKeyPresent(FunctionElement[bool]):
     inherit_cache = True
 
 
-class ResolvedAttackIdentifierHash(FunctionElement[str]):
-    """
-    The indexed identifier reference, falling back to the hash saved inside legacy JSON.
-
-    This reads the canonical ``hash`` property; it does not hash a JSON serialization.
-    Keeping SQL Server's result at 64 characters makes the computed column indexable.
-    """
-
-    type = String(64)
-    inherit_cache = True
-
-
-@compiles(ResolvedAttackIdentifierHash, "sqlite")
-def _sqlite_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Prefer the normalized foreign key without losing legacy JSON-only references.
-
-    Returns:
-        str: A COALESCE expression over the reference and the stored JSON hash.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"coalesce({reference}, json_extract({document}, '$.hash'))"
-
-
-@compiles(ResolvedAttackIdentifierHash, "mssql")
-def _mssql_resolved_hash(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
-    element: ResolvedAttackIdentifierHash, compiler: Any, **kwargs: Any
-) -> str:
-    """
-    Bound the resolved hash's SQL type so it can be used as an index key.
-
-    Returns:
-        str: A varchar(64) expression, rather than JSON_VALUE's wider inferred type.
-    """
-    reference, document = _arguments(element, compiler=compiler, **kwargs)
-    return f"CONVERT(varchar(64), coalesce({reference}, JSON_VALUE({document}, '$.hash')))"
-
-
 class JsonContainer(FunctionElement[str]):
     """A serialized JSON array or object, not a scalar property or a Python value."""
 
@@ -398,6 +359,40 @@ def _arguments(element: FunctionElement[Any], *, compiler: Any, **kwargs: Any) -
         list[str]: SQL fragments in argument order, preserving the caller's compile options.
     """
     return [compiler.process(argument, **kwargs) for argument in element.clauses]
+
+
+@compiles(JsonArrayAggregate, "default")
+@compiles(JsonArrayEmpty, "default")
+@compiles(JsonArrayItems, "default")
+@compiles(JsonArrayLower, "default")
+@compiles(JsonArrayValue, "default")
+@compiles(JsonClassNamePresent, "default")
+@compiles(JsonContainer, "default")
+@compiles(JsonIsArray, "default")
+@compiles(JsonKeyPresent, "default")
+@compiles(JsonObjectAggregate, "default")
+@compiles(JsonScalar, "default")
+@compiles(UnicodeCaseFold, "default")
+@compiles(UnicodeLower, "default")
+@compiles(UnicodeStrip, "default")
+@compiles(UuidHex, "default")
+def _string_compiler_placeholder(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
+    element: FunctionElement[Any], compiler: Any, **kwargs: Any
+) -> str:
+    """
+    Render a placeholder for SQLAlchemy's string compiler and keep real dialects strict.
+
+    SQLAlchemy 2.0.58+ and 2.1.9+ string-compile joined eager loads (sqlalchemy#13798).
+
+    Returns:
+        str: The construct's class name applied to its compiled arguments.
+
+    Raises:
+        UnsupportedCompilationError: For a database dialect without its own rule.
+    """
+    if not isinstance(compiler, StrSQLCompiler):
+        raise UnsupportedCompilationError(compiler, type(element))
+    return f"{type(element).__name__}({', '.join(_arguments(element, compiler=compiler, **kwargs))})"
 
 
 @compiles(JsonScalar, "sqlite")

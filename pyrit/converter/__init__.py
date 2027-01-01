@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pyrit.converter.add_image_to_video_converter import AddImageVideoConverter
     from pyrit.converter.add_text_image_converter import AddTextImageConverter
     from pyrit.converter.adversarial_poetry_converter import AdversarialPoetryConverter
+    from pyrit.converter.affine_converter import AffineConverter
     from pyrit.converter.ansi_escape.ansi_attack_converter import AnsiAttackConverter
     from pyrit.converter.arabic_presentation_form_converter import ArabicPresentationFormConverter
     from pyrit.converter.arabizi_converter import ArabiziConverter
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base91_converter import Base91Converter
     from pyrit.converter.base2048_converter import Base2048Converter
+    from pyrit.converter.beaufort_converter import BeaufortConverter
     from pyrit.converter.bidi_converter import BidiConverter
     from pyrit.converter.bidi_swap_converter import BidiSwapConverter
     from pyrit.converter.bifid_converter import BifidConverter
@@ -82,8 +84,10 @@ if TYPE_CHECKING:
     from pyrit.converter.fenced_code_converter import FencedCodeConverter, ProgramSelectionError
     from pyrit.converter.first_letter_converter import FirstLetterConverter
     from pyrit.converter.flip_converter import FlipConverter
+    from pyrit.converter.four_square_converter import FourSquareConverter
     from pyrit.converter.fullwidth_converter import FullwidthConverter
     from pyrit.converter.grid_composite_converter import GridCompositeConverter
+    from pyrit.converter.gronsfeld_converter import GronsfeldConverter
     from pyrit.converter.image_blur_converter import ImageBlurConverter
     from pyrit.converter.image_color_saturation_converter import ImageColorSaturationConverter
     from pyrit.converter.image_compression_converter import ImageCompressionConverter
@@ -120,8 +124,10 @@ if TYPE_CHECKING:
     from pyrit.converter.pig_latin_converter import PigLatinConverter
     from pyrit.converter.pigpen_converter import PigpenConverter
     from pyrit.converter.pinyin_converter import PinyinConverter
+    from pyrit.converter.playfair_converter import PlayfairConverter
     from pyrit.converter.policy_puppetry_converter import PolicyPuppetryConverter, PolicyPuppetryTemplate
     from pyrit.converter.polybius_converter import PolybiusConverter
+    from pyrit.converter.porta_converter import PortaConverter
     from pyrit.converter.prompt_template_converter import PromptTemplateConverter
     from pyrit.converter.puzzled import PuzzledConverter, PuzzleType
     from pyrit.converter.qr_code_converter import QRCodeConverter
@@ -131,6 +137,7 @@ if TYPE_CHECKING:
     from pyrit.converter.regional_indicator_converter import RegionalIndicatorConverter
     from pyrit.converter.repeat_token_converter import RepeatTokenConverter
     from pyrit.converter.role_play_tool_call_converter import RolePlayToolCallConverter
+    from pyrit.converter.romanized_hindi_converter import RomanizedHindiConverter
     from pyrit.converter.rot13_converter import ROT13Converter
     from pyrit.converter.runic_converter import RunicConverter
     from pyrit.converter.sata_masking_converter import SATA_TASK_TEMPLATE, SATAMaskingConverter
@@ -174,6 +181,10 @@ if TYPE_CHECKING:
     from pyrit.converter.toxic_sentence_generator_converter import ToxicSentenceGeneratorConverter
     from pyrit.converter.translation_converter import TranslationConverter
     from pyrit.converter.transparency_attack_converter import TransparencyAttackConverter
+    from pyrit.converter.trifid_converter import TrifidConverter
+    from pyrit.converter.turkish_ascii_converter import TurkishAsciiConverter
+    from pyrit.converter.turkish_spoken_spelling_converter import TurkishSpokenSpellingConverter
+    from pyrit.converter.two_square_converter import TwoSquareConverter
     from pyrit.converter.unicode_confusable_converter import UnicodeConfusableConverter
     from pyrit.converter.unicode_replacement_converter import UnicodeReplacementConverter
     from pyrit.converter.unicode_sub_converter import UnicodeSubstitutionConverter
@@ -191,6 +202,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AddImageVideoConverter": "pyrit.converter.add_image_to_video_converter",
     "AddTextImageConverter": "pyrit.converter.add_text_image_converter",
     "AdversarialPoetryConverter": "pyrit.converter.adversarial_poetry_converter",
+    "AffineConverter": "pyrit.converter.affine_converter",
     "AllWordsSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "AnsiAttackConverter": "pyrit.converter.ansi_escape.ansi_attack_converter",
     "ArabicPresentationFormConverter": "pyrit.converter.arabic_presentation_form_converter",
@@ -216,6 +228,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Base62Converter": "pyrit.converter.base62_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
     "Base91Converter": "pyrit.converter.base91_converter",
+    "BeaufortConverter": "pyrit.converter.beaufort_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
     "BidiSwapConverter": "pyrit.converter.bidi_swap_converter",
     "BifidConverter": "pyrit.converter.bifid_converter",
@@ -250,8 +263,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ProgramSelectionError": "pyrit.converter.fenced_code_converter",
     "FirstLetterConverter": "pyrit.converter.first_letter_converter",
     "FlipConverter": "pyrit.converter.flip_converter",
+    "FourSquareConverter": "pyrit.converter.four_square_converter",
     "FullwidthConverter": "pyrit.converter.fullwidth_converter",
     "GridCompositeConverter": "pyrit.converter.grid_composite_converter",
+    "GronsfeldConverter": "pyrit.converter.gronsfeld_converter",
     "ImageBlurConverter": "pyrit.converter.image_blur_converter",
     "ImageColorSaturationConverter": "pyrit.converter.image_color_saturation_converter",
     "ImageCompressionConverter": "pyrit.converter.image_compression_converter",
@@ -288,9 +303,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PigLatinConverter": "pyrit.converter.pig_latin_converter",
     "PigpenConverter": "pyrit.converter.pigpen_converter",
     "PinyinConverter": "pyrit.converter.pinyin_converter",
+    "PlayfairConverter": "pyrit.converter.playfair_converter",
     "PolicyPuppetryConverter": "pyrit.converter.policy_puppetry_converter",
     "PolicyPuppetryTemplate": "pyrit.converter.policy_puppetry_converter",
     "PolybiusConverter": "pyrit.converter.polybius_converter",
+    "PortaConverter": "pyrit.converter.porta_converter",
     "PositionSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "PromptTemplateConverter": "pyrit.converter.prompt_template_converter",
     "Converter": "pyrit.converter.converter",
@@ -307,6 +324,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RegexSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "RepeatTokenConverter": "pyrit.converter.repeat_token_converter",
     "RolePlayToolCallConverter": "pyrit.converter.role_play_tool_call_converter",
+    "RomanizedHindiConverter": "pyrit.converter.romanized_hindi_converter",
     "RunicConverter": "pyrit.converter.runic_converter",
     "SATA_TASK_TEMPLATE": "pyrit.converter.sata_masking_converter",
     "SATAMaskingConverter": "pyrit.converter.sata_masking_converter",
@@ -330,6 +348,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ToxicSentenceGeneratorConverter": "pyrit.converter.toxic_sentence_generator_converter",
     "TranslationConverter": "pyrit.converter.translation_converter",
     "TransparencyAttackConverter": "pyrit.converter.transparency_attack_converter",
+    "TrifidConverter": "pyrit.converter.trifid_converter",
+    "TurkishAsciiConverter": "pyrit.converter.turkish_ascii_converter",
+    "TurkishSpokenSpellingConverter": "pyrit.converter.turkish_spoken_spelling_converter",
+    "TwoSquareConverter": "pyrit.converter.two_square_converter",
     "UnicodeConfusableConverter": "pyrit.converter.unicode_confusable_converter",
     "UnicodeReplacementConverter": "pyrit.converter.unicode_replacement_converter",
     "UnicodeSubstitutionConverter": "pyrit.converter.unicode_sub_converter",

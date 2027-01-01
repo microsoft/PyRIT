@@ -1058,6 +1058,9 @@ class FuzzerGenerator(
         """
         Get templates not in the current MCTS path.
 
+        If every known template is on the path, all known templates are returned instead,
+        so converters such as crossover always have a template to use.
+
         Args:
             context (FuzzerContext): The generation context.
 
@@ -1065,12 +1068,12 @@ class FuzzerGenerator(
             List of template strings.
         """
         node_ids_on_path = {node.id for node in context.mcts_selected_path}
+        all_prompt_nodes = context.initial_prompt_nodes + context.new_prompt_nodes
 
-        return [
-            prompt_node.template
-            for prompt_node in context.initial_prompt_nodes + context.new_prompt_nodes
-            if prompt_node.id not in node_ids_on_path
+        other_templates = [
+            prompt_node.template for prompt_node in all_prompt_nodes if prompt_node.id not in node_ids_on_path
         ]
+        return other_templates or [prompt_node.template for prompt_node in all_prompt_nodes]
 
     def _generate_prompts_from_template(self, *, template: SeedPrompt, prompts: list[str]) -> list[str]:
         """

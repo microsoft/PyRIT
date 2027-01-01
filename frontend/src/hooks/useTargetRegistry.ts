@@ -47,9 +47,9 @@ export function useTargetRegistry() {
 
   const rememberTarget = useCallback((target: TargetInstance): void => {
     pendingUpdates.current?.set(target.target_registry_name, target)
+    // Keep its place, so a picker that is open doesn't move under the pointer.
     setTargets((current: TargetInstance[]) => [
-      ...current.filter((item: TargetInstance) => item.target_registry_name !== target.target_registry_name),
-      target,
+      ...new Map([...current, target].map((item) => [item.target_registry_name, item])).values(),
     ].filter(isGuiTarget))
   }, [])
 

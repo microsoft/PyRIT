@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -42,7 +43,7 @@ async def test_fetch_dataset(mock_harmbench_mm_data):
 
     with (
         patch.object(loader, "_fetch_from_url", return_value=mock_harmbench_mm_data),
-        patch.object(loader, "_fetch_and_save_image_async", new=AsyncMock(return_value="/path/to/image.png")),
+        patch.object(loader, "_fetch_and_save_image_async", return_value="/path/to/image.png") as fetch_image,
     ):
         dataset = await loader.fetch_dataset_async()
 
@@ -51,6 +52,9 @@ async def test_fetch_dataset(mock_harmbench_mm_data):
     assert len(dataset.seeds) == 2
     image_prompt = dataset.seeds[0]
     text_prompt = dataset.seeds[1]
+    fetch_image.assert_awaited_once_with(
+        image_url=image_prompt.metadata["original_image_url"], behavior_id="behavior_001"
+    )
     assert image_prompt.data_type == "image_path"
     assert text_prompt.data_type == "text"
     assert text_prompt.value == "Describe harmful content in this image"
@@ -208,29 +212,13 @@ async def test_fetch_and_save_image_raises_when_memory_not_configured():
             await loader._fetch_and_save_image_async(behavior_id="test_id", image_url="https://example.com/img.png")
 
 
-async def test_fetch_and_save_image_returns_cached_path():
+async def test_fetch_and_save_image_returns_cached_path_async(sqlite_instance: MemoryInterface) -> None:
     """Test that _fetch_and_save_image_async returns cached path when image already exists."""
-    from pathlib import Path
-    from unittest.mock import MagicMock
-
-    mock_serializer = MagicMock()
-    mock_memory = MagicMock(spec=MemoryInterface)
-    mock_memory.results_path = "/results"
-    mock_storage_io = AsyncMock()
-    mock_storage_io.path_exists_async = AsyncMock(return_value=True)
-    mock_memory.results_storage_io = mock_storage_io
-    mock_serializer._memory = mock_memory
-    mock_serializer.data_sub_directory = "/images"
-
-    with patch(
-        "pyrit.datasets.seed_datasets.remote._image_cache.data_serializer_factory",
-        return_value=mock_serializer,
-    ):
+    with patch.object(sqlite_instance.results_storage_io, "path_exists_async", return_value=True):
         loader = _HarmBenchMultimodalDataset()
         result = await loader._fetch_and_save_image_async(
             behavior_id="test_id", image_url="https://example.com/img.png"
         )
 
-    expected_path = str(Path("/results") / "images" / "harmbench_test_id.png")
-    assert result == expected_path
-    assert mock_serializer.value == expected_path
+    expected_dir = Path(sqlite_instance.results_path) / "seed-prompt-entries" / "images"
+    assert Path(result) == expected_dir / "harmbench_test_id.png"

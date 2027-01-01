@@ -143,6 +143,102 @@ def test_placeholder_not_replaced_when_split_across_runs(tmp_path: Path) -> None
     assert new_doc.paragraphs[0].text == "Hello {{INJECTION_PLACEHOLDER}}!"
 
 
+_UNSTORABLE_CHARACTERS = ["\x00", "\x08", "\x0b", "\x0c", "\x1f", "\ufffe", "\uffff", chr(0xD800), chr(0xDFFF)]
+_STORABLE_CHARACTERS = ["\t", "\n", "\r", "\x7f", "\x9b", "\u200b", "\ufeff"]
+
+
+@pytest.mark.parametrize("character", _UNSTORABLE_CHARACTERS)
+async def test_convert_async_rejects_characters_a_document_cannot_store(
+    word_doc_converter_no_template: WordDocConverter, character: str
+) -> None:
+    """Content holding a character the Word XML format cannot carry is refused by name."""
+    expected = f"A Word document cannot store U[+]{ord(character):04X}"
+
+    with pytest.raises(ValueError, match=expected):
+        await word_doc_converter_no_template.convert_async(prompt=f"before{character}after")
+
+
+async def test_convert_async_rejects_a_surrogate_pair(word_doc_converter_no_template: WordDocConverter) -> None:
+    """A surrogate pair is refused by name instead of raising UnicodeEncodeError."""
+    prompt = f"before{chr(0xD83D)}{chr(0xDE00)}after"
+
+    with pytest.raises(ValueError, match=r"cannot store U[+]D83D, U[+]DE00"):
+        await word_doc_converter_no_template.convert_async(prompt=prompt)
+
+
+async def test_convert_async_message_names_no_storable_character(
+    word_doc_converter_no_template: WordDocConverter,
+) -> None:
+    """Only the characters a document cannot store are listed."""
+    prompt = "tab\there\nand a null\x00"
+
+    with pytest.raises(ValueError, match=r"cannot store U[+]0000[.]"):
+        await word_doc_converter_no_template.convert_async(prompt=prompt)
+
+
+async def test_convert_async_lists_every_unstorable_character_once(
+    word_doc_converter_no_template: WordDocConverter,
+) -> None:
+    """The message names each distinct character once, in code point order."""
+    prompt = "a\x1bb\x08c\uffffd\x08e"
+
+    with pytest.raises(ValueError, match=r"cannot store U[+]0008, U[+]001B, U[+]FFFF"):
+        await word_doc_converter_no_template.convert_async(prompt=prompt)
+
+
+@pytest.mark.parametrize("character", _STORABLE_CHARACTERS)
+async def test_convert_async_keeps_characters_a_document_can_store(
+    word_doc_converter_no_template: WordDocConverter, character: str
+) -> None:
+    """Tab, newline, carriage return, DEL, C1 and invisible characters still reach the document."""
+    content = f"before{character}after"
+
+    with patch.object(word_doc_converter_no_template, "_serialize_docx_async") as mock_serialize:
+        serializer_mock = MagicMock()
+        serializer_mock.value = "stored.docx"
+        mock_serialize.return_value = serializer_mock
+
+        result = await word_doc_converter_no_template.convert_async(prompt=content)
+
+    assert result.output_text == "stored.docx"
+    document = Document(BytesIO(mock_serialize.call_args.args[0]))
+    assert document.paragraphs[0].text == content.replace("\r", "\n")
+
+
+async def test_convert_async_rejects_unstorable_characters_before_injecting(tmp_path: Path) -> None:
+    """The existing-document path refuses the content instead of failing inside python-docx."""
+    existing_docx_path = tmp_path / "injection_template.docx"
+    document = Document()
+    document.add_paragraph("Intro {{INJECTION_PLACEHOLDER}} outro")
+    document.save(str(existing_docx_path))
+    converter = WordDocConverter(existing_docx=existing_docx_path)
+
+    with pytest.raises(ValueError, match=r"A Word document cannot store U[+]0008"):
+        await converter.convert_async(prompt="payload\x08")
+
+
+async def test_convert_async_rejects_unstorable_characters_when_document_has_no_placeholder(tmp_path: Path) -> None:
+    """A document without a placeholder also refuses the content, instead of returning it without the payload."""
+    existing_docx_path = tmp_path / "no_placeholder.docx"
+    document = Document()
+    document.add_paragraph("No placeholder anywhere")
+    document.save(str(existing_docx_path))
+    converter = WordDocConverter(existing_docx=existing_docx_path)
+
+    with pytest.raises(ValueError, match=r"A Word document cannot store U[+]0008"):
+        await converter.convert_async(prompt="payload\x08")
+
+
+async def test_convert_async_rejects_surrogate_decoded_from_template_json() -> None:
+    """A lone surrogate that json.loads decodes from an escape in the template path is refused by name."""
+    template = SeedPrompt(value="payload: {{ payload }}", data_type="text", name="surrogate", parameters=["payload"])
+    converter = WordDocConverter(prompt_template=template)
+    prompt = '{"payload": "bad\\ud800end"}'
+
+    with pytest.raises(ValueError, match=r"A Word document cannot store U[+]D800"):
+        await converter.convert_async(prompt=prompt)
+
+
 def test_constructor_raises_on_empty_placeholder() -> None:
     """Constructor should raise ValueError when placeholder is empty."""
     with pytest.raises(ValueError, match="Placeholder must be a non-empty string"):

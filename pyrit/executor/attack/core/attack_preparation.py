@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pyrit.exceptions import AdversarialChatRefusedException, AdversarialChatResponseBlockedException
+from pyrit.models import AttackOutcome
 
 if TYPE_CHECKING:
     from pyrit.models import AttackResult
@@ -151,3 +152,19 @@ class AttackPreparationFailure:
         except ValueError:
             return None
         return cls(kind=kind, reason=result.outcome_reason or kind.default_reason)
+
+
+def is_measured_result(*, result: AttackResult) -> bool:
+    """
+    Return whether a stored result measured its objective, so a retry or resume keeps it.
+
+    An ERROR result hit a failure, and a preparation failure never reached the objective target.
+    Neither measured the objective, so both stay unfinished work.
+
+    Args:
+        result (AttackResult): The stored result to check.
+
+    Returns:
+        bool: True for a finished measurement, including an UNDETERMINED verdict.
+    """
+    return result.outcome != AttackOutcome.ERROR and AttackPreparationFailure.from_result(result=result) is None

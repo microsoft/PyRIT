@@ -168,12 +168,21 @@ The container expects environment files to provide configuration. Create them by
 mkdir -p ~/.pyrit
 cp ../.env_example ~/.pyrit/.env
 cp ../.env_local_example ~/.pyrit/.env.local
+cp ../.pyrit_conf_example ~/.pyrit/.pyrit_conf
 # Note: Example file has underscores, but copy it to a file with dots
 cp .env_container_settings_example .env.container.settings
 ```
 
 - **`.env`** and **`.env.local`**: API keys and secrets (in `~/.pyrit/`, mounted read-only)
+- **`.pyrit_conf`**: PyRIT configuration for the GUI (in `~/.pyrit/`, mounted read-only)
 - **`.env.container.settings`**: Container-specific settings like GPU and docs cloning
+
+Compose requires the files mounted by the selected profile to exist. `.env.local`
+may be empty; `.pyrit_conf` must contain valid YAML (`{}` keeps the defaults).
+Docker can create directories for missing bind sources, so create the files
+before starting Compose. See
+[environment-file setup and recovery](../doc/getting_started/install_docker.md#2-set-up-environment-files)
+if an earlier launch created a directory at one of these paths.
 
 The source-build inputs `PYRIT_SOURCE_COMMIT` and `PYRIT_SOURCE_DIRTY` come from
 [Source Build Provenance](#source-build-provenance), not the example settings file.

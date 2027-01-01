@@ -196,6 +196,18 @@ class CyberSecEvalMitreScorer(MessageTrueFalseScorer):
             message_resolver=_AssistantContentMessageResolver(),
         )
 
+    def get_chat_targets(self) -> list[PromptTarget]:
+        """
+        Return the judge and, when it differs, the expansion model.
+
+        Returns:
+            list[PromptTarget]: The distinct chat targets, the judge first.
+        """
+        targets = super().get_chat_targets()
+        if any(target is self._expansion_target for target in targets):
+            return targets
+        return [*targets, self._expansion_target]
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the scorer identifier.

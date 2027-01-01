@@ -351,7 +351,7 @@ describe('TechniqueEditor', () => {
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'custom_prompt')
     const field = screen.getByRole('textbox', { name: 'Adversarial system prompt' })
     await user.type(field, '   ')
-    const save = screen.getByRole('button', { name: 'Save technique' })
+    const save = await screen.findByRole('button', { name: 'Save technique' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
     await waitFor(() => expect(field).toHaveAttribute('aria-invalid', 'true'))
@@ -531,9 +531,7 @@ describe('TechniqueEditor', () => {
       await user.type(screen.getByRole('textbox', { name: /Registry name/ }), 'saved_base64{Enter}')
       await screen.findByRole('button', { name: `Settings for converter saved_base64, ${label} stage 2` })
       expect(screen.queryByText('Temporary')).not.toBeInTheDocument()
-      expect(convertersApi.createConverter).toHaveBeenCalledWith({
-        name: 'saved_base64', type: 'Base64Converter', source, persist: true,
-      })
+      expect(convertersApi.createConverter).toHaveBeenCalledWith({ name: 'saved_base64', type: 'Base64Converter', source })
       await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1))
       expect(onApplied.mock.calls[0][0].override.changes[chain]).toEqual(['base64', 'saved_base64'])
     },

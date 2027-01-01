@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -17,8 +17,8 @@ from typing import Any, Literal
 
 from pyrit.analytics import (
     compute_objective_summaries,
-    compute_outcome_statistics,
     compute_scenario_statistics,
+    count_display_group_objectives,
     count_execution_units,
 )
 from pyrit.analytics.scenario_statistics import (
@@ -38,6 +38,7 @@ from pyrit.models import (
     AttackTechniqueIdentifier,
     ComponentIdentifier,
     ConversationSummary,
+    DecompositionResultMetadata,
     ScenarioAtomicGroupProgress,
     ScenarioAttackResultDelta,
     ScenarioAttackTechniqueDetails,
@@ -597,12 +598,9 @@ class ScenarioProgressReadModel:
         for group in plan.atomic_groups:
             groups_by_technique.setdefault(group.technique_label, []).append(group)
             groups_by_display.setdefault(group.display_group, []).append(group)
+        objectives_by_display = count_display_group_objectives(objective_summaries)
         display_groups: list[ScenarioDisplayGroupProgress] = []
         for display_group, groups in groups_by_display.items():
-            group_ids = {group.id for group in groups}
-            group_objectives = [
-                summary for summary in objective_summaries if set(summary.atomic_group_ids).issubset(group_ids)
-            ]
             units = [unit for group in groups for unit in group_units[group.id]]
             counts = aggregate(
                 units=units,
@@ -615,13 +613,7 @@ class ScenarioProgressReadModel:
                     display_group=display_group,
                     atomic_attack_names=list(dict.fromkeys(group.atomic_attack_name for group in groups)),
                     atomic_group_ids=[group.id for group in groups],
-                    objective_outcomes=(
-                        compute_outcome_statistics(
-                            Counter(summary.outcome for summary in group_objectives if summary.outcome is not None)
-                        )
-                        if group_objectives
-                        else None
-                    ),
+                    objectives=objectives_by_display.get(display_group),
                     **counts.model_dump(),
                 )
             )
@@ -935,6 +927,11 @@ class ScenarioProgressReadModel:
             if delta.atomic_attack_identifier is not None
             else [],
             result_role=result_metadata.result_role,
+            has_decomposition=(
+                result_metadata.result_role != AttackResultRole.TARGET_FACING
+                and DecompositionResultMetadata.METADATA_KEY in delta.attack_metadata
+                and "child_attack_result_ids" not in delta.attack_metadata
+            ),
             child_attack_result_ids=ScenarioProgressReadModel._read_child_attack_result_ids(
                 attack_metadata=delta.attack_metadata
             ),
@@ -1491,6 +1488,7 @@ class ScenarioProgressReadModel:
             parent_attack_result_id=parent_id,
             child_index=child_index,
             result_role=result.result_role,
+            has_decomposition=result.has_decomposition,
             attempt_index=result.attempt_index,
             atomic_attack_name=result.atomic_attack_name,
             atomic_group_id=result.atomic_group_id,

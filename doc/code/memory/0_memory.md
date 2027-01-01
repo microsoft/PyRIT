@@ -19,7 +19,7 @@ messages = await memory.get_conversation_messages_async(conversation_id="example
 Use the `_async` memory methods in async code. The synchronous methods remain
 available during deprecation. In-memory SQLite serializes transactions across
 threads and event loops to prevent shared-cache table locks. File-backed SQLite
-waits up to 30 seconds for another connection's lock before raising
+waits up to 2 minutes for another connection's lock before raising
 `database is locked`.
 
 Repeated initialization reuses the existing memory without running schema setup
@@ -39,6 +39,8 @@ The `MemoryDatabaseType` is a `Literal` with 3 options: IN_MEMORY, SQLITE, AZURE
    - `initialize_pyrit_async` takes the `MemoryDatabaseType` and an argument list (`memory_instance_kwargs`), to initialize the shared memory instance.
 
 ##  Memory Database Type Options
+
+Both SQLite options need Python to link SQLite 3.35.5 or newer, and raise an error naming the found version otherwise.
 
 **IN_MEMORY:** _In-Memory SQLite Database_
    - This option can be preferable if the user does not care about storing conversations or scores in memory beyond the current process. It is used as the default in most of the PyRIT notebooks.

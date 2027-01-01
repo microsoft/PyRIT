@@ -35,6 +35,7 @@ from pyrit.backend.services.manual_send_scheduler import (
     ManualSendScheduler,
     get_manual_send_scheduler,
 )
+from pyrit.backend.services.media_persistence import InvalidMediaValueError, MediaAccessDeniedError
 from pyrit.backend.services.message_send_service import (
     MessageSendNotFoundError,
     MessageSendService,
@@ -735,6 +736,7 @@ class TestPersistBase64Pieces:
         serializers = [MagicMock(value=f"saved-{index}{extension}") for index, extension in enumerate(extensions)]
         for serializer in serializers:
             serializer.save_b64_image_async = AsyncMock()
+            serializer.get_data_filename_async = AsyncMock(return_value=serializer.value)
 
         with patch(
             "pyrit.backend.services.message_send_service.data_serializer_factory", side_effect=serializers
@@ -791,6 +793,7 @@ class TestPersistBase64Pieces:
         )
         serializer = MagicMock(value="saved.png")
         serializer.save_b64_image_async = AsyncMock()
+        serializer.get_data_filename_async = AsyncMock(return_value=serializer.value)
         with patch("pyrit.backend.services.message_send_service.data_serializer_factory", return_value=serializer):
             await MessageSendService._persist_base64_pieces_async(request)
 
@@ -808,8 +811,10 @@ class TestPersistBase64Pieces:
         before = piece.model_dump()
         original_serializer = MagicMock(value="source.png")
         original_serializer.save_b64_image_async = AsyncMock()
+        original_serializer.get_data_filename_async = AsyncMock(return_value=original_serializer.value)
         converted_serializer = MagicMock()
         converted_serializer.save_b64_image_async = AsyncMock(side_effect=OSError("preview save failed"))
+        converted_serializer.get_data_filename_async = AsyncMock(return_value="preview.png")
         with (
             patch(
                 "pyrit.backend.services.message_send_service.data_serializer_factory",
@@ -854,6 +859,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.message_send_service.data_serializer_factory",
@@ -878,7 +884,7 @@ class TestPersistBase64Pieces:
                 MessagePieceRequest(data_type="text", original_value="describe this"),
                 MessagePieceRequest(
                     data_type="image_path",
-                    original_value="base64data",
+                    original_value="aW1hZ2U=",
                     mime_type="image/jpeg",
                 ),
             ],
@@ -889,6 +895,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/photo.jpg"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.message_send_service.data_serializer_factory",
@@ -906,7 +913,7 @@ class TestPersistBase64Pieces:
             pieces=[
                 MessagePieceRequest(
                     data_type="binary_path",
-                    original_value="base64data",
+                    original_value="aW1hZ2U=",
                 ),
             ],
             send=False,
@@ -916,6 +923,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/file.bin"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.message_send_service.data_serializer_factory",
@@ -947,6 +955,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.message_send_service.data_serializer_factory",
@@ -975,6 +984,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.message_send_service.data_serializer_factory",
@@ -1007,6 +1017,7 @@ class TestPersistBase64Pieces:
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock()
         mock_serializer.value = "/saved/image.png"
+        mock_serializer.get_data_filename_async = AsyncMock(return_value=mock_serializer.value)
 
         with patch(
             "pyrit.backend.services.message_send_service.data_serializer_factory",
@@ -1097,7 +1108,7 @@ class TestPersistBase64Pieces:
     async def test_long_base64_audio_does_not_crash(self, message_send_service) -> None:
         """Base64 audio data longer than OS path limits should be saved, not crash with OSError."""
         # Simulate a base64-encoded WAV file (>4096 chars, exceeds Linux filename limit of 255)
-        long_b64 = "UklGRiQ" + "A" * 5000  # fake WAV header + padding
+        long_b64 = "UklGRiQ" + "A" * 5001  # fake WAV header + padding
         request = AddMessageRequest(
             role="user",
             pieces=[
@@ -1138,6 +1149,7 @@ class TestPersistBase64Pieces:
         )
         mock_serializer = MagicMock()
         mock_serializer.save_b64_image_async = AsyncMock(side_effect=OSError("save failed"))
+        mock_serializer.get_data_filename_async = AsyncMock(return_value="/saved/image.png")
 
         with (
             patch(
@@ -1552,54 +1564,12 @@ class TestConverterMetadata:
         # The removed attack_identifier column should not be written.
         assert "attack_identifier" not in update_fields
 
-    async def test_converter_merge_with_flat_atomic_identifier(self, message_send_service, mock_memory):
-        """Should merge converters via fallback path when atomic_attack_identifier has no attack_technique child."""
-        new_converter = ComponentIdentifier(
-            class_name="NewConverter",
-            class_module="pyrit.converter",
-            params={"supported_input_types": ("text",), "supported_output_types": ("text",)},
-        )
-
-        # Build a flat atomic identifier (no attack_technique nesting — legacy shape)
-        attack_id = ComponentIdentifier(
-            class_name="ManualAttack",
-            class_module="pyrit.backend",
-            children={
-                "objective_target": ComponentIdentifier(class_name="TextTarget", class_module="pyrit.prompt_target"),
-            },
-        )
-        ar = make_attack_result(conversation_id="flat-1")
-        ar.atomic_attack_identifier = ComponentIdentifier(
-            class_name="AtomicAttack",
-            class_module="pyrit.scenario.core.atomic_attack",
-            children={"attack": attack_id},
-        )
-
-        request = AddMessageRequest(
-            role="user",
-            pieces=[MessagePieceRequest(original_value="Hello")],
-            target_conversation_id="flat-1",
-            send=True,
-            target_registry_name="test-target",
-            request_converter_configurations=[ConverterConfigurationRequest(converter_ids=["c-1"])],
-        )
-
-        update_fields = await _send_message_and_get_update_fields(
-            message_send_service=message_send_service,
-            mock_memory=mock_memory,
-            attack_result_id="flat-1",
-            request=request,
-            attack_result=ar,
-            converter_identifiers=[new_converter],
-        )
-        assert "atomic_attack_identifier" in update_fields
-        assert "attack_identifier" not in update_fields
-        # Flat fallback: converter should be under atomic -> attack -> children
-        atomic_id = update_fields["atomic_attack_identifier"]
-        attack_child = atomic_id["children"]["attack"]
-        persisted_converters = attack_child["children"]["request_converters"]
-        assert len(persisted_converters) == 1
-        assert persisted_converters[0]["class_name"] == "NewConverter"
+    def test_replacing_the_attack_requires_an_attack_technique(self):
+        atomic = AtomicAttackIdentifier(class_name="AtomicAttack", class_module="pyrit.scenario.core.atomic_attack")
+        with pytest.raises(ValueError, match="no attack technique"):
+            MessageSendService._replace_attack_in_atomic(
+                atomic, attack=AttackIdentifier(class_name="ManualAttack", class_module="pyrit.backend")
+            )
 
     async def test_converter_merge_all_duplicates_does_not_rewrite_identifier(self, message_send_service, mock_memory):
         """When every new converter is already present, the identifier is left untouched."""
@@ -2839,6 +2809,46 @@ class TestLocalMediaInputs:
             )
 
         send.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("value", "error", "message"),
+        [
+            ("pics/dog1.png", InvalidMediaValueError, "Invalid image_path value"),
+            ("data:image/png;base64,@@@@", InvalidMediaValueError, "Invalid image_path value"),
+            (None, MediaAccessDeniedError, "outside the allowed results directory"),
+        ],
+    )
+    async def test_queued_send_rejects_media_it_cannot_save_before_admission_async(
+        self,
+        *,
+        real_send_context: tuple[MessageSendService, AttackResult, MockPromptTarget, Base64Converter],
+        tmp_path: Path,
+        value: str | None,
+        error: type[ValueError],
+        message: str,
+    ) -> None:
+        """A queued send rejects bad media when submitted, instead of failing later with a generic error."""
+        service, attack, target, _ = real_send_context
+        if value is None:
+            outside = tmp_path / "outside.png"
+            outside.write_bytes(b"image")
+            value = str(outside)
+        request = MessageSendRequest(
+            pieces=[MessagePieceRequest(data_type="image_path", original_value=value, mime_type="image/png")],
+            target_conversation_id=attack.conversation_id,
+            target_registry_name="target",
+            submission_id="media",
+        )
+
+        with pytest.raises(error, match=message):
+            await service.submit_async(attack_result_id=attack.attack_result_id, request=request)
+
+        assert target.prompt_sent == []
+        # Nothing was admitted, so the conversation is free for the next send.
+        status = await service.submit_async(
+            attack_result_id=attack.attack_result_id, request=_submission(conversation_id=attack.conversation_id)
+        )
+        assert (await _settle_send_async(service=service, status=status)).state == MessageSendState.COMPLETED
 
 
 def _submission(

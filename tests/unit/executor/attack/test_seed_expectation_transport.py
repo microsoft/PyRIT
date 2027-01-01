@@ -198,9 +198,7 @@ seeds:
             new_callable=AsyncMock,
             return_value=prepared,
         ) as generate:
-            params = await AttackParameters.from_seed_group_async(
-                seed_group=group, adversarial_chat=MockPromptTarget(), objective_scorer=QuestionAnswerScorer()
-            )
+            params = await AttackParameters.from_seed_group_async(seed_group=group, adversarial_chat=MockPromptTarget())
 
         assert params.expectation == group.scoring_expectation
         assert params.next_message is not None

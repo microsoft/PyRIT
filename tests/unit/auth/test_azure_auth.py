@@ -3,13 +3,19 @@
 
 import time
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
 from azure.core.credentials import AccessToken
+from azure.core.pipeline import PipelineContext, PipelineRequest
+from azure.core.pipeline.policies import AsyncBearerTokenCredentialPolicy
+from azure.core.rest import HttpRequest
 
 from pyrit.auth import (
+    AsyncTokenProviderCredential,
     AzureAuth,
+    TokenProviderCredential,
     ensure_async_token_provider,
     get_azure_token_provider,
     get_default_azure_scope,
@@ -265,10 +271,13 @@ class TestIsAzureOpenAIEndpoint:
         [
             "https://my-resource.openai.azure.com",
             "https://my-resource.openai.azure.com/openai/deployments/gpt-4o",
+            "https://my-resource.openai.azure.com:443/openai/v1?api-version=1",
             "https://my-project.ai.azure.com",
             "https://my-project.services.ai.azure.com",
             "https://my-resource.cognitiveservices.azure.com",
             "https://MY-RESOURCE.OpenAI.Azure.Com",  # case-insensitive
+            "wss://my-resource.openai.azure.com/openai/v1",
+            "WSS://my-resource.openai.azure.com:443/openai/v1",
         ],
     )
     def test_recognises_valid_endpoints(self, endpoint: str) -> None:
@@ -283,6 +292,21 @@ class TestIsAzureOpenAIEndpoint:
             "https://openai.com",
             "https://api.openai.com/v1",
             "https://my-resource.notazure.com",
+            "http://my-resource.openai.azure.com",
+            "ws://my-resource.openai.azure.com",
+            "wss://user:password@my-resource.openai.azure.com",
+            "wss://my-resource.openai.azure.com:8443",
+            "wss://openai.azure.com.attacker.com",
+            "//my-resource.openai.azure.com",
+            "https://user:password@my-resource.openai.azure.com",
+            "https://my-resource.openai.azure.com:8443",
+            "https://my-resource.openai.azure.com:",
+            "https://my-resource.openai.azure.com:bad",
+            "https://[my-resource.openai.azure.com",
+            "https://.openai.azure.com",
+            "https://my-resource..openai.azure.com",
+            "https://my-resource\t.openai.azure.com",
+            "https://-my-resource.openai.azure.com",
             # Suffix-injection / spoofing: the real suffix is only a substring, not the host suffix.
             "https://evil.openai.azure.com.attacker.com",
             "https://openai.azure.com.attacker.com",
@@ -316,6 +340,7 @@ class TestIsAzureMLEndpoint:
         [
             "https://my-endpoint.inference.ml.azure.com",
             "https://my-endpoint.inference.ml.azure.com/score",
+            "https://my-endpoint.region.inference.ml.azure.com:443/score",
             "https://MY-ENDPOINT.Inference.ML.Azure.Com",  # case-insensitive
         ],
     )
@@ -330,7 +355,81 @@ class TestIsAzureMLEndpoint:
             "https://my-resource.openai.azure.com",
             "https://my-endpoint.inference.ml.azure.com.attacker.com",  # suffix injection
             "https://myinference.ml.azure.com",
+            "http://my-endpoint.inference.ml.azure.com",
+            "wss://my-endpoint.inference.ml.azure.com",
+            "https://@my-endpoint.inference.ml.azure.com",
+            "https://my-endpoint.inference.ml.azure.com:8443",
+            "https://my-endpoint.inference.ml.azure.com:65536",
+            "https://my-endpoint..inference.ml.azure.com",
         ],
     )
     def test_rejects_invalid_or_spoofed_endpoints(self, endpoint: str | None) -> None:
         assert is_azure_ml_endpoint(endpoint) is False
+
+
+def _jwt_token(**claims: Any) -> str:
+    return jwt.encode(claims, "k" * 32, algorithm="HS256")
+
+
+async def _get_expires_on_async(*, token: str, use_async: bool) -> int:
+    with patch("pyrit.auth.azure_auth.time.time", return_value=_TOKEN_TIME):
+        if use_async:
+            access_token = await AsyncTokenProviderCredential(lambda: token).get_token("scope")
+        else:
+            access_token = TokenProviderCredential(lambda: token).get_token("scope")
+    assert access_token.token == token
+    return access_token.expires_on
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "exp_offset, expected_offset",
+    [(600, 600), (-10, -10), (86400, 3600), (10**400, 3600)],
+    ids=["jwt_exp", "past_exp", "long_exp_capped", "huge_int_exp_capped"],
+)
+async def test_token_provider_credential_expires_on_follows_jwt_exp(
+    use_async: bool, exp_offset: int, expected_offset: int
+) -> None:
+    token = _jwt_token(exp=_TOKEN_TIME + exp_offset)
+
+    expires_on = await _get_expires_on_async(token=token, use_async=use_async)
+
+    assert expires_on == _TOKEN_TIME + expected_offset
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "token",
+    [
+        "opaque-token",
+        "not.a.jwt",
+        _jwt_token(sub="user"),
+        _jwt_token(exp="soon"),
+        _jwt_token(exp=True),
+        _jwt_token(exp=float("-inf")),
+    ],
+    ids=["opaque", "undecodable", "no_exp", "non_numeric_exp", "boolean_exp", "non_finite_exp"],
+)
+async def test_token_provider_credential_without_usable_exp_expires_in_one_hour(use_async: bool, token: str) -> None:
+    expires_on = await _get_expires_on_async(token=token, use_async=use_async)
+
+    assert expires_on == _TOKEN_TIME + 3600
+
+
+@pytest.mark.parametrize(
+    "second_request_offset, expected_provider_calls",
+    [(60, 1), (600, 2)],
+    ids=["token_still_valid", "token_expired"],
+)
+async def test_async_token_provider_credential_refreshes_only_when_token_expires(
+    second_request_offset: int, expected_provider_calls: int
+) -> None:
+    provider = AsyncMock(side_effect=[_jwt_token(exp=_TOKEN_TIME + 600), _jwt_token(exp=_TOKEN_TIME + 4200)])
+    policy = AsyncBearerTokenCredentialPolicy(AsyncTokenProviderCredential(provider), "scope")
+
+    for offset in (0, second_request_offset):
+        request = PipelineRequest(HttpRequest("GET", "https://mock.azure.com/"), PipelineContext(None))
+        with patch("time.time", return_value=_TOKEN_TIME + offset):
+            await policy.on_request(request)
+
+    assert provider.call_count == expected_provider_calls

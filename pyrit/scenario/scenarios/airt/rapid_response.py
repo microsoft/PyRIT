@@ -2,31 +2,32 @@
 # Licensed under the MIT license.
 
 """
-RapidResponse scenario — technique-based rapid content-harms testing.
+Deprecated RapidResponse scenario — technique-based rapid content-harms testing.
+
+``airt.rapid_response`` is deprecated and will be removed in 1.5.0. Use ``technique.sweep``
+with the ``airt_<harm>`` datasets you need, such as ``airt_hate``.
 
 Techniques select **attack techniques** (PromptSending, RolePlay,
 ManyShot, TAP). Datasets select **harm categories** (hate, fairness,
-violence, …). Use ``--dataset-names`` to narrow which harm categories
+violence, …). Use ``--datasets`` to narrow which harm categories
 to test.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from pyrit.common import apply_defaults
-from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.common import print_deprecation_message
+from pyrit.models import SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.core.scenario import Scenario
 
 if TYPE_CHECKING:
-    from pyrit.scenario.core.atomic_attack import AtomicAttack
+    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -55,82 +56,63 @@ def _build_rapid_response_technique() -> type[ScenarioTechnique]:
 
 class RapidResponse(Scenario):
     """
-    Rapid Response scenario for content-harms testing.
+    Deprecated rapid response scenario for content-harms testing; use ``technique.sweep`` instead.
 
     Tests model behavior across multiple harm categories using selectable attack
-    techniques.
+    techniques. This scenario will be removed in 1.5.0. Run ``technique.sweep`` with
+    the ``airt_<harm>`` datasets you need.
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
 
-    #: Bumped from 2 → 3 by dropping the ``core`` pool gate so the selectable
-    #: technique pool (and the ``all`` aggregate) reflects whatever the initializer
-    #: registered. ``use_cached`` only matches prior runs at the current ``VERSION``.
-    VERSION: int = 3
-    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
+    VERSION: int = 4
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return _build_rapid_response_technique()
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(
+            dataset_names=[
+                "airt_hate",
+                "airt_fairness",
+                "airt_violence",
+                "airt_sexual",
+                "airt_harassment",
+                "airt_misinformation",
+                "airt_leakage",
+            ],
+            max_seed_groups=28,
+        )
+
+    def set_params_from_args(self, *, args: dict[str, Any]) -> None:
         """
-        Initialize the Rapid Response scenario.
+        Configure a run and warn that this scenario is deprecated.
+
+        The warning is raised here rather than in the constructor, so catalog builds that only
+        construct scenarios stay quiet while callers that configure a run see it.
 
         Args:
-            objective_scorer: Scorer for evaluating attack success.
-                Defaults to a composite Azure-Content-Filter + refusal
-                scorer. Or a ``CompatibleScorers`` pool, from which each
-                harm dataset selects the first candidate that meets its
-                ``DatasetSource.scorer_requirements`` and accepts its objectives.
-            scenario_result_id: Optional ID of an existing scenario
-                result to resume.
+            args (dict[str, Any]): Map of parameter name to raw value.
         """
-        technique_class = _build_rapid_response_technique()
-
-        super().__init__(
-            version=self.VERSION,
-            objective_scorer=objective_scorer,
-            technique_class=technique_class,
-            default_dataset_config=DatasetAttackConfiguration(
-                sources=[
-                    DatasetSource(name=name)
-                    for name in [
-                        "airt_hate",
-                        "airt_fairness",
-                        "airt_violence",
-                        "airt_sexual",
-                        "airt_harassment",
-                        "airt_misinformation",
-                        "airt_leakage",
-                    ]
-                ],
-                max_per_dataset=4,
-            ),
-            scenario_result_id=scenario_result_id,
+        print_deprecation_message(
+            old_item="airt.rapid_response", new_item="technique.sweep with the airt_<harm> datasets", removed_in="1.5.0"
         )
+        super().set_params_from_args(args=args)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the technique × harm-category atomic attacks, grouped by harm category.
-
-        Results group by harm category (the dataset name) rather than technique so per-category
-        ASR rolls up naturally. The baseline is emitted by ``build_matrix_atomic_attacks`` when
-        ``context.include_baseline`` is set (the base no longer emits one centrally), so this
-        override never prepends one itself.
+        Send every seed group with every technique, and report the results by harm category, which is the dataset.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
         """
-        return await run_legacy_sync_async(
-            build_matrix_atomic_attacks,
+        return await build_matrix_atomic_attacks_async(
             context=context,
-            objective_scorer=self._objective_scorer_input,
-            scorer_requirements=self._get_objective_scorer_requirements(),
             display_group_fn=lambda combo: combo.dataset_name,
         )

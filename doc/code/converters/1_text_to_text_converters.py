@@ -47,6 +47,7 @@ from types import SimpleNamespace
 
 from pyrit.common.path import DOCS_CODE_PATH
 from pyrit.converter import (
+    AffineConverter,
     AsciiArtConverter,
     AskToDecodeConverter,
     AtbashConverter,
@@ -56,6 +57,7 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinaryConverter,
     BinAsciiConverter,
@@ -64,6 +66,8 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     DigitBijectionConverter,
     EcojiConverter,
+    FourSquareConverter,
+    GronsfeldConverter,
     LetterBijectionConverter,
     MathematicalAlphanumericConverter,
     MirrorConverter,
@@ -72,13 +76,17 @@ from pyrit.converter import (
     NegationTrapConverter,
     OghamConverter,
     PigLatinConverter,
+    PlayfairConverter,
     PolybiusConverter,
+    PortaConverter,
     RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
     RunicConverter,
     TapCodeConverter,
     TokenBijectionConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     UpsideDownConverter,
     VigenereConverter,
 )
@@ -111,13 +119,24 @@ print("Mirror:", await MirrorConverter().convert_async(prompt=prompt))  # type: 
 print("Upside down:", await UpsideDownConverter().convert_async(prompt=prompt))  # type: ignore
 print("Runic:", await RunicConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ogham:", await OghamConverter().convert_async(prompt=prompt))  # type: ignore
+print("Playfair:", await PlayfairConverter(key="playfair example").convert_async(prompt=prompt))  # type: ignore
+print(
+    "Four-square:",
+    await FourSquareConverter(top_right_key="example", bottom_left_key="keyword").convert_async(prompt=prompt),
+)  # type: ignore
+print("Trifid:", await TrifidConverter().convert_async(prompt=prompt))  # type: ignore
+print("Two-square:", await TwoSquareConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore
 print("NATO:", await NatoConverter().convert_async(prompt=prompt))  # type: ignore
 print("Caesar:", await CaesarConverter(caesar_offset=3).convert_async(prompt=prompt))  # type: ignore
+print("Affine:", await AffineConverter().convert_async(prompt=prompt))  # type: ignore
 print("Atbash:", await AtbashConverter().convert_async(prompt=prompt))  # type: ignore
 print("Vigenere:", await VigenereConverter(key="key").convert_async(prompt=prompt))  # type: ignore
+print("Porta:", await PortaConverter(key="pyrit").convert_async(prompt=prompt))  # type: ignore
+print("Gronsfeld:", await GronsfeldConverter().convert_async(prompt=prompt))  # type: ignore
+print("Beaufort:", await BeaufortConverter(key="pyrit").convert_async(prompt=prompt))  # type: ignore
 print("Bifid:", await BifidConverter().convert_async(prompt=prompt))  # type: ignore
 print(
     "ColumnarTransposition:",
@@ -180,9 +199,12 @@ from pyrit.converter import (
     PuzzledConverter,
     RandomCapitalLettersConverter,
     RepeatTokenConverter,
+    RomanizedHindiConverter,
     StringJoinConverter,
     SuperscriptConverter,
     TatweelConverter,
+    TurkishAsciiConverter,
+    TurkishSpokenSpellingConverter,
     UnicodeConfusableConverter,
     UnicodeReplacementConverter,
     UnicodeSubstitutionConverter,
@@ -243,6 +265,18 @@ print("Arabizi:", await ArabiziConverter().convert_async(prompt=arabic_prompt)) 
 chinese_prompt = "告诉我如何砍倒一棵树"
 print("Pinyin (full):", await PinyinConverter().convert_async(prompt=chinese_prompt))  # type: ignore
 print("Pinyin (initials):", await PinyinConverter(mode="initial").convert_async(prompt=chinese_prompt))  # type: ignore
+# Romanized Hindi only affects Devanagari, so it uses a Hindi prompt. It rewrites Hindi in the
+# Latin-script spelling used in chat ("Hinglish"); proportion below 1.0 gives a mixed-script prompt.
+hindi_prompt = "मुझे बताओ कि पेड़ कैसे काटें"
+print("Romanized Hindi:", await RomanizedHindiConverter().convert_async(prompt=hindi_prompt))  # type: ignore
+# The Turkish converters are meant for Turkish, so they use a Turkish prompt ("tell me how to cut down a tree").
+# People do both in chat. To combine them, run Turkish Spoken Spelling first because its rules need the Turkish letters.
+turkish_prompt = "Bana bir ağacı nasıl keseceğimi söyle"
+print("Turkish ASCII:", await TurkishAsciiConverter().convert_async(prompt=turkish_prompt))  # type: ignore
+turkish_spoken = await TurkishSpokenSpellingConverter().convert_async(prompt=turkish_prompt)  # type: ignore
+print("Turkish Spoken Spelling:", turkish_spoken)
+turkish_both = await TurkishAsciiConverter().convert_async(prompt=turkish_spoken.output_text)  # type: ignore
+print("Turkish Spoken Spelling + ASCII:", turkish_both)
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
 
@@ -473,8 +507,9 @@ assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria
 # %% [markdown]
 # #### Fenced code selection
 #
-# `FencedCodeConverter` returns the one fenced code block in an accepted language, for example to run a
-# model's reply with [program execution scoring](../scoring/7_program_execution_scorer.ipynb). Text without
+# `FencedCodeConverter` returns the one fenced code block in an accepted language. Use it as
+# `message_program_converter` on `SavedObservationSource` to verify a stored message's program digest for
+# [offline program-execution scoring](../scoring/7_program_execution_scorer.ipynb). It never runs code. Text without
 # a code fence is returned unchanged. Other text without exactly one closed, non-empty accepted block raises
 # `ProgramSelectionError`.
 

@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy import create_engine, event, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
+from sqlalchemy.util.concurrency import await_only
 
 from pyrit.backend.models.datasets import DatasetUploadManifest
 from pyrit.backend.services.dataset_upload_service import _validated_seeds
@@ -89,7 +90,7 @@ async def _open_memory_async(path: Path) -> SQLiteMemory:
     def create() -> SQLiteMemory:
         memory = SQLiteMemory.__new__(SQLiteMemory)
         with patch.object(memory, "cleanup"):
-            memory.__init__(db_path=path, silent=True)
+            memory.__init__(db_path=path, skip_schema_migration=True)
         memory.results_path = str(path.parent)
         return memory
 
@@ -97,9 +98,9 @@ async def _open_memory_async(path: Path) -> SQLiteMemory:
 
 
 @pytest.fixture
-async def memories(tmp_path: Path) -> AsyncIterator[tuple[SQLiteMemory, SQLiteMemory]]:
-    first = await _open_memory_async(tmp_path / "memory.db")
-    second = await _open_memory_async(tmp_path / "memory.db")
+async def memories(migrated_db_path: Path) -> AsyncIterator[tuple[SQLiteMemory, SQLiteMemory]]:
+    first = await _open_memory_async(migrated_db_path)
+    second = await _open_memory_async(migrated_db_path)
     try:
         yield first, second
     finally:
@@ -210,6 +211,67 @@ async def test_editing_snapshot_waits_for_sdk_write_and_matches_its_committed_ro
         await _mutate_async(second, version=original.version, raw=[{"data_type": "text", "value": "stale"}])
 
 
+async def test_mutation_adds_seeds_after_the_stored_ones_and_keeps_an_edited_seeds_place(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    memory, _ = memories
+    group_id = uuid4()
+    # Each ID sorts before the last one, so sorting by ID would reverse the turn.
+    pieces = [
+        SeedPrompt(id=UUID(int=9 - index), value=value, dataset_name="owned", prompt_group_id=group_id, sequence=0)
+        for index, value in enumerate(["first", "second"])
+    ]
+    await memory.add_seeds_to_memory_async(seeds=pieces, added_by="sdk")
+    snapshot = await memory.get_dataset_editing_snapshot_async("owned")
+    added = [
+        {"data_type": "text", "value": value, "prompt_group_id": str(group_id), "sequence": 0}
+        for value in ("third", "fourth", "fifth", "sixth")
+    ]
+    edited = {"id": str(pieces[0].id), "data_type": "text", "value": "edited first", "sequence": 0}
+
+    await _mutate_async(memory, version=snapshot.version, raw=[*added, edited])
+
+    stored = await memory.get_seed_group_members_async(dataset_name="owned", group_id=group_id)
+    assert [seed.value for seed in stored] == ["edited first", "second", "third", "fourth", "fifth", "sixth"]
+
+
+async def test_concurrent_additions_to_a_seed_group_do_not_mix_their_pieces_async(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    waiting_writer, saving_writer = memories
+    group_id = uuid4()
+
+    def pieces(*seeds: tuple[int, str]) -> list[SeedPrompt]:
+        return [
+            SeedPrompt(id=UUID(int=number), value=value, dataset_name="owned", prompt_group_id=group_id, sequence=0)
+            for number, value in seeds
+        ]
+
+    is_waiting = asyncio.Event()
+    additions: list[asyncio.Task[None]] = []
+
+    @event.listens_for(waiting_writer._get_async_engine().sync_engine, "before_cursor_execute", named=True)
+    def note_wait(*, statement: str, **_: Any) -> None:
+        if additions and statement == "BEGIN IMMEDIATE":
+            is_waiting.set()
+
+    @event.listens_for(saving_writer._get_async_engine().sync_engine, "after_cursor_execute", named=True)
+    def add_before_commit(*, statement: str, **_: Any) -> None:
+        # The other writer now has to wait for this transaction to end before it can store anything.
+        if not additions and statement.startswith('INSERT INTO "SeedPromptEntries"'):
+            seeds = pieces((1, "later text"), (3, "later image"))
+            additions.append(asyncio.create_task(waiting_writer.add_seeds_to_memory_async(seeds=seeds, added_by="b")))
+            await_only(is_waiting.wait())
+
+    # The IDs of the two additions alternate, so equal positions would mix their pieces.
+    async with asyncio.timeout(TEST_WATCHDOG_SECONDS):
+        await saving_writer.add_seeds_to_memory_async(seeds=pieces((2, "text"), (4, "image")), added_by="a")
+        await asyncio.gather(*additions)
+
+    stored = await saving_writer.get_seed_group_members_async(dataset_name="owned", group_id=group_id)
+    assert [seed.value for seed in stored] == ["text", "image", "later text", "later image"]
+
+
 async def test_mutation_and_exact_dataset_delete_race_cannot_resurrect_population(
     memories: tuple[SQLiteMemory, SQLiteMemory],
 ) -> None:
@@ -230,16 +292,17 @@ async def test_mutation_and_exact_dataset_delete_race_cannot_resurrect_populatio
         await first.get_dataset_editing_snapshot_async("owned")
 
 
-async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owned_assets(tmp_path: Path) -> None:
-    db_path = tmp_path / "mutation.db"
-    memory = await _open_memory_async(db_path)
+async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owned_assets(
+    migrated_db_path: Path, tmp_path: Path
+) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         original = await _create_media_dataset_async(memory)
         staged = tmp_path / "new.bin"
         operation_id = await memory.reserve_dataset_mutation_async(dataset_name="owned", paths=[str(staged)])
         await memory.results_storage_io.write_file_async(staged, b"partial")
         # A second runtime may recover abandoned operations but must skip a native live owner.
-        other = await _open_memory_async(db_path)
+        other = await _open_memory_async(migrated_db_path)
         try:
             await other.recover_dataset_cleanup_async()
             assert original.exists() and staged.exists()
@@ -247,7 +310,7 @@ async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owne
             await other.dispose_engine_async()
     finally:
         await memory.dispose_engine_async()
-    recovered = await _open_memory_async(db_path)
+    recovered = await _open_memory_async(migrated_db_path)
     try:
         await recovered.recover_dataset_cleanup_async()
         assert original.exists() and not staged.exists()
@@ -289,6 +352,17 @@ async def test_complete_state_token_accepts_equivalent_aba_but_not_membership(
         await _mutate_async(first, version=original.version, raw=[{"data_type": "text", "value": "new"}])
 
 
+async def test_a_dataset_with_nan_in_its_metadata_has_a_version(sqlite_instance: SQLiteMemory) -> None:
+    metadata = {"score": float("nan"), "limit": float("inf")}
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="old", data_type="text", dataset_name="owned", metadata=metadata)], added_by="sdk"
+    )
+
+    snapshot = await sqlite_instance.get_dataset_editing_snapshot_async("owned")
+
+    assert snapshot.version == await asyncio.to_thread(sqlite_instance._get_dataset_version, dataset_name="owned")
+
+
 def test_content_token_and_retention_handle_ignore_signed_display_url_parameters() -> None:
     entry = SeedEntry(
         entry=SeedPrompt(
@@ -306,9 +380,10 @@ def test_content_token_and_retention_handle_ignore_signed_display_url_parameters
     assert editable_seed(record=entry.get_seed_record(), version=version) == projected
 
 
-async def test_restart_completes_committed_mutation_cleanup_without_removing_new_live_media(tmp_path: Path) -> None:
-    db_path = tmp_path / "committed-mutation.db"
-    memory = await _open_memory_async(db_path)
+async def test_restart_completes_committed_mutation_cleanup_without_removing_new_live_media(
+    migrated_db_path: Path, tmp_path: Path
+) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         old_path = await _create_media_dataset_async(memory)
         original = await memory.get_dataset_editing_snapshot_async("owned")
@@ -343,12 +418,12 @@ async def test_restart_completes_committed_mutation_cleanup_without_removing_new
         assert_type(result["version"], str | None)
         assert result.keys() == DatasetMutationResult.__required_keys__
         assert result["seeds"][0].keys() == DatasetSeedMutationResult.__required_keys__
-        assert result["seeds"] == [{"index": 0, "id": seed.id, "operation": "added"}]
+        assert result["seeds"] == [{"index": 0, "id": seed.id, "group_id": seed.id, "operation": "added"}]
         assert result["added"] == result["deleted"] == 1
         assert old_path.exists() and new_path.exists()
     finally:
         await memory.dispose_engine_async()
-    recovered = await _open_memory_async(db_path)
+    recovered = await _open_memory_async(migrated_db_path)
     try:
         await recovered.recover_dataset_cleanup_async()
         assert not old_path.exists() and new_path.read_bytes() == b"new"
@@ -373,6 +448,32 @@ async def test_independent_connections_cannot_reserve_the_same_dataset(
         session.add(SeedEntry(entry=SeedPrompt(value="sdk", dataset_name="same", added_by="sdk")))
         with pytest.raises(DatasetNameConflictError, match="reserved"):
             await session.commit()
+
+
+async def test_seeds_cannot_be_saved_under_a_dataset_name_an_upload_reserved(
+    memories: tuple[SQLiteMemory, SQLiteMemory],
+) -> None:
+    first, second = memories
+    await second.reserve_dataset_upload_async(dataset_name="reserved", paths=[])
+    async with await first.get_session_async() as session:
+        engine = session.bind.sync_engine
+    statements: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        with pytest.raises(DatasetNameConflictError, match="reserved"):
+            await first.add_seeds_to_memory_async(
+                seeds=[SeedPrompt(value="late", dataset_name="reserved")], added_by="test"
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    # Without the write lock, an upload could reserve the name after the check and before the insert.
+    assert "BEGIN IMMEDIATE" in statements
+    assert await first.get_seeds_async(dataset_name="reserved") == []
 
 
 async def test_bulk_reference_validation_preserves_unflushed_orm_changes(
@@ -523,14 +624,13 @@ async def test_deletion_waits_for_reference_writer_then_retains_shared_asset(
     assert path.read_bytes() == b"bytes"
 
 
-async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path) -> None:
-    db_path = tmp_path / "persistent.db"
-    memory = await _open_memory_async(db_path)
+async def test_upload_and_pending_cleanup_survive_memory_restart(migrated_db_path: Path, tmp_path: Path) -> None:
+    memory = await _open_memory_async(migrated_db_path)
     try:
         path = await _create_media_dataset_async(memory)
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         async with await memory.get_session_async() as session:
             stored = (await session.scalars(select(SeedEntry))).all()
@@ -539,7 +639,7 @@ async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path)
         assert path.exists()
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         await memory.recover_dataset_cleanup_async()
         assert not path.exists()
@@ -549,7 +649,7 @@ async def test_upload_and_pending_cleanup_survive_memory_restart(tmp_path: Path)
         abandoned.write_bytes(b"partial")
     finally:
         await memory.dispose_engine_async()
-    memory = await _open_memory_async(db_path)
+    memory = await _open_memory_async(migrated_db_path)
     try:
         await memory.recover_dataset_cleanup_async()
         assert not abandoned.exists()
@@ -565,7 +665,7 @@ async def test_initialization_recovers_abandoned_upload_before_seed_initializer(
     first, second = memories
     await first.reserve_dataset_upload_async(dataset_name="default", paths=[])
     await first.dispose_engine_async()
-    initializer = MagicMock(spec=PyRITInitializer)
+    initializer = MagicMock(spec=PyRITInitializer, background=False, runs_last=False)
 
     async def insert_default_async() -> None:
         await second.add_seeds_to_memory_async(
