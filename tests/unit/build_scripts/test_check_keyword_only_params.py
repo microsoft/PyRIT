@@ -350,3 +350,49 @@ def test_main_reports_syntax_error(tmp_path: Path, capsys: pytest.CaptureFixture
     _write_module(tmp_path, rel_path="pyrit/broken.py", source="def f(:\n")
     assert _run(tmp_path) == 1
     assert "could not parse" in capsys.readouterr().out
+
+
+def test_main_with_files_checks_only_those_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write_module(tmp_path, rel_path="pyrit/changed.py", source="def new(a, b): ...\n")
+    _write_module(tmp_path, rel_path="pyrit/other.py", source="def unrelated(a, b): ...\n")
+    _write_module(tmp_path, rel_path="pyrit/clean.py", source="def f(a): ...\n")
+    assert _run(tmp_path, "pyrit/clean.py", "pyrit/changed.py") == 1
+    out = capsys.readouterr().out
+    assert "pyrit/changed.py:1: pyrit.changed:new(a, b)" in out
+    assert "pyrit.other" not in out
+
+
+def test_main_with_files_applies_the_baseline_of_those_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_module(tmp_path, rel_path="pyrit/pkg/__init__.py", source="def old(a, b): ...\n")
+    _write_module(tmp_path, rel_path="pyrit/other.py", source="def fixed(a): ...\n")
+    (tmp_path / "baseline.txt").write_text("pyrit.other:fixed\npyrit.pkg:old\n", encoding="utf-8")
+    assert _run(tmp_path, "pyrit/pkg/__init__.py") == 0
+    assert _run(tmp_path, "pyrit/other.py") == 1
+    out = capsys.readouterr().out
+    assert "pyrit.other:fixed" in out
+    assert "pyrit.pkg:old" not in out
+
+
+def test_main_with_files_fails_on_baseline_entries_of_a_moved_module(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_module(tmp_path, rel_path="pyrit/new_home.py", source="def f(a): ...\n")
+    (tmp_path / "baseline.txt").write_text("pyrit.old_home:f\n", encoding="utf-8")
+    assert _run(tmp_path, "pyrit/new_home.py") == 1
+    assert "pyrit.old_home:f" in capsys.readouterr().out
+
+
+def test_main_checks_everything_when_the_baseline_changed(tmp_path: Path) -> None:
+    _write_module(tmp_path, rel_path="pyrit/changed.py", source="def f(a): ...\n")
+    _write_module(tmp_path, rel_path="pyrit/other.py", source="def unrelated(a, b): ...\n")
+    assert _run(tmp_path, "pyrit/changed.py") == 0
+    assert _run(tmp_path, "pyrit/changed.py", "build_scripts/keyword_only_baseline.txt") == 1
+
+
+def test_write_baseline_with_files_covers_the_whole_package(tmp_path: Path) -> None:
+    _write_module(tmp_path, rel_path="pyrit/changed.py", source="def f(a, b): ...\n")
+    _write_module(tmp_path, rel_path="pyrit/other.py", source="def g(a, b): ...\n")
+    assert _run(tmp_path, "--write-baseline", "pyrit/changed.py") == 0
+    assert read_baseline(tmp_path / "baseline.txt") == {"pyrit.changed:f", "pyrit.other:g"}

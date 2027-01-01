@@ -140,9 +140,10 @@ def get_cached_results_for_technique(
 
     Memory is queried for AttackResults whose stamped
     ``atomic_attack_identifier.eval_hash`` equals ``technique_eval_hash``,
-    then results are filtered in Python to those whose nested objective
-    target produces the requested ``objective_target_eval_hash`` (computed
-    via ``ObjectiveTargetEvaluationIdentifier``). Returned results are sorted
+    then results are filtered in Python to those that still have that hash
+    under the current rules, and whose nested objective target produces the
+    requested ``objective_target_eval_hash`` (computed via
+    ``ObjectiveTargetEvaluationIdentifier``). Returned results are sorted
     newest-first by ``timestamp`` so the most recent is at index 0.
 
     No scenario scoping is applied; this is a behavioral cache spanning every
@@ -184,7 +185,12 @@ def get_cached_results_for_technique(
 
     candidates = memory_interface.get_attack_results(identifier_filters=filters)
 
-    matches = [result for result in candidates if _objective_target_eval_hash_for(result) == objective_target_eval_hash]
+    matches = [
+        result
+        for result in candidates
+        if _technique_eval_hash_for(result) == technique_eval_hash
+        and _objective_target_eval_hash_for(result) == objective_target_eval_hash
+    ]
 
     matches.sort(key=lambda r: r.timestamp, reverse=True)
     return matches
@@ -203,9 +209,10 @@ async def get_cached_results_for_technique_async(
 
     Memory is queried for AttackResults whose stamped
     ``atomic_attack_identifier.eval_hash`` equals ``technique_eval_hash``,
-    then results are filtered in Python to those whose nested objective
-    target produces the requested ``objective_target_eval_hash`` (computed
-    via ``ObjectiveTargetEvaluationIdentifier``). Returned results are sorted
+    then results are filtered in Python to those that still have that hash
+    under the current rules, and whose nested objective target produces the
+    requested ``objective_target_eval_hash`` (computed via
+    ``ObjectiveTargetEvaluationIdentifier``). Returned results are sorted
     newest-first by ``timestamp`` so the most recent is at index 0.
 
     The technique hash excludes the seed group that ran, so without ``seed_group_ids``
@@ -254,12 +261,34 @@ async def get_cached_results_for_technique_async(
 
     candidates = await memory_interface.get_attack_results_async(identifier_filters=filters)
 
-    matches = [result for result in candidates if _objective_target_eval_hash_for(result) == objective_target_eval_hash]
+    matches = [
+        result
+        for result in candidates
+        if _technique_eval_hash_for(result) == technique_eval_hash
+        and _objective_target_eval_hash_for(result) == objective_target_eval_hash
+    ]
     if seed_group_ids is not None:
         matches = [result for result in matches if result.logical_seed_group_id in seed_group_ids]
 
     matches.sort(key=lambda r: r.timestamp, reverse=True)
     return matches
+
+
+def _technique_eval_hash_for(attack_result: AttackResult) -> str | None:
+    """
+    Return the technique eval hash of a loaded result under the current rules.
+
+    Memory recomputes it on reload. The stored hash that the query matches follows the
+    rules of the version that saved the result, so it can equal another technique's hash.
+
+    Args:
+        attack_result (AttackResult): The attack result loaded from memory.
+
+    Returns:
+        str | None: The recomputed eval hash, or ``None`` when the result has no identifier.
+    """
+    identifier = attack_result.atomic_attack_identifier
+    return identifier.eval_hash if identifier is not None else None
 
 
 def _objective_target_eval_hash_for(attack_result: AttackResult) -> str | None:

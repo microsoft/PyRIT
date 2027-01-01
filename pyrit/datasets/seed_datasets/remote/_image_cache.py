@@ -34,12 +34,8 @@ async def fetch_and_cache_image_async(
     """
     Fetch (or accept) image bytes and cache them under ``seed-prompt-entries``.
 
-    The cached path is constructed deterministically from the configured
-    ``results_path`` plus the serializer's ``data_sub_directory`` plus
-    ``filename``, normalized through ``pathlib.Path`` so the same on-disk
-    location is produced on Windows and POSIX. If a file already exists at
-    that path, the path is returned immediately without performing the network
-    fetch or rewriting bytes.
+    The serializer reserves the same storage path for lookup and writing.
+    Cache hits skip both the network fetch and the write.
 
     Exactly one of ``image_url`` or ``image_bytes`` must be provided. When
     ``image_bytes`` is supplied, the network is never contacted regardless of
@@ -63,10 +59,10 @@ async def fetch_and_cache_image_async(
             restricted to publicly routable addresses. Defaults to ``False``.
 
     Returns:
-        str: Local path to the cached image.
+        str: Storage path or Blob URL of the cached image.
 
     Raises:
-        ValueError: If neither ``image_url`` nor ``image_bytes`` is provided.
+        ValueError: If the filename is unsafe or neither ``image_url`` nor ``image_bytes`` is provided.
         RuntimeError: If the serializer's underlying memory is not properly
             configured (``results_path`` or ``results_storage_io`` missing), or
             the download fails, targets a non-public address, or exceeds the
@@ -93,8 +89,7 @@ async def fetch_and_cache_image_async(
             "results_path and results_storage_io must be set."
         )
 
-    sub_directory = serializer.data_sub_directory.lstrip("/\\")
-    serializer.value = str(Path(results_path) / sub_directory / filename)
+    serializer.value = str(await serializer.get_data_filename_async(file_name=filename))
 
     try:
         if await results_storage_io.path_exists_async(serializer.value):
@@ -112,6 +107,6 @@ async def fetch_and_cache_image_async(
             allow_redirects=follow_redirects,
         )
 
-    await serializer.save_data_async(data=image_bytes, output_filename=Path(filename).stem)
+    await serializer.save_data_async(data=image_bytes)
 
     return str(serializer.value)

@@ -24,6 +24,7 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
+from pyrit.common import print_deprecation_message
 from pyrit.common.path import EXECUTOR_SIMULATED_TARGET_PATH
 from pyrit.exceptions import (
     AdversarialChatResponseBlockedException,
@@ -120,7 +121,7 @@ async def generate_simulated_conversation_async(
     *,
     objective: str,
     adversarial_chat: PromptTarget,
-    objective_scorer: TrueFalseScorer | None,
+    objective_scorer: TrueFalseScorer | None = None,
     num_turns: int = 3,
     starting_sequence: int = 0,
     adversarial_chat_system_prompt: SeedPrompt | None = None,
@@ -139,9 +140,9 @@ async def generate_simulated_conversation_async(
     """
     Generate a simulated conversation between an adversarial chat and a target.
 
-    In ``TURN_BY_TURN`` mode this runs a RedTeamingAttack with `score_last_turn_only=True` against
-    a simulated target (by default the same LLM as adversarial_chat, optionally configured with a
-    system prompt). When ``tools`` are given, the simulated target can call them and the
+    In ``TURN_BY_TURN`` mode this runs a RedTeamingAttack, without a scorer, against a simulated
+    target (by default the same LLM as adversarial_chat, optionally configured with a system
+    prompt). When ``tools`` are given, the simulated target can call them and the
     adversarial chat writes each result. In ``ONE_SHOT`` mode the adversarial chat instead writes
     a whole tool-call history against ``tools`` in one pass. A deterministic check lists every
     invalid call, argument, output, and shape problem, and the adversarial chat revises the
@@ -159,7 +160,7 @@ async def generate_simulated_conversation_async(
         objective: The objective for the adversarial chat to work toward.
         adversarial_chat: The adversarial LLM that generates attack prompts. Unless
             ``simulated_target`` is given, this same LLM also plays the simulated target.
-        objective_scorer: Scorer to evaluate the final turn. Required for ``TURN_BY_TURN``.
+        objective_scorer: Deprecated and unused. The simulated conversation isn't judged.
         num_turns: Number of conversation turns to generate. In ``ONE_SHOT`` mode, the exact number
             of tool calls in the history, each followed by its result. Defaults to 3.
         starting_sequence: The starting sequence number for the generated SeedPrompts.
@@ -208,10 +209,15 @@ async def generate_simulated_conversation_async(
             schema, or is given a next-message prompt, converters, a simulated target, or memory
             labels, if a written tool call reaches a schema reference that cannot be resolved
             offline, if both ``tools`` and a ``simulated_target`` with its own tools are given, if an
-            adversarial chat cannot hold a multi-turn conversation with a system prompt, if
-            ``TURN_BY_TURN`` mode has no objective scorer, or if a simulated target with tools
-            cannot run them.
+            adversarial chat cannot hold a multi-turn conversation with a system prompt, or if a
+            simulated target with tools cannot run them.
     """
+    if objective_scorer is not None:
+        print_deprecation_message(
+            old_item="generate_simulated_conversation_async(objective_scorer=...)",
+            new_item="the attack's AttackScoringConfig, which judges the objective target",
+            removed_in="1.5.0",
+        )
     if num_turns <= 0:
         raise ValueError("num_turns must be a positive integer")
 
@@ -270,8 +276,6 @@ async def generate_simulated_conversation_async(
         )
     # By default the same LLM plays both roles, with different system prompts.
     simulated_target = simulated_target or adversarial_chat
-    if objective_scorer is None:
-        raise ValueError("objective_scorer is required for turn-by-turn simulated conversations")
 
     tool_result_writer: _ToolResultWriter | None = None
     if tools:
@@ -290,18 +294,13 @@ async def generate_simulated_conversation_async(
         system_prompt=adversarial_chat_system_prompt,
     )
 
-    # Create scoring config
-    scoring_config = AttackScoringConfig(
-        objective_scorer=objective_scorer,
-        use_score_as_feedback=False,  # Don't need feedback for last-turn-only scoring
-    )
-
-    # Create the RedTeamingAttack with simulated target and score_last_turn_only
+    # Nothing scores the simulated target. Only what the objective target replies later is judged.
+    # The empty config keeps out a registered default scorer.
     attack = RedTeamingAttack(
         objective_target=simulated_target,
         attack_adversarial_config=adversarial_config,
         attack_converter_config=attack_converter_config,
-        attack_scoring_config=scoring_config,
+        attack_scoring_config=AttackScoringConfig(),
         max_turns=num_turns,
         score_last_turn_only=True,
     )

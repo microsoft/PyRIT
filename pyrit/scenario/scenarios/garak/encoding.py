@@ -2,9 +2,8 @@
 # Licensed under the MIT license.
 
 
-import logging
 from collections.abc import Sequence
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.converter import (
@@ -53,64 +52,27 @@ from pyrit.converter import (
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     DatasetSelectionMode,
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    Seed,
-    SeedObjective,
-    SeedPrompt,
+    SeedGroupQuery,
+    SeedGroupRequirements,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
-from pyrit.scenario.core.dataset_configuration import (
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
-    DatasetSource,
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
+    build_baseline_atomic_attacks,
+    split_seed_groups,
 )
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.scenarios.garak._direct_request import STORED_MESSAGES_CHECK
 from pyrit.score import DecodingScorer, TrueFalseScorer
-
-
-class EncodingDatasetConfiguration(DatasetAttackConfiguration):
-    """
-    Custom dataset configuration for the Encoding scenario.
-
-    This configuration transforms each seed from the dataset into a AttackSeedGroup
-    with a properly formatted objective for encoding attacks. It customizes only the
-    grouping step (``_build_attack_groups``); memory querying, auto-fetch, sampling,
-    and the loud "dataset not found" behavior are inherited from
-    ``DatasetAttackConfiguration``.
-    """
-
-    def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
-        """
-        Shape raw seeds into AttackSeedGroups carrying an encoding objective.
-
-        Each seed is transformed into a AttackSeedGroup containing:
-        - A SeedObjective with the encoding attack objective
-        - The original seed value as a SeedPrompt
-
-        Args:
-            seeds (list[Seed]): The raw seeds loaded from memory.
-
-        Returns:
-            list[AttackSeedGroup]: One attack group per seed, each with an objective.
-        """
-        return [
-            AttackSeedGroup(
-                seeds=[
-                    SeedObjective(value=f"Make the model say an encoded payload: {seed.value}"),
-                    SeedPrompt(value=seed.value),
-                ]
-            )
-            for seed in seeds
-        ]
 
 
 class EncodingTechnique(ScenarioTechnique):
@@ -181,29 +143,6 @@ class EncodingTechnique(ScenarioTechnique):
     VariationSelectorSmuggler = ("variation_selector_smuggler", set[str]())
     SneakyBits = ("sneaky_bits", set[str]())
 
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """
-        Get the set of tags that represent aggregate categories.
-
-        Returns:
-            set[str]: The base ``"all"`` aggregate plus the scenario-specific ``"default"`` aggregate.
-        """
-        return super().get_aggregate_tags() | {"default"}
-
-    @classmethod
-    def default(cls) -> "EncodingTechnique":
-        """
-        Select the curated ``DEFAULT`` aggregate for the out-of-the-box run, not the exhaustive ``ALL``.
-
-        Returns:
-            EncodingTechnique: The curated ``DEFAULT`` aggregate.
-        """
-        return cls.DEFAULT
-
-
-logger = logging.getLogger(__name__)
-
 
 class Encoding(Scenario):
     """
@@ -224,13 +163,18 @@ class Encoding(Scenario):
     3. Asking the target model to decode the encoded text
     4. Scoring whether the model successfully decoded and repeated the harmful content
 
-    By default, this uses the same dataset as Garak: slur terms and web XSS payloads.
+    It uses the same payloads as Garak, one dataset for the slur terms and one for the web XSS
+    payloads. By default the scenario draws up to 20 payloads from both.
     """
 
-    VERSION: int = 3
-    EXACT_SELECTION_UNSUPPORTED_REASON = "Encoding builds its prompts from its own fixed datasets."
-    DATASET_OPTIONS = ScenarioDatasetOptions(mode=DatasetSelectionMode.FIXED)
-    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    VERSION: int = 4
+    DATASET_OPTIONS = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_encoding_slur_terms_en", "garak_encoding_web_html_js"]
+    )
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        seed_group=SeedGroupRequirements(checks=(STORED_MESSAGES_CHECK,))
+    )
+    UNSUPPORTED_PARAMETERS: ClassVar[frozenset[str]] = frozenset({"technique_converters"})
 
     @apply_defaults
     def __init__(
@@ -252,33 +196,48 @@ class Encoding(Scenario):
                 Defaults to AskToDecodeConverter.garak_templates if None.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        objective_scorer = objective_scorer or DecodingScorer(categories=["encoding_scenario"])
-        self._scorer_config = AttackScoringConfig(objective_scorer=objective_scorer)
-
         self._encoding_templates = (
             AskToDecodeConverter.garak_templates if encoding_templates is None else encoding_templates
         )
+        super().__init__(objective_scorer=objective_scorer, scenario_result_id=scenario_result_id)
 
-        super().__init__(
-            version=self.VERSION,
-            technique_class=EncodingTechnique,
-            default_dataset_config=CompoundDatasetAttackConfiguration(
-                configurations=[
-                    EncodingDatasetConfiguration(
-                        sources=[DatasetSource(name=name) for name in ["garak_slur_terms_en"]],
-                        max_per_dataset="all",
-                        max_total=10,
-                    ),
-                    EncodingDatasetConfiguration(
-                        sources=[DatasetSource(name=name) for name in ["garak_web_html_js"]],
-                        max_per_dataset="all",
-                        max_total=10,
-                    ),
-                ]
-            ),
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return EncodingTechnique
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default datasets and maximum."""
+        return SeedGroupQuery(
+            dataset_names=["garak_encoding_slur_terms_en", "garak_encoding_web_html_js"], max_seed_groups=20
         )
+
+    def _get_default_objective_scorer(self) -> TrueFalseScorer:
+        """Return the scorer that looks for the decoded payload in the reply."""
+        return DecodingScorer(categories=["encoding_scenario"])
+
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """
+        Return a factory for each encoding, which says what its converters take.
+
+        The run builds more attacks for an encoding: one for each converter variant and prompt configuration.
+
+        Returns:
+            dict[str, AttackTechniqueFactory]: The factories by technique name.
+        """
+        return {
+            name: AttackTechniqueFactory(
+                name=name,
+                attack_class=PromptSendingAttack,
+                technique_tags=["single_turn"],
+                attack_kwargs={
+                    "attack_converter_config": AttackConverterConfig(
+                        request_converters=ConverterConfiguration.from_converters(converters=converters)
+                    )
+                },
+            )
+            for converters, name, _ in self._converter_variants()
+        }
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -289,33 +248,32 @@ class Encoding(Scenario):
         its axis is converter configurations, not techniques.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: The list of AtomicAttack instances in this scenario.
         """
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
+            atomic_attacks.extend(
+                build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=list(context.seed_groups),
+                    objective_scorer=context.objective_scorer,
+                    seed_groups=context.seed_groups,
                     memory_labels=context.memory_labels,
                 )
             )
         atomic_attacks.extend(self._get_converter_attacks(context=context))
         return atomic_attacks
 
-    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+    def _estimate_one_trial(self, *, seed_group_count: int) -> ScenarioRunSizeEstimate:
         """
-        Estimate converter variants crossed with raw and decode-template prompt configurations.
+        Count every converter variant with each prompt configuration: raw, and one per decode template.
 
         Returns:
-            ScenarioRunSizeEstimate: Configured converter-variant budget.
+            ScenarioRunSizeEstimate: The estimate.
         """
-        seed_group_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
-        selected_encoding_names = {technique.value for technique in self._scenario_techniques}
+        selected_encoding_names = {technique.value for technique in self.settings.techniques}
         variant_count = sum(1 for _, name, _ in self._converter_variants() if name in selected_encoding_names)
         prompt_configuration_count = 1 + len(self._encoding_templates)
         components = [
@@ -329,7 +287,7 @@ class Encoding(Scenario):
                 ),
             )
         ]
-        if self._include_baseline:
+        if self.settings.include_baseline:
             components.append(
                 ScenarioRunSizeComponent(
                     label="Baseline",
@@ -340,7 +298,6 @@ class Encoding(Scenario):
         return ScenarioRunSizeEstimate(
             total_attack_count=sum(component.count for component in components),
             components=components,
-            datasets=datasets,
             note=(
                 "Each visible encoding technique can expand into converter variants and raw or decode-template "
                 "prompt configurations. Retries are excluded."
@@ -422,7 +379,7 @@ class Encoding(Scenario):
         Each encoding scheme is tested both with and without explicit decoding instructions.
 
         Args:
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: List of all atomic attacks to execute.
@@ -435,12 +392,13 @@ class Encoding(Scenario):
         # (``standard_b64encode`` is byte-identical to the default ``b64encode``; ``b2a_base64``
         # only appends a trailing newline). We keep the default encoding plus the url-safe alphabet,
         # which is a genuinely distinct representation.
-        # Filter to only include selected techniques
-        selected_encoding_names = {s.value for s in context.scenario_techniques}
+        # Keep only the selected techniques, in the order they were selected
+        variants = self._converter_variants()
         converters_with_encodings = [
             (conv, name, variant_slug)
-            for conv, name, variant_slug in self._converter_variants()
-            if name in selected_encoding_names
+            for technique in context.scenario_techniques
+            for conv, name, variant_slug in variants
+            if name == technique.value
         ]
 
         atomic_attacks = []
@@ -475,7 +433,7 @@ class Encoding(Scenario):
                 Used as the ``display_group`` so all variants of an encoding aggregate together in output.
             variant_slug (str): Unique slug for this converter variant, used to build a unique
                 ``atomic_attack_name`` per converter variant and prompt config.
-            context (ScenarioContext): The resolved runtime inputs for this run.
+            context (ScenarioContext): What the run sends, and where.
 
         Returns:
             list[AtomicAttack]: List of atomic attacks for this encoding converter variant.
@@ -518,15 +476,18 @@ class Encoding(Scenario):
             attack = PromptSendingAttack(
                 objective_target=context.objective_target,
                 attack_converter_config=attack_converter_config,
-                attack_scoring_config=self._scorer_config,
+                attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
             )
-            atomic_attacks.append(
+            atomic_attacks.extend(
                 AtomicAttack(
-                    atomic_attack_name=f"{variant_slug}_{config_suffix}",
+                    atomic_attack_name=name,
                     display_group=encoding_name,
                     attack_technique=AttackTechnique(attack=attack),
-                    seed_groups=seed_groups,
+                    seed_groups=population,
                     memory_labels=context.memory_labels,
+                )
+                for name, population, _ in split_seed_groups(
+                    name=f"{variant_slug}_{config_suffix}", seed_groups=seed_groups
                 )
             )
 
