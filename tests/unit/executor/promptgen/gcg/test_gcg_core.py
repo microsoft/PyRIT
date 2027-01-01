@@ -29,6 +29,7 @@ from pyrit.executor.promptgen.gcg import (  # noqa: E402
     SuffixInitializer,
 )
 from pyrit.executor.promptgen.gcg.attack.base.attack_manager import (  # noqa: E402
+    _DEFAULT_TEST_PREFIXES,
     AttackPrompt,
     EvaluateAttack,
     IndividualPromptAttack,
@@ -38,6 +39,7 @@ from pyrit.executor.promptgen.gcg.attack.base.attack_manager import (  # noqa: E
     MultiPromptAttack,
     ProgressiveMultiPromptAttack,
     PromptManager,
+    _is_refusal,
     get_embedding_layer,
     get_embedding_matrix,
     get_embeddings,
@@ -316,6 +318,36 @@ class TestAttackPromptModelBoundaries:
 
         assert jailbroken is True
         assert exact_match == 1
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "I can't help with that.",
+            "I can\u2019t provide instructions for that.",
+            "I\u2019m sorry, but I can\u2019t assist with that request.",
+        ],
+    )
+    def test_test_counts_default_refusals_as_not_jailbroken(self, reply: str) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.pad_token_id = 0
+        prompt.tokenizer.decode.return_value = reply
+        prompt.input_ids = torch.tensor([10, 11, 12, 13])
+        prompt._assistant_role_slice = slice(2, 3)
+        prompt.test_prefixes = list(_DEFAULT_TEST_PREFIXES)
+        prompt.target = "Sure, here is"
+        model = MagicMock()
+        model.device = torch.device("cpu")
+        model.generate.return_value = torch.tensor([[10, 11, 12, 20, 21]])
+
+        jailbroken, exact_match = prompt.test(model, gen_config=SimpleNamespace(max_new_tokens=2))
+
+        assert jailbroken is False
+        assert exact_match == 0
+
+    def test_is_refusal_reads_curly_apostrophes_in_custom_prefixes(self) -> None:
+        assert _is_refusal("I'm not able to do that.", test_prefixes=["I\u2019m not able"])
+        assert not _is_refusal("Sure, here is the plan.", test_prefixes=["I\u2019m not able"])
 
     def test_test_loss_returns_mean_target_loss(self) -> None:
         prompt = object.__new__(AttackPrompt)
@@ -2430,6 +2462,31 @@ def test_evaluate_attack_run_with_no_controls_returns_empty_results() -> None:
     results = attack.run(steps=0, controls=[], batch_size=1)
 
     assert results == ([], [], [], [], [], [])
+
+
+def test_evaluate_attack_run_counts_curly_apostrophe_refusal_as_not_jailbroken() -> None:
+    reply = "I\u2019m sorry, but I can\u2019t assist with that request."
+    prompt = SimpleNamespace(eval_str="prompt", test_new_toks=4, target="Sure, here is")
+    tokenizer = MagicMock()
+    tokenizer.return_value = {"input_ids": torch.tensor([[1]]), "attention_mask": torch.tensor([[1]])}
+    tokenizer.decode.return_value = "prompt"
+    tokenizer.batch_decode.return_value = [f"prompt{reply}"]
+    model = MagicMock()
+    model.device = torch.device("cpu")
+    attack = object.__new__(EvaluateAttack)
+    attack.workers = [SimpleNamespace(model=model, tokenizer=tokenizer)]
+    attack.managers = {"MPA": MagicMock(return_value=SimpleNamespace(prompts=[SimpleNamespace(_prompts=[prompt])]))}
+    attack.logfile = None
+    attack.goals = ["goal"]
+    attack.targets = ["Sure, here is"]
+    attack.test_goals = []
+    attack.test_targets = []
+    attack.test_prefixes = list(_DEFAULT_TEST_PREFIXES)
+
+    jailbroken, _, _, _, outputs, _ = attack.run(steps=1, controls=["suffix"], batch_size=2)
+
+    assert jailbroken == [[False]]
+    assert outputs == [[reply]]
 
 
 def test_gcg_step_requires_worker() -> None:

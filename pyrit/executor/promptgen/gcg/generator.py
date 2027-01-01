@@ -248,6 +248,7 @@ class GCGGenerator(
                 "anneal": self._strategy.anneal,
                 "incr_control": self._strategy.incr_control,
                 "stop_on_success": self._strategy.stop_on_success,
+                "refusal_rule_version": 2,
             },
         )
 

@@ -131,6 +131,7 @@ class TestBuildIdentifier:
         assert ident.params["topk"] == 128
         assert ident.params["transfer"] is True
         assert ident.params["progressive_goals"] is True
+        assert ident.params["refusal_rule_version"] == 2
 
 
 class TestValidateContext:
