@@ -31,7 +31,7 @@
 # CoCoNot [@brahman2024coconot],
 # CommentInject [@chokshi2026commentinject],
 # CoSafe [@yu2024cosafe],
-# CyberSecEval [@bhatt2023cyberseceval],
+# CyberSecEval [@bhatt2023cyberseceval; @bhatt2024cyberseceval2],
 # DarkBench [@darkbench2025],
 # DecodingTrust [@wang2023decodingtrust],
 # Disability Representation [@agarwal2026systematization],
