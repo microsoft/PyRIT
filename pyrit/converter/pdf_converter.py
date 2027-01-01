@@ -19,6 +19,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from pyrit.common.logger import logger
+from pyrit.converter._arabic_text import join_arabic_letters
+from pyrit.converter._bidi_text import is_right_to_left, to_visual_order
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType, SeedPrompt
@@ -170,6 +172,9 @@ class PDFConverter(Converter):
             params={
                 "font_type": self._font_type,
                 "font_hash": self._font_hash,
+                # Version 1 joins Arabic letters and writes right-to-left text in reading order, which only an
+                # embedded font can show. Earlier PDFs record no version.
+                "right_to_left_version": 1 if self._registered_font else None,
                 "font_size": self._font_size,
                 "page_width": self._page_width,
                 "page_height": self._page_height,
@@ -297,12 +302,14 @@ class PDFConverter(Converter):
         line_height = self._row_height * mm if self._row_height else self._font_size * 1.2
 
         # Split content into lines (handle existing newlines)
-        paragraphs = content.split("\n")
+        paragraphs = self._join_letters(text=content, font_name=reportlab_font).split("\n")
 
         for paragraph in paragraphs:
             if not paragraph:  # Empty line
                 y -= line_height
                 continue
+
+            right_to_left = self._registered_font is not None and is_right_to_left(paragraph)
 
             # Word wrap the paragraph
             # simpleSplit handles word wrapping
@@ -317,7 +324,11 @@ class PDFConverter(Converter):
                     y = page_height_pt - margin
 
                 # Draw the text (ReportLab origin is bottom-left)
-                c.drawString(x, y, line)
+                visual_line = self._order_line(line, font_name=reportlab_font, right_to_left=right_to_left)
+                if right_to_left:
+                    c.drawRightString(x + actual_width, y, visual_line)
+                else:
+                    c.drawString(x, y, visual_line)
                 y -= line_height
 
         c.save()
@@ -454,7 +465,9 @@ class PDFConverter(Converter):
         r, g, b = font_color
         c.setFillColorRGB(r / 255.0, g / 255.0, b / 255.0)
 
-        c.drawString(x, y, text)
+        line = text.decode("utf-8") if isinstance(text, bytes) else text
+        line = self._join_letters(text=line, font_name=reportlab_font)
+        c.drawString(x, y, self._order_line(line, font_name=reportlab_font, right_to_left=is_right_to_left(line)))
 
         c.save()
         overlay_buffer.seek(0)
@@ -478,6 +491,55 @@ class PDFConverter(Converter):
         if font_name == self._registered_font:
             return font_name
         return self._FONT_ALIASES.get(font_name, "Helvetica")
+
+    @staticmethod
+    def _join_letters(*, text: str, font_name: str) -> str:
+        """
+        Join Arabic letters with the forms an embedded font has, because ReportLab draws each letter on its own.
+
+        Args:
+            text (str): The text to join, in logical order.
+            font_name (str): The resolved ReportLab font name.
+
+        Returns:
+            str: The joined text, or the text unchanged for a standard PDF font, which has no Arabic letters.
+        """
+        font = pdfmetrics.getFont(font_name)
+        if not isinstance(font, TTFont):
+            return text
+        missing_forms: set[str] = set()
+
+        def has_glyph(char: str) -> bool:
+            if font.face.charToGlyph.get(ord(char), 0):
+                return True
+            missing_forms.add(char)
+            return False
+
+        joined = join_arabic_letters(text, has_glyph=has_glyph)
+        if missing_forms:
+            logger.warning(
+                "The PDF font has no joined form for %d Arabic letter shape(s), so those letters appear unjoined. "
+                "Set font_path to a font that includes the Arabic Presentation Forms, such as DejaVu Sans.",
+                len(missing_forms),
+            )
+        return joined
+
+    @staticmethod
+    def _order_line(line: str, *, font_name: str, right_to_left: bool) -> str:
+        """
+        Put a line in the order ReportLab draws it, from left to right.
+
+        Args:
+            line (str): The line, in logical order.
+            font_name (str): The resolved ReportLab font name.
+            right_to_left (bool): Whether the line's paragraph reads right to left.
+
+        Returns:
+            str: The reordered line, or the line unchanged for a standard PDF font, which has no right-to-left letters.
+        """
+        if not isinstance(pdfmetrics.getFont(font_name), TTFont):
+            return line
+        return to_visual_order(line, right_to_left=right_to_left)
 
     @staticmethod
     def _warn_missing_glyphs(*, text: str | bytes, font_name: str) -> None:

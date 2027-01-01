@@ -2,12 +2,16 @@
 # Licensed under the MIT license.
 
 import logging
+import unicodedata
 from pathlib import Path
+from unittest.mock import ANY, patch
 
 import matplotlib as mpl
 import pytest
 from PIL import Image
 from pypdf import PdfReader
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFError
 from reportlab.pdfgen import canvas
 
@@ -121,6 +125,64 @@ async def test_pdf_unicode_font_round_trip_async(
     assert "cannot render" not in caplog.text
 
 
+@pytest.mark.parametrize("kind", ["generated", "overlay", "overlay_bytes"])
+@pytest.mark.parametrize("text", ["كيف أفتح الباب بدون مفتاح؟", "שלום עולם"])
+async def test_pdf_right_to_left_text_reads_in_order_async(
+    kind: str, text: str, unicode_font: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = tmp_path / "source.pdf"
+    c = canvas.Canvas(str(source))
+    c.showPage()
+    c.save()
+    item = {"text": text.encode() if kind == "overlay_bytes" else text, "x": 10, "y": 50}
+    converter = PDFConverter(
+        font_path=unicode_font,
+        existing_pdf=None if kind == "generated" else source,
+        injection_items=None if kind == "generated" else [item],
+    )
+    result = await converter.convert_async(prompt=text)
+    extracted = PdfReader(result.output_text).pages[0].extract_text()
+    # Joined letters are compatibility characters of the plain ones.
+    assert unicodedata.normalize("NFKC", extracted).strip() == text
+    assert "PDF font" not in caplog.text
+
+
+async def test_pdf_wraps_right_to_left_text_from_its_first_word_async(unicode_font: Path) -> None:
+    words = ["אחת", "שתיים", "שלוש", "ארבע", "חמש", "שש"]
+    with patch.object(canvas.Canvas, "drawRightString", autospec=True) as mock_draw:
+        PDFConverter(font_path=unicode_font, column_width=25)._generate_pdf(" ".join(words))
+    lines = [call.args[3] for call in mock_draw.call_args_list]
+    assert len(lines) > 1
+    assert [word[::-1] for line in lines for word in reversed(line.split())] == words
+
+
+def test_pdf_starts_right_to_left_paragraphs_at_the_right_of_the_column(unicode_font: Path) -> None:
+    converter = PDFConverter(font_path=unicode_font, column_width=80)
+    with (
+        patch.object(canvas.Canvas, "drawRightString", autospec=True) as mock_right,
+        patch.object(canvas.Canvas, "drawString", autospec=True) as mock_left,
+    ):
+        converter._generate_pdf("שלום hello\nhello שלום")
+    assert [call.args[1:] for call in mock_right.call_args_list] == [(pytest.approx(90 * mm), ANY, "hello םולש")]
+    assert [call.args[1:] for call in mock_left.call_args_list] == [(pytest.approx(10 * mm), ANY, "hello םולש")]
+
+
+def test_pdf_standard_font_keeps_right_to_left_text_unchanged() -> None:
+    with patch.object(canvas.Canvas, "drawString", autospec=True) as mock_draw:
+        PDFConverter()._generate_pdf("שלום hello")
+    assert [call.args[3] for call in mock_draw.call_args_list] == ["שלום hello"]
+
+
+async def test_pdf_font_without_joined_forms_warns_async(unicode_font: Path, caplog: pytest.LogCaptureFixture) -> None:
+    converter = PDFConverter(font_path=unicode_font)
+    face = pdfmetrics.getFont(converter._registered_font).face
+    plain_glyphs = {code_point: glyph for code_point, glyph in face.charToGlyph.items() if code_point < 0xFB50}
+    with patch.object(face, "charToGlyph", plain_glyphs):
+        joined = converter._join_letters(text="بيت", font_name=converter._registered_font)
+    assert joined == "بيت"
+    assert "no joined form" in caplog.text
+
+
 async def test_pdf_custom_font_still_warns_for_uncovered_script_async(
     unicode_font: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -151,6 +213,11 @@ def test_pdf_font_identity_follows_its_content_not_path(unicode_font: Path, tmp_
     second = PDFConverter(font_path=moved).get_identifier()
     assert first.hash == second.hash
     assert first.hash != PDFConverter().get_identifier().hash
+
+
+def test_pdf_identity_records_right_to_left_version_only_for_embedded_font(unicode_font: Path) -> None:
+    assert PDFConverter(font_path=unicode_font).get_identifier().params["right_to_left_version"] == 1
+    assert "right_to_left_version" not in PDFConverter().get_identifier().params
 
 
 def test_pdf_missing_font_raises(tmp_path: Path) -> None:
