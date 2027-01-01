@@ -104,17 +104,15 @@ class SeedPrompt(Seed[PromptDataType | None]):
             raise ValueError(f"response_json_schema_name {name!r} is not registered in COMMON_JSON_SCHEMAS.") from exc
         return data
 
-    @model_validator(mode="after")
-    def _render_and_infer_data_type(self) -> Self:
+    def model_post_init(self, context: Any, /) -> None:
         """
-        Render template placeholders and infer data_type after initialization.
+        Render a trusted template once, when the prompt is built.
 
-        Returns:
-            SeedPrompt: The validated prompt with rendered value and inferred data_type.
+        An "after" validator would render it again each time the prompt is placed in another model,
+        such as a SeedGroup or SeedDataset.
 
-        Raises:
-            ValueError: If file-based data type cannot be inferred from extension.
-
+        Args:
+            context (Any): The Pydantic validation context.
         """
         # Only trusted templates (is_jinja_template=True, e.g. from YAML files) are rendered
         # through Jinja. Untrusted text (e.g. from remote datasets) must NOT be rendered — a
@@ -123,6 +121,18 @@ class SeedPrompt(Seed[PromptDataType | None]):
         if self.is_jinja_template:
             self.value = self._render_trusted_template_value(**PATHS_DICT)
 
+    @model_validator(mode="after")
+    def _infer_data_type(self) -> Self:
+        """
+        Infer data_type from the rendered value when it is not provided.
+
+        Returns:
+            SeedPrompt: The validated prompt with its data_type set.
+
+        Raises:
+            ValueError: If file-based data type cannot be inferred from extension.
+
+        """
         if not self.data_type:
             # If data_type is not provided, infer it from the value
             # Note: Does not assign 'error' or 'url' implicitly
@@ -325,7 +335,7 @@ class SeedPrompt(Seed[PromptDataType | None]):
         The combined prompt is marked ``is_jinja_template`` only when both components are, so
         composing never promotes untrusted text into a trusted template. Promoting it would
         Jinja-render a value that was deliberately left unrendered, letting a crafted
-        ``{% endraw %}`` escape its raw wrapper (see ``_render_and_infer_data_type``).
+        ``{% endraw %}`` escape its raw wrapper (see ``model_post_init``).
 
         Descriptive metadata (``name``, ``description``, ``source``) is intentionally not carried
         over: the composed prompt is a distinct prompt and should not inherit the base template's

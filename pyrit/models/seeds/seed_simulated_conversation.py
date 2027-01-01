@@ -19,9 +19,9 @@ import importlib.metadata
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
-from pydantic import Field, WrapValidator, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.path import EXECUTOR_SIMULATED_TARGET_PATH
@@ -30,8 +30,6 @@ from pyrit.models.seeds.seed_prompt import SeedPrompt
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-    from pydantic import ValidatorFunctionWrapHandler
 
     from pyrit.models.technique_edit import SimulationChanges
 
@@ -211,31 +209,6 @@ def _prompt_identity(prompt: SeedPrompt | None) -> dict[str, Any] | None:
     }
 
 
-def _keep_prompt_instance(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
-    """
-    Accept an existing prompt as-is instead of validating it again.
-
-    ``SeedPrompt`` substitutes dataset paths into a trusted template once, while it is being
-    validated. Re-validating an instance would run that substitution a second time, which
-    consumes template syntax the executor is meant to fill in and mutates the caller's object.
-
-    Args:
-        value: The raw value supplied for the field.
-        handler: The validator to fall back to for anything that is not already a prompt.
-
-    Returns:
-        Any: The prompt unchanged, or the result of normal validation.
-    """
-    if isinstance(value, SeedPrompt):
-        return value
-    return handler(value)
-
-
-# Prompt fields hold templates that have already been prepared, so an existing instance is
-# never re-validated (see _keep_prompt_instance).
-SystemPrompt = Annotated[SeedPrompt, WrapValidator(_keep_prompt_instance)]
-
-
 class SeedSimulatedConversation(Seed[Literal["text"]]):
     """
     Configuration for generating a simulated conversation dynamically.
@@ -304,9 +277,9 @@ class SeedSimulatedConversation(Seed[Literal["text"]]):
     # A prompt supplied directly is trusted as-is. The declared-parameter contract for the
     # simulated target and next message is enforced where a template is loaded from a file,
     # by load_simulated_target_prompt and load_next_message_prompt.
-    adversarial_chat_system_prompt: SystemPrompt
-    simulated_target_system_prompt: SystemPrompt = Field(default_factory=_load_compliant_simulated_target_prompt)
-    next_message_system_prompt: SystemPrompt | None = None
+    adversarial_chat_system_prompt: SeedPrompt
+    simulated_target_system_prompt: SeedPrompt = Field(default_factory=_load_compliant_simulated_target_prompt)
+    next_message_system_prompt: SeedPrompt | None = None
     pyrit_version: str | None = None
 
     @model_validator(mode="before")
@@ -497,8 +470,7 @@ class SeedSimulatedConversation(Seed[Literal["text"]]):
 
         The original seed is not mutated. The returned copy gets a fresh ``id`` and recomputed
         ``value``/``value_sha256`` since its configuration changed. The other two prompts are
-        passed through as the same already-resolved instances so they are not re-validated (see
-        ``_keep_prompt_instance``).
+        passed through as the same already-resolved instances so they are not rendered again.
 
         Args:
             prefix: Static guidance to prepend ahead of the adversarial chat system prompt. Must

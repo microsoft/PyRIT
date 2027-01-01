@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import uuid  # noqa: TC003  (runtime Pydantic annotation)
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from pydantic import model_validator
 
@@ -58,13 +58,24 @@ class SeedObjective(Seed[Literal["text"]]):
             return None
         return DecompositionNode(id=self.id, parent_id=self.parent_objective_id, paths=self.paths)
 
-    @model_validator(mode="after")
-    def _validate_and_render(self) -> Self:
+    def model_post_init(self, context: Any, /) -> None:
         """
-        Post-initialization to render the template to replace existing values.
+        Render a trusted template once, when the objective is built.
+
+        Args:
+            context (Any): The Pydantic validation context.
+        """
+        # Only trusted templates are rendered through Jinja — see seed_prompt.py for details.
+        if self.is_jinja_template:
+            self.value = self._render_trusted_template_value(**PATHS_DICT)
+
+    @model_validator(mode="after")
+    def _validate_objective(self) -> Self:
+        """
+        Check that the objective is not a general technique and its decomposition fields agree.
 
         Returns:
-            SeedObjective: The validated, rendered objective.
+            SeedObjective: The validated objective.
 
         Raises:
             ValueError: If is_general_technique is True, or the decomposition fields are inconsistent.
@@ -72,9 +83,6 @@ class SeedObjective(Seed[Literal["text"]]):
         if self.is_general_technique:
             raise ValueError("SeedObjective cannot be a general technique.")
         validate_own_decomposition(node_id=self.id, parent_id=self.parent_objective_id, paths=self.paths)
-        # Only trusted templates are rendered through Jinja — see seed_prompt.py for details.
-        if self.is_jinja_template:
-            self.value = self._render_trusted_template_value(**PATHS_DICT)
         return self
 
 
