@@ -443,7 +443,7 @@ def test_exact_selection_support_follows_the_reason() -> None:
     """A scenario supports exact selection exactly when it gives no reason it can't."""
     assert ScenarioExactSelection().model_dump() == {
         "unsupported_reason": None,
-        "max_seed_groups": 100,
+        "max_seed_groups": 1_000,
         "supported": True,
     }
     refused = ScenarioExactSelection(unsupported_reason="Encoding builds its prompts from its own fixed datasets.")

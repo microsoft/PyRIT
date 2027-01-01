@@ -39,8 +39,12 @@ export default function TargetSelect({
   selectRef,
 }: TargetSelectProps) {
   const styles = useTargetSelectStyles()
+  // A pick can leave the list while the page is open, such as when detection finds that it isn't multi-turn.
+  const unavailable = value !== '' && !targets.some((target: TargetInstance) => target.target_registry_name === value)
   return (
-    <HelpField label={label} hint={hint} help={help} required={required} validationMessage={validationMessage}>
+    <HelpField label={label} hint={hint} help={help} required={required}
+      validationMessage={validationMessage
+        ?? (unavailable ? "The selected target can't be used here. Select another." : undefined)}>
       <Select
         ref={fluentRef(selectRef)}
         className={styles.select}
@@ -51,6 +55,7 @@ export default function TargetSelect({
         }}
       >
         <option value="">{placeholder}</option>
+        {unavailable && <option value={value} hidden disabled>Unavailable: {value}</option>}
         {targets.map((target: TargetInstance) => (
           <option key={target.target_registry_name} value={target.target_registry_name}>
             {targetOptionLabel(target)}

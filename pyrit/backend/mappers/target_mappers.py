@@ -12,7 +12,7 @@ composite ``inner_targets`` (full instances, not bare identifiers), and a curate
 ``target_specific_params`` view of the non-promoted constructor params.
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from pyrit.models import CapabilityName, TargetIdentifier
 from pyrit.models.catalog import RegistryEntryOrigin, TargetInstance
@@ -59,6 +59,7 @@ def target_object_to_instance(
     private: bool = False,
     allow_credential_updates: bool = False,
     origin: RegistryEntryOrigin | None = None,
+    capability_detection_state: Literal["waiting", "checking"] | None = None,
 ) -> TargetInstance:
     """
     Build a TargetInstance DTO from a registry target object.
@@ -73,6 +74,7 @@ def target_object_to_instance(
         private: Whether only the target's creator can see and use it. Defaults to False.
         allow_credential_updates: Whether the target's credentials can be updated through the API. Defaults to False.
         origin: Where the registered target comes from, or None for an inner target.
+        capability_detection_state: Whether the target waits for capability detection or is being checked.
 
     Returns:
         TargetInstance DTO with metadata derived from the object.
@@ -96,6 +98,9 @@ def target_object_to_instance(
         private=private,
         allow_credential_updates=allow_credential_updates,
         health=target_obj.health,
+        capabilities_detected=target_obj.configuration is not target_obj.declared_configuration,
+        capability_detection_error=target_obj.capability_detection_error,
+        capability_detection_state=capability_detection_state,
         origin=origin,
     )
 

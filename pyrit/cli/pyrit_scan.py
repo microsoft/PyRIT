@@ -32,11 +32,13 @@ from pyrit.cli._cli_args import (
     _parse_initializer_arg,
     add_results_arguments,
     build_parameters_from_api,
+    build_scenario_error_policy_fields,
     build_seed_group_query_fields,
-    non_negative_int,
     parse_dataset_filter,
     parse_dataset_limit,
     parse_dataset_name,
+    parse_max_retries,
+    parse_scenario_error_policy_setting,
     positive_int,
     validate_log_level_argparse,
 )
@@ -166,7 +168,7 @@ Examples:
   # Or set a request header instead, such as a gateway token or a cookie
   pyrit_scan set-target-credential team-model --prompt --header X-Team-Token
 
-  # Check with one test request whether a target can be used
+  # Check now whether a target can be used
   pyrit_scan check-target openai_chat
 
   # Connect to a remote server
@@ -203,7 +205,9 @@ _STARTUP_TIMEOUT_HELP = "Seconds to wait for a local backend to start (default: 
 _REQUEST_TIMEOUT_HELP = (
     "HTTP read timeout in seconds for non-polling server requests "
     "(catalog/results/cancel/etc). Defaults to 60. Polling a live "
-    "scenario run always waits indefinitely regardless of this value."
+    "scenario run always waits indefinitely regardless of this value, "
+    "and check-target waits for the server's check, which has its own "
+    "deadline."
 )
 _AUTH_MODE_HELP = (
     "Backend authentication mode (default: server.auth_mode or auto). "
@@ -336,7 +340,14 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
         help=ARG_HELP["scenario_techniques"],
     )
     parser.add_argument("--max-concurrency", type=positive_int, help=ARG_HELP["max_concurrency"])
-    parser.add_argument("--max-retries", type=non_negative_int, help=ARG_HELP["max_retries"])
+    parser.add_argument(
+        "--scenario-error-policy",
+        type=_argparse_validator(parse_scenario_error_policy_setting),
+        nargs="+",
+        metavar="KEY=VALUE",
+        help=ARG_HELP["scenario_error_policy"],
+    )
+    parser.add_argument("--max-retries", type=_argparse_validator(parse_max_retries), help=ARG_HELP["max_retries"])
     parser.add_argument("--memory-labels", type=str, help=ARG_HELP["memory_labels"])
     parser.add_argument("--operation-id", type=UUID, help="Saved Operation UUID (see list-operations)")
     parser.add_argument(
@@ -459,7 +470,7 @@ def _build_parser(*, scenario_params: list[Parameter] | None = None, add_help: b
     check_parser = subparsers.add_parser(
         "check-target",
         parents=client_parents,
-        help="Check with one test request whether a target can be used",
+        help="Check now whether a target can be used",
     )
     check_parser.add_argument("target", type=str, help="Registry name of the target")
 
@@ -1061,6 +1072,7 @@ def _build_run_request(*, parsed_args: Namespace, scenario_name: str) -> RunScen
         kwargs["max_concurrency"] = parsed_args.max_concurrency
     if parsed_args.max_retries is not None:
         kwargs["max_retries"] = parsed_args.max_retries
+    kwargs.update(build_scenario_error_policy_fields(vars(parsed_args)))
     kwargs.update(build_seed_group_query_fields(vars(parsed_args)))
     if parsed_args.memory_labels:
         kwargs["labels"] = parse_memory_labels(json_string=parsed_args.memory_labels)
@@ -1400,7 +1412,7 @@ async def _handle_set_target_credential_async(*, client: PyRITApiClient, parsed_
 
 async def _handle_check_target_async(*, client: PyRITApiClient, parsed_args: Namespace) -> int:
     """
-    Handle ``check-target``: check a target with one test request now.
+    Handle ``check-target``: check now whether a target can be used.
 
     Returns:
         int: Exit code (``1`` when the target is unhealthy or not found, ``0`` otherwise).

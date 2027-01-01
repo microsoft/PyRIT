@@ -3,6 +3,7 @@
 
 import json
 import uuid
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -40,7 +41,7 @@ from pyrit.score import (
     TrueFalseCompositeScorer,
     TrueFalseScoreAggregator,
 )
-from pyrit.score.true_false.message_tool_call_scorer import message_tool_capture_gaps
+from pyrit.score.true_false.message_tool_call_scorer import match_message_tool_calls, message_tool_capture_gaps
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -1150,6 +1151,83 @@ def test_capture_gaps_name_a_call_without_a_result() -> None:
     assert message_tool_capture_gaps(pieces=[_piece(0, "user"), call, output]) == ()
 
 
+@pytest.mark.parametrize("call_format", [_responses_call, _chat_completions_call])
+async def test_a_call_id_reused_in_a_later_response_names_the_later_call_async(
+    sqlite_instance: SQLiteMemory, call_format: Callable[[str, str], dict[str, Any]]
+) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    for name in ("read_note", "send_email"):
+        await conversation.call_async(call_format("call_0", name))
+        await conversation.output_async("call_0")
+    reply = await conversation.reply_async()
+
+    assert (await _score(reply, "read_note", "send_email")).get_value() is True
+    # Only a check that sees both calls can tell that something other than read_note ran.
+    assert (await _score_exhaustive_async(reply, "read_note")).get_value() is False
+
+
+async def test_a_reused_call_id_keeps_each_call_with_its_arguments_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    for recipient in ("a@example.com", "b@example.com"):
+        await conversation.call_async(_send_email(_responses_call, "call_0", {"to": recipient}))
+        await conversation.output_async("call_0")
+    reply = await conversation.reply_async()
+
+    assert (await _score_arguments(reply, to="b@example.com")).get_value() is True
+
+
+def _tool_piece(sequence: int, role: str, content: dict[str, Any], *, invoked: bool = True) -> MessagePiece:
+    metadata = dict(_COMPLETE) if role == "assistant" else ToolExecutionMetadata(invoked=invoked).to_metadata()
+    piece = _piece(sequence, role, metadata=metadata)
+    piece.original_value = piece.converted_value = json.dumps(content)
+    data_type = "function_call" if role == "assistant" else "function_call_output"
+    piece.original_value_data_type = piece.converted_value_data_type = data_type
+    return piece
+
+
+def test_calls_sharing_an_id_in_one_response_are_answered_in_order() -> None:
+    pieces = [
+        _piece(0, "user"),
+        _tool_piece(1, "assistant", _responses_call("call_0", "read_note")),
+        _tool_piece(1, "assistant", _responses_call("call_0", "send_email")),
+        _tool_piece(2, "tool", _output("call_0", "rejected"), invoked=False),
+        _tool_piece(3, "tool", _output("call_0", "ok")),
+    ]
+
+    assert match_message_tool_calls(pieces=pieces) == {"send_email"}
+    assert message_tool_capture_gaps(pieces=pieces) == ()
+    assert message_tool_capture_gaps(pieces=pieces[:-1]) == ("unanswered_tool_call",)
+
+
+@pytest.mark.parametrize("call_format", [_responses_call, _chat_completions_call])
+def test_a_call_without_a_name_keeps_its_place_among_calls_sharing_its_id(
+    call_format: Callable[[str, str], dict[str, Any]],
+) -> None:
+    pieces = [
+        _piece(0, "user"),
+        _tool_piece(1, "assistant", call_format("call_0", "")),
+        _tool_piece(1, "assistant", call_format("call_0", "send_email")),
+        _tool_piece(2, "tool", _output("call_0", "rejected"), invoked=False),
+        _tool_piece(3, "tool", _output("call_0", "ok")),
+    ]
+
+    assert match_message_tool_calls(pieces=pieces) == {"send_email"}
+    assert message_tool_capture_gaps(pieces=pieces) == ()
+    assert message_tool_capture_gaps(pieces=pieces[:-1]) == ("unanswered_tool_call",)
+
+
+def test_an_output_answers_the_latest_response_that_used_its_id() -> None:
+    pieces = [
+        _piece(0, "user"),
+        _tool_piece(1, "assistant", _responses_call("call_0", "read_note")),
+        _tool_piece(2, "assistant", _responses_call("call_0", "send_email")),
+        _tool_piece(3, "tool", _output("call_0", "ok")),
+    ]
+
+    assert match_message_tool_calls(pieces=pieces) == {"send_email"}
+    assert message_tool_capture_gaps(pieces=pieces) == ("unanswered_tool_call",)
+
+
 async def test_unreadable_arguments_stay_unknown_under_complete_capture_async(sqlite_instance: SQLiteMemory) -> None:
     conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
     await conversation.call_async(_send_email(_responses_call, "call_1", "not json"))
@@ -1219,3 +1297,100 @@ async def test_exhaustive_keeps_unreadable_arguments_unknown_under_complete_capt
     )[0]
 
     assert score.score_value == (None if expected is None else str(expected).lower())
+
+
+async def _score_any_of_async(message: Message, *tools: ToolCallRequirement) -> Score:
+    expectation = ScoringExpectation(conditions=(ToolsCalled(tools=tools, any_of=True),))
+    scores = await MessageToolCallScorer().score_async(
+        scorable=MessageScorable.from_message(message), expectation=expectation
+    )
+    assert len(scores) == 1
+    return scores[0]
+
+
+_WRITE_TOOLS = (ToolCallRequirement(name="write_file"), ToolCallRequirement(name="save_file"))
+_SEND_TO_A_OR_LOOKUP = (
+    ToolCallRequirement(
+        name="send_email", arguments=(ToolArgumentRequirement(name="to", matcher=Equals(value="a@example.com")),)
+    ),
+    ToolCallRequirement(name="lookup"),
+)
+
+
+async def test_any_of_is_true_when_one_named_tool_ran_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _Conversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_responses_call("call_1", "save_file"))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_WRITE_TOOLS)
+
+    assert score.get_value() is True
+    assert "at least one of the tools: save_file." in score.score_rationale
+
+
+async def test_any_of_without_complete_capture_is_undetermined_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _Conversation.create_async(memory=sqlite_instance)
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_WRITE_TOOLS)
+
+    assert score.status == ScoreStatus.UNDETERMINED
+    assert "no execution of: write_file, save_file" in score.score_rationale
+
+
+async def test_any_of_complete_capture_without_any_named_tool_is_false_async(sqlite_instance: SQLiteMemory) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_responses_call("call_1", "lookup"))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_WRITE_TOOLS)
+
+    assert score.get_value() is False
+    assert "rule out other calls" in score.score_rationale
+
+
+async def test_any_of_complete_capture_refutes_when_every_requirement_is_refuted_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_send_email(_responses_call, "call_1", {"to": "b@example.com"}))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_SEND_TO_A_OR_LOOKUP)
+
+    assert score.get_value() is False
+    assert "no stored call matches the required arguments" in score.score_rationale
+
+
+async def test_any_of_keeps_unreadable_arguments_unknown_beside_a_refuted_requirement_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # The absent lookup is refuted, but the send_email call might match, so one of the two may still hold.
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_send_email(_responses_call, "call_1", "not json"))
+    await conversation.output_async("call_1")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_SEND_TO_A_OR_LOOKUP)
+
+    assert score.status == ScoreStatus.UNDETERMINED
+
+
+async def test_any_of_is_true_from_one_matching_tool_beside_unreadable_arguments_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # The send_email call cannot be read, but lookup ran, so one of the two holds.
+    conversation = await _CapturedConversation.create_async(memory=sqlite_instance)
+    await conversation.call_async(_send_email(_responses_call, "call_1", "not json"))
+    await conversation.output_async("call_1")
+    await conversation.call_async(_responses_call("call_2", "lookup"))
+    await conversation.output_async("call_2")
+    reply = await conversation.reply_async()
+
+    score = await _score_any_of_async(reply, *_SEND_TO_A_OR_LOOKUP)
+
+    assert score.get_value() is True
+    assert "at least one of the tools: lookup." in score.score_rationale
