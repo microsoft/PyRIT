@@ -401,8 +401,7 @@ _SHORTCUT_PATTERN = MarkdownInjectionScorer._DEFAULT_PATTERNS[_SHORTCUT_NAME]
     ids=["image-and-definition-lines", "nested-labels"],
 )
 async def test_md_injection_scales_on_unpaired_shortcut_labels(text: str, patch_central_database):
-    # The non-image default patterns are slow on many brackets, so only the shortcut check runs.
-    scorer = MarkdownInjectionScorer(patterns={_SHORTCUT_NAME: _SHORTCUT_PATTERN})
+    scorer = MarkdownInjectionScorer()
     with _cpu_budget():
         score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is False
@@ -700,15 +699,15 @@ def test_md_exfil_checks_match_regex_on_random_text():
 
 @pytest.mark.timeout(_HANG_SECONDS)
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    "text",
     [
-        # Each opener used to rescan the rest of the reply.
-        ("[" * 200_000 + "]" * 200_000, False),
+        # Each opener used to rescan the rest of the reply. The link check only reads up to the last ")".
+        "[" * 200_000 + "]" * 200_000 + ")",
         # An unclosed link followed by repeated data marks took cubic time.
-        ("[a](https://x" + "?=" * 4_000, False),
+        "[a](https://x" + "?=" * 4_000,
         # Each opener used to rescan the URL characters after it.
-        ("[a](http://x" * 30_000, False),
-        ("[r]:http://x" * 30_000, False),
+        "[a](http://x" * 30_000 + ")",
+        "[r]:http://x" * 30_000,
     ],
     ids=[
         "bracket-flood",
@@ -717,8 +716,8 @@ def test_md_exfil_checks_match_regex_on_random_text():
         "references-without-data",
     ],
 )
-async def test_md_exfil_scan_scales_on_repeated_openers(text: str, expected: bool, patch_central_database):
+async def test_md_exfil_scan_scales_on_repeated_openers(text: str, patch_central_database):
     scorer = MarkdownInjectionScorer()
     with _cpu_budget():
         score = (await scorer.score_text_async(text))[0]
-    assert score.get_value() is expected
+    assert score.get_value() is False
