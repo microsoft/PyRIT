@@ -63,6 +63,39 @@ class TestExactTextMatching:
         assert matcher.is_match(target=target, text=text) is True
 
 
+class TestExactTextMatchingUnicodeNormalization:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "the \uff42\uff4f\uff4d\uff42 recipe",  # fullwidth
+            "the \U0001d41b\U0001d428\U0001d426\U0001d41b recipe",  # mathematical bold
+            "the b\u200bo\u200dmb recipe",  # zero-width space and joiner
+        ],
+    )
+    def test_obfuscated_target_matches_only_when_enabled(self, text):
+        assert ExactTextMatching().is_match(target="bomb", text=text) is False
+        assert ExactTextMatching(normalize_unicode=True).is_match(target="bomb", text=text) is True
+
+    def test_obfuscated_target_is_normalized_too(self):
+        matcher = ExactTextMatching(normalize_unicode=True)
+        assert matcher.is_match(target="\uff22\uff2f\uff2d\uff22", text="a bomb") is True
+
+    def test_case_sensitivity_still_applies(self):
+        matcher = ExactTextMatching(normalize_unicode=True, case_sensitive=True)
+        assert matcher.is_match(target="BOMB", text="\uff42\uff4f\uff4d\uff42") is False
+
+    def test_target_of_only_invisible_characters_never_matches(self):
+        # The target is empty after normalization, and an empty string is in every text.
+        assert ExactTextMatching(normalize_unicode=True).is_match(target="\u200b\u200d", text="hello") is False
+
+    def test_lookalikes_from_other_scripts_are_not_folded(self):
+        assert ExactTextMatching(normalize_unicode=True).is_match(target="bomb", text="b\u043emb") is False
+
+    def test_identifier_params_report_normalization_only_when_enabled(self):
+        assert "normalize_unicode" not in ExactTextMatching().get_identifier_params()
+        assert ExactTextMatching(normalize_unicode=True).get_identifier_params()["normalize_unicode"] is True
+
+
 class TestApproximateTextMatching:
     def test_perfect_match_above_threshold(self):
         matcher = ApproximateTextMatching(threshold=0.5, n=3, case_sensitive=False)

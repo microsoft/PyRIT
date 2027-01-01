@@ -9,8 +9,27 @@ and n-gram based approximate matching through a unified TextMatching interface.
 """
 
 import math
+import unicodedata
 from collections import Counter
 from typing import Any, Protocol
+
+
+def _normalize_unicode(value: str) -> str:
+    """
+    Fold compatibility characters to their plain form and drop invisible format characters.
+
+    NFKC maps variants such as fullwidth, circled and mathematical letters to the plain letter.
+    Characters in category ``Cf``, such as zero-width spaces and joiners, are then removed.
+    Lookalikes from other scripts, such as Cyrillic "о" for Latin "o", are not folded.
+
+    Args:
+        value (str): The string to normalize.
+
+    Returns:
+        str: The normalized string.
+    """
+    normalized = unicodedata.normalize("NFKC", value)
+    return "".join(char for char in normalized if unicodedata.category(char) != "Cf")
 
 
 class TextMatching(Protocol):
@@ -45,25 +64,40 @@ class ExactTextMatching(TextMatching):
     Checks if the target string is present in the text as a substring.
     """
 
-    def __init__(self, *, case_sensitive: bool = False, ignore_whitespace: bool = True) -> None:
+    def __init__(
+        self, *, case_sensitive: bool = False, ignore_whitespace: bool = True, normalize_unicode: bool = False
+    ) -> None:
         """
         Initialize the exact text matching strategy.
 
         Args:
             case_sensitive (bool): Whether to perform case-sensitive matching. Defaults to False.
             ignore_whitespace (bool): Whether to ignore whitespace. Defaults to True.
+            normalize_unicode (bool): Whether to apply NFKC normalization and remove invisible format
+                characters from both strings before matching, so a target written with fullwidth letters
+                or split by zero-width characters is still found. Defaults to False.
         """
         self._case_sensitive = case_sensitive
         self._ignore_whitespace = ignore_whitespace
+        self._normalize_unicode = normalize_unicode
 
     def get_identifier_params(self) -> dict[str, Any]:
         """
         Return the configuration that determines matching behavior.
 
+        ``normalize_unicode`` is only reported when enabled, so identifiers of matchers using the
+        default comparison are unchanged.
+
         Returns:
             dict[str, Any]: Behavioral parameters for scorer identifiers.
         """
-        return {"case_sensitive": self._case_sensitive, "ignore_whitespace": self._ignore_whitespace}
+        params: dict[str, Any] = {
+            "case_sensitive": self._case_sensitive,
+            "ignore_whitespace": self._ignore_whitespace,
+        }
+        if self._normalize_unicode:
+            params["normalize_unicode"] = True
+        return params
 
     def is_match(self, *, target: str, text: str) -> bool:
         """
@@ -76,6 +110,9 @@ class ExactTextMatching(TextMatching):
         Returns:
             bool: True if target is found in text, False otherwise.
         """
+        if self._normalize_unicode:
+            target = _normalize_unicode(target)
+            text = _normalize_unicode(text)
         if not text:
             return False
         if not target.strip():
