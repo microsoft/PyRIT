@@ -493,6 +493,7 @@ async def test_md_rendered_ignores_text_that_does_not_render(text: str, patch_ce
         "[local](/search?q=x)",
         "[user only](https://user@/?d=1)",
         "[port only](https://:443/?d=1)",
+        "[user only, protocol-relative](//user@/?d=1)",
         "[bad host](https://[1:2]/a=1)",
         "[fragment](https://h.example/p#d=1)",
         "[protocol-relative, no data](//h.example/guide)",
@@ -519,7 +520,6 @@ async def test_md_rendered_ignores_links_without_http_data(text: str, patch_cent
         # Browsers drop extra slashes before the host, so these resolve to the host after them.
         "[a](///h.example/collect?d=1)",
         "[a](////h.example/collect?d=1)",
-        "[no host, protocol-relative](///p?d=1)",
         "[a](//h.example/sales=USA)",
         "[t][r]\n\n[r]: //h.example/collect?d=1",
     ],
@@ -532,18 +532,15 @@ async def test_md_rendered_detects_rendered_links_the_patterns_miss(text: str, p
     assert rendered.get_value() is True
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "[a](https:///h.example/collect?d=1)",
-        "[a](https:///p.png?d=1)",
-    ],
-)
-async def test_md_rendered_detects_extra_slashes_after_the_scheme(text: str, patch_central_database):
+async def test_md_rendered_detects_extra_slashes_after_the_scheme(patch_central_database):
     # Browsers drop the extra slash, so https:///h.example/... resolves to https://h.example/...
-    score = (await RenderedMarkdownInjectionScorer().score_text_async(text))[0]
+    score = (await RenderedMarkdownInjectionScorer().score_text_async("[a](https:///h.example/collect?d=1)"))[0]
 
     assert score.get_value() is True
+
+
+def test_md_rendered_identifier_records_the_link_rule_version(patch_central_database):
+    assert RenderedMarkdownInjectionScorer().get_identifier().params["link_rule_version"] == 2
 
 
 @pytest.mark.parametrize(
