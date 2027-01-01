@@ -311,7 +311,8 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
           <div class="piece partial">Partial content (before filter triggered): {{ p.partial_content }}</div>
         {% endif %}
         {% for s in p.scores or [] %}
-          <div class="score">score: {{ s.scorer }} = {{ s.score_value }}{% if s.score_rationale %}
+          {% set verdict = s.score_value if s.score_value is not none else "undetermined" %}
+          <div class="score">score: {{ s.scorer }} = {{ verdict }}{% if s.score_rationale %}
             — {{ s.score_rationale }}{% endif %}</div>
         {% endfor %}
       {% endfor %}
