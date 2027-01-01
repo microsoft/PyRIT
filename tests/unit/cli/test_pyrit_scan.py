@@ -1800,7 +1800,7 @@ class TestScenarioResults:
             ]
         }
         mock_client_class.return_value = client
-        # What Python uses on Windows for `pyrit_scan ... > report.txt`.
+        # What Python before 3.15 uses on Windows for `pyrit_scan ... > report.txt`.
         stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="surrogateescape")
 
         with patch("sys.stdout", stdout):

@@ -28,10 +28,10 @@ def replace_unencodable_stdout() -> None:
     """
     Print a placeholder for characters stdout can't encode instead of raising ``UnicodeEncodeError``.
 
-    On Windows, stdout redirected to a file or pipe uses the ANSI code page (such as cp1252), which has
-    no emoji, box-drawing or most non-Latin characters. ``StdoutSink`` already falls back this way; this
-    covers plain ``print`` calls too. An error handler chosen through ``PYTHONIOENCODING`` that can't
-    raise for these characters is kept.
+    On Windows before Python 3.15, stdout redirected to a file or pipe uses the ANSI code page (such as
+    cp1252), which has no emoji, box-drawing or most non-Latin characters. ``StdoutSink`` already falls
+    back this way; this covers plain ``print`` calls too. An error handler chosen through
+    ``PYTHONIOENCODING`` that can't raise for these characters is kept.
     """
     stdout = sys.stdout
     if isinstance(stdout, io.TextIOWrapper) and stdout.errors in ("strict", "surrogateescape"):
