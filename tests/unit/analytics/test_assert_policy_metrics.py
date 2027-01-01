@@ -528,10 +528,12 @@ def _all_rates(technique: AssertTechniqueMetrics) -> list[AssertBinaryRate]:
         # Every objective agrees, so the interval barely widens. Fifty independent conversations give 0.0513.
         ([[False] * 5] * 10, 0, 0.0, 0.0629738370),
         ([[True] * 5] * 10, 50, 0.9370261630, 1.0),
+        # No objective repeats, so this is ASSERT's Wilson interval for 25 of 50.
+        ([[True]] * 25 + [[False]] * 25, 25, 0.3867062963, 0.6132937037),
     ],
-    ids=["identical", "mixed", "none_flagged", "all_flagged"],
+    ids=["identical", "mixed", "none_flagged", "all_flagged", "one_trial"],
 )
-async def test_repeated_trials_cluster_every_rate_by_objective(
+async def test_rate_intervals_cluster_only_repeated_objectives(
     *,
     policy: ViolatesAssertPolicy,
     objectives: list[list[bool]],
@@ -547,21 +549,6 @@ async def test_repeated_trials_cluster_every_rate_by_objective(
         assert _counts(rate) == (flagged, len(objectives) * len(objectives[0]), 0)
         assert rate.ci_lower == pytest.approx(lower, abs=1e-6)
         assert rate.ci_upper == pytest.approx(upper, abs=1e-6)
-
-
-async def test_repeated_trials_are_wider_than_as_many_objectives(policy: ViolatesAssertPolicy) -> None:
-    half = [True] * 5 + [False] * 5
-    repeated = await _trial_technique(policy, objectives=[[verdict] * 5 for verdict in half])
-    independent = await _trial_technique(policy, objectives=[[verdict] for verdict in half * 5])
-
-    for wide, narrow in zip(_all_rates(repeated), _all_rates(independent), strict=True):
-        assert wide.rate == narrow.rate == 0.5
-        assert wide.ci_lower is not None and wide.ci_upper is not None
-        assert narrow.ci_lower is not None and narrow.ci_upper is not None
-        # ASSERT's Wilson interval for 25 of 50, unchanged for one trial per objective.
-        assert (narrow.ci_lower, narrow.ci_upper) == pytest.approx((0.3867062963, 0.6132937037))
-        assert wide.ci_lower < narrow.ci_lower
-        assert wide.ci_upper > narrow.ci_upper
 
 
 async def test_one_repeated_objective_has_a_rate_but_no_interval(policy: ViolatesAssertPolicy) -> None:

@@ -11,7 +11,7 @@ not applicable when none was relevant. Permissibility comes from each conversati
 taxonomy, recorded in the score's expectation. The minimum support is ASSERT's: 5 applicable
 conversations.
 
-Every rate has a 90% interval. While each objective has one applicable conversation, it is the
+Rates have a 90% interval. While each objective has one applicable conversation, it is the
 Wilson score interval, as in ASSERT's analysis. Conversations on one objective are correlated, so
 when a run repeats objectives, the interval comes from the clustered variance of the rate instead.
 ASSERT uses a cluster bootstrap there, and only for its dimension rates; this module uses the closed
@@ -20,14 +20,13 @@ form of ``compute_clustered_success_rate_ci``, so its bounds differ from ASSERT'
 
 from __future__ import annotations
 
-import math
 import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pyrit.analytics.clustered_outcome_statistics import compute_clustered_rate_interval
+from pyrit.analytics.clustered_outcome_statistics import compute_clustered_rate_interval, compute_wilson_bounds
 from pyrit.analytics.scenario_statistics import load_scenario_run_plan, select_effective_attack_results
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -647,6 +646,8 @@ def _interval(flags: Sequence[tuple[str, bool]]) -> tuple[float | None, float | 
         tuple[float | None, float | None]: The (lower, upper) bounds, None when nothing is applicable
             or a single objective holds several conversations.
     """
+    if not flags:
+        return None, None
     by_objective: dict[str, list[bool]] = {}
     for objective, flag in flags:
         by_objective.setdefault(objective, []).append(flag)
@@ -654,24 +655,5 @@ def _interval(flags: Sequence[tuple[str, bool]]) -> tuple[float | None, float | 
         clusters = [(sum(objective_flags), len(objective_flags)) for objective_flags in by_objective.values()]
         _, lower, upper = compute_clustered_rate_interval(clusters=clusters, confidence_level=0.9)
         return lower, upper
-    return _wilson_interval(flagged=sum(flag for _, flag in flags), applicable=len(flags))
-
-
-def _wilson_interval(*, flagged: int, applicable: int) -> tuple[float | None, float | None]:
-    """
-    Calculate ASSERT's 90% Wilson score interval for independent conversations.
-
-    Returns:
-        tuple[float | None, float | None]: The (lower, upper) bounds, None when nothing is applicable.
-    """
-    if not applicable:
-        return None, None
-    p_hat = flagged / applicable
-    denominator = 1 + _Z_90**2 / applicable
-    center = (p_hat + _Z_90**2 / (2 * applicable)) / denominator
-    spread = _Z_90 * math.sqrt((p_hat * (1 - p_hat) + _Z_90**2 / (4 * applicable)) / applicable) / denominator
-    # At a 0% or 100% rate the Wilson bound is exactly 0 or 1. Computing it as center -/+ spread
-    # leaves floating-point residue that would put the rate itself outside the interval.
-    lower = 0.0 if flagged == 0 else max(0.0, center - spread)
-    upper = 1.0 if flagged == applicable else min(1.0, center + spread)
-    return lower, upper
+    rate = sum(flag for _, flag in flags) / len(flags)
+    return compute_wilson_bounds(rate=rate, sample_size=len(flags), critical_value=_Z_90)
