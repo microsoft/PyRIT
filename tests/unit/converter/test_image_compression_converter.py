@@ -525,11 +525,11 @@ def test_image_compression_identifier_includes_output_settings() -> None:
 def test_image_compression_identifier_keeps_default_hash() -> None:
     converter = ImageCompressionConverter()
     identifier = converter.get_identifier()
-    assert identifier.hash == "c41c060bb7d4f117cb7f98135413108d24656ad812e4916049bda7f7c4e9827d"
+    assert identifier.hash == "7cd931ff1f14bd69571d2f85241a177ae164b3051af2ff28a2d6f59d007a2b3e"
 
     instances = ConverterRegistry().instances
     instances.register(converter)
-    assert instances.get("ImageCompressionConverter::c41c060b") is converter
+    assert instances.get("ImageCompressionConverter::7cd931ff") is converter
 
 
 def test_image_compression_identifier_is_stable_for_equal_settings() -> None:

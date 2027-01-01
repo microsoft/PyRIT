@@ -11,6 +11,7 @@ from PIL import Image
 from PIL.ImageFont import FreeTypeFont
 
 from pyrit.common import get_file_extension, get_mime_type
+from pyrit.converter._image_orientation import ORIENTATION_VERSION, apply_exif_orientation
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -91,7 +92,9 @@ class AddImageTextConverter(_BaseImageTextConverter):
         # doesn't do file I/O or image decode on each `convert_async` call.
         with Image.open(self._img_to_add) as img:
             img.load()
-            self._base_image = img.copy()
+            upright = apply_exif_orientation(img)
+            self._base_image_turned = upright is not img
+            self._base_image = upright.copy()
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -111,6 +114,9 @@ class AddImageTextConverter(_BaseImageTextConverter):
             params["bounding_box"] = self._bounding_box
         params["rotation"] = self._rotation
         params["center_text"] = self._center_text
+        # The image is fixed at construction, so results for images that needed no turn keep their identifier.
+        if self._base_image_turned:
+            params["orientation_version"] = ORIENTATION_VERSION
         return self._create_identifier(params=params)
 
     def _load_font(self) -> FreeTypeFont:

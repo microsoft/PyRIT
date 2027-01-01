@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from pyrit.common._image_url_downloader import _download_image_from_url_async
+from pyrit.converter._image_orientation import ORIENTATION_VERSION, apply_exif_orientation
 from pyrit.converter.base_image_to_image_converter import _convert_float_image_to_i16
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -32,6 +33,8 @@ class ImageCompressionConverter(Converter):
     CMYK images converted to PNG use RGB pixels without the incompatible source ICC profile.
     Integer-mode and float-mode images saved as PNG are clipped to the format's 16-bit range
     (float pixels are truncated toward zero, and NaN becomes 0).
+    A photo with an EXIF orientation is turned upright before it is compressed, because the compressed image has no
+    EXIF data. An image that is returned uncompressed keeps its original bytes, including any EXIF orientation.
 
     Supported input types:
     File paths to any image that PIL can open (or URLs pointing to such images):
@@ -132,7 +135,7 @@ class ImageCompressionConverter(Converter):
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build identifier with image compression parameters, preserving the historical default hash.
+        Build identifier with image compression parameters, leaving out settings at their defaults.
 
         Returns:
             ComponentIdentifier: The identifier for this converter.
@@ -151,6 +154,7 @@ class ImageCompressionConverter(Converter):
                     self._min_compression_threshold if self._min_compression_threshold != 1024 else None
                 ),
                 "fallback_to_original": self._fallback_to_original if not self._fallback_to_original else None,
+                "orientation_version": ORIENTATION_VERSION,
             }
         )
 
@@ -187,6 +191,8 @@ class ImageCompressionConverter(Converter):
             f"Compressing image: original format={original_format}, "
             f"output format={output_format}, original size={original_size} bytes"
         )
+
+        image = apply_exif_orientation(image)
 
         # Handle images with transparency when converting to JPEG
         if output_format == "JPEG":

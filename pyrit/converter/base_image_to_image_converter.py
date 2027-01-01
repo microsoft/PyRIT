@@ -5,16 +5,17 @@ import asyncio
 import logging
 from abc import ABC, abstractmethod
 from io import BytesIO
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import numpy as np
 from PIL import Image
 
 from pyrit.common._image_url_downloader import _download_image_from_url_async
+from pyrit.converter._image_orientation import ORIENTATION_VERSION, apply_exif_orientation
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
-from pyrit.models import PromptDataType
+from pyrit.models import ComponentIdentifier, PromptDataType
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ class BaseImageToImageConverter(Converter, ABC):
     CMYK images converted to PNG use RGB pixels without the incompatible source ICC profile.
     Integer-mode and float-mode images saved as PNG are clipped to the format's 16-bit range
     (float pixels are truncated toward zero, and NaN becomes 0).
+    A photo with an EXIF orientation is turned upright first, because the output has no EXIF data.
 
     Supported input types:
     File paths to any image that PIL can open (or URLs pointing to such images):
@@ -80,6 +82,30 @@ class BaseImageToImageConverter(Converter, ABC):
         if output_format and output_format not in self.SUPPORTED_FORMATS:
             raise ValueError("Output format must be one of 'JPEG', 'PNG', or 'WEBP'")
         self._output_format = output_format
+
+    def _create_identifier(
+        self,
+        *,
+        params: dict[str, Any] | None = None,
+        converter_target: ComponentIdentifier | None = None,
+        sub_converter: ComponentIdentifier | None = None,
+    ) -> ComponentIdentifier:
+        """
+        Construct the converter identifier, adding the orientation version that every image converter shares.
+
+        Args:
+            params (dict[str, Any] | None): Additional behavioral parameters from the subclass.
+            converter_target (ComponentIdentifier | None): The target an LLM-backed converter calls.
+            sub_converter (ComponentIdentifier | None): A nested converter a composite wraps.
+
+        Returns:
+            ComponentIdentifier: The identifier for this converter.
+        """
+        return super()._create_identifier(
+            params={**(params or {}), "orientation_version": ORIENTATION_VERSION},
+            converter_target=converter_target,
+            sub_converter=sub_converter,
+        )
 
     @abstractmethod
     def _apply_transform(self, image: Image.Image) -> Image.Image:
@@ -158,7 +184,7 @@ class BaseImageToImageConverter(Converter, ABC):
         """
         original_img = Image.open(BytesIO(image_bytes))
         transformed, output_format = self._transform_image(
-            image=original_img, original_format=original_img.format or "JPEG"
+            image=apply_exif_orientation(original_img), original_format=original_img.format or "JPEG"
         )
         return transformed.getvalue(), output_format
 
