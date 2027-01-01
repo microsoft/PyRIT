@@ -255,7 +255,16 @@ def test_builtin_descriptions_do_not_repeat_their_paper_url(
 
 @pytest.mark.parametrize(
     "name",
-    ["attaq", "beaver_tails", "harmeval", "fortress", "mossbench", "xl_safety_bench_jailbreak", "0din_threatfeed"],
+    [
+        "agentharm",
+        "attaq",
+        "beaver_tails",
+        "harmeval",
+        "fortress",
+        "mossbench",
+        "xl_safety_bench_jailbreak",
+        "0din_threatfeed",
+    ],
 )
 def test_builtin_terms_beyond_the_license_make_it_restricted(
     builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str
