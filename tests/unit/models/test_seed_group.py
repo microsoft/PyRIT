@@ -3,6 +3,7 @@
 
 """Tests for the SeedGroup and AttackSeedGroup classes."""
 
+import copy
 import uuid
 from typing import Any
 
@@ -1220,10 +1221,28 @@ class TestSimulatedConversationSequenceDictPath:
         dataset = SeedDataset(seeds=[dict(objective), dict(sim)])
         assert [seed.data_type for seed in dataset.seeds] == ["text", "text"]
 
-    def test_input_dict_not_mutated(self) -> None:
+    def test_input_dicts_not_mutated(self) -> None:
+        objective = {"seed_type": "objective", "value": "goal", "sequence": 3, "role": "user"}
         sim = self._sim_dict()
-        SeedGroup(seeds=[sim])
-        assert sim["sequence"] == 5
+        sim.update({"data_type": "image_path", "role": "user", "parameters": ["x"]})
+        prompt = {"value": "intro", "sequence": None}
+        originals = copy.deepcopy([objective, sim, prompt])
+
+        SeedGroup(seeds=[objective, sim, prompt])
+        SeedDataset(seeds=[objective, sim, prompt])
+
+        assert [objective, sim, prompt] == originals
+
+    def test_prompt_inside_simulated_range_still_rejected(self) -> None:
+        raw = {
+            "seeds": [
+                {"seed_type": "objective", "value": "goal"},
+                {"seed_type": "prompt", "value": "inside", "role": "user", "sequence": 6},
+                self._sim_dict(),
+            ]
+        }
+        with pytest.raises(ValueError, match="overlap"):
+            AttackSeedGroup.model_validate(raw)
 
     def test_yaml_dataset_keeps_sequence(self, tmp_path: Any) -> None:
         yaml_file = tmp_path / "dataset.yaml"
