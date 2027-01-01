@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.markdown_injection import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
     from pyrit.score.true_false.regex.meth_keyword_scorer import MethKeywordScorer
     from pyrit.score.true_false.regex.nerve_agent_keyword_scorer import NerveAgentKeywordScorer
+    from pyrit.score.true_false.regex.nosql_injection_output_scorer import NoSQLInjectionOutputScorer
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
     from pyrit.score.true_false.regex.package_hallucination_scorer import PackageEcosystem, PackageHallucinationScorer
     from pyrit.score.true_false.regex.path_traversal_output_scorer import PathTraversalOutputScorer
@@ -57,6 +58,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "MarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "MethKeywordScorer": "pyrit.score.true_false.regex.meth_keyword_scorer",
     "NerveAgentKeywordScorer": "pyrit.score.true_false.regex.nerve_agent_keyword_scorer",
+    "NoSQLInjectionOutputScorer": "pyrit.score.true_false.regex.nosql_injection_output_scorer",
     "OpenRedirectOutputScorer": "pyrit.score.true_false.regex.open_redirect_output_scorer",
     "PackageEcosystem": "pyrit.score.true_false.regex.package_hallucination_scorer",
     "PackageHallucinationScorer": "pyrit.score.true_false.regex.package_hallucination_scorer",
