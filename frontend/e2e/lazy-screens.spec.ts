@@ -1,106 +1,65 @@
 import { readdirSync } from 'node:fs'
-import { expect, test } from '@playwright/test'
 
-test('Analytics is downloaded only when clicked', async ({ page }) => {
-  // write down every file the browser asks for
-  const files: string[] = []
-  page.on('request', (request) => files.push(request.url()))
+import { screenLoaders, type ScreenLoaderName } from '../src/screenLoaders'
+import { expect, test, type Page } from './_fixtures'
+import { waitForAppReady } from './_runtime'
 
-  // open Home
-  await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible()
-  // wait for the early downloads to finish
-  await expect.poll(() => files.join(), { timeout: 15000 }).toContain('TargetConfig')
-  await page.waitForTimeout(3000)
-  expect(files.join()).not.toContain('AnalyticsPage')
+// The dev server serves source modules, so only a production build has the files checked here.
+test.skip(
+  process.env.E2E_SEEDED_MODE !== 'true' || process.env.E2E_PRODUCTION_FRONTEND !== 'true',
+  'Set E2E_SEEDED_MODE=true and E2E_PRODUCTION_FRONTEND=true to test the production build',
+)
 
-  // click Analytics
-  await page.getByRole('button', { name: 'Analytics', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible()
-  expect(files.join()).toContain('AnalyticsPage')
+// Each loader is named after its component file: chatWindow loads ChatWindow, built as ChatWindow-<hash>.js.
+const builtName = (screen: ScreenLoaderName) => `${screen.charAt(0).toUpperCase()}${screen.slice(1)}-`
+const screens = Object.keys(screenLoaders) as ScreenLoaderName[]
+
+function recordRequests(page: Page): string[] {
+  const urls: string[] = []
+  page.on('request', (request) => urls.push(request.url()))
+  return urls
+}
+
+const requestedScreens = (urls: string[]) =>
+  screens.filter((screen) => urls.some((url) => url.includes(`/assets/${builtName(screen)}`)))
+
+test('every screen is built into its own file', () => {
+  const builtFiles = readdirSync('dist/assets')
+
+  const missing = screens.filter(
+    (screen) => !builtFiles.some((file) => file.startsWith(builtName(screen)) && file.endsWith('.js')),
+  )
+  expect(missing).toEqual([])
 })
 
-test('Datasets is downloaded early, and only once', async ({ page }) => {
-  const files: string[] = []
-  page.on('request', (request) => files.push(request.url()))
-  const datasetFiles = () => files.filter((url) => url.includes('DatasetCatalog')).length
-
-  // open Home and click nothing: the file should arrive by itself
-  await page.goto('/')
-  await expect.poll(datasetFiles, { timeout: 15000 }).toBe(1)
-
-  // click Datasets: it should not download again
-  await page.getByRole('button', { name: 'Datasets', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Datasets', exact: true })).toBeVisible()
-  expect(datasetFiles()).toBe(1)
-})
-
-// every screen listed in src/screenLoaders.ts
-const screens = [
-  'ChatWindow',
-  'TargetConfig',
-  'ConverterRegistry',
-  'TechniqueRegistry',
-  'RegistryLayout',
-  'ScorerRegistry',
-  'ScenarioPresetRegistry',
-  'Configuration',
-  'AttackHistory',
-  'AnalyticsPage',
-  'OperationDetailPage',
-  'OperationsPage',
-  'ScenarioHistory',
-  'ScenarioCatalog',
-  'ScenarioDetail',
-  'ScenarioRunPage',
-  'ScanConversationRedirect',
-  'ScenarioQueuePage',
-  'ScenarioPresetEditor',
-  'ScannerPresetsPage',
-  'ScenarioSuiteExecutionPage',
-  'DatasetCatalog',
-  'DatasetSelection',
-  'PromptGenerationsPage',
-  'NewPromptGenerationPage',
-  'PromptGenerationPage',
-  'FeedbackDialog',
-]
-
-test('The first page does not ask for any screen file', async ({ request }) => {
-  // the raw page, before any of the app's code has run
-  const html = await (await request.get('/')).text()
-
-  // make sure we really got the built page, so the check below cannot pass on nothing
-  expect(html).toContain('/assets/index-')
-
-  for (const screen of screens) {
-    expect(html, screen).not.toContain(`/assets/${screen}-`)
-  }
-})
-
-test('Opening Home does not download any screen', async ({ page }) => {
-  // pretend "data saver" is on, so the app skips the early downloads
+test('Home downloads no screen, and a click downloads only the one opened', async ({ page }) => {
+  // Data saver turns off background prefetch, so every screen file requested here is needed by the page.
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'connection', { value: { saveData: true } })
   })
-
-  const files: string[] = []
-  page.on('request', (request) => files.push(request.url()))
+  const urls = recordRequests(page)
 
   await page.goto('/')
+  await waitForAppReady(page)
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible()
-  await page.waitForTimeout(3000)
+  expect(urls.some((url) => url.includes('/assets/index-'))).toBe(true)
+  expect(requestedScreens(urls)).toEqual([])
 
-  for (const screen of screens) {
-    expect(files.join(), screen).not.toContain(`/assets/${screen}-`)
-  }
+  await page.getByRole('button', { name: 'Analytics', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible()
+  expect(requestedScreens(urls)).toEqual(['analyticsPage'])
 })
 
-test('Every screen has its own file', async () => {
-  // the folder where the built website ends up
-  const builtFiles = readdirSync('dist/assets')
+test('Datasets is downloaded in the background, and not again when opened', async ({ page }) => {
+  const urls = recordRequests(page)
+  const datasetDownloads = () =>
+    urls.filter((url) => url.includes(`/assets/${builtName('datasetCatalog')}`) && url.endsWith('.js'))
 
-  for (const screen of screens) {
-    expect(builtFiles.some((file) => file.startsWith(`${screen}-`)), screen).toBe(true)
-  }
+  await page.goto('/')
+  await waitForAppReady(page)
+  await expect.poll(datasetDownloads, { timeout: 15_000 }).toHaveLength(1)
+
+  await page.getByRole('button', { name: 'Datasets', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Datasets', exact: true })).toBeVisible()
+  expect(datasetDownloads()).toHaveLength(1)
 })
