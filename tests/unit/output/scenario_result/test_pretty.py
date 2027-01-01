@@ -421,10 +421,12 @@ _JUDGE_B = ComponentIdentifier(class_name="JudgeB", class_module="tests.scorers"
 
 
 def _mixed_judge_result() -> ScenarioResult:
+    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
+    undetermined, error = AttackOutcome.UNDETERMINED, AttackOutcome.ERROR
     return make_judged_scenario_result(
         groups=[
-            ("attack_a", _JUDGE_A, _JUDGE_A, [AttackOutcome.SUCCESS, AttackOutcome.SUCCESS]),
-            ("attack_b", _JUDGE_B, _JUDGE_B, [AttackOutcome.UNDETERMINED, AttackOutcome.UNDETERMINED]),
+            ("attack_a", _JUDGE_A, _JUDGE_A, [success] + [failure] * 3 + [undetermined] * 2 + [error] * 4),
+            ("attack_b", _JUDGE_B, _JUDGE_B, [undetermined] * 2),
         ]
     )
 
@@ -438,16 +440,18 @@ async def test_mixed_judges_label_the_headline_as_descriptive_and_break_down_eac
     out = capsys.readouterr().out
 
     assert "Overall Success Rate" not in out
-    assert "Aggregate Success Rate (descriptive, across 2 objective scorers): 50%" in out
+    assert "Aggregate Success Rate (descriptive, across 2 objective scorers): 8%" in out
     assert "Results by Objective Scorer" in out
     assert "Each row contains only executions attributed to that scorer" in out
     assert "not every execution rescored by every scorer" in out
     assert f"Objective Scorer: JudgeA ({_JUDGE_A.hash[:12]})" in out
     assert "Pool Candidate: #1" in out
-    assert "• Outcomes: 2 succeeded, 0 failed, 0 undetermined, 0 errors" in out
-    assert "Success Rate: 100.0% of decided, 100.0% of all completed" in out
-    assert "• Outcomes: 0 succeeded, 0 failed, 2 undetermined, 0 errors" in out
-    assert "Success Rate: N/A of decided, 0.0% of all completed" in out
+    by_scorer = out.split("Results by Objective Scorer")[1].split("Per-Group Breakdown")[0]
+    judge_a, judge_b = by_scorer.split("Objective Scorer: JudgeB")
+    assert "• Outcomes: 1 succeeded, 3 failed, 2 undetermined, 4 errors" in judge_a
+    assert "Success Rate: 25.0% of decided, 10.0% of all completed" in judge_a
+    assert "• Outcomes: 0 succeeded, 0 failed, 2 undetermined, 0 errors" in judge_b
+    assert "Success Rate: N/A of decided, 0.0% of all completed" in judge_b
     assert "Groups are not ranked by success rate" in out
     assert out.count("Total Techniques:") == 1
 
