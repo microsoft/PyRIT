@@ -89,6 +89,12 @@ def test_technique_label_counts_baselines_as_baseline(
     assert group.technique_label == expected
 
 
+@pytest.mark.parametrize("kind", [None, *ScenarioRunPlanGroupKind])
+def test_only_baselines_and_controls_do_not_count_as_attacks(kind: ScenarioRunPlanGroupKind | None) -> None:
+    group = _group().model_copy(update={"kind": kind})
+    assert group.counts_as_attack is (kind not in {ScenarioRunPlanGroupKind.BASELINE, ScenarioRunPlanGroupKind.CONTROL})
+
+
 @pytest.mark.parametrize("trial_index", [0, -1])
 def test_trial_index_counts_from_one(trial_index: int) -> None:
     with pytest.raises(ValidationError, match="trial_index"):

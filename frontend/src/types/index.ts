@@ -2970,7 +2970,7 @@ export interface PairedOutcomeDetailPage {
 export interface ScenarioRunPlanAtomicGroup {
   /** Absent in legacy plans, whose topology is unknown. */
   is_compound?: boolean | null
-  kind?: 'baseline' | 'attack' | 'adaptive' | 'unknown' | null
+  kind?: 'baseline' | 'control' | 'attack' | 'adaptive' | 'unknown' | null
   id: string
   atomic_attack_name: string
   display_group: string

@@ -215,9 +215,11 @@ class AtomicAttack:
             objective_scorer: Deprecated and unused. The attack's own scoring configuration judges it.
             memory_labels: Additional labels to apply to prompts.
             group_kind: What this group runs, recorded in the scenario's run plan.
-                ``build_baseline_atomic_attack`` passes ``BASELINE`` and Adaptive
-                scenarios pass ``ADAPTIVE``. It describes the group and does not
-                change its identity or what it executes.
+                ``build_baseline_atomic_attack`` passes ``BASELINE``, Adaptive
+                scenarios pass ``ADAPTIVE``, and a scenario passes ``CONTROL`` for
+                its negative controls, which reports keep out of the attack success
+                rate. It describes the group and does not change its identity or
+                what it executes.
             objective_scorer_selection: The candidate a scorer pool selected for this group.
                 ``None`` for single-scorer runs. The run plan's binding is derived from it, and
                 the scenario's scorer selection report reads it.

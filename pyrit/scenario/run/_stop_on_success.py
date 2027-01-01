@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from pyrit.executor.attack import SequenceCompletionPolicy, SequentialAttack
+from pyrit.models import ScenarioRunPlanGroupKind
 from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack, name_objective_attacks
 from pyrit.scenario.attack_techniques.attack_technique import AttackTechnique
 from pyrit.scenario.attack_techniques.technique_requirements import OBJECTIVE_ONLY
@@ -75,6 +76,7 @@ def _build_sequence(
     context: ScenarioContext,
 ) -> AtomicAttack:
     first, _ = attempts[0]
+    is_control = any(attack.group_kind is ScenarioRunPlanGroupKind.CONTROL for attack, _ in attempts)
     return AtomicAttack(
         atomic_attack_name=name,
         display_group=dataset_name,
@@ -88,6 +90,7 @@ def _build_sequence(
             adversarial_prompts=seed_group.adversarial_prompts,
         ),
         seed_groups=[seed_group],
+        group_kind=ScenarioRunPlanGroupKind.CONTROL if is_control else ScenarioRunPlanGroupKind.ATTACK,
         memory_labels=dict(context.memory_labels),
         # With several scorers, the run chooses one for the whole dataset, so every attempt has the same choice.
         objective_scorer_selection=first.objective_scorer_selection,

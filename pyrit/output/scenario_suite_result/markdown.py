@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 
 from pyrit.common.text_helper import escape_control_characters
 from pyrit.models import ScenarioResult, ScenarioSuiteExecutionSummary
+from pyrit.output._derivation import format_control_rate
 from pyrit.output._markdown_utils import markdown_code_span, md_cell
 from pyrit.output.scenario_suite_result.base import ScenarioSuiteResultPrinterBase, SuiteReportEntry
 from pyrit.output.sink import Sink
@@ -83,6 +84,9 @@ class MarkdownScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
                 base = row.baseline_statistics
                 base_rate = f"{base.success_percentage}%" if base.success_percentage is not None else "—"
                 notes_parts.append(f"baseline: {base.successes}/{base.completed} ({base_rate})")
+            notes_parts.extend(
+                f"control {name}: {format_control_rate(outcomes)}" for name, outcomes in row.control_outcomes.items()
+            )
             if row.error:
                 notes_parts.append(f"error: {row.error}")
             notes = md_cell("; ".join(notes_parts)) if notes_parts else "—"

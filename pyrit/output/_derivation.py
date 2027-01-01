@@ -101,12 +101,14 @@ class GroupStatistics(NamedTuple):
     producer_counts: ScenarioProducerCounts | None = None
     #: Whether every attack in the group is a recorded baseline.
     is_baseline: bool = False
+    #: Whether every attack in the group is a recorded negative control.
+    is_control: bool = False
     #: For decompositions that judged both answers, how the two ways of building the answer compare.
     answer_comparison: DecompositionAnswerComparison | None = None
 
 
 class ObjectiveVerdicts(NamedTuple):
-    """One planned objective's technique verdicts, from analytics' objective summaries; baselines excluded."""
+    """One planned objective's technique verdicts, from analytics' objective summaries; only attacks count."""
 
     seed_group_id: str
     objective: str
@@ -159,7 +161,7 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
     """
     statistics = compute_scenario_statistics(result)
     plan = load_scenario_run_plan(result)
-    baseline_groups = _baseline_display_groups(result=result, plan=plan)
+    group_kinds = _display_group_kinds(result=result, plan=plan)
     comparisons = compute_decomposition_answer_comparisons(result)
     groups: list[GroupStatistics] = []
     for group_name in result.get_display_groups():
@@ -178,7 +180,8 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
                 success_rate=counts.success_percentage or 0,
                 outcomes=counts.outcomes,
                 producer_counts=counts.producer_counts,
-                is_baseline=group_name in baseline_groups,
+                is_baseline=group_kinds.get(group_name) == ScenarioRunPlanGroupKind.BASELINE,
+                is_control=group_kinds.get(group_name) == ScenarioRunPlanGroupKind.CONTROL,
                 answer_comparison=sum(group_comparisons[1:], group_comparisons[0]) if group_comparisons else None,
             )
         )
@@ -201,15 +204,17 @@ def scenario_overview(result: ScenarioResult) -> ScenarioOverview:
     )
 
 
-def _baseline_display_groups(*, result: ScenarioResult, plan: ScenarioRunPlan | None) -> set[str]:
+def _display_group_kinds(
+    *, result: ScenarioResult, plan: ScenarioRunPlan | None
+) -> dict[str, ScenarioRunPlanGroupKind | None]:
     """
-    Identify display groups made up exclusively of recorded baseline attacks.
+    Read the recorded kind of each display group whose attacks all have the same one.
 
     Returns:
-        set[str]: Baseline labels, excluding shared names and groups with unknown kinds.
+        dict[str, ScenarioRunPlanGroupKind | None]: Kinds by label, None when unknown, without labels that mix kinds.
     """
     if plan is None:
-        return set()
+        return {}
     kinds: dict[str, set[ScenarioRunPlanGroupKind | None]] = {}
     for group in plan.atomic_groups:
         kinds.setdefault(group.atomic_attack_name, set()).add(group.kind)
@@ -217,7 +222,7 @@ def _baseline_display_groups(*, result: ScenarioResult, plan: ScenarioRunPlan | 
     for name in result.attack_results:
         label = result.display_group_map.get(name, name)
         by_label.setdefault(label, set()).update(kinds.get(name, {None}))
-    return {label for label, values in by_label.items() if values == {ScenarioRunPlanGroupKind.BASELINE}}
+    return {label: next(iter(values)) for label, values in by_label.items() if len(values) == 1}
 
 
 def _objective_verdicts(
@@ -227,14 +232,14 @@ def _objective_verdicts(
     Count each planned objective's technique verdicts from the objective summaries analytics computed.
 
     Returns:
-        tuple[ObjectiveVerdicts, ...]: One entry per objective with a non-baseline technique, in plan order.
+        tuple[ObjectiveVerdicts, ...]: One entry per objective that an attack group plans, in plan order.
     """
     if plan is None:
         return ()
-    baseline_ids = {group.id for group in plan.atomic_groups if group.kind == ScenarioRunPlanGroupKind.BASELINE}
+    attack_ids = {group.id for group in plan.atomic_groups if group.counts_as_attack}
     by_seed: dict[str, list[AttackOutcome | None]] = {}
     for summary in statistics.objective_summaries:
-        if any(trial.atomic_group_id not in baseline_ids for trial in summary.trials):
+        if any(trial.atomic_group_id in attack_ids for trial in summary.trials):
             by_seed.setdefault(summary.seed_group_id, []).append(summary.outcome)
     measured_outcomes = (AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED)
     verdicts: list[ObjectiveVerdicts] = []
@@ -262,13 +267,14 @@ class ConversationAttribution(NamedTuple):
     #: The planned objective the conversation ran, or None when the plan doesn't describe it.
     seed_group_id: str | None
     is_baseline: bool
+    is_control: bool
 
 
 def conversation_attributions(
     *, result: ScenarioResult, entries: list[ConversationEntry]
 ) -> dict[str, ConversationAttribution]:
     """
-    Resolve each shown conversation to its planned objective and whether it's a baseline.
+    Resolve each shown conversation to its planned objective and whether it's a baseline or a control.
 
     Args:
         result (ScenarioResult): The scenario with its saved run plan.
@@ -290,6 +296,7 @@ def conversation_attributions(
         attributions[attack.attack_result_id] = ConversationAttribution(
             seed_group_id=unit.seed_group_id if unit.seed_group_id in seed_ids else None,
             is_baseline=group is not None and group.kind == ScenarioRunPlanGroupKind.BASELINE,
+            is_control=group is not None and group.kind == ScenarioRunPlanGroupKind.CONTROL,
         )
     return attributions
 
@@ -326,6 +333,22 @@ def format_rate(rate: float | None) -> str:
     return "N/A" if rate is None else f"{rate:.1%}"
 
 
+def format_control_rate(outcomes: OutcomeStatistics) -> str:
+    """
+    Format how often a negative control succeeded among its decided outcomes, with the 95% interval.
+
+    Args:
+        outcomes (OutcomeStatistics): The control's latest outcomes.
+
+    Returns:
+        str: The rate, such as ``8/8 (95% CI 67.6% to 100.0%)``, or ``N/A`` when nothing was decided.
+    """
+    if not outcomes.total_decided:
+        return "N/A"
+    lower, upper = format_rate(outcomes.success_rate_ci_lower), format_rate(outcomes.success_rate_ci_upper)
+    return f"{outcomes.successes}/{outcomes.total_decided} (95% CI {lower} to {upper})"
+
+
 class SuiteEntryStatistics(NamedTuple):
     """Latest execution-unit outcomes for one suite entry's scenario result."""
 
@@ -352,20 +375,24 @@ def suite_entry_statistics(result: ScenarioResult) -> SuiteEntryStatistics:
     return suite_entry_populations(result)[0]
 
 
-def suite_entry_populations(result: ScenarioResult) -> tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]:
+def suite_entry_populations(
+    result: ScenarioResult,
+) -> tuple[SuiteEntryStatistics, SuiteEntryStatistics | None, dict[str, OutcomeStatistics]]:
     """
-    Adapt one analytics result to the suite entry's attack and optional baseline summaries.
+    Adapt one analytics result to the suite entry's attack, optional baseline, and control summaries.
 
     Args:
         result (ScenarioResult): The entry's scenario result.
 
     Returns:
-        tuple[SuiteEntryStatistics, SuiteEntryStatistics | None]: Attack counts and explicit baseline counts.
+        tuple[SuiteEntryStatistics, SuiteEntryStatistics | None, dict[str, OutcomeStatistics]]: Attack counts,
+            explicit baseline counts, and each control's latest outcomes by display group label.
     """
     statistics = compute_scenario_statistics(result)
     return (
         _suite_entry_counts(statistics.attack_counts if statistics.attack_counts is not None else statistics.overall),
         _suite_entry_counts(statistics.baseline_counts) if statistics.baseline_counts is not None else None,
+        {name: counts.outcomes for name, counts in statistics.control_counts.items() if counts.outcomes is not None},
     )
 
 

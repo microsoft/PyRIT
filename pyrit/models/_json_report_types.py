@@ -139,12 +139,14 @@ class GroupInfo(TypedDict):
     producer_counts: dict[str, object] | None
     #: Whether every attack in the group is a recorded baseline.
     is_baseline: bool
+    #: Whether every attack in the group is a recorded negative control, excluded from the attack statistics.
+    is_control: bool
     #: Present for decompositions that judged both answers.
     answer_comparison: NotRequired[AnswerComparisonInfo]
 
 
 class ObjectiveInfo(TypedDict):
-    """One planned objective's technique verdicts from analytics, baselines excluded."""
+    """One planned objective's technique verdicts from analytics, baselines and controls excluded."""
 
     seed_group_id: str
     objective: str
@@ -241,6 +243,8 @@ class ConversationInfo(AttackInfo):
     seed_group_id: NotRequired[str | None]
     #: Whether a top-level conversation is a recorded baseline.
     is_baseline: NotRequired[bool]
+    #: Whether a top-level conversation is a recorded negative control.
+    is_control: NotRequired[bool]
     #: The judged answers an orchestration result built from its steps, such as a decomposition's.
     answers: NotRequired[list["AnswerInfo"]]
     #: The steps an orchestration result links to, at their recorded positions.

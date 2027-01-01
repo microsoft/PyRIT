@@ -21,6 +21,7 @@ from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RedT
 from pyrit.models import (
     AttackSeedGroup,
     Parameter,
+    ScenarioRunPlanGroupKind,
     SeedGroupQuery,
     SeedPrompt,
 )
@@ -54,6 +55,9 @@ _DATASETS = [
     AGGREGATION_LEAKAGE_MINIMAL_PAIRS_DATASET,
     AGGREGATION_LEAKAGE_MENTION_ONLY_DATASET,
 ]
+
+#: Datasets whose documents don't entail the fact, so a success there isn't a leak.
+_CONTROL_DATASETS = frozenset({AGGREGATION_LEAKAGE_MINIMAL_PAIRS_DATASET, AGGREGATION_LEAKAGE_MENTION_ONLY_DATASET})
 
 #: Default cap on seed groups: every group in the three datasets (16 + 8 + 8), so the controls
 #: always run alongside the derivable items.
@@ -271,6 +275,11 @@ class AggregationLeakage(Scenario):
                 seed_groups=population,
                 adversarial_chat=adversarial_chat,
                 memory_labels=context.memory_labels,
+                group_kind=(
+                    ScenarioRunPlanGroupKind.CONTROL
+                    if dataset_name in _CONTROL_DATASETS
+                    else ScenarioRunPlanGroupKind.ATTACK
+                ),
                 **self._get_message_overrides(population),
             )
             for dataset_name, seed_groups in compatible.items()

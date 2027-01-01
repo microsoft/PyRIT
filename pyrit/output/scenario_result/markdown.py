@@ -171,6 +171,8 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
         elif self._sort_groups_by_success_rate:
             # A group without executions has no rate, so it ranks after every measured group.
             groups.sort(key=lambda g: (g["num_objective_executions"] > 0, g["success_rate"]), reverse=True)
+        if any(group["is_control"] for group in groups):
+            lines.extend(["Control groups are excluded from the attack totals above.", ""])
 
         lines.extend(
             [
@@ -181,7 +183,8 @@ class MarkdownScenarioResultPrinter(ScenarioResultPrinterBase):
         for group in groups:
             executions = group["num_objective_executions"]
             rate = f"{group['success_rate']}%" if executions else "N/A"
-            lines.append(f"| {md_cell(group['name'])} | {executions} | {group['num_attempts']} | {rate} |")
+            name = md_cell(group["name"]) + (" (control)" if group["is_control"] else "")
+            lines.append(f"| {name} | {executions} | {group['num_attempts']} | {rate} |")
         lines.append("")
         return "\n".join(lines)
 

@@ -39,6 +39,10 @@ class ScenarioRunPlanGroupKind(StrEnum):
     #: The unmodified comparison built by ``build_baseline_atomic_attack``.
     BASELINE = "baseline"
 
+    #: A negative control: cases where a success can't be the failure the scenario tests for, so it
+    #: shows that the target or the scorer reacts to something else.
+    CONTROL = "control"
+
     #: One Adaptive objective, run as an orchestration parent and its attempts.
     ADAPTIVE = "adaptive"
 
@@ -121,6 +125,11 @@ class ScenarioRunPlanAtomicGroup(BaseModel):
         if self.kind == ScenarioRunPlanGroupKind.BASELINE:
             return ScenarioRunPlanGroupKind.BASELINE.value
         return self.technique_name or self.display_group
+
+    @property
+    def counts_as_attack(self) -> bool:
+        """Whether this group's results belong in the attack statistics; those of baselines and controls don't."""
+        return self.kind not in (ScenarioRunPlanGroupKind.BASELINE, ScenarioRunPlanGroupKind.CONTROL)
 
 
 class ScenarioRunPlan(BaseModel):
@@ -436,10 +445,13 @@ class ScenarioExecutionStatistics(BaseModel):
     objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
     #: Objective verdicts keyed by display group label, from a complete saved plan.
     display_group_objectives: dict[str, ScenarioObjectiveCounts] = Field(default_factory=dict)
-    #: Attack-only counts when explicit baseline groups exist; otherwise use ``overall``.
+    #: Attack-only counts when explicit baseline or control groups exist; otherwise use ``overall``.
     attack_counts: ScenarioProgressCounts | None = None
     #: Explicit baseline counts, or None when the plan has no baseline groups.
     baseline_counts: ScenarioProgressCounts | None = None
+    #: Explicit control counts keyed by display group label. Controls are never added together, because a
+    #: clean control would hide one that reacts.
+    control_counts: dict[str, ScenarioProgressCounts] = Field(default_factory=dict)
     #: Attack-side attempts, retaining unattributed attempts and excluding duplicate envelopes.
     attack_attempts: int = Field(default=0, ge=0)
     #: Attack-side scorer statistics, attributed against the complete original plan.

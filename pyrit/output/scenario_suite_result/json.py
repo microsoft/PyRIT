@@ -5,15 +5,19 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, ClassVar
 
-from pyrit.models import ScenarioResult, ScenarioSuiteExecutionSummary
+from pydantic import TypeAdapter
+
+from pyrit.models import OutcomeStatistics, ScenarioResult, ScenarioSuiteExecutionSummary
 from pyrit.output.scenario_suite_result.base import ScenarioSuiteResultPrinterBase, SuiteReportEntry
 from pyrit.output.sink import Sink
 
 
 class JsonScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
     """Render the same snapshot entries and statistics as the pretty suite printer."""
+
+    _CONTROLS_ADAPTER: ClassVar[TypeAdapter[dict[str, OutcomeStatistics]]] = TypeAdapter(dict[str, OutcomeStatistics])
 
     async def render_async(
         self,
@@ -61,6 +65,7 @@ class JsonScenarioSuiteResultPrinter(ScenarioSuiteResultPrinterBase):
                     "baseline_statistics": row.baseline_statistics._asdict()
                     if row.baseline_statistics is not None
                     else None,
+                    "control_outcomes": self._CONTROLS_ADAPTER.dump_python(row.control_outcomes, mode="json"),
                 }
                 for row in rows
             ],

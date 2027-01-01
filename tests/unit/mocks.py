@@ -378,6 +378,7 @@ def make_judged_scenario_result(
     display_group_map: dict[str, str] | None = None,
     planned_seed_groups: int | None = None,
     baseline_groups: Collection[str] = (),
+    control_groups: Collection[str] = (),
 ) -> ScenarioResult:
     """
     Build a planned scenario result whose atomic groups may be judged by different objective scorers.
@@ -386,8 +387,12 @@ def make_judged_scenario_result(
     becomes the plan's pool binding for the group (None for single-scorer plans), and each outcome is
     one result, for seed group ``i`` with objective ``objective-i``, that records ``recorded_scorer``
     (None records no scorer). Groups share objective text, as a benchmark matrix does. The plan records
-    the atomic attacks named in ``baseline_groups`` as baselines; other groups record no kind.
+    the atomic attacks named in ``baseline_groups`` as baselines and those in ``control_groups`` as controls;
+    other groups record no kind.
     """
+    kinds = dict.fromkeys(baseline_groups, ScenarioRunPlanGroupKind.BASELINE) | dict.fromkeys(
+        control_groups, ScenarioRunPlanGroupKind.CONTROL
+    )
     seed_count = planned_seed_groups or max((len(outcomes) for *_, outcomes in groups), default=0)
     seed_groups = [
         ScenarioRunPlanSeedGroup(
@@ -408,7 +413,7 @@ def make_judged_scenario_result(
                     if bound is not None
                     else None
                 ),
-                kind=ScenarioRunPlanGroupKind.BASELINE if name in baseline_groups else None,
+                kind=kinds.get(name),
             )
             for index, (name, bound, _, _) in enumerate(groups)
         ],

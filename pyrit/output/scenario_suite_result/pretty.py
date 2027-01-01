@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from colorama import Fore, Style
 
 from pyrit.models import ScenarioResult, ScenarioSuiteExecutionSummary
+from pyrit.output._derivation import format_control_rate
 from pyrit.output._formatting import _PrettyPrinterMixin
 from pyrit.output.scenario_suite_result.base import ScenarioSuiteResultPrinterBase, SuiteReportEntry
 from pyrit.output.sink import Sink
@@ -170,6 +171,10 @@ class PrettyScenarioSuiteResultPrinter(_PrettyPrinterMixin, ScenarioSuiteResultP
                         f"{bullet}Baseline Success Rate: {baseline.success_percentage}% (excluded above)", Fore.CYAN
                     )
                 )
+        lines.extend(
+            self._format_colored(f"{bullet}Control {name}: {format_control_rate(outcomes)}, excluded above", Fore.CYAN)
+            for name, outcomes in row.control_outcomes.items()
+        )
         if row.error:
             lines.append(self._format_colored(f"{bullet}Error: {row.error}", Fore.RED))
         return "".join(lines)

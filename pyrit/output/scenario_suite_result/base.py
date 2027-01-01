@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from pyrit.models import (
     ComponentIdentifier,
+    OutcomeStatistics,
     ScenarioResult,
     ScenarioSuiteExecutionEntrySummary,
     ScenarioSuiteExecutionMetadata,
@@ -30,6 +31,8 @@ class SuiteReportEntry(NamedTuple):
 
     entry: ScenarioSuiteExecutionEntrySummary
     statistics: SuiteEntryStatistics | None
+    #: Each negative control's latest outcomes by display group label, left out of ``statistics``.
+    control_outcomes: dict[str, OutcomeStatistics]
     objective_target_identifier: ComponentIdentifier | None = None
     baseline_statistics: SuiteEntryStatistics | None = None
 
@@ -115,11 +118,14 @@ class ScenarioSuiteResultPrinterBase(PrinterBase):
             result = results.get(entry.run.scenario_result_id) if entry.run is not None else None
             if result is not None:
                 self._validate_result(execution=execution, entry=entry, result=result)
-            statistics, baseline_statistics = suite_entry_populations(result) if result is not None else (None, None)
+            statistics, baseline_statistics, control_outcomes = (
+                suite_entry_populations(result) if result is not None else (None, None, {})
+            )
             report.append(
                 SuiteReportEntry(
                     entry=entry,
                     statistics=statistics,
+                    control_outcomes=control_outcomes,
                     objective_target_identifier=result.objective_target_identifier if result is not None else None,
                     baseline_statistics=baseline_statistics,
                 )

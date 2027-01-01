@@ -653,6 +653,10 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # every group. With one successful attack and one failed baseline, attack success is
 # 100%, while baseline success is 0%, rather than a mixed 50%.
 #
+# Groups recorded as a negative control are excluded from attack totals in the same way. The
+# per-group breakdown marks them as control, and a suite report has one line per control with its
+# success rate and 95% interval.
+#
 # A baseline-only suite entry has zero attack executions and no attack success rate.
 # Older results without recorded group kinds retain their historical counts: a group
 # name containing "baseline" is not enough to establish its role. The separate summaries

@@ -181,5 +181,9 @@ async def test_scenario_overloads_and_composite_contracts(patch_central_database
     assert_type(payload, ScenarioFull)
     assert payload.keys() == ScenarioFull.__required_keys__
     # A top-level conversation always says where it belongs, even without a run plan to attribute it.
-    assert payload["conversations"][0].keys() == ConversationInfo.__required_keys__ | {"seed_group_id", "is_baseline"}
+    assert payload["conversations"][0].keys() == ConversationInfo.__required_keys__ | {
+        "seed_group_id",
+        "is_baseline",
+        "is_control",
+    }
     assert json.loads(await printer.render_async(result)) == overview

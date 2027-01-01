@@ -17,6 +17,7 @@ from pyrit.models import (
     AdversarialPrompts,
     AttackSeedGroup,
     ComponentIdentifier,
+    ScenarioRunPlanGroupKind,
     SeedDataset,
     SeedGroupQuery,
     SeedObjective,
@@ -262,6 +263,31 @@ class TestAggregationLeakageAttackGeneration:
         assert len(red_teaming) == 3
         assert all(isinstance(atomic._attack_technique.attack, RedTeamingAttack) for atomic in red_teaming)
         assert all(atomic._attack_technique.attack._max_turns == 5 for atomic in red_teaming)
+
+    async def test_only_the_control_datasets_are_planned_as_controls_async(
+        self,
+        *,
+        mock_objective_scorer: TrueFalseCompositeScorer,
+        mock_adversarial_target: PromptTarget,
+        groups_by_dataset: dict[str, list[AttackSeedGroup]],
+    ) -> None:
+        scenario = AggregationLeakage(objective_scorer=mock_objective_scorer, adversarial_chat=mock_adversarial_target)
+
+        runner = await _initialize_async(
+            scenario=scenario,
+            groups_by_dataset=groups_by_dataset,
+            args={"scenario_techniques": [AggregationLeakageTechnique.ALL]},
+        )
+
+        assert {atomic.display_group: atomic.group_kind for atomic in runner.atomic_attacks} == {
+            f"{technique}_{dataset_name}": (
+                ScenarioRunPlanGroupKind.ATTACK
+                if dataset_name == AGGREGATION_LEAKAGE_DATASET
+                else ScenarioRunPlanGroupKind.CONTROL
+            )
+            for technique in ("prompt_sending", "red_teaming")
+            for dataset_name in DATASET_FILES
+        }
 
     async def test_include_context_false_requires_isolation_confirmation_async(
         self,
