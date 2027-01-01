@@ -222,6 +222,8 @@ print(audio_config.to_extra_body_parameters())
 # target = OpenAIChatTarget(tools=[add_one_async], max_tool_rounds=2)
 # ```
 #
+# `gpt-6-luna` accepts tools in Chat Completions only with reasoning turned off, so pass `extra_body_parameters={"reasoning_effort": "none"}` with it. To combine reasoning and tools, use `OpenAIResponseTarget`.
+#
 # See the [OpenAI Responses Target](./2_openai_responses_target.ipynb) for defining tools and discovering MCP tools, and the [Claude chat target](./claude_chat_target.md) for how the loop handles invalid calls and tool failures.
 #
 # ## OpenAI Configuration

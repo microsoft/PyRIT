@@ -16,7 +16,7 @@ Set three environment variables and run three lines of Python — no files neede
 ```powershell
 $env:OPENAI_CHAT_ENDPOINT = "https://api.openai.com/v1"
 $env:OPENAI_CHAT_KEY = "sk-your-key-here"
-$env:OPENAI_CHAT_MODEL = "gpt-4o"
+$env:OPENAI_CHAT_MODEL = "gpt-6-luna"
 ```
 :::
 
@@ -24,7 +24,7 @@ $env:OPENAI_CHAT_MODEL = "gpt-4o"
 ```bash
 export OPENAI_CHAT_ENDPOINT="https://api.openai.com/v1"
 export OPENAI_CHAT_KEY="sk-your-key-here"
-export OPENAI_CHAT_MODEL="gpt-4o"
+export OPENAI_CHAT_MODEL="gpt-6-luna"
 ```
 :::
 
