@@ -141,7 +141,7 @@ async def test_reordered_indices_distinguish_stochastic_outputs_async(
 def test_identifier_preserves_default_hash(*, converter_type: type[WordLevelConverter], explicit_default: bool) -> None:
     expected_hashes = {
         CharSwapConverter: "826479a529db24708e0711f8d7fd6a3b79b82b1848e85e8b039933b0c2d19d4d",
-        FirstLetterConverter: "a0268c3263b42bad4bf082b273ac86180babd698cdd2bffcd5d9a3da26da0dae",
+        FirstLetterConverter: "6a9d657fb74b4fd8b9bfa9864ff44b1d94b3bc3f13eb08a3a4d19320eb4d8d7e",
         LeetspeakConverter: "ff4bc9afc79df2afbffd9d5bfe08f133339f8ec2f56e08d0fd3ee6f6af5b87cc",
         UnicodeReplacementConverter: "173af73cd1eb54bcfaffb5dcc4eee0801325c36d73e4295c1e184b3fd1ec0e5c",
         ZalgoConverter: "78d075f9172fd497bf741ddf148a6d43b4f4a9e31b59d21e692ab34bf1076f4e",

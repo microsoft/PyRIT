@@ -246,6 +246,24 @@ class TestFirstSuccess:
         assert parent.outcome is AttackOutcome.ERROR
         assert len(parent.metadata[SequentialAttack.CHILD_ATTACK_RESULT_IDS_KEY]) == 3
 
+    async def test_two_runs_both_returned_by_default_selection(
+        self, seed_group: AttackSeedGroup, sqlite_instance: MemoryInterface
+    ) -> None:
+        target = MockPromptTarget()
+        compound = SequentialAttack(
+            objective_target=target,
+            child_attacks=[
+                SequentialChildAttack(strategy=_OkChildStrategy(objective_target=target), seed_group=seed_group)
+            ],
+        )
+
+        first = await compound.execute_async(objective="first objective")
+        second = await compound.execute_async(objective="second objective")
+        rows = await sqlite_instance.get_attack_results_async()
+        envelopes = [row for row in rows if row.conversation_id == ""]
+
+        assert {row.attack_result_id for row in envelopes} == {first.attack_result_id, second.attack_result_id}
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestFirstDecisive:
@@ -616,14 +634,14 @@ class TestExecutorForwarding:
     async def test_executor_receives_child_attack_inputs(self, target, seed_group):
         a = _make_strategy(outcomes=[AttackOutcome.SUCCESS], name="a")
         adversarial = MagicMock(name="adversarial_chat")
-        scorer = MagicMock(name="objective_scorer")
-        child_attack = SequentialChildAttack(
-            strategy=a,
-            seed_group=seed_group,
-            adversarial_chat=adversarial,
-            objective_scorer=scorer,
-            memory_labels={"k": "v"},
-        )
+        with pytest.warns(DeprecationWarning, match="SequentialChildAttack.objective_scorer=...."):
+            child_attack = SequentialChildAttack(
+                strategy=a,
+                seed_group=seed_group,
+                adversarial_chat=adversarial,
+                objective_scorer=MagicMock(name="objective_scorer"),
+                memory_labels={"k": "v"},
+            )
         compound = SequentialAttack(objective_target=target, child_attacks=[child_attack])
 
         executor_call_kwargs: dict = {}
@@ -643,7 +661,7 @@ class TestExecutorForwarding:
         assert executor_call_kwargs["attack"] is a
         assert executor_call_kwargs["seed_groups"] == [seed_group]
         assert executor_call_kwargs["adversarial_chat"] is adversarial
-        assert executor_call_kwargs["objective_scorer"] is scorer
+        assert "objective_scorer" not in executor_call_kwargs
         # Context labels + child_attack labels merged for the executor call.
         assert executor_call_kwargs["memory_labels"] == {"ctx": "1", "k": "v"}
         # No attribution on the context -> executor receives None.

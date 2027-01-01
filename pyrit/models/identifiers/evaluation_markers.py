@@ -31,10 +31,11 @@ Semantics:
 * On a **child (identifier) field**:
   * ``Evaluate.Include()`` — include the child, projecting its subtree with the
     child type's own markers (the default for an unmarked field). ``only_params``
-    overrides that projection for this slot, restricting the child subtree to the
-    named params (propagating downward). ``unordered_when`` names a parent param
-    that must be exactly ``True`` to sort the projected child hashes. Duplicates
-    are retained; stored child order and the content hash are not changed.
+    overrides that projection for this slot, counting only the named params of the
+    child and not its class.
+    ``unordered_when`` names a parent param that must be exactly ``True`` to sort
+    the projected child hashes. Duplicates are retained; stored child order and the
+    content hash are not changed.
     ``omit_when_equal_to`` names a sibling child slot whose projected hash
     causes this child to be dropped from the eval hash when equal (e.g. a
     secondary target that defaults to ``prompt_target``).
@@ -65,10 +66,9 @@ class Include(EvalMarker):
         fallback (str | None): For a param field, the name of another param whose
             value is used when this param is missing or an empty string. ``None``
             means no fallback.
-        only_params (frozenset[str] | None): For a child field, restrict the
-            child's subtree to these param names (overriding the child type's own
-            projection and propagating downward). ``None`` means use the child
-            type's own projection.
+        only_params (frozenset[str] | None): For a child field, count only these
+            params of the child (overriding the child type's own projection) and
+            not its class. ``None`` means use the child type's own projection.
         unordered_when (str | None): For a child field, the parent boolean param
             that opts this list into order-independent evaluation identity.
             Missing or non-true values keep the list ordered.

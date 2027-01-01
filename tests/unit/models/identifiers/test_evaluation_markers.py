@@ -81,7 +81,7 @@ class TestMarkersAttachedToFields:
     def test_attack_objective_target_only_params(self):
         marker = self._marker(AttackIdentifier, "objective_target")
         assert isinstance(marker, Include)
-        assert marker.only_params == frozenset({"temperature"})
+        assert marker.only_params == frozenset({"temperature", "reasoning_effort"})
 
         assert isinstance(self._marker(AttackIdentifier, "objective_scorer"), Exclude)
 

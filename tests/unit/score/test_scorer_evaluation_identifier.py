@@ -42,16 +42,21 @@ class TestScorerEvaluationIdentifierConstants:
         """Test that prompt_target has the expected included params and fallbacks."""
         rule = ScorerEvaluationIdentifier.CHILD_EVAL_RULES["prompt_target"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
 
     def test_expansion_target_rule(self) -> None:
         """Test that expansion_target projects like prompt_target and omits matching defaults."""
         rule = ScorerEvaluationIdentifier.CHILD_EVAL_RULES["expansion_target"]
-        assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
-        )
+        assert rule.included_params == ScorerEvaluationIdentifier.CHILD_EVAL_RULES["prompt_target"].included_params
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
         assert rule.inner_child_name == "targets"
         assert rule.omit_when_equal_to == "prompt_target"
@@ -331,6 +336,28 @@ class TestCompositeEvaluationOrder:
             scorers=[a, TrueFalseCompositeScorer(aggregator=first_score, scorers=[b, a])],
         )
         assert outer_first.get_identifier().eval_hash != outer_second.get_identifier().eval_hash
+
+    @pytest.mark.parametrize(
+        "aggregator, legacy_name",
+        [
+            (TrueFalseScoreAggregator.MAJORITY, "MAJORITY_"),
+            (TrueFalseScoreAggregator.MAJORITY_RAISE_ON_EMPTY, "MAJORITY_RAISE_ON_EMPTY_"),
+        ],
+    )
+    def test_three_valued_majority_does_not_reuse_legacy_scores_or_metrics(
+        self, *, aggregator: TrueFalseAggregatorFunc, legacy_name: str
+    ) -> None:
+        children = [SubStringScorer(substring=value) for value in ("a", "b", "c")]
+        current = TrueFalseCompositeScorer(aggregator=aggregator, scorers=children).get_identifier()
+        legacy = ComponentIdentifier(
+            class_name=current.class_name,
+            class_module=current.class_module,
+            params={**current.params, "score_aggregator": legacy_name},
+            children=current.children,
+        )
+
+        assert current.hash != legacy.hash
+        assert current.eval_hash != ScorerEvaluationIdentifier(legacy).eval_hash
 
     def test_legacy_identifiers_are_not_inferred_from_aggregator_names(self) -> None:
         a, b = [SubStringScorer(substring=value) for value in ("a", "b")]

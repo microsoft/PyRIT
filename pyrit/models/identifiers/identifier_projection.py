@@ -15,7 +15,8 @@ and provides:
 ``project_behavioral_identity`` is deliberately **not** the eval-hash
 projection. The eval hash may narrow a child further than its own type does
 (``AttackIdentifier.objective_target`` restricts the target to ``temperature``
-so that two attacks hash alike when only the target's model differs). That
+and ``reasoning_effort`` so that two attacks hash alike when only the target's
+model differs). That
 narrowing is a hashing decision, not a statement that the rest of the child's
 configuration is uninteresting. The behavioral projection therefore honors each
 component's own markers and each parent's ``Exclude``, but ignores parent-side

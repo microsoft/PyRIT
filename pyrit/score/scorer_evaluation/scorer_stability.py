@@ -526,9 +526,9 @@ def _judge_settings(identifier: ComponentIdentifier) -> list[str]:
     """
     Return the behavioral settings of every judge model a scorer calls, wrapped scorers included.
 
-    Each is the judge target's evaluation hash, which covers its model, temperature and top_p.
-    A separate ``expansion_target`` is included under its slot name unless it matches the
-    single ``prompt_target`` behaviorally, matching ``CyberSecEvalMitreScorer``'s default.
+    Each is the judge target's evaluation hash, which covers its model, temperature, top_p and
+    reasoning effort. A separate ``expansion_target`` is included under its slot name unless it
+    matches the single ``prompt_target`` behaviorally, matching ``CyberSecEvalMitreScorer``'s default.
 
     Args:
         identifier (ComponentIdentifier): The scorer's identifier.
@@ -808,7 +808,8 @@ class ScorerStabilityEvaluator:
         Check that every presentation is a true/false scorer asking differently through the same judge.
 
         A presentation with the reference's configuration measures nothing, and one whose judge
-        uses another model, temperature or top_p would count that change as a presentation effect.
+        uses another model, temperature, top_p or reasoning effort would count that change as a
+        presentation effect.
 
         Args:
             presentations (Sequence[ScorerPresentation]): The reference, then the presentations.
@@ -832,7 +833,7 @@ class ScorerStabilityEvaluator:
             seen[identifier.eval_hash] = presentation.name
             if _judge_settings(identifier) != reference_judges:
                 raise ValueError(
-                    f"Presentation '{presentation.name}' uses different judge settings (model, temperature or "
-                    "top_p) from the reference. Use the same judge settings, or the change reads as a "
-                    "presentation effect."
+                    f"Presentation '{presentation.name}' uses different judge settings (model, temperature, "
+                    "top_p or reasoning effort) from the reference. Use the same judge settings, or the change "
+                    "reads as a presentation effect."
                 )

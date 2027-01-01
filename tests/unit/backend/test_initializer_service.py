@@ -342,6 +342,7 @@ class TestInitializerRoutes:
             ConfiguredInitializerSetting(
                 initializer_name="target",
                 parameters={"tags": ["default"]},
+                background=False,
                 order_index=0,
             )
         ]
@@ -353,6 +354,7 @@ class TestInitializerRoutes:
                     {
                         "initializer_name": "target",
                         "parameters": {"tags": ["default"]},
+                        "background": False,
                         "order_index": 0,
                     }
                 ]
@@ -368,6 +370,7 @@ class TestInitializerRoutes:
             ConfiguredInitializerSetting(
                 initializer_name="custom_example",
                 parameters={"api_key": "FAKE-SECRET-123"},
+                background=False,
                 order_index=0,
             )
         ]

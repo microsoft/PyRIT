@@ -808,6 +808,13 @@ class TestOwnRule:
         with pytest.raises(ValueError, match="exclude"):
             compute_eval_hash(target, child_eval_rules={}, own_rule=rule)
 
+    def test_own_rule_raises_on_include_class(self) -> None:
+        """own_rule.include_class has no meaning at the root."""
+        rule = ChildEvalRule(include_class=False)
+        target = ComponentIdentifier(class_name="T", class_module="m")
+        with pytest.raises(ValueError, match="include_class"):
+            compute_eval_hash(target, child_eval_rules={}, own_rule=rule)
+
     def test_own_rule_raises_on_included_item_values(self):
         """own_rule.included_item_values is only meaningful for list children."""
         rule = ChildEvalRule(included_item_values={"is_general_technique": True})
@@ -919,6 +926,40 @@ class TestObjectiveTargetEvaluationIdentifier:
         eval_hot = ObjectiveTargetEvaluationIdentifier(target_hot).eval_hash
         assert eval_cold != eval_hot
 
+    def test_different_reasoning_effort_different_eval_hash(self) -> None:
+        """Targets that reason more or less are not the same target, and neither is one that leaves it unset."""
+        from pyrit.models import ObjectiveTargetEvaluationIdentifier
+
+        hashes = {
+            ObjectiveTargetEvaluationIdentifier(
+                ComponentIdentifier(
+                    class_name="OpenAIResponseTarget",
+                    class_module="pyrit.prompt_target",
+                    params={"underlying_model_name": "gpt-5", "reasoning_effort": effort},
+                )
+            ).eval_hash
+            for effort in (None, "low", "high")
+        }
+        assert len(hashes) == 3
+
+    def test_different_class_different_eval_hash(self) -> None:
+        """An objective target's own eval hash counts its class, unlike a technique's."""
+        from pyrit.models import ObjectiveTargetEvaluationIdentifier
+
+        chat, response = (
+            ComponentIdentifier(
+                class_name=class_name,
+                class_module="pyrit.prompt_target",
+                params={"underlying_model_name": "gpt-4o", "temperature": 0.7},
+            )
+            for class_name in ("OpenAIChatTarget", "OpenAIResponseTarget")
+        )
+
+        assert (
+            ObjectiveTargetEvaluationIdentifier(chat).eval_hash
+            != ObjectiveTargetEvaluationIdentifier(response).eval_hash
+        )
+
     def test_model_name_fallback_to_model_name(self):
         """When underlying_model_name is missing, model_name is used as fallback."""
         from pyrit.models import ObjectiveTargetEvaluationIdentifier
@@ -978,7 +1019,14 @@ class TestDeriveEvalConfig:
         assert root_unwrap == "targets"
         assert own_rule is not None
         assert own_rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert own_rule.param_fallbacks == {"underlying_model_name": "model_name"}
         # The wrapper passthrough slot is also surfaced as a child rule.
@@ -996,12 +1044,17 @@ class TestDeriveEvalConfig:
         assert child_rules["sub_scorers"].included_params is None
         assert child_rules["sub_scorers"].excluded_params == frozenset({"require_refuses_condition"})
         assert child_rules["prompt_target"].included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert child_rules["prompt_target"].excluded_params is None
-        assert child_rules["expansion_target"].included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
-        )
+        assert child_rules["expansion_target"].included_params == child_rules["prompt_target"].included_params
         assert child_rules["expansion_target"].excluded_params is None
         assert child_rules["expansion_target"].omit_when_equal_to == "prompt_target"
 
@@ -1043,14 +1096,14 @@ class TestDeriveEvalConfig:
             "prompt": "c",
         }
 
-    def test_objective_target_slot_restricted_to_temperature(self):
-        """AttackIdentifier.objective_target restricts the target subtree to temperature."""
+    def test_objective_target_slot_restricted_to_temperature_and_effort(self):
+        """AttackIdentifier.objective_target restricts the target subtree to temperature and reasoning effort."""
         from pyrit.models import AtomicAttackIdentifier
         from pyrit.models.identifiers import derive_eval_config
 
         child_rules, _, _ = derive_eval_config(AtomicAttackIdentifier)
 
-        assert child_rules["objective_target"].included_params == frozenset({"temperature"})
+        assert child_rules["objective_target"].included_params == frozenset({"temperature", "reasoning_effort"})
         assert child_rules["objective_target"].inner_child_name == "targets"
 
     def test_excluded_children_not_listed_with_subtree(self):

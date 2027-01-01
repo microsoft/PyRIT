@@ -2,9 +2,11 @@
 # Licensed under the MIT license.
 
 import asyncio
+import json
 import logging
 import os
 import struct
+import uuid
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -14,11 +16,13 @@ from urllib.parse import urlparse
 
 from sqlalchemy import (
     String,
+    Uuid,
     and_,
     create_engine,
     event,
     func,
     literal_column,
+    select,
     text,
 )
 from sqlalchemy import cast as sql_cast
@@ -39,6 +43,7 @@ from pyrit.memory.memory_models import (
     AtomicAttackSeedIdentifierEntry,
     AttackResultEntry,
     ScenarioResultEntry,
+    SeedEntry,
     UTCDateTime,
 )
 from pyrit.memory.memory_session import MemorySession
@@ -46,8 +51,6 @@ from pyrit.memory.storage import AzureBlobStorageIO
 from pyrit.models import ConversationStats
 
 if TYPE_CHECKING:
-    import uuid
-
     import pyodbc
     from azure.core.credentials import AccessToken
     from sqlalchemy.sql import SQLColumnExpression
@@ -537,6 +540,18 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             Any: SQLAlchemy text condition with bound parameters.
         """
         return self._get_metadata_conditions(prompt_metadata=metadata)[0]
+
+    def _get_seed_group_ids_condition(self, *, group_ids: Sequence[uuid.UUID]) -> ColumnElement[bool]:
+        """
+        Return the condition that a stored seed belongs to one of these seed groups.
+
+        The IDs are one JSON parameter: SQL Server takes seconds to compile a statement with 1,000 parameters.
+
+        Returns:
+            ColumnElement[bool]: The condition.
+        """
+        listed = func.openjson(json.dumps([str(group_id) for group_id in group_ids])).table_valued("value")
+        return func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id).in_(select(sql_cast(listed.c.value, Uuid())))
 
     def _get_condition_json_property_match(
         self,
