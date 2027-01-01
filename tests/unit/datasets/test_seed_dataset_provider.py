@@ -523,6 +523,10 @@ class TestMetadataParsingRemote:
             metadata=metadata,
             dataset_filter=SeedDatasetFilter(load_time={SeedDatasetLoadTime.SLOW}),
         )
+        assert SeedDatasetProvider._match_filter_to_metadata(
+            metadata=metadata,
+            dataset_filter=SeedDatasetFilter(load_time={" FAST "}),
+        )
 
     def test_harm_categories(self):
         """Harm category filter uses set intersection."""
