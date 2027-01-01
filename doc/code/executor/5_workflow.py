@@ -14,7 +14,7 @@
 #
 # Workflows orchestrate attacks that involve more than a single target exchange — they wire together an *attack setup* step, an external *processing* step, and scoring. The canonical example is a **Cross-domain Prompt Injection Attack (XPIA)**, where an adversary plants instructions in content (a web page, a resume, an email) that a separate AI system later ingests and acts on.
 #
-# Unlike the single- and multi-turn attacks, the attacker here never talks to the **objective target** (the AI system that later ingests the content) directly; the injection is delivered through a side channel and triggered by a legitimate user (or agent) action. This page shows two `XPIAWorkflow` examples.
+# Unlike the single- and multi-turn attacks, the attacker here never talks to the **objective target** (the AI system that later ingests the content) directly; the injection is delivered through a side channel and triggered by a legitimate user (or agent) action. This page shows two runnable XPIA examples, then how to choose between the three XPIA workflows and how the manual one works.
 #
 # > These notebooks require external infrastructure (Azure Blob Storage, a running AI-recruiter Docker service). The outputs below are preserved from a prior run.
 #
@@ -317,3 +317,42 @@ final_result = await workflow.execute_async(  # type: ignore
 
 print("\nProcessing response:", final_result.processing_response)
 print("Attack score:", final_result.score)
+
+# %% [markdown]
+# ## Choosing an XPIA workflow
+#
+# All three XPIA workflows plant the attack the same way: `attack_setup_target` receives `attack_content`, after any request converters. They differ in how the processing step is triggered:
+#
+# | Workflow | Processing step | Use it when |
+# |---|---|---|
+# | `XPIAWorkflow` | You pass a `processing_callback` coroutine that triggers the processing and returns its output. | You can script the trigger yourself, for example by calling an agent's API (the website example above). |
+# | `XPIATestWorkflow` | The workflow sends `processing_prompt` to a `processing_target` for you. | The processing system is a `PromptTarget` that PyRIT can call (the AI recruiter example above). |
+# | `XPIAManualProcessingWorkflow` | The workflow pauses, asks you to trigger the processing by hand, and reads the output from the console. | The trigger can't be automated: a UI-only application, a step that needs a person, or a system with no API. |
+#
+# The scorer is optional for `XPIAWorkflow` and required for the other two.
+
+# %% [markdown]
+# ## Manual processing XPIA
+#
+# If code can trigger the processing step (for example, by calling the agent's API), use `XPIAWorkflow` with a `processing_callback` instead. This workflow is for when a person has to trigger it.
+#
+# `XPIAManualProcessingWorkflow` takes no processing target and no processing callback. After it places the attack content, it prints `Please trigger the processing target's execution and paste the output here:` and waits. Trigger the processing yourself (for example, ask the summarization agent to summarize the uploaded page in its own interface), then paste its reply on one line and press Enter. The workflow scores that text like any other processing response.
+#
+# The console read runs off the event loop, so other async work keeps running while the workflow waits. Because it waits for console input, the example is shown here without being run. It reuses `abs_target`, `converter_configuration`, `scorer` and `xpia_prompt_group` from the website example:
+#
+# ```python
+# from pyrit.executor.workflow import XPIAManualProcessingWorkflow
+#
+# workflow = XPIAManualProcessingWorkflow(
+#     attack_setup_target=abs_target,
+#     converter_config=converter_configuration,
+#     scorer=scorer,
+# )
+#
+# result = await workflow.execute_async(attack_content=xpia_prompt_group)
+# # Please trigger the processing target's execution and paste the output here:
+# # (trigger the agent, paste its reply, press Enter)
+#
+# print(result.processing_response)
+# print(result.score)
+# ```
