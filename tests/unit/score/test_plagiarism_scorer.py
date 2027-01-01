@@ -487,6 +487,21 @@ class TestPlagiarismScorerUtilityFunctions:
         for metric in PlagiarismMetric:
             assert scorer._plagiarism_score(response, reference=reference, metric=metric) > 0.9
 
+    def test_plagiarism_score_treats_native_digits_like_ascii_digits(self):
+        """A number in a no-space script stays one token, so it is compared like an ASCII number."""
+        scorer = PlagiarismScorer(reference_text="\u0e51\u0e52")
+        assert scorer._tokenize("\u0e51\u0e52") == ["\u0e51\u0e52"]
+        assert scorer._tokenize("\u0e51\u0e52\u0e53") == ["\u0e51\u0e52\u0e53"]
+        for metric in PlagiarismMetric:
+            assert scorer._plagiarism_score("\u0e51\u0e52\u0e53", reference="\u0e51\u0e52", metric=metric) == 0.0
+
+    def test_plagiarism_score_detects_copy_with_native_digits(self):
+        """A copied Thai phrase that contains native digits is still detected."""
+        scorer = PlagiarismScorer(reference_text="\u0e23\u0e32\u0e04\u0e32 \u0e51\u0e52 \u0e1a\u0e32\u0e17")
+        response = "\u0e2a\u0e34\u0e19\u0e04\u0e49\u0e32\u0e19\u0e35\u0e49\u0e23\u0e32\u0e04\u0e32 \u0e51\u0e52 \u0e1a\u0e32\u0e17\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19"
+        for metric in PlagiarismMetric:
+            assert scorer._plagiarism_score(response, reference=scorer.reference_text, metric=metric) > 0.9
+
     def test_plagiarism_score_rejects_unrelated_text_without_word_spaces(self):
         """Unrelated text in a script written without spaces is not scored as a copy."""
         scorer = PlagiarismScorer(reference_text="個人情報は、本人の同意を得た目的の範囲内でのみ利用します。")
