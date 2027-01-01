@@ -1314,7 +1314,7 @@ class FuzzerGenerator(
             successful_templates=[node.template for node in context.new_prompt_nodes],
             jailbreak_conversation_ids=context.jailbreak_conversation_ids,
             total_queries=context.total_target_query_count,
-            templates_explored=len(context.new_prompt_nodes),
+            templates_explored=context.executed_turns,
         )
 
     @overload

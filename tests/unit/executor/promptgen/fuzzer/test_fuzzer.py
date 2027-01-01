@@ -249,6 +249,23 @@ async def test_execute_async_preserves_score_attribution_and_query_limit_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_execute_async_counts_templates_that_did_not_jailbreak_as_explored_async() -> None:
+    target = MockPromptTarget()
+    converter = FuzzerShortenConverter(converter_target=target)
+    scorer = MagicMock(spec=TrueFalseScorer)
+    scorer.score_batch_async = AsyncMock(return_value=[])
+    generator = FuzzerGenerator(objective_target=target, template_converters=[converter], scorer=scorer)
+    rewrites = [ConverterResult(output_text=f"Variant {n}: {{{{ prompt }}}}", output_type="text") for n in range(3)]
+
+    with patch.object(converter, "convert_async", new_callable=AsyncMock, side_effect=rewrites):
+        result = await generator.execute_async(
+            prompts=["first", "second"], prompt_templates=["{{ prompt }}"], max_query_limit=6
+        )
+
+    assert (result.total_queries, result.templates_explored, result.successful_templates) == (6, 3, [])
+
+
+@pytest.mark.usefixtures("patch_central_database")
 class TestFuzzerGenerator:
     """Test class for FuzzerGenerator with database isolation."""
 
