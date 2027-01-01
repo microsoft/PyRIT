@@ -2,6 +2,9 @@
 # Licensed under the MIT license.
 
 
+import copy
+from typing import Self
+
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpectation
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper
 from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
@@ -60,6 +63,28 @@ class AudioFloatScaleScorer(MessageFloatScaleScorer):
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
         """Return the scorer that evaluates the transcript."""
         return (self._audio_helper.text_scorer,)
+
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
+        """
+        Apply the blocked-response policy to this wrapper and the transcript scorer.
+
+        Args:
+            raise_if_scorer_blocks (bool): The policy to apply to LLM-backed leaves.
+
+        Returns:
+            Self: ``self`` when unchanged, otherwise a shallow copy wrapping the updated scorer.
+        """
+        scoped_inner = self._audio_helper.text_scorer.with_scorer_block_policy(
+            raise_if_scorer_blocks=raise_if_scorer_blocks
+        )
+        if self.raise_if_scorer_blocks == raise_if_scorer_blocks and scoped_inner is self._audio_helper.text_scorer:
+            return self
+        scoped = copy.copy(self)
+        scoped.raise_if_scorer_blocks = raise_if_scorer_blocks
+        scoped_helper = copy.copy(self._audio_helper)
+        scoped_helper.text_scorer = scoped_inner
+        scoped._audio_helper = scoped_helper
+        return scoped
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
