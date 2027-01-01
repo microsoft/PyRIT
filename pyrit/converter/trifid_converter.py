@@ -2,6 +2,9 @@
 # Licensed under the MIT license.
 
 import string
+import unicodedata
+
+from pyrit.common.text_helper import graphemes
 
 from pyrit.converter._polybius_square import FULL_ALPHABET, build_keyed_alphabet
 from pyrit.converter.converter import Converter, ConverterResult
@@ -171,11 +174,14 @@ class TrifidConverter(Converter):
             list[str]: The retained cube symbols, in order.
         """
         cleaned: list[str] = []
-        for char in text:
-            if char == self._filler:
-                cleaned.append(char)
+        for cluster in graphemes(text):
+            if cluster == self._filler:
+                cleaned.append(cluster)
             else:
-                cleaned.extend(upper for upper in char.upper() if upper in self._letter_set)
+                # Compose the cluster first, so a letter written as base plus combining mark is
+                # dropped like its precomposed form instead of keeping the bare base letter.
+                composed = unicodedata.normalize("NFC", cluster)
+                cleaned.extend(upper for upper in composed.upper() if upper in self._letter_set)
         return cleaned
 
     def to_ascii_equivalent(self, *, text: str) -> str | None:
