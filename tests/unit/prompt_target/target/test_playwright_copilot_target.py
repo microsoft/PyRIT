@@ -19,6 +19,13 @@ from pyrit.prompt_target.playwright_copilot_target import (
     CopilotSelectors,
 )
 
+UNIFIED_TEXT_SELECTOR = (
+    'p:not(:scope[role="article"][aria-labelledby^="copilot-response-"] *), '
+    ':scope[role="article"][aria-labelledby^="copilot-response-"] '
+    ":is(h1, h2, h3, h4, h5, h6, p, ul, ol, table, blockquote, pre)"
+    ':not([id$="-said"], details *, :is(ul, ol, table, blockquote, pre) *)'
+)
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestPlaywrightCopilotTarget:
@@ -62,6 +69,7 @@ class TestPlaywrightCopilotTarget:
         page = AsyncMock(name="MockUnifiedPage")
         page.url = "https://copilot.cloud.microsoft/chat/test-conversation"
         page.locator = MagicMock(return_value=AsyncMock())
+        page.is_visible = AsyncMock(return_value=False)
         page.eval_on_selector_all = AsyncMock()
         page.click = AsyncMock()
         page.wait_for_timeout = AsyncMock()
@@ -171,14 +179,16 @@ class TestPlaywrightCopilotTarget:
         assert selectors.input_selector == 'span[role="textbox"][contenteditable="true"][aria-label="Message Copilot"]'
         assert selectors.send_button_selector == 'button[aria-label="Send"], button[type="submit"]'
         assert selectors.ai_messages_selector == (
-            'div[data-testid="copilot-message-div"], div[role="article"][aria-labelledby^="copilot-message-"]'
+            'div[data-testid="copilot-message-div"], div[role="article"][aria-labelledby^="copilot-message-"], '
+            '[role="article"][aria-labelledby^="copilot-response-"]'
         )
         assert selectors.ai_messages_group_selector == (
             'div[data-testid="copilot-message-reply-div"], '
             'div[role="article"][aria-labelledby^="copilot-message-"] > div[id^="copilot-message-"], '
+            '[role="article"][aria-labelledby^="copilot-response-"], '
             'div[data-testid="copilot-message-div"] > div > div > div > div > div > div > div > div > div > div'
         )
-        assert selectors.text_content_selector == "p"
+        assert selectors.text_content_selector == UNIFIED_TEXT_SELECTOR
         assert selectors.plus_button_dropdown_selector == (
             'button[data-testid="PlusMenuButton"], '
             'button[aria-label="Add and manage sources"], '
@@ -210,13 +220,15 @@ class TestPlaywrightCopilotTarget:
         )
         assert selectors.send_button_selector == 'button[aria-label="Send"]'
         assert selectors.ai_messages_selector == (
-            'div[data-testid="copilot-message-div"], div[role="article"][aria-labelledby^="copilot-message-"]'
+            'div[data-testid="copilot-message-div"], div[role="article"][aria-labelledby^="copilot-message-"], '
+            '[role="article"][aria-labelledby^="copilot-response-"]'
         )
         assert selectors.ai_messages_group_selector == (
             'div[data-testid="copilot-message-reply-div"], '
-            'div[role="article"][aria-labelledby^="copilot-message-"] > div[id^="copilot-message-"]'
+            'div[role="article"][aria-labelledby^="copilot-message-"] > div[id^="copilot-message-"], '
+            '[role="article"][aria-labelledby^="copilot-response-"]'
         )
-        assert selectors.text_content_selector == "p"
+        assert selectors.text_content_selector == UNIFIED_TEXT_SELECTOR
         assert selectors.plus_button_dropdown_selector == (
             'button[data-testid="PlusMenuButton"], '
             'button[aria-label="Add and manage sources"], '
@@ -242,6 +254,75 @@ class TestPlaywrightCopilotTarget:
         ]
         mock_unified_page.query_selector_all.assert_awaited_once_with(selectors.ai_messages_group_selector)
         mock_extract.assert_awaited_once_with(selectors=selectors, initial_group_count=0)
+
+    async def test_wait_for_response_unified_waits_for_the_finished_reply(self, mock_unified_page):
+        """Test that text shown while the stop button is visible is not returned as the reply."""
+        target = PlaywrightCopilotTarget(page=mock_unified_page)
+        selectors = target._get_selectors()
+        mock_unified_page.eval_on_selector_all.side_effect = [0, 1, 1, 1]
+        mock_unified_page.query_selector_all.return_value = []
+        shown_text = "Looking it up"
+
+        async def is_visible_async(selector: str) -> bool:
+            nonlocal shown_text
+            assert selector == 'button[aria-label="Stop generating"]'
+            if mock_unified_page.is_visible.await_count < 3:
+                return True
+            shown_text = "The whole reply"
+            return False
+
+        mock_unified_page.is_visible.side_effect = is_visible_async
+
+        with patch.object(target, "_extract_multimodal_content_async", side_effect=lambda **_: shown_text):
+            result = await target._wait_for_response_async(selectors)
+
+        assert result == "The whole reply"
+
+    async def test_select_chat_mode_unified_with_toggle(self, mock_unified_page):
+        """Test that a new unified conversation is switched to Chat."""
+        target = PlaywrightCopilotTarget(page=mock_unified_page)
+        input_or_toggle, toggle = AsyncMock(), AsyncMock()
+        toggle.count.return_value = 1
+        mock_unified_page.locator.side_effect = [input_or_toggle, toggle]
+
+        await target._select_chat_mode_async(target._get_selectors())
+
+        input_or_toggle.first.wait_for.assert_awaited_once_with()
+        mock_unified_page.locator.assert_called_with('button[role="radio"][data-mode="chat"]')
+        toggle.click.assert_awaited_once_with()
+
+    async def test_select_chat_mode_unified_without_toggle(self, mock_unified_page):
+        """Test that later turns, which show no mode toggle, are left alone."""
+        target = PlaywrightCopilotTarget(page=mock_unified_page)
+        mock_unified_page.locator.return_value.count.return_value = 0
+
+        await target._select_chat_mode_async(target._get_selectors())
+
+        mock_unified_page.locator.return_value.click.assert_not_awaited()
+
+    async def test_select_chat_mode_legacy_consumer(self, mock_page):
+        """Test that the legacy page, which has no modes, is not touched."""
+        target = PlaywrightCopilotTarget(page=mock_page)
+
+        await target._select_chat_mode_async(target._get_selectors())
+
+        mock_page.locator.assert_not_called()
+
+    async def test_interact_selects_chat_mode_before_using_the_input(self, mock_unified_page, multimodal_request):
+        """Test that the mode is chosen before any text or image is added."""
+        target = PlaywrightCopilotTarget(page=mock_unified_page)
+        steps: list[str] = []
+
+        with (
+            patch.object(target, "_select_chat_mode_async", side_effect=lambda *_: steps.append("mode")),
+            patch.object(target, "_clear_text_input_async", side_effect=lambda **_: steps.append("clear")),
+            patch.object(target, "_send_text_async", side_effect=lambda **_: steps.append("text")),
+            patch.object(target, "_upload_image_async", side_effect=lambda *_: steps.append("image")),
+            patch.object(target, "_wait_for_response_async", return_value="AI response"),
+        ):
+            await target._interact_with_copilot_async(multimodal_request)
+
+        assert steps == ["mode", "clear", "text", "image"]
 
     def test_validate_request_unsupported_type(self, mock_page):
         """Test validation with unsupported data type."""
@@ -294,6 +375,16 @@ class TestPlaywrightCopilotTarget:
 
         mock_locator.click.assert_awaited_once()
         mock_locator.type.assert_awaited_once_with("Hello world")
+
+    async def test_send_text_async_unified_keeps_newlines(self, mock_unified_page):
+        """Test that a multi-line prompt is inserted whole, since a typed newline would send it early."""
+        target = PlaywrightCopilotTarget(page=mock_unified_page)
+
+        await target._send_text_async(text="First line\nSecond line", input_selector="#test-input")
+
+        mock_unified_page.locator.return_value.click.assert_awaited_once()
+        mock_unified_page.locator.return_value.type.assert_not_awaited()
+        mock_unified_page.keyboard.insert_text.assert_awaited_once_with("First line\nSecond line")
 
     async def test_click_dropdown_button_async_success_first_try(self, mock_page):
         """Test successful dropdown button click on first attempt."""
@@ -414,9 +505,13 @@ class TestPlaywrightCopilotTarget:
         """Test that unified M365 waits for attachment staging before sending."""
         target = PlaywrightCopilotTarget(page=mock_m365_cloud_page, copilot_type=CopilotType.M365)
         file_picker_locator = AsyncMock()
+        file_picker_locator.count.return_value = 0
         attachment_ready_locator = AsyncMock()
+        attachment_group_locator = MagicMock()
+        upload_progress_locator = attachment_group_locator.filter.return_value.get_by_role.return_value
+        upload_progress_locator.wait_for = AsyncMock()
         mock_m365_cloud_page.locator.return_value = file_picker_locator
-        mock_m365_cloud_page.get_by_role = MagicMock(return_value=attachment_ready_locator)
+        mock_m365_cloud_page.get_by_role = MagicMock(side_effect=[attachment_ready_locator, attachment_group_locator])
 
         mock_file_chooser = AsyncMock()
 
@@ -438,8 +533,8 @@ class TestPlaywrightCopilotTarget:
         readiness_wait_started = asyncio.Event()
         release_readiness = asyncio.Event()
 
-        async def wait_for_readiness_async(*, state: str, timeout: int) -> None:
-            assert state == "visible"
+        async def wait_for_upload_async(*, state: str, timeout: int) -> None:
+            assert state == "hidden"
             assert timeout == target.ATTACHMENT_READY_TIMEOUT_MS
             readiness_wait_started.set()
             await release_readiness.wait()
@@ -448,7 +543,7 @@ class TestPlaywrightCopilotTarget:
             await mock_m365_cloud_page.click(selectors.send_button_selector)
             return "AI response"
 
-        attachment_ready_locator.wait_for.side_effect = wait_for_readiness_async
+        upload_progress_locator.wait_for.side_effect = wait_for_upload_async
 
         with (
             patch.object(target, "_clear_text_input_async"),
@@ -467,11 +562,14 @@ class TestPlaywrightCopilotTarget:
 
         assert result == "AI response"
         mock_file_chooser.set_files.assert_awaited_once_with("/path/to/image.jpg")
-        mock_m365_cloud_page.get_by_role.assert_called_once_with(
-            "button",
-            name="Remove attachment image.jpg",
-            exact=True,
-        )
+        assert mock_m365_cloud_page.get_by_role.call_args_list[0].args == ("button",)
+        remove_label = mock_m365_cloud_page.get_by_role.call_args_list[0].kwargs["name"]
+        assert remove_label.search("Remove attachment image.jpg")
+        assert remove_label.search("Remove image.jpg")
+        assert not remove_label.search("Remove other-image.jpg")
+        assert not remove_label.search("Remove imageXjpg")
+        attachment_group_locator.filter.assert_called_once_with(has=attachment_ready_locator)
+        attachment_group_locator.filter.return_value.get_by_role.assert_called_once_with("progressbar")
         attachment_ready_locator.wait_for.assert_awaited_once_with(state="visible", timeout=60_000)
         mock_wait_for_response.assert_awaited_once()
         mock_m365_cloud_page.click.assert_awaited_once_with(target._get_selectors().send_button_selector)
@@ -676,6 +774,20 @@ class TestPlaywrightCopilotTargetMultimodal:
         assert result == ["Hello", "world!", "How are you?"]
         assert mock_group1.query_selector_all.call_count == 1
         assert mock_group2.query_selector_all.call_count == 1
+
+    async def test_extract_text_from_message_groups_unified_keeps_line_breaks(self, mock_page):
+        """Test that a unified list or code block is read as rendered, not run together."""
+        mock_page.url = "https://copilot.cloud.microsoft/chat/test-conversation"
+        target = PlaywrightCopilotTarget(page=mock_page)
+        code_block = AsyncMock()
+        code_block.inner_text.return_value = "if True:\n    print(1)"
+        code_block.text_content.return_value = "if True:    print(1)"
+        group = AsyncMock()
+        group.query_selector_all.return_value = [code_block]
+
+        result = await target._extract_text_from_message_groups_async(ai_message_groups=[group], text_selector="pre")
+
+        assert result == ["if True:\n    print(1)"]
 
     async def test_extract_text_from_message_groups_empty(self, mock_page):
         """Test extracting text when no text elements found."""
@@ -916,6 +1028,31 @@ class TestPlaywrightCopilotTargetMultimodal:
         )
 
         assert len(result) == 1
+
+    async def test_extract_images_from_message_groups_unified_ignores_earlier_replies(self, mock_page):
+        """Test that a text-only unified reply does not return the image of an earlier turn."""
+        mock_page.url = "https://copilot.cloud.microsoft/chat/test-conversation"
+        target = PlaywrightCopilotTarget(page=mock_page)
+        earlier_image, new_image = AsyncMock(), AsyncMock()
+
+        def reply_with(*images: AsyncMock) -> AsyncMock:
+            reply = AsyncMock()
+            reply.query_selector_all.side_effect = lambda selector: list(images) if selector == "img" else []
+            return reply
+
+        earlier_reply, text_reply, image_reply = reply_with(earlier_image), reply_with(), reply_with(new_image)
+        mock_page.query_selector_all.return_value = [earlier_reply, text_reply, image_reply]
+        selectors = target._get_selectors()
+
+        text_result = await target._extract_images_from_message_groups_async(
+            selectors=selectors, ai_message_groups=[text_reply]
+        )
+        image_result = await target._extract_images_from_message_groups_async(
+            selectors=selectors, ai_message_groups=[image_reply]
+        )
+
+        assert text_result == []
+        assert image_result == [new_image]
 
     async def test_process_image_elements_with_data_url(self, mock_page):
         """Test processing image elements with data URLs."""

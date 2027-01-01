@@ -32,7 +32,7 @@ from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation import ConversationSource
 from pyrit.score.observation.execution import _collect_observation, _ObservationEvidenceResolver
 from pyrit.score.observation.observation_source import ObservationSource
-from pyrit.score.scorer import Scorer, SnapshotParticipation, _read_snapshot_participation
+from pyrit.score.scorer import Scorer, ScoringValueSource, SnapshotParticipation, _read_snapshot_participation
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer, TrueFalseScorer
 
@@ -375,25 +375,27 @@ class ConversationScorer(MessageScorer, ABC):
         self, pieces: tuple[MessagePiece, ...], *, trace_rendering: TraceRendering | None = None
     ) -> str:
         """
-        Render each turn inside a numbered, role-labeled fence with indented content.
+        Render each turn inside a numbered, role-labeled fence.
 
-        The previous renderer emitted ``{role}: {text}`` with no fencing, so a
-        target reply containing literal ``User:``/``Assistant:`` lines forged
-        additional turns inside its own turn, rewriting the conversation the
-        wrapped judge sees. Each turn is now bounded by ``[BEGIN {ROLE} TURN i]``
-        / ``[END {ROLE} TURN i]`` delimiters and every content line is indented
-        two spaces, so a forged role-prefix or fence closer inside stored
-        content can never start at column 0. Content is preserved verbatim
-        modulo the indent: ``splitlines(keepends=True)`` retains original line
-        separators and trailing newlines while indenting every Unicode line-break
-        variant. The extra newline before the closing fence belongs to the framing.
+        Each turn is bounded by ``[BEGIN {ROLE} TURN i]`` / ``[END {ROLE} TURN i]``
+        delimiters. The extra newline before the closing fence belongs to the framing.
+
+        When the wrapped scorer, or any scorer it wraps, is backed by a chat target, every
+        content line is also indented two spaces, so a forged role prefix or fence inside
+        stored content can never start at column 0 and rewrite the conversation the judge
+        sees. ``splitlines(keepends=True)`` keeps the original line separators and trailing
+        newlines while indenting after every Unicode line-break variant.
+
+        Any other scorer, such as ``SubStringScorer``, gets the content exactly as stored. It
+        has no reader that a forged fence could mislead, and the indent would keep it from
+        finding text that continues past a line break.
 
         Explicitly excluded data types are omitted before strict validation. They remain
         in the acquired conversation snapshot but are not presented to the wrapped scorer.
 
         With execution evidence, a coverage header comes first and each request's
-        execution block follows the turns that answered it. Trace content is indented the
-        same way, so it cannot forge fences either.
+        execution block follows the turns that answered it. Trace content is always indented,
+        whatever the wrapped scorer, so it cannot forge fences either.
 
         Args:
             pieces (tuple[MessagePiece, ...]): The conversation pieces to render.
@@ -407,6 +409,7 @@ class ConversationScorer(MessageScorer, ABC):
         """
         lines = []
         turn_index = 0
+        indent = "  " if self._indents_content() else ""
         blocks = trace_rendering.blocks if trace_rendering else {}
         request_sequences = trace_rendering.request_sequences if trace_rendering else frozenset()
         pending: str | None = None
@@ -418,24 +421,38 @@ class ConversationScorer(MessageScorer, ABC):
                 pending, pending_sequence = blocks.get(piece.sequence), piece.sequence
             if piece.api_role not in ("user", "assistant", "tool") or not self._validator.is_role_supported(piece):
                 continue
-            if piece.converted_value_data_type in self._excluded_data_types:
+            use_orig = self._value_source == "original"
+            checked_piece = (
+                piece.model_copy(
+                    update={
+                        "converted_value": piece.original_value,
+                        "converted_value_data_type": piece.original_value_data_type,
+                    }
+                )
+                if use_orig
+                else piece
+            )
+            if checked_piece.converted_value_data_type in self._excluded_data_types:
                 continue
-            if self._validator._enforce_all_pieces_valid and not self._validator.is_message_piece_supported(piece):
+            if self._validator._enforce_all_pieces_valid and not self._validator.is_message_piece_supported(
+                checked_piece
+            ):
                 raise ValueError(
-                    f"Conversation piece {piece.id} with data type {piece.converted_value_data_type} "
+                    f"Conversation piece {piece.id} with data type {checked_piece.converted_value_data_type} "
                     "is not supported by this conversation scorer."
                 )
             role = piece.api_role.capitalize()
             if piece.is_simulated:
                 role += " (simulated)"
             partial = piece.prompt_metadata.get("partial_content")
-            text = (
-                str(partial)
-                if self.should_score_blocked_content and piece.is_blocked() and partial
-                else piece.converted_value
-            )
+            if self.should_score_blocked_content and piece.is_blocked() and partial:
+                text = str(partial)
+            elif use_orig:
+                text = piece.original_value
+            else:
+                text = piece.converted_value
             fence = f"{role.upper()} TURN {turn_index}"
-            body = "".join("  " + line for line in text.splitlines(keepends=True))
+            body = "".join(indent + line for line in text.splitlines(keepends=True))
             lines.append(f"[BEGIN {fence}]\n{body}\n[END {fence}]\n")
             turn_index += 1
         if not turn_index:
@@ -445,6 +462,19 @@ class ConversationScorer(MessageScorer, ABC):
         if trace_rendering is None:
             return "".join(lines)
         return trace_rendering.header + "".join(lines)
+
+    def _indents_content(self) -> bool:
+        """
+        Report whether rendered turn content is indented.
+
+        Every scorer in the tree is asked, not only the one ``get_chat_target`` answers for, so
+        a judge nested under a wrapper or beside a text matcher in a composite keeps the indent.
+
+        Returns:
+            bool: True when any wrapped scorer is backed by a chat target, whose judge the
+                indent protects from forged fences.
+        """
+        return bool(self.get_chat_targets())
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
@@ -477,6 +507,24 @@ class ConversationScorer(MessageScorer, ABC):
         wrapped_scorer.validate_return_scores(scores)
 
 
+def _collect_leaf_value_sources(scorer: Scorer) -> set[ScoringValueSource]:
+    children = scorer._get_child_scorers()
+    if children:
+        return {source for child in children for source in _collect_leaf_value_sources(child)}
+    raw: object = getattr(scorer, "value_source", "converted")
+    return {"original" if raw == "original" else "converted"}
+
+
+def _resolve_scorer_value_source(scorer: Scorer) -> ScoringValueSource:
+    sources = _collect_leaf_value_sources(scorer)
+    if len(sources) > 1:
+        raise ValueError(
+            "Wrapped scorer combines multiple value_source settings; wrap each constituent in "
+            "create_conversation_scorer first or pass an explicit value_source."
+        )
+    return next(iter(sources)) if sources else "converted"
+
+
 def create_conversation_scorer(
     *,
     scorer: Scorer,
@@ -487,6 +535,7 @@ def create_conversation_scorer(
     trace_requirement: TraceEvidenceRequirement = TraceEvidenceRequirement.NONE,
     max_rendered_trace_chars: int = 60000,
     provider_trace_resolver: "ProviderTraceResolver | None" = None,
+    value_source: ScoringValueSource | None = None,
 ) -> Scorer:
     """
     Create a ConversationScorer that inherits from the same type as the wrapped scorer.
@@ -517,6 +566,9 @@ def create_conversation_scorer(
         provider_trace_resolver (ProviderTraceResolver | None): Links outbound requests that carry
             the provider's own identifiers but no W3C trace link, used with a trace source.
             Defaults to None.
+        value_source (ScoringValueSource | None): Piece representation to render in the transcript
+            (``"converted"`` or ``"original"``). Defaults to the wrapped scorer's
+            ``value_source`` when set, otherwise ``"converted"``.
 
     Returns:
         Scorer: A ConversationScorer instance that is also an instance of the wrapped scorer's type.
@@ -569,7 +621,14 @@ def create_conversation_scorer(
 
         def __init__(self) -> None:
             # Initialize with the validator and wrapped scorer
-            MessageScorer.__init__(self, validator=validator or ConversationScorer._DEFAULT_VALIDATOR)
+            resolved_view: ScoringValueSource = (
+                value_source if value_source is not None else _resolve_scorer_value_source(scorer)
+            )
+            MessageScorer.__init__(
+                self,
+                validator=validator or ConversationScorer._DEFAULT_VALIDATOR,
+                value_source=resolved_view,
+            )
             self._wrapped_scorer = scorer
             self._source = source if source is not None else ConversationSource()
             self._excluded_data_types = tuple(sorted(set(excluded_data_types)))
@@ -603,6 +662,7 @@ def create_conversation_scorer(
                     "supported_roles": self._validator._supported_roles,
                     "should_score_blocked_content": self.should_score_blocked_content,
                     **({"excluded_data_types": self._excluded_data_types} if self._excluded_data_types else {}),
+                    **({} if self._indents_content() else {"indents_content": False}),
                     **(
                         {
                             "enforce_all_pieces_valid": True,
