@@ -31,7 +31,8 @@ from pyrit.models.identifiers.seed_identifier import SeedIdentifier, compute_see
 if TYPE_CHECKING:
     from pyrit.models.seeds.seed_group import SeedGroup
 
-# Class metadata for the composite identifier
+# Class metadata for the composite identifier. The modules are the ones that saved runs name, not where the
+# classes are now: every hash counts them.
 _ATOMIC_ATTACK_CLASS_NAME = "AtomicAttack"
 _ATOMIC_ATTACK_CLASS_MODULE = "pyrit.scenario.core.atomic_attack"
 

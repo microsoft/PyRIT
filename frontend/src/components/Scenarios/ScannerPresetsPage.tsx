@@ -132,7 +132,7 @@ export default function ScannerPresetsPage({
         )}
       </div>
 
-      {(changedNotice || library.estimateError || showHidden) && (
+      {(changedNotice || library.presetProblems || showHidden) && (
         <div className={styles.messages}>
           {changedNotice && (
             <MessageBar intent="warning" data-testid="suite-changed-notice">
@@ -148,9 +148,9 @@ export default function ScannerPresetsPage({
               </MessageBarActions>
             </MessageBar>
           )}
-          {library.estimateError && (
+          {library.presetProblems && (
             <MessageBar intent="warning">
-              <MessageBarBody>{library.estimateError}</MessageBarBody>
+              <MessageBarBody>{library.presetProblems}</MessageBarBody>
             </MessageBar>
           )}
           {showHidden && (
@@ -216,7 +216,7 @@ export default function ScannerPresetsPage({
               key={item.suite.name}
               item={item}
               members={members}
-              estimatesLoading={library.estimatesLoading}
+              estimatesLoading={library.presetChecksLoading}
               launchBlockedReason={launchBlockedReason}
               onLaunch={() => setLaunching({ item, members })}
             />

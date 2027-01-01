@@ -793,15 +793,19 @@ def count_display_group_objectives(
     for summary in summaries:
         if summary.display_group is not None:
             by_display_group.setdefault(summary.display_group, []).append(summary)
-    counts: dict[str, ScenarioObjectiveCounts] = {}
-    for display_group, group_summaries in by_display_group.items():
-        verdicts = Counter(summary.outcome for summary in group_summaries if summary.outcome is not None)
-        counts[display_group] = ScenarioObjectiveCounts(
-            planned=len(group_summaries),
-            completed=verdicts.total(),
-            outcomes=compute_outcome_statistics(verdicts),
-        )
-    return counts
+    return {
+        display_group: _count_objective_verdicts(group_summaries)
+        for display_group, group_summaries in by_display_group.items()
+    }
+
+
+def _count_objective_verdicts(summaries: Sequence[ScenarioObjectiveSummary]) -> ScenarioObjectiveCounts:
+    verdicts = Counter(summary.outcome for summary in summaries if summary.outcome is not None)
+    return ScenarioObjectiveCounts(
+        planned=len(summaries),
+        completed=verdicts.total(),
+        outcomes=compute_outcome_statistics(verdicts),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1031,6 +1035,17 @@ def compute_scenario_statistics(
     objective_summaries = (
         compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan is not None else []
     )
+    attack_summaries = [
+        summary
+        for summary in objective_summaries
+        if all(trial.atomic_group_id not in baseline_ids for trial in summary.trials)
+    ]
+    # A summary can plan several executions without repeated trials, so only trial_index marks them.
+    repeats_attack_trials = any(
+        group.trial_index is not None
+        for group_id, group in planned_groups_by_id.items()
+        if group_id not in baseline_ids
+    )
     return ScenarioExecutionStatistics(
         overall=_count(counted_units, producer_attempts=attempts),
         atomic_attacks={
@@ -1075,6 +1090,9 @@ def compute_scenario_statistics(
             else len(scenario_result.get_display_groups())
         ),
         attack_objective_count=len(attack_objectives),
+        attack_objective_verdicts=(
+            _count_objective_verdicts(attack_summaries) if repeats_attack_trials and attack_summaries else None
+        ),
     )
 
 
