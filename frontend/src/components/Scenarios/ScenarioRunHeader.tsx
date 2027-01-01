@@ -33,7 +33,7 @@ export default function ScenarioRunHeader({ run, active, controls, headerRef }: 
           <div className={styles.titleRow}>
             <Text as="h1" size={700} weight="semibold">{run.scenario_registry_name ?? run.scenario_name}</Text>
             <ScanStatusBadge status={run.status} testId="run-state-badge"
-              {...(preparing ? { label: 'Preparing datasets' } : {})} />
+              {...(preparing ? { label: 'Preparing seed groups' } : {})} />
           </div>
           {run.description && <Text className={styles.sectionHint}>{run.description}</Text>}
         </div>

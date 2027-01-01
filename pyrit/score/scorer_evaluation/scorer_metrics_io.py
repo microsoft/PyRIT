@@ -19,7 +19,8 @@ from typing import Any, TypeVar
 from pyrit.common.path import (
     SCORER_EVALS_PATH,
 )
-from pyrit.models import ComponentIdentifier
+from pyrit.exceptions.memory_exception import MemoryDataException
+from pyrit.models import ComponentIdentifier, ScorerEvaluationIdentifier
 from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 from pyrit.score.scorer_evaluation.scorer_metrics import (
     HarmScorerMetrics,
@@ -151,12 +152,8 @@ def _load_metrics_from_file(
         # Filter out internal fields that have init=False (e.g., _harm_definition_obj)
         metrics_dict = {k: v for k, v in metrics_dict.items() if not k.startswith("_")}
 
-        # Extract scorer identity (everything except metrics)
-        identity_dict = {k: v for k, v in entry.items() if k not in ("metrics", "eval_hash")}
-
         try:
-            # Reconstruct ComponentIdentifier from the stored dict
-            scorer_identifier = ComponentIdentifier.model_validate(identity_dict)
+            scorer_identifier = _read_scorer_identifier(entry)
 
             # Create the metrics object
             metrics = metrics_class(**metrics_dict)
@@ -172,6 +169,19 @@ def _load_metrics_from_file(
             continue
 
     return results
+
+
+def _read_scorer_identifier(entry: dict[str, Any]) -> ComponentIdentifier:
+    """
+    Read the scorer saved in a metrics entry, which is everything except its metrics and hash.
+
+    Args:
+        entry (dict[str, Any]): The metrics entry.
+
+    Returns:
+        ComponentIdentifier: The scorer's configuration identifier.
+    """
+    return ComponentIdentifier.model_validate({k: v for k, v in entry.items() if k not in ("metrics", "eval_hash")})
 
 
 def find_objective_metrics_by_eval_hash(
@@ -190,6 +200,9 @@ def find_objective_metrics_by_eval_hash(
 
     Returns:
         ObjectiveScorerMetrics if found, else None.
+
+    Raises:
+        MemoryDataException: If an entry saved under eval_hash has a scorer that can't be read.
     """
     if file_path is None:
         file_path = SCORER_EVALS_PATH / "objective" / "objective_achieved_metrics.jsonl"
@@ -219,6 +232,7 @@ def find_harm_metrics_by_eval_hash(
     Raises:
         ValueError: If neither harm_category nor file_path is provided, or if no bundled harm
             evaluation exists for harm_category.
+        MemoryDataException: If an entry saved under eval_hash has a scorer that can't be read.
     """
     if file_path is None:
         if harm_category is None:
@@ -237,7 +251,8 @@ def _find_metrics_by_eval_hash(
     Find scorer metrics by evaluation hash in a specific file.
 
     This is a private helper function used by find_objective_metrics_by_eval_hash
-    and find_harm_metrics_by_eval_hash.
+    and find_harm_metrics_by_eval_hash. It skips an entry whose own scorer no longer
+    has the hash it was saved under, since that hash can now belong to another scorer.
 
     Args:
         file_path (Path): Path to the JSONL file to search.
@@ -246,11 +261,22 @@ def _find_metrics_by_eval_hash(
 
     Returns:
         The metrics instance if found, else None.
+
+    Raises:
+        MemoryDataException: If an entry saved under eval_hash has a scorer that can't be read.
     """
     entries = _load_jsonl(file_path)
 
     for entry in entries:
-        if entry.get("eval_hash") == eval_hash:
+        if entry.get("eval_hash") != eval_hash:
+            continue
+        try:
+            scorer_identifier = _read_scorer_identifier(entry)
+        except ValueError as e:
+            raise MemoryDataException(
+                message=f"Can't read the scorer saved with eval_hash {eval_hash} in {file_path}: {e}"
+            ) from e
+        if ScorerEvaluationIdentifier(scorer_identifier).eval_hash == eval_hash:
             metrics_dict = entry.get("metrics", {})
             # Filter out internal fields that have init=False (e.g., _harm_definition_obj)
             metrics_dict = {k: v for k, v in metrics_dict.items() if not k.startswith("_")}

@@ -5,12 +5,14 @@
 
 import asyncio
 import uuid
-from contextlib import nullcontext
+from collections.abc import Generator
+from contextlib import contextmanager, nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import event, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from unit.async_utils import get_defined_tasks, settle_tasks_async, wait_for_completion_async, wait_for_event_async
 
@@ -39,6 +41,21 @@ def _provider(name: str, *, result: SeedDataset | None = None) -> MagicMock:
     provider.dataset_name = name
     provider.fetch_dataset_async = AsyncMock(return_value=result or _dataset(name))
     return provider
+
+
+@contextmanager
+def _fail_after_seed_insert(error: Exception) -> Generator[None]:
+    """Raise right after the database inserts seeds, before they are committed."""
+
+    def fail(connection: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        if statement.startswith(f'INSERT INTO "{SeedEntry.__tablename__}"'):
+            raise error
+
+    event.listen(Engine, "after_cursor_execute", fail)
+    try:
+        yield
+    finally:
+        event.remove(Engine, "after_cursor_execute", fail)
 
 
 @pytest.fixture
@@ -258,22 +275,11 @@ async def test_loads_naming_shared_datasets_in_opposite_orders_both_finish_async
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_insert_failure_rolls_back_the_whole_dataset_async(sqlite_instance: SQLiteMemory) -> None:
-    inserted = 0
-
-    def fail_second_insert(mapper: object, connection: object, target: SeedEntry) -> None:
-        nonlocal inserted
-        inserted += 1
-        if inserted == 2:
-            raise RuntimeError("injected insert failure")
-
-    event.listen(SeedEntry, "before_insert", fail_second_insert)
-    try:
-        with pytest.raises(RuntimeError, match="injected insert failure"):
-            await load_datasets_async(
-                names=["fresh"], providers={"fresh": _provider("fresh", result=_dataset("fresh", 2))}
-            )
-    finally:
-        event.remove(SeedEntry, "before_insert", fail_second_insert)
+    with (
+        _fail_after_seed_insert(RuntimeError("injected insert failure")),
+        pytest.raises(RuntimeError, match="injected insert failure"),
+    ):
+        await load_datasets_async(names=["fresh"], providers={"fresh": _provider("fresh", result=_dataset("fresh", 2))})
     assert await sqlite_instance.get_seeds_async(dataset_name="fresh") == []
 
 
@@ -350,28 +356,20 @@ async def test_failed_reload_keeps_the_stored_copy_async(*, sqlite_instance: SQL
     elif failure == "cancel":
         provider.fetch_dataset_async.side_effect = asyncio.CancelledError("Fetch cancelled")
 
-    def fail_insert(mapper: object, connection: object, target: SeedEntry) -> None:
-        raise SQLAlchemyError("Insert failed")
-
     preparation = sqlite_instance._prepare_seed_for_storage_async
-    if failure == "insert":
-        event.listen(SeedEntry, "before_insert", fail_insert)
-    try:
-        with (
-            patch.object(
-                sqlite_instance,
-                "_prepare_seed_for_storage_async",
-                side_effect=RuntimeError("Preparation failed") if failure == "prepare" else preparation,
-            ),
-            pytest.raises(
-                (RuntimeError, asyncio.CancelledError, ValueError, SQLAlchemyError),
-                match="failed|cancelled|must return",
-            ),
-        ):
-            await load_datasets_async(names=["fresh"], providers={"fresh": provider}, reload=True)
-    finally:
-        if failure == "insert":
-            event.remove(SeedEntry, "before_insert", fail_insert)
+    with (
+        patch.object(
+            sqlite_instance,
+            "_prepare_seed_for_storage_async",
+            side_effect=RuntimeError("Preparation failed") if failure == "prepare" else preparation,
+        ),
+        _fail_after_seed_insert(SQLAlchemyError("Insert failed")) if failure == "insert" else nullcontext(),
+        pytest.raises(
+            (RuntimeError, asyncio.CancelledError, ValueError, SQLAlchemyError),
+            match="failed|cancelled|must return",
+        ),
+    ):
+        await load_datasets_async(names=["fresh"], providers={"fresh": provider}, reload=True)
     after = await sqlite_instance.get_seeds_async(dataset_name="fresh")
     assert [seed.model_dump(mode="json") for seed in after] == [seed.model_dump(mode="json") for seed in before]
 
