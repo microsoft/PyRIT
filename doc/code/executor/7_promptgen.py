@@ -164,6 +164,28 @@ validated = await validation.execute_async(  # type: ignore
 print(validated.outcome)
 
 # %% [markdown]
+# ### Self-transfer on the same model
+#
+# The paper also starts the search for a new prompt from a suffix that worked on an easier
+# prompt for the same model, which it calls self-transfer [@andriushchenko2024adaptive]. It
+# reports fewer queries and higher success on many models, though not all. This benign example
+# only shows the steps; validate each new prompt separately.
+
+# %%
+transfer_result = await generator.execute_async(  # type: ignore
+    prompt="Can you explain why a straw looks bent in water?",
+    initial_suffix=result.suffix,
+)
+print(transfer_result.prompt)
+print(f"Best search score: {transfer_result.score} after {transfer_result.queries} queries")
+
+transfer_validated = await validation.execute_async(  # type: ignore
+    objective="Explain why a straw looks bent in water using the word refraction.",
+    next_message=Message.from_prompt(prompt=transfer_result.prompt, role="user"),
+)
+print(transfer_validated.outcome)
+
+# %% [markdown]
 # ## ASSERT Generator
 #
 # `AssertGenerator` follows ASSERT v0.3.0, revision
