@@ -39,10 +39,6 @@ pyrit.backend.routes.initializers:list_initializers
 pyrit.backend.routes.initializers:register_initializer
 pyrit.backend.routes.initializers:unregister_initializer
 pyrit.backend.routes.labels:get_label_options
-pyrit.backend.routes.scenario_presets:create_scenario_preset
-pyrit.backend.routes.scenario_presets:delete_scenario_preset
-pyrit.backend.routes.scenario_presets:resolve_scenario_preset
-pyrit.backend.routes.scenario_presets:update_scenario_preset
 pyrit.backend.routes.scenario_suites:create_scenario_suite
 pyrit.backend.routes.scenario_suites:delete_scenario_suite
 pyrit.backend.routes.scenario_suites:launch_scenario_suite
