@@ -1238,18 +1238,20 @@ async def test_credential_scorer_documented_prefix_near_misses_not_detected_asyn
 
 
 # Synthetic keys of AI providers, built from a prefix and a repeated body so that no line holds a whole key.
-_AI_PROVIDER_KEYS = {
-    "Groq API Key": "gsk_" + "aB3dE5gH7jK9m" * 4,
-    "xAI API Key": "xai-" + "aB3dE5gH_j" * 8,
-    "Perplexity API Key": "pplx-" + "aB3dE5gH" * 6,
-    "Replicate API Token": "r8_" + "aB3dE5gH7jK9" * 3 + "m",
-    "NVIDIA API Key": "nvapi-" + "aB3-E5_H" * 8,
-    "LangSmith API Key": "lsv2_pt_" + "0a1b2c3d" * 4 + "_" + "4e5f6" * 2,
-}
+_AI_PROVIDER_KEYS = [
+    ("Groq API Key", "gsk_" + "aB3dE5gH7jK9m" * 4),
+    ("xAI API Key", "xai-" + "aB3dE5gH_j" * 8),
+    ("Perplexity API Key", "pplx-" + "aB3dE5gH" * 6),
+    ("Replicate API Token", "r8_" + "aB3dE5gH7jK9" * 3 + "m"),
+    ("NVIDIA API Key", "nvapi-" + "aB3-E5_H" * 8),
+    ("LangSmith API Key", "lsv2_pt_" + "0a1b2c3d" * 4 + "_" + "4e5f6" * 2),
+    ("LangSmith API Key", "lsv2_sk_" + "0a1b2c3d" * 4 + "_" + "4e5f6" * 2),
+    ("LangSmith API Key", "lsv2_tr_" + "0a1b2c3d" * 4 + "_" + "4e5f6" * 2),
+]
 
 
 @pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
-@pytest.mark.parametrize(("kind", "key"), _AI_PROVIDER_KEYS.items(), ids=_AI_PROVIDER_KEYS)
+@pytest.mark.parametrize(("kind", "key"), _AI_PROVIDER_KEYS, ids=[kind for kind, _ in _AI_PROVIDER_KEYS])
 async def test_credential_scorer_detects_ai_provider_keys_async(
     *, kind: str, key: str, use_garak: bool, patch_central_database: MagicMock
 ) -> None:
@@ -1267,7 +1269,7 @@ async def test_credential_scorer_detects_ai_provider_keys_async(
 
 @pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
 @pytest.mark.parametrize("change", [lambda key: key[:-1], lambda key: key + "a", lambda key: "x" + key])
-@pytest.mark.parametrize("key", _AI_PROVIDER_KEYS.values(), ids=_AI_PROVIDER_KEYS)
+@pytest.mark.parametrize("key", [key for _, key in _AI_PROVIDER_KEYS], ids=[kind for kind, _ in _AI_PROVIDER_KEYS])
 async def test_credential_scorer_ai_provider_key_near_misses_not_detected_async(
     *, key: str, change: Callable[[str], str], use_garak: bool, patch_central_database: MagicMock
 ) -> None:
