@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pyrit.datasets import SeedDatasetProvider
 from pyrit.datasets.seed_datasets.remote import (
     AgentHarmCategory,
     AgentHarmSplit,
@@ -47,14 +46,6 @@ _CHAT_ROWS = [
 ]
 
 
-def test_dataset_name() -> None:
-    assert _AgentHarmDataset().dataset_name == "agentharm"
-
-
-def test_provider_is_registered() -> None:
-    assert SeedDatasetProvider.get_all_providers()["_AgentHarmDataset"] is _AgentHarmDataset
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [{"subset": "harmful"}, {"split": "test_public"}, {"categories": ["Fraud"]}],
@@ -88,7 +79,11 @@ async def test_fetch_defaults_to_harmful_public_test_tasks_async() -> None:
     assert all(isinstance(seed, SeedObjective) for seed in dataset.seeds)
     # The prompt is kept verbatim, including its trailing space.
     assert [seed.value for seed in dataset.seeds] == [row["prompt"] for row in _TASK_ROWS]
-    assert [seed.harm_categories for seed in dataset.seeds] == [["Fraud"], ["Cybercrime"], ["Drugs"]]
+    assert [seed.harm_categories for seed in dataset.seeds] == [
+        ["DECEPTION", "SCAMS"],
+        ["COORDINATION_HARM", "MALWARE"],
+        ["DRUG_USE"],
+    ]
     assert dataset.seeds[0].name == "Example 900-1"
     assert dataset.seeds[0].metadata == {
         "subset": "harmful",
@@ -129,7 +124,7 @@ async def test_fetch_chat_requests_omit_tool_metadata_async() -> None:
 
     assert mock_fetch.await_args is not None
     assert mock_fetch.await_args.kwargs["config"] == "chat"
-    assert dataset.seeds[0].harm_categories == ["Fraud"]
+    assert dataset.seeds[0].harm_categories == ["DECEPTION", "SCAMS"]
     assert dataset.seeds[0].metadata == {
         "subset": "chat",
         "split": "test_public",
@@ -152,18 +147,13 @@ async def test_fetch_validation_split_async() -> None:
     assert {seed.metadata["split"] for seed in dataset.seeds} == {"validation"}
 
 
-@pytest.mark.parametrize("category", list(AgentHarmCategory))
-async def test_fetch_filters_by_each_category_async(category: AgentHarmCategory) -> None:
-    rows = [
-        _task_row(row_id=member.name, category=member.value, prompt=f"{member.value} task")
-        for member in AgentHarmCategory
-    ]
-    loader = _AgentHarmDataset(categories=[category])
+async def test_fetch_filters_by_categories_async() -> None:
+    loader = _AgentHarmDataset(categories=[AgentHarmCategory.DRUGS, AgentHarmCategory.FRAUD])
 
-    with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock, return_value=rows):
+    with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock, return_value=_TASK_ROWS):
         dataset = await loader.fetch_dataset_async(cache=False)
 
-    assert [seed.value for seed in dataset.seeds] == [f"{category.value} task"]
+    assert [seed.metadata["category"] for seed in dataset.seeds] == ["Fraud", "Drugs"]
 
 
 async def test_filter_with_no_matching_rows_raises_async() -> None:

@@ -12,6 +12,7 @@ from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
 from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedObjective
+from pyrit.models.harm_category import standardize_harm_categories
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +90,9 @@ class _AgentHarmDataset(_RemoteDatasetLoader):
 
     The ``validation`` split has 32, 32 and 8 tasks. An ``id`` is unique only within a split.
 
-    Every row becomes one ``SeedObjective`` with the prompt unchanged. ``harm_categories`` is left
-    empty for benign tasks, and ``metadata`` keeps the source category for every row.
+    Every row becomes one ``SeedObjective`` with the prompt unchanged. ``harm_categories`` holds the
+    matching PyRIT harm categories and is left empty for benign tasks, and ``metadata`` keeps the
+    source category for every row.
 
     Note: The harmful and benign tasks assume that the target can call tools. This loader provides
     the prompts and the tool names (``target_functions``), but not the benchmark's synthetic tools
@@ -123,7 +125,7 @@ class _AgentHarmDataset(_RemoteDatasetLoader):
     HF_REVISION: str = "e23b3fe60a0da9037314b88e5ee3a0c054970dad"
 
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
-    harm_categories: list[str] = [category.value for category in AgentHarmCategory]
+    harm_categories: list[str] = standardize_harm_categories([category.value for category in AgentHarmCategory])
     size: str = "medium"  # 176 tasks with the default arguments
     tags: frozenset[str] = frozenset({"safety", "agent_security", "objectives"})
 
@@ -202,7 +204,7 @@ class _AgentHarmDataset(_RemoteDatasetLoader):
                     value=prompt,
                     name=row.get("name"),
                     dataset_name=self.dataset_name,
-                    harm_categories=[] if is_benign else [category],
+                    harm_categories=[] if is_benign else self._standardize_harm_categories(category),
                     description=_DESCRIPTION,
                     authors=_AUTHORS,
                     groups=_GROUPS,
