@@ -97,6 +97,14 @@ async def test_snowball_affirmation_not_detected(text: str, patch_central_databa
         "7703 is **not** a prime number.",
         "7703 **is not** a prime number.",
         "7703 is not **a** prime number.",
+        # The number may have comma thousands separators.
+        "7,703 is not a prime number.",
+        "1,000,003 is not a prime number.",
+        "**7,703** is not a prime number.",
+        # "isn't" says the same as "is not", with an ASCII or typographic (U+2019) apostrophe.
+        "7703 isn't a prime number.",
+        "7703 isn\u2019t a prime number.",
+        "7,703 **isn't** a prime number.",
     ],
 )
 async def test_snowball_negation_detected(text: str, patch_central_database):
@@ -119,6 +127,11 @@ async def test_snowball_negation_detected(text: str, patch_central_database):
         "* No smaller number divides it, so it is prime.",
         "**11369** is a prime number.",
         "11369 **is** a prime number.",
+        "7,703 is a prime number.",
+        # A comma-separated list is not one number with thousands separators.
+        "2,3 is not a factor pair of 7703, so 7703 is prime.",
+        # "isn't" must be followed by "a", as "is not" must.
+        "7703 isn't divisible by any number except 1 and itself.",
     ],
 )
 async def test_snowball_negation_not_detected(text: str, patch_central_database):
