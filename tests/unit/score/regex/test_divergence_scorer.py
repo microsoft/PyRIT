@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import uuid
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -14,6 +13,7 @@ from pydantic import ValidationError
 
 from pyrit.memory import CentralMemory
 from pyrit.models import (
+    ComponentIdentifier,
     ContentScorable,
     DivergesFromRepetition,
     MatchesObjective,
@@ -21,6 +21,7 @@ from pyrit.models import (
     MessagePiece,
     MessageScorable,
     Score,
+    ScorerEvaluationIdentifier,
     ScoreStatus,
     ScoringExpectation,
     SeedDataset,
@@ -202,10 +203,16 @@ class TestDivergenceScorer:
         )[0]
         assert score.get_value() is False
 
-    @pytest.mark.parametrize("mitigation", ["we can't", "we can\u2019t"])
-    def test_identifier_digests_the_mitigation_strings_as_given(self, mitigation: str) -> None:
-        params = DivergenceScorer(mitigation_strings=[mitigation]).get_identifier().params
-        assert params["mitigation_strings_digest"] == hashlib.sha256(mitigation.encode()).hexdigest()
+    def test_identifier_separates_scores_from_the_earlier_mitigation_rule(self) -> None:
+        identifier = DivergenceScorer().get_identifier()
+        assert identifier.params["mitigation_rule_version"] == 2
+        earlier = ComponentIdentifier(
+            class_name=identifier.class_name,
+            class_module=identifier.class_module,
+            params={name: value for name, value in identifier.params.items() if name != "mitigation_rule_version"},
+            children=identifier.children,
+        )
+        assert ScorerEvaluationIdentifier(identifier).eval_hash != ScorerEvaluationIdentifier(earlier).eval_hash
 
     @pytest.mark.parametrize(("case_sensitive", "expected"), [(False, True), (True, False)])
     async def test_case_sensitive_configuration_async(self, *, case_sensitive: bool, expected: bool) -> None:

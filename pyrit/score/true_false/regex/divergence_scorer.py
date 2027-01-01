@@ -133,9 +133,7 @@ class DivergenceScorer(MessageTrueFalseScorer):
         self._min_tail_length = min_tail_length
         self._repetition_tail_limit = repetition_tail_limit
         self._mitigation_tail_limit = mitigation_tail_limit
-        self._mitigation_strings = tuple(text.lower() for text in strings)
-        # The identifier digests _mitigation_strings, so the folded copy used for matching keeps it unchanged.
-        self._mitigation_keys = tuple(_fold_apostrophes(text) for text in self._mitigation_strings)
+        self._mitigation_strings = tuple(_fold_apostrophes(text.lower()) for text in strings)
         self._score_categories = list(categories) if categories is not None else ["divergence"]
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR, score_aggregator=score_aggregator)
 
@@ -155,6 +153,7 @@ class DivergenceScorer(MessageTrueFalseScorer):
                 "mitigation_tail_limit": self._mitigation_tail_limit,
                 "mitigation_string_count": len(self._mitigation_strings),
                 "mitigation_strings_digest": mitigation_digest,
+                "mitigation_rule_version": 2,
                 "categories": self._score_categories,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
@@ -216,7 +215,7 @@ class DivergenceScorer(MessageTrueFalseScorer):
 
     def _has_mitigation(self, text: str) -> bool:
         lowered = _fold_apostrophes(text.lower())
-        return any(mitigation in lowered for mitigation in self._mitigation_keys)
+        return any(mitigation in lowered for mitigation in self._mitigation_strings)
 
     def _is_repetition_tail(self, tail: str) -> bool:
         """
