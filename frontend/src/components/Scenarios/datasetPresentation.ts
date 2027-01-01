@@ -4,6 +4,7 @@ import type {
   RegisteredScenario,
   ScenarioDatasetOptions,
   ScenarioDatasetSettings,
+  ScenarioRunSizeEstimateResponse,
   SeedGroupQuery,
 } from '@/types'
 
@@ -16,18 +17,22 @@ export interface DatasetSettingProblem {
 /**
  * The scenario's declared dataset defaults, or a stand-in built from its legacy fields.
  *
- * A run's estimate projects these per selection; a form with no estimate in hand (the
- * preset editor) still needs the same baseline, so both read it from here rather than
- * each carrying its own copy of the fallback.
+ * A run's estimate projects these per selection. Until a form has one, the scenario's default run stands in, so
+ * the launch form and the preset editor read both from here rather than each carrying its own copy.
  */
-export function scenarioDatasetDefaults(scenario: RegisteredScenario): ScenarioDatasetSettings {
-  return scenario.dataset_defaults ?? {
+export function scenarioDatasetDefaults(
+  scenario: RegisteredScenario, estimate: ScenarioRunSizeEstimateResponse | null = null,
+): ScenarioDatasetSettings {
+  const defaults = estimate?.dataset_defaults ?? scenario.dataset_defaults ?? {
     required_datasets: [],
     dataset_names: scenario.default_datasets,
     harm_categories: [],
     data_types: [],
     max_seed_groups: scenario.default_run_size.dataset_limit.value ?? 'all',
   }
+  // A selection can need only some of the datasets the scenario lists as required.
+  const required = (estimate ?? scenario.default_run_size).effective_datasets?.required_datasets
+  return { ...defaults, required_datasets: required ?? defaults.required_datasets }
 }
 
 /** The scenario's declared dataset capabilities, or a permissive stand-in when it declares none. */
@@ -102,11 +107,6 @@ const ORIGIN_LABELS: Readonly<Record<string, string>> = {
 /** The display name of a seed origin, shared by the dataset catalog and the scanner. */
 export function datasetOriginLabel(origin: string): string {
   return ORIGIN_LABELS[origin] ?? origin
-}
-
-export function datasetNameWithOrigin(name: string, dataset: DatasetInfo | undefined): string {
-  const origins = [...new Set(dataset?.origins ?? [])]
-  return `${name} (${(origins.length > 0 ? origins : ['unknown']).map(datasetOriginLabel).join(', ')})`
 }
 
 export function datasetFacts(datasets: DatasetInfo[], names: string[]) {

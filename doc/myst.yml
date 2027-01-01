@@ -111,14 +111,18 @@ project:
         - file: contributing/1_git.md
         - file: contributing/2_incorporating_research.md
         - file: contributing/3_style_guide.md
-        - file: contributing/4_running_tests.md
-        - file: contributing/5_unit_tests.md
-        - file: contributing/6_integration_tests.md
-        - file: contributing/7_notebooks.md
-        - file: contributing/8_pre_commit.md
-        - file: contributing/9_exception.md
-        - file: contributing/10_release_process.md
-        - file: contributing/11_memory_models.md
+        - file: contributing/4_requirements_and_capabilities.md
+        - file: contributing/5_memory_models.md
+        - file: contributing/6_exception.md
+        - file: contributing/7_running_tests.md
+        - file: contributing/8_unit_tests.md
+        - file: contributing/9_integration_tests.md
+        - file: contributing/10_notebooks.md
+        - file: contributing/11_pre_commit.md
+    - file: maintainers/README.md
+      children:
+        - file: maintainers/1_release_process.md
+        - file: maintainers/2_documentation_site.md
     - file: gui/0_gui.md
     - file: scanner/0_scanner.md
       children:
@@ -165,6 +169,7 @@ project:
             - file: code/targets/5_openai_tts_target.ipynb
             - file: code/targets/6_custom_targets.ipynb
             - file: code/targets/6_1_target_capabilities.ipynb
+            - file: code/targets/6_2_discover_target_capabilities.ipynb
             - file: code/targets/7_non_open_ai_chat_targets.ipynb
             - file: code/targets/8_non_llm_targets.ipynb
             - file: code/targets/9_rate_limiting.ipynb
@@ -174,7 +179,6 @@ project:
                 - file: code/targets/10_2_playwright_target_copilot.ipynb
                 - file: code/targets/10_3_websocket_copilot_target.ipynb
             - file: code/targets/11_message_normalizer.ipynb
-            - file: code/targets/12_code_execution_tools.ipynb
             - file: code/targets/hack_a_prompt_target.ipynb
             - file: code/targets/open_ai_completions.ipynb
             - file: code/targets/github_copilot_target.ipynb
@@ -202,6 +206,7 @@ project:
             - file: code/scoring/6_file_write_scorer.ipynb
             - file: code/scoring/7_program_execution_scorer.ipynb
             - file: code/scoring/8_trace_evidence_scoring.ipynb
+            - file: code/scoring/9_scorer_capabilities.ipynb
             - file: code/scoring/float_scale_threshold_metrics.ipynb
             - file: code/scoring/scorer_stability.md
             - file: code/scoring/policy_variant_generation.md
@@ -232,6 +237,8 @@ project:
             - file: code/scenarios/3_adaptive_scenarios.ipynb
             - file: code/scenarios/4_scenario_suites.ipynb
             - file: code/scenarios/5_tool_call_priming.ipynb
+            - file: code/scenarios/6_technique_requirements.ipynb
+            - file: code/scenarios/7_scenario_requirements.ipynb
         - file: code/registry/0_registry.md
           children:
             - file: code/registry/1_class_registry.ipynb

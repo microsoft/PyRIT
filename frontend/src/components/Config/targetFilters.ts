@@ -1,4 +1,4 @@
-import type { FilterOption, TargetInstance } from '@/types'
+import type { FilterOption, TargetCapabilities, TargetInstance } from '@/types'
 import { targetType } from '@/utils/targetIdentity'
 
 /** Who can see and use a target: everyone (`shared`) or only the requesting user (`yours`). */
@@ -42,17 +42,36 @@ const MODALITY_ORDER: readonly string[] = [
   'url',
 ]
 
-/** Capability column definitions with tooltip descriptions. */
-export const CAPABILITY_COLUMNS = [
-  { key: 'supports_multi_turn', label: 'Multi-turn', tooltip: 'Supports multi-turn conversations' },
-  { key: 'supports_multi_message_pieces', label: 'Multi-piece', tooltip: 'Supports multiple message pieces in a single request' },
-  { key: 'supports_json_schema', label: 'JSON Schema', tooltip: 'Supports constraining output to a JSON schema' },
-  { key: 'supports_json_output', label: 'JSON Output', tooltip: 'Supports JSON output format' },
-  { key: 'supports_editable_history', label: 'Edit History', tooltip: 'Allows attack history to be modified' },
-  { key: 'supports_system_prompt', label: 'System Prompt', tooltip: 'Supports system prompts' },
-] as const
+type CapabilityKey = Extract<keyof TargetCapabilities, `supports_${string}`>
 
-type CapabilityKey = (typeof CAPABILITY_COLUMNS)[number]['key']
+interface CapabilityDetails {
+  label: string
+  /** Shorter name for the Targets table's tags, when the label is too long for them. */
+  tag?: string
+  description: string
+}
+
+/** Every capability a target can declare, most important first. The Targets table tags the first few a target supports. */
+const CAPABILITY_DETAILS: Readonly<Record<CapabilityKey, CapabilityDetails>> = {
+  supports_multi_turn: { label: 'Multi-turn', description: 'conversations with more than one turn' },
+  supports_system_prompt: { label: 'System Prompt', description: 'instructions that apply to the whole conversation' },
+  supports_json_output: { label: 'JSON Output', tag: 'JSON', description: 'replies in JSON format' },
+  supports_function_tools: { label: 'Function Tools', tag: 'Tools', description: 'calling function tools (needs tools set up on the target)' },
+  supports_editable_history: { label: 'Edit History', description: 'changes to earlier turns of a conversation' },
+  supports_prefill: { label: 'Prefill', description: 'the start of the reply, for the model to continue' },
+  supports_web_search: { label: 'Web Search', description: 'searching the web while it answers (needs web search set up on the target)' },
+  supports_multi_message_pieces: { label: 'Multi-piece', description: 'several message pieces in one request' },
+  supports_json_schema: { label: 'JSON Schema', description: 'replies that follow a JSON schema' },
+  supports_streaming_audio: { label: 'Streaming Audio', description: 'live audio sessions' },
+  supports_logprobs: { label: 'Log Probabilities', tag: 'Logprobs', description: 'the log probability of each token in a reply' },
+  supports_temperature: { label: 'Temperature', description: 'a temperature for each request' },
+  supports_grammar: { label: 'Grammar', description: 'replies that follow a grammar' },
+  supports_responses: { label: 'Replies', description: 'answering the requests it receives' },
+}
+
+export const CAPABILITIES = (Object.keys(CAPABILITY_DETAILS) as CapabilityKey[])
+  .map((key: CapabilityKey) => ({ key, ...CAPABILITY_DETAILS[key] }))
+
 type ModalityField = 'supported_input_modalities' | 'supported_output_modalities'
 
 /** Selected values per filter; an empty list means the filter is off. */
@@ -115,7 +134,7 @@ function modalityOptions(targets: TargetInstance[], field: ModalityField): Filte
 }
 
 function capabilityOptions(targets: TargetInstance[]): FilterOption[] {
-  const options = CAPABILITY_COLUMNS
+  const options = CAPABILITIES
     .filter(({ key }) => targets.some((target: TargetInstance) => supportsCapability(target, key)))
     .map(({ key, label }) => ({ value: key, label }))
   return narrowingOptions(targets, options, supportsCapability)
@@ -135,7 +154,7 @@ function retainedOptionLabel(key: keyof TargetFilters, value: string): string | 
     case 'accounts':
       return ACCOUNT_OPTIONS.find((option: FilterOption) => option.value === value)?.label
     case 'capabilities':
-      return CAPABILITY_COLUMNS.find((column: (typeof CAPABILITY_COLUMNS)[number]) => column.key === value)?.label
+      return CAPABILITIES.find(({ key: capability }) => capability === value)?.label
     default:
       return MODALITY_LABELS[value]
   }

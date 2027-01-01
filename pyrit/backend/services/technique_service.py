@@ -38,7 +38,7 @@ from pyrit.registry import (
 )
 from pyrit.registry.components.attack_technique_registry import TechniqueSelectorConflictError
 from pyrit.registry.instance_registry import registry_entry_origin
-from pyrit.scenario.core import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory
 
 
 class TechniqueService:

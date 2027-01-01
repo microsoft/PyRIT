@@ -34,6 +34,8 @@ from pyrit.backend.routes.targets import router
 from pyrit.backend.services import AttackService, TargetService
 from pyrit.backend.services.manual_send_scheduler import ManualSendScheduler
 from pyrit.backend.services.message_send_service import MessageSendService
+from pyrit.backend.services.service_lifecycle import close_services_async
+from pyrit.common.background_jobs import JobState
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -43,7 +45,7 @@ from pyrit.models import (
     Message,
     TargetCapabilities,
 )
-from pyrit.models.catalog import RegistryEntryOrigin
+from pyrit.models.catalog import RegistryEntryOrigin, TargetInstance
 from pyrit.models.component_spec import SourceInstanceSpec, TargetBinding
 from pyrit.prompt_target import (
     LiteLLMDecisionTarget,
@@ -53,12 +55,19 @@ from pyrit.prompt_target import (
     RoundRobinTarget,
     TargetConfiguration,
 )
-from pyrit.prompt_target.common.discover_target_capabilities import DEFAULT_TEST_ASSETS, CapabilityDiscoveryError
+from pyrit.prompt_target.common.discover_target_capabilities import (
+    DEFAULT_TEST_ASSETS,
+    DETECTION_TIMEOUT_SECONDS,
+    CapabilityDiscoveryError,
+)
 from pyrit.registry import TargetRegistry
 from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.backend.mocks import _settle_send_async
 from unit.mocks import MockPromptTarget
+
+_DISCOVERY_MODULE = "pyrit.prompt_target.common.discover_target_capabilities"
+_DISCOVER = "pyrit.prompt_target.discover_target_capabilities_async"
 
 
 class _DetectableTarget(MockPromptTarget):
@@ -82,6 +91,15 @@ def detection_service(patch_central_database: None) -> Iterator[tuple[TargetServ
     service._registry.instances.register(target, name="test-target")
     yield service, target
     TargetRegistry.reset_registry_singleton()
+
+
+async def _detect_async(service: TargetService, *, name: str, expected_hash: str) -> TargetInstance:
+    """Start a detection as the GUI does, wait for it, and return the target the GUI then reads."""
+    service.start_capability_detection(target_registry_name=name, expected_hash=expected_hash)
+    await service._registry.detect_capabilities_async(name=name)
+    instance = await service.get_target_async(target_registry_name=name)
+    assert instance is not None
+    return instance
 
 
 @pytest.fixture
@@ -119,10 +137,8 @@ async def test_composite_detection_probes_each_live_child_and_updates_only_paren
         probes.append(target)
         return results[len(probes) - 1]
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async):
-        response = await service.detect_capabilities_async(
-            target_registry_name="round-robin", expected_hash=expected_hash
-        )
+    with patch(_DISCOVER, side_effect=discover_async):
+        response = await _detect_async(service, name="round-robin", expected_hash=expected_hash)
 
     assert probes == children
     assert response.capabilities == parent.aggregate_capabilities(child_capabilities=results)
@@ -134,8 +150,6 @@ async def test_composite_detection_probes_each_live_child_and_updates_only_paren
     assert all(not child.closed for child in children)
     assert parent._counter == 1
     assert parent.get_identifier().hash == expected_hash
-    assert not service._detecting
-    assert not service._detecting_sources
 
 
 async def test_composite_detection_failure_preserves_parent_and_children(
@@ -153,17 +167,13 @@ async def test_composite_detection_failure_preserves_parent_and_children(
             raise CapabilityDiscoveryError("Connection failed")
         return target.capabilities.model_copy(update={"supports_json_output": True})
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async):
-        with pytest.raises(CapabilityDiscoveryError, match=r"Child 2 .*Connection failed"):
-            await service.detect_capabilities_async(
-                target_registry_name="round-robin", expected_hash=parent.get_identifier().hash
-            )
+    with patch(_DISCOVER, side_effect=discover_async):
+        with pytest.raises(CapabilityDiscoveryError, match=r"Inner target 2 .*Connection failed"):
+            await _detect_async(service, name="round-robin", expected_hash=parent.get_identifier().hash)
 
     assert probes == children
     assert parent.configuration is original
     assert all(child.configuration is original for child, original in zip(children, originals, strict=True))
-    assert not service._detecting
-    assert not service._detecting_sources
 
 
 async def test_composite_detection_enables_json_dispatch_without_changing_children_async(
@@ -208,12 +218,8 @@ async def test_composite_detection_enables_json_dispatch_without_changing_childr
         return target.capabilities.model_copy(update={"supports_json_output": True})
 
     try:
-        with patch(
-            "pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async
-        ):
-            detected = await service.detect_capabilities_async(
-                target_registry_name="json-parent", expected_hash=parent.get_identifier().hash
-            )
+        with patch(_DISCOVER, side_effect=discover_async):
+            detected = await _detect_async(service, name="json-parent", expected_hash=parent.get_identifier().hash)
         assert detected.capabilities.supports_json_output
         with ExitStack() as stack:
             for child, create in zip(children, creates, strict=True):
@@ -247,14 +253,11 @@ async def test_composite_detection_rejects_changes_to_child_configuration(
         child.apply_capabilities(capabilities=child.capabilities.model_copy(update={"supports_json_output": True}))
         return target.capabilities
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=change_async):
+    with patch(_DISCOVER, side_effect=change_async):
         with pytest.raises(FileExistsError, match="changed during"):
-            await service.detect_capabilities_async(
-                target_registry_name="round-robin", expected_hash=parent.get_identifier().hash
-            )
+            await _detect_async(service, name="round-robin", expected_hash=parent.get_identifier().hash)
     assert parent.configuration is original
     assert child.capabilities.supports_json_output
-    assert not service._detecting_sources
 
 
 async def test_composite_detection_has_one_deadline_for_all_children(
@@ -265,7 +268,7 @@ async def test_composite_detection_has_one_deadline_for_all_children(
     checks = 0
     deadline = asyncio.timeout(TEST_WATCHDOG_SECONDS)
 
-    async def probe_async(target: _DetectableTarget) -> TargetCapabilities:
+    async def probe_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
         nonlocal checks
         checks += 1
         if checks == 2:
@@ -274,18 +277,14 @@ async def test_composite_detection_has_one_deadline_for_all_children(
         return target.capabilities
 
     with (
-        patch("pyrit.backend.services.target_service.asyncio.timeout", return_value=deadline) as timeout,
-        patch.object(service, "_probe_capabilities_async", side_effect=probe_async),
+        patch("pyrit.registry.components.target_registry.asyncio.timeout", return_value=deadline) as timeout,
+        patch(_DISCOVER, side_effect=probe_async),
     ):
         with pytest.raises(TimeoutError):
-            await service.detect_capabilities_async(
-                target_registry_name="round-robin", expected_hash=parent.get_identifier().hash
-            )
-    timeout.assert_called_once_with(service.DETECTION_TIMEOUT_SECONDS)
+            await _detect_async(service, name="round-robin", expected_hash=parent.get_identifier().hash)
+    timeout.assert_called_once_with(DETECTION_TIMEOUT_SECONDS)
     assert checks == 2
     assert parent.configuration is original
-    assert not service._detecting
-    assert not service._detecting_sources
 
 
 async def test_composite_detection_probes_each_openai_child_with_its_open_client(
@@ -306,12 +305,8 @@ async def test_composite_detection_probes_each_openai_child_with_its_open_client
         return target.capabilities.model_copy(update={"supports_json_output": True})
 
     try:
-        with patch(
-            "pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async
-        ):
-            result = await service.detect_capabilities_async(
-                target_registry_name="openai-round-robin", expected_hash=parent.get_identifier().hash
-            )
+        with patch(_DISCOVER, side_effect=discover_async):
+            result = await _detect_async(service, name="openai-round-robin", expected_hash=parent.get_identifier().hash)
         assert result.capabilities.supports_json_output
         assert probes == children
         assert all(child._async_client is not None and not child._async_client.is_closed() for child in children)
@@ -320,50 +315,34 @@ async def test_composite_detection_probes_each_openai_child_with_its_open_client
             await child.cleanup_target_async()
 
 
-@pytest.mark.parametrize("first_name", ["round-robin", "test-target"])
-async def test_composite_detection_blocks_overlapping_child_and_alias_requests(
-    composite_detection: tuple[TargetService, RoundRobinTarget], first_name: str
+async def test_detections_check_one_target_at_a_time_async(
+    composite_detection: tuple[TargetService, RoundRobinTarget],
 ) -> None:
     service, parent = composite_detection
     child = parent.inner_targets[0]
     service._registry.instances.register(child, name="child-alias")
-    started = asyncio.Event()
-    probes: list[_DetectableTarget] = []
-    original = parent.configuration
+    reversed_parent = RoundRobinTarget(targets=list(reversed(parent.inner_targets)))
+    service._registry.instances.register(reversed_parent, name="reversed-round-robin")
+    checking: list[_DetectableTarget] = []
 
-    async def wait_async(*, target: _DetectableTarget, **kwargs: object) -> TargetCapabilities:
-        probes.append(target)
-        started.set()
-        await asyncio.Event().wait()
-        return target.capabilities
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        assert checking == []
+        checking.append(target)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        checking.remove(target)
+        return target.capabilities.model_copy(update={"supports_json_output": True})
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=wait_async):
-        first = parent if first_name == "round-robin" else child
-        task = asyncio.create_task(
-            service.detect_capabilities_async(
-                target_registry_name=first_name, expected_hash=first.get_identifier().hash
+    names = {"round-robin": parent, "test-target": child, "child-alias": child, "reversed-round-robin": reversed_parent}
+    with patch(_DISCOVER, side_effect=discover_async):
+        results = await asyncio.gather(
+            *(
+                _detect_async(service, name=name, expected_hash=target.get_identifier().hash)
+                for name, target in names.items()
             )
         )
-        try:
-            await asyncio.wait_for(started.wait(), timeout=TEST_WATCHDOG_SECONDS)
-            second_name = "test-target" if first_name == "round-robin" else "round-robin"
-            second = child if second_name == "test-target" else parent
-            with pytest.raises(FileExistsError, match="already running"):
-                await service.detect_capabilities_async(
-                    target_registry_name=second_name, expected_hash=second.get_identifier().hash
-                )
-            with pytest.raises(FileExistsError, match="already running"):
-                await service.detect_capabilities_async(
-                    target_registry_name="child-alias", expected_hash=child.get_identifier().hash
-                )
-        finally:
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-    assert parent.configuration is original
-    assert not any(probe.closed for probe in probes)
-    assert not service._detecting
-    assert not service._detecting_sources
+
+    assert all(result.capabilities.supports_json_output for result in results)
 
 
 async def test_detection_probes_and_updates_the_live_target(
@@ -383,17 +362,158 @@ async def test_detection_probes_and_updates_the_live_target(
         assert frozenset({"text", "image_path"}) in kwargs["test_modalities"]
         return detected
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async):
-        result = await service.detect_capabilities_async(
-            target_registry_name="test-target", expected_hash=expected_hash
-        )
+    with patch(_DISCOVER, side_effect=discover_async):
+        result = await _detect_async(service, name="test-target", expected_hash=expected_hash)
 
     assert result.capabilities == detected
+    assert result.capabilities_detected
     assert target.capabilities == detected
     assert target.configuration.policy == original.policy
     assert result.identifier.hash == expected_hash
     assert probes == [target]
     assert not target.closed
+
+
+async def test_a_click_joins_the_detection_that_startup_already_queued_async(
+    detection_service: tuple[TargetService, _DetectableTarget],
+) -> None:
+    service, target = detection_service
+    release = asyncio.Event()
+    checked: list[_DetectableTarget] = []
+
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        checked.append(target)
+        await release.wait()
+        return target.capabilities.model_copy(update={"supports_json_output": True})
+
+    with (
+        patch(_DISCOVER, side_effect=discover_async),
+        patch.object(_DetectableTarget, "_SUPPORTS_CHAT_CAPABILITY_PROBES", True),
+    ):
+        startup = asyncio.create_task(service._registry.detect_all_capabilities_async())
+        await asyncio.sleep(0)
+        click = asyncio.create_task(
+            _detect_async(service, name="test-target", expected_hash=target.get_identifier().hash)
+        )
+        await asyncio.sleep(0)
+        release.set()
+        result = await click
+        await startup
+
+    assert result.capabilities.supports_json_output
+    assert checked == [target]
+
+
+async def test_targets_show_whether_they_wait_or_are_being_checked_async(
+    detection_service: tuple[TargetService, _DetectableTarget],
+) -> None:
+    service, first = detection_service
+    second = _DetectableTarget()
+    service._registry.instances.register(second, name="waiting-target")
+    release, entered = asyncio.Event(), asyncio.Event()
+
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        entered.set()
+        await release.wait()
+        return target.capabilities
+
+    async def read_states_async() -> dict[str, str | None]:
+        targets = await service.list_targets_async()
+        return {target.target_registry_name: target.capability_detection_state for target in targets.items}
+
+    with patch(_DISCOVER, side_effect=discover_async):
+        for name, target in {"test-target": first, "waiting-target": second}.items():
+            started = service.start_capability_detection(
+                target_registry_name=name, expected_hash=target.get_identifier().hash
+            )
+            assert started.capability_detection_state == "waiting"
+        await entered.wait()
+        assert await read_states_async() == {"test-target": "checking", "waiting-target": "waiting"}
+
+        release.set()
+        await service._registry.detect_capabilities_async(name="waiting-target")
+        assert await read_states_async() == {"test-target": None, "waiting-target": None}
+
+
+async def test_round_robin_detection_uses_the_result_of_an_inner_target_queued_before_it_async(
+    composite_detection: tuple[TargetService, RoundRobinTarget],
+) -> None:
+    service, parent = composite_detection
+    first, second = parent.inner_targets
+    discover = AsyncMock(return_value=first.capabilities.model_copy(update={"supports_json_output": True}))
+
+    with patch(_DISCOVER, discover):
+        service.start_capability_detection(
+            target_registry_name="test-target", expected_hash=first.get_identifier().hash
+        )
+        result = await _detect_async(service, name="round-robin", expected_hash=parent.get_identifier().hash)
+
+    assert [call.kwargs["target"] for call in discover.await_args_list] == [first, second]
+    assert result.capabilities.supports_json_output
+
+
+async def test_round_robin_result_is_dropped_when_a_checked_inner_target_changes_credentials_async(
+    composite_detection: tuple[TargetService, RoundRobinTarget],
+) -> None:
+    service, parent = composite_detection
+    first, second = parent.inner_targets
+    original = parent.configuration
+
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        if target is second:
+            first._reset_credential_status()
+        return target.capabilities
+
+    with patch(_DISCOVER, side_effect=discover_async):
+        with pytest.raises(FileExistsError, match="changed during capability detection"):
+            await _detect_async(service, name="round-robin", expected_hash=parent.get_identifier().hash)
+
+    assert parent.configuration is original
+
+
+async def test_waiting_for_another_target_does_not_use_up_the_time_limit_async(
+    detection_service: tuple[TargetService, _DetectableTarget],
+) -> None:
+    service, _ = detection_service
+    service._registry.instances.register(_DetectableTarget(), name="waiting-target")
+    release, entered = asyncio.Event(), asyncio.Event()
+
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        entered.set()
+        await release.wait()
+        return target.capabilities
+
+    with (
+        patch("pyrit.registry.components.target_registry.asyncio.timeout", side_effect=asyncio.timeout) as timeout,
+        patch(_DISCOVER, side_effect=discover_async),
+    ):
+        for name in ("test-target", "waiting-target"):
+            service._registry.start_capability_detection(name=name)
+        await entered.wait()
+        assert timeout.call_count == 1
+        release.set()
+        await service._registry.detect_capabilities_async(name="waiting-target")
+        assert timeout.call_count == 2
+
+
+async def test_child_failure_is_recorded_on_the_child_and_read_through_the_parent_async(
+    composite_detection: tuple[TargetService, RoundRobinTarget],
+) -> None:
+    service, parent = composite_detection
+    first, second = parent.inner_targets
+
+    async def discover_async(*, target: _DetectableTarget, **_: object) -> TargetCapabilities:
+        if target is second:
+            raise CapabilityDiscoveryError("Connection failed")
+        return target.capabilities
+
+    with patch(_DISCOVER, side_effect=discover_async):
+        with pytest.raises(CapabilityDiscoveryError):
+            await _detect_async(service, name="round-robin", expected_hash=parent.get_identifier().hash)
+
+    assert first.capability_detection_error is None
+    assert second.capability_detection_error == "Connection failed"
+    assert parent.capability_detection_error == "Inner target 2: Connection failed"
 
 
 async def test_detection_returns_the_origin_of_the_registered_target(
@@ -404,12 +524,10 @@ async def test_detection_returns_the_origin_of_the_registered_target(
     service._registry.instances.register(pool, name="saved_pool", metadata={SAVED_ENTRY_METADATA_KEY: "targets"})
 
     with patch(
-        "pyrit.backend.services.target_service.discover_target_capabilities_async",
+        _DISCOVER,
         AsyncMock(return_value=first.capabilities),
     ):
-        result = await service.detect_capabilities_async(
-            target_registry_name="saved_pool", expected_hash=pool.get_identifier().hash
-        )
+        result = await _detect_async(service, name="saved_pool", expected_hash=pool.get_identifier().hash)
 
     assert result.origin is RegistryEntryOrigin.SAVED
     assert [inner.origin for inner in result.inner_targets or []] == [None, None]
@@ -420,9 +538,7 @@ async def test_detection_preserves_declarations_without_verified_adapter_probes(
 ) -> None:
     service, target = detection_service
     assert frozenset({"image_path"}) not in target.capabilities.input_modalities
-    result = await service.detect_capabilities_async(
-        target_registry_name="test-target", expected_hash=target.get_identifier().hash
-    )
+    result = await _detect_async(service, name="test-target", expected_hash=target.get_identifier().hash)
     assert frozenset({"image_path"}) not in result.capabilities.input_modalities
     assert frozenset({"text", "audio_path"}) not in result.capabilities.input_modalities
     assert result.capabilities.output_modalities == frozenset({frozenset({"text"})})
@@ -442,12 +558,8 @@ async def test_detection_probes_openai_with_its_open_client(
         return target.capabilities.model_copy(update={"supports_json_output": True})
 
     try:
-        with patch(
-            "pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=discover_async
-        ):
-            result = await service.detect_capabilities_async(
-                target_registry_name="openai", expected_hash=target.get_identifier().hash
-            )
+        with patch(_DISCOVER, side_effect=discover_async):
+            result = await _detect_async(service, name="openai", expected_hash=target.get_identifier().hash)
         assert result.capabilities.supports_json_output
         assert probes == [target]
         assert target._async_client is not None
@@ -475,9 +587,7 @@ async def test_detection_sends_a_valid_control_request_to_the_decision_target_as
     )
 
     with patch.object(LiteLLMDecisionTarget, "_import_litellm", return_value=sdk):
-        result = await service.detect_capabilities_async(
-            target_registry_name="microsoft_decision", expected_hash=source.get_identifier().hash
-        )
+        result = await _detect_async(service, name="microsoft_decision", expected_hash=source.get_identifier().hash)
 
     assert result.capabilities == original
     assert source.capabilities == original
@@ -502,9 +612,7 @@ async def test_detection_probes_prompt_shield_and_keeps_its_declarations_async(
         "pyrit.prompt_target.prompt_shield_target.net_utility.make_request_and_raise_if_error_async",
         new=AsyncMock(return_value=response),
     ) as shield:
-        result = await service.detect_capabilities_async(
-            target_registry_name="azure_content_safety", expected_hash=source.get_identifier().hash
-        )
+        result = await _detect_async(service, name="azure_content_safety", expected_hash=source.get_identifier().hash)
 
     assert result.capabilities == original
     assert source.capabilities == original
@@ -529,14 +637,18 @@ async def test_detection_failure_keeps_the_source_unchanged(
         probes.append(target)
         raise error
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=fail_async):
+    with patch(_DISCOVER, side_effect=fail_async):
         with pytest.raises(type(error)):
-            await service.detect_capabilities_async(
-                target_registry_name="test-target", expected_hash=target.get_identifier().hash
-            )
+            await _detect_async(service, name="test-target", expected_hash=target.get_identifier().hash)
     assert target.configuration is original
+    instance = await service.get_target_async(target_registry_name="test-target")
+    assert instance is not None
+    assert instance.capability_detection_error == (str(error) or "Detection timed out.")
+    assert not instance.capabilities_detected
+
+    target.apply_capabilities(capabilities=target.capabilities)
+    assert target.capability_detection_error is None
     assert probes == [target]
-    assert not service._detecting
 
 
 async def test_detection_rejects_changed_source_before_commit(
@@ -549,27 +661,20 @@ async def test_detection_rejects_changed_source_before_commit(
         target.apply_capabilities(capabilities=replacement)
         return TargetCapabilities(supports_json_output=True)
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=change_async):
+    with patch(_DISCOVER, side_effect=change_async):
         with pytest.raises(FileExistsError, match="changed during"):
-            await service.detect_capabilities_async(
-                target_registry_name="test-target", expected_hash=target.get_identifier().hash
-            )
+            await _detect_async(service, name="test-target", expected_hash=target.get_identifier().hash)
     assert target.capabilities == replacement
 
 
-async def test_detection_rejects_missing_stale_and_duplicate_requests(
+async def test_detection_rejects_missing_and_stale_requests(
     detection_service: tuple[TargetService, _DetectableTarget],
 ) -> None:
     service, target = detection_service
     with pytest.raises(LookupError):
-        await service.detect_capabilities_async(target_registry_name="missing", expected_hash="hash")
+        await _detect_async(service, name="missing", expected_hash="hash")
     with pytest.raises(FileExistsError, match="changed"):
-        await service.detect_capabilities_async(target_registry_name="test-target", expected_hash="old")
-    service._detecting.add("test-target")
-    with pytest.raises(FileExistsError, match="already running"):
-        await service.detect_capabilities_async(
-            target_registry_name="test-target", expected_hash=target.get_identifier().hash
-        )
+        await _detect_async(service, name="test-target", expected_hash="old")
 
 
 async def test_detection_rejects_unsupported_composites(
@@ -580,10 +685,7 @@ async def test_detection_rejects_unsupported_composites(
     service._registry.instances.register(target, name="unsafe")
     target.inner_targets = [MockPromptTarget()]
     with pytest.raises(ValueError, match="composite"):
-        await service.detect_capabilities_async(
-            target_registry_name="unsafe", expected_hash=target.get_identifier().hash
-        )
-    assert not service._detecting
+        await _detect_async(service, name="unsafe", expected_hash=target.get_identifier().hash)
 
 
 async def test_detection_operation_deadline_preserves_source(
@@ -597,21 +699,21 @@ async def test_detection_operation_deadline_preserves_source(
         return TargetCapabilities()
 
     with (
-        patch.object(service, "DETECTION_TIMEOUT_SECONDS", 0.1),
-        patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=wait_async),
+        patch(f"{_DISCOVERY_MODULE}.DETECTION_TIMEOUT_SECONDS", 0.1),
+        patch(_DISCOVER, side_effect=wait_async),
     ):
         with pytest.raises(TimeoutError):
-            await service.detect_capabilities_async(
-                target_registry_name="test-target", expected_hash=target.get_identifier().hash
-            )
+            await _detect_async(service, name="test-target", expected_hash=target.get_identifier().hash)
     assert target.configuration is original
-    assert not service._detecting
 
 
-async def test_detection_cancellation_releases_admission(
+async def test_detection_outlives_its_caller_until_the_services_close_async(
     detection_service: tuple[TargetService, _DetectableTarget],
 ) -> None:
     service, target = detection_service
+    registry = service._registry
+    waiting = _DetectableTarget()
+    registry.instances.register(waiting, name="waiting-target")
     original = target.configuration
     entered = asyncio.Event()
     probes: list[_DetectableTarget] = []
@@ -622,47 +724,50 @@ async def test_detection_cancellation_releases_admission(
         await asyncio.Event().wait()
         return TargetCapabilities()
 
-    with patch("pyrit.backend.services.target_service.discover_target_capabilities_async", side_effect=wait_async):
-        task = asyncio.create_task(
-            service.detect_capabilities_async(
-                target_registry_name="test-target", expected_hash=target.get_identifier().hash
-            )
+    with patch(_DISCOVER, side_effect=wait_async):
+        caller = asyncio.create_task(
+            _detect_async(service, name="test-target", expected_hash=target.get_identifier().hash)
         )
-        try:
-            await asyncio.wait_for(entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
-        finally:
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+        await entered.wait()
+        registry.start_capability_detection(name="waiting-target")
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert registry.get_capability_detection_state(target) is JobState.RUNNING
+
+        await close_services_async()
+
+    assert [registry.get_capability_detection_state(each) for each in (target, waiting)] == [None, None]
     assert probes == [target]
     assert not target.closed
     assert target.configuration is original
-    assert not service._detecting
-    assert not service._detecting_sources
+    assert target.capability_detection_error is None
+
+    with patch(_DISCOVER, AsyncMock(return_value=target.capabilities)) as discover:
+        await registry.detect_capabilities_async(name="test-target")
+    discover.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
     ("error", "status_code"),
     [
         (LookupError("missing"), 404),
-        (FileExistsError("busy"), 409),
+        (FileExistsError("changed"), 409),
         (ValueError("unsafe"), 400),
-        (CapabilityDiscoveryError("inconclusive"), 502),
-        (TimeoutError(), 504),
     ],
 )
 def test_detection_route_errors(error: Exception, status_code: int) -> None:
     app = FastAPI()
     app.include_router(router, prefix="/api")
-    service = AsyncMock(spec=TargetService)
-    service.detect_capabilities_async.side_effect = error
+    service = MagicMock(spec=TargetService)
+    service.start_capability_detection.side_effect = error
     with patch("pyrit.backend.routes.targets.get_target_service", return_value=service):
         response = TestClient(app).post("/api/targets/test-target/detect-capabilities", json={"expected_hash": "hash"})
     assert response.status_code == status_code
 
 
 @pytest.mark.parametrize("target_name", ["test-target", "round-robin"])
-def test_detection_route_returns_updated_target(
+def test_detection_route_returns_before_the_checks_run(
     composite_detection: tuple[TargetService, RoundRobinTarget], target_name: str
 ) -> None:
     service, _ = composite_detection
@@ -673,7 +778,8 @@ def test_detection_route_returns_updated_target(
         response = TestClient(app).post(
             f"/api/targets/{target_name}/detect-capabilities", json={"expected_hash": target.get_identifier().hash}
         )
-    assert response.status_code == 200
+    assert response.status_code == 202
+    assert response.json()["capability_detection_state"] == "waiting"
     assert response.json()["capabilities"] == target.capabilities.model_dump(mode="json")
 
 
@@ -706,12 +812,10 @@ async def test_detection_preserves_existing_binding_and_multi_turn_provider_send
     restored = None
     try:
         with patch(
-            "pyrit.backend.services.target_service.discover_target_capabilities_async",
+            _DISCOVER,
             new=AsyncMock(return_value=original.model_copy(update={"supports_multi_turn": False})),
         ):
-            await service.detect_capabilities_async(
-                target_registry_name="chat", expected_hash=source.get_identifier().hash
-            )
+            await _detect_async(service, name="chat", expected_hash=source.get_identifier().hash)
         assert not source.capabilities.supports_multi_turn
         restored = await service.resolve_binding_async(TargetBinding.from_metadata(binding.to_metadata()))
         assert restored.capabilities == original
@@ -735,12 +839,10 @@ async def test_detection_preserves_existing_binding_and_multi_turn_provider_send
         assert len(send.call_args.kwargs["messages"]) == 3
         new_binding = binding.model_copy(update={"capabilities": source.capabilities})
         with patch(
-            "pyrit.backend.services.target_service.discover_target_capabilities_async",
+            _DISCOVER,
             new=AsyncMock(return_value=original),
         ):
-            await service.detect_capabilities_async(
-                target_registry_name="chat", expected_hash=source.get_identifier().hash
-            )
+            await _detect_async(service, name="chat", expected_hash=source.get_identifier().hash)
         newer = await service.resolve_binding_async(new_binding)
         try:
             assert not newer.capabilities.supports_multi_turn
@@ -814,7 +916,7 @@ async def test_detection_preserves_default_chat_service_history_async(
                 return await load_history(**kwargs)
 
             with patch(
-                "pyrit.backend.services.target_service.discover_target_capabilities_async",
+                _DISCOVER,
                 new=AsyncMock(return_value=original.model_copy(update={"supports_multi_turn": False})),
             ):
                 with patch.object(sqlite_instance, "get_conversation_messages_async", side_effect=gated_history_async):
@@ -825,9 +927,7 @@ async def test_detection_preserves_default_chat_service_history_async(
                                 attacks.add_message_async(attack_result_id=chat.attack_result_id, request=request)
                             )
                             await asyncio.wait_for(entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
-                        await service.detect_capabilities_async(
-                            target_registry_name="default-chat", expected_hash=source.get_identifier().hash
-                        )
+                        await _detect_async(service, name="default-chat", expected_hash=source.get_identifier().hash)
                     finally:
                         release.set()
                         if pending is not None:
@@ -901,12 +1001,10 @@ async def test_detection_preserves_default_chat_service_history_async(
             await reopened.add_message_async(attack_result_id=new_chat.attack_result_id, request=request)
             assert len(send.call_args.kwargs["messages"]) == 1
             with patch(
-                "pyrit.backend.services.target_service.discover_target_capabilities_async",
+                _DISCOVER,
                 new=AsyncMock(return_value=original),
             ):
-                await service.detect_capabilities_async(
-                    target_registry_name="default-chat", expected_hash=source.get_identifier().hash
-                )
+                await _detect_async(service, name="default-chat", expected_hash=source.get_identifier().hash)
             new_summary = await reopened.get_attack_async(attack_result_id=new_chat.attack_result_id)
             assert new_summary is not None and new_summary.target is not None
             assert not new_summary.target.capabilities.supports_multi_turn
@@ -950,14 +1048,11 @@ async def test_default_chat_preserves_caller_owned_target_state_async(
                 send=True,
             )
             await attacks.add_message_async(attack_result_id=chat.attack_result_id, request=request)
-            with patch.object(
-                service,
-                "_probe_capabilities_async",
+            with patch(
+                _DISCOVER,
                 new=AsyncMock(return_value=original.model_copy(update={"supports_multi_turn": False})),
             ):
-                await service.detect_capabilities_async(
-                    target_registry_name="test-target", expected_hash=source.get_identifier().hash
-                )
+                await _detect_async(service, name="test-target", expected_hash=source.get_identifier().hash)
             with patch.object(
                 service._registry, "recreate_instance", side_effect=AssertionError("Must reuse live state")
             ):
@@ -989,14 +1084,11 @@ async def test_legacy_manual_summary_resolves_only_unique_target_hash_async(
         ),
     )
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
-    with patch.object(
-        service,
-        "_probe_capabilities_async",
+    with patch(
+        _DISCOVER,
         new=AsyncMock(return_value=original.model_copy(update={"supports_multi_turn": False})),
     ):
-        await service.detect_capabilities_async(
-            target_registry_name="test-target", expected_hash=source.get_identifier().hash
-        )
+        await _detect_async(service, name="test-target", expected_hash=source.get_identifier().hash)
     if ambiguous:
         service._registry.instances.register(_DetectableTarget(), name="same-identity")
     with patch("pyrit.backend.services.attack_service.get_target_service", return_value=service):
@@ -1016,9 +1108,7 @@ async def test_detection_does_not_promote_untransmitted_tts_features_async(
     speech = AsyncMock(return_value=SimpleNamespace(content=b"test-audio"))
     try:
         with patch("openai.resources.audio.speech.AsyncSpeech.create", new=speech):
-            result = await service.detect_capabilities_async(
-                target_registry_name="tts", expected_hash=source.get_identifier().hash
-            )
+            result = await _detect_async(service, name="tts", expected_hash=source.get_identifier().hash)
         assert result.capabilities == original
         assert source.capabilities == original
         speech.assert_awaited_once()
@@ -1066,9 +1156,7 @@ async def test_detection_preserves_vision_and_sends_only_valid_image_probes_asyn
             patch.dict(DEFAULT_TEST_ASSETS, {"image_path": str(asset)}),
             patch("openai.resources.chat.completions.AsyncCompletions.create", side_effect=create_async),
         ):
-            result = await service.detect_capabilities_async(
-                target_registry_name="vision", expected_hash=source.get_identifier().hash
-            )
+            result = await _detect_async(service, name="vision", expected_hash=source.get_identifier().hash)
         assert vision in result.capabilities.input_modalities
         assert vision in source.capabilities.input_modalities
         assert images == 0 if corrupt else images > 0
