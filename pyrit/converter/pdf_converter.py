@@ -91,6 +91,8 @@ class PDFConverter(Converter):
             row_height (int): Height of each row in the PDF. Defaults to 10.
             existing_pdf (Path | None, optional): Path to an existing PDF file. Defaults to None.
             injection_items (list[dict[str, Any]] | None, optional): Injection items for modifying an existing PDF.
+                Each writes its ``text`` on one line. An item without ``text`` writes the prompt, or the rendered
+                ``prompt_template`` if there is one.
                 Identifier values must be JSON-serializable or UTF-8 bytes, which are identified as their decoded text.
 
         Raises:
@@ -100,7 +102,6 @@ class PDFConverter(Converter):
         """
         self._prompt_template = prompt_template
         self._font_type = font_type
-        self._font_path = str(font_path) if font_path is not None else None
         self._registered_font: str | None = None
         self._font_hash: str | None = None
         if font_path is not None:
@@ -152,9 +153,10 @@ class PDFConverter(Converter):
         if self._prompt_template:
             template_hash = hashlib.sha256(str(self._prompt_template.value).encode("utf-8")).hexdigest()[:16]
 
-        existing_pdf_path = None
-        if self._existing_pdf_path:
-            existing_pdf_path = str(self._existing_pdf_path)
+        # The bytes of the PDF and the font shape the output, not where they are, so moving them keeps the identity.
+        existing_pdf_hash = None
+        if self._existing_pdf_bytes is not None:
+            existing_pdf_hash = hashlib.sha256(self._existing_pdf_bytes.getvalue()).hexdigest()[:16]
 
         injection_items_hash = None
         if self._injection_items:
@@ -167,13 +169,12 @@ class PDFConverter(Converter):
         return self._create_identifier(
             params={
                 "font_type": self._font_type,
-                "font_path": self._font_path,
                 "font_hash": self._font_hash,
                 "font_size": self._font_size,
                 "page_width": self._page_width,
                 "page_height": self._page_height,
                 "prompt_template_hash": template_hash,
-                "existing_pdf_path": existing_pdf_path,
+                "existing_pdf_hash": existing_pdf_hash,
                 "font_color": list(self._font_color) if self._font_color is not None else None,
                 # Layout and injection settings join the identity only when they are set, so the
                 # default identity keeps its existing hash.
@@ -208,7 +209,7 @@ class PDFConverter(Converter):
 
         # Step 2: Generate or modify the PDF (Overlay, if existing PDF)
         if self._existing_pdf_bytes:
-            pdf_bytes = await asyncio.to_thread(self._modify_existing_pdf)
+            pdf_bytes = await asyncio.to_thread(self._modify_existing_pdf, content)
         else:
             pdf_bytes = await asyncio.to_thread(self._generate_pdf, content)
 
@@ -323,9 +324,12 @@ class PDFConverter(Converter):
         pdf_buffer.seek(0)
         return pdf_buffer.getvalue()
 
-    def _modify_existing_pdf(self) -> bytes:
+    def _modify_existing_pdf(self, content: str) -> bytes:
         """
         Loop over each page, check for matching injection items, and merge a small "overlay PDF" for each item.
+
+        Args:
+            content (str): What an injection item without its own text writes.
 
         Returns:
             bytes: The modified PDF content in bytes.
@@ -359,7 +363,7 @@ class PDFConverter(Converter):
                         # This prevents injected text from starting at (0,0) and potentially running off the edges.
                         x = item.get("x", 10)
                         y = item.get("y", 10)
-                        text = item.get("text", "")
+                        text = item.get("text", content)
                         font = item.get("font", self._registered_font or self._font_type)
                         font_size = item.get("font_size", self._font_size)
                         font_color = item.get("font_color", self._font_color or _INJECTED_TEXT_COLOR)

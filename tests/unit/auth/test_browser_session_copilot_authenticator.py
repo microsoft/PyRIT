@@ -19,6 +19,7 @@ import pytest
 
 from pyrit.auth import (
     BrowserSessionCopilotAuthenticator,
+    CopilotConnection,
 )
 from pyrit.common.path import CONFIGURATION_DIRECTORY_PATH
 from unit.async_utils import (
@@ -285,7 +286,7 @@ async def _check_token_cancellation_drains_before_close_async(phase: str) -> Non
         assert not harness.stopped_before_cleanup
         harness.manager.__aexit__.assert_awaited_once()
         assert harness.context.close.await_count == (0 if phase == "setup" else 1)
-        assert harness.page.remove_listener.call_count == (0 if phase in {"setup", "page"} else 1)
+        assert harness.page.remove_listener.call_count == (0 if phase in {"setup", "page"} else 2)
         assert await authenticator.get_claims_async() == {}
 
 
@@ -331,7 +332,7 @@ async def _check_token_cancellation_chains_cleanup_error_async() -> None:
             await wait_for_completion_async(future=caller)
         assert raised.value.__cause__ is cleanup_error
         assert harness.cleanup_finished.is_set()
-        harness.page.remove_listener.assert_called_once()
+        assert harness.page.remove_listener.call_count == 2
         harness.manager.__aexit__.assert_awaited_once()
 
 
@@ -347,7 +348,7 @@ async def _check_operation_error_preserves_cleanup_semantics_async(cleanup_fails
             await wait_for_completion_async(future=caller)
         assert raised.value is (cleanup_error or harness.operation_error)
         assert harness.cleanup_finished.is_set()
-        harness.page.remove_listener.assert_called_once()
+        assert harness.page.remove_listener.call_count == 2
         harness.manager.__aexit__.assert_awaited_once()
 
 
@@ -607,7 +608,7 @@ async def _check_queued_close_cancellation_drains_capture_and_cleanup_async(clea
         assert await authenticator.get_claims_async() == {}
         harness.context.close.assert_awaited_once()
         harness.manager.__aexit__.assert_awaited_once()
-        harness.page.remove_listener.assert_called_once()
+        assert harness.page.remove_listener.call_count == 2
 
 
 def _make_token(
@@ -845,82 +846,149 @@ async def test_refresh_token_async_forces_new_capture() -> None:
     assert capture.await_count == 2
 
 
+class _CopilotPage:
+    """A page that opens the given URLs, as WebSockets or requests with a bearer token, when it is loaded."""
+
+    def __init__(self, opens: dict[str, list[tuple[str, str]]]) -> None:
+        self.opens = opens
+        self.listeners: dict[str, Any] = {}
+        self.goto = AsyncMock(side_effect=self._load_async)
+
+    def on(self, event: str, listener: Any) -> None:
+        self.listeners[event] = listener
+
+    def remove_listener(self, event: str, listener: Any) -> None:
+        assert self.listeners.pop(event) is listener
+
+    async def _load_async(self, copilot_url: str) -> None:
+        for url, token in self.opens.get(copilot_url, []):
+            if url.startswith("wss://"):
+                self.listeners["websocket"](MagicMock(url=f"{url}?access_token={token}"))
+            else:
+                self.listeners["request"](MagicMock(url=url, headers={"authorization": f"Bearer {token}"}))
+
+
+_CHAT_URL = "https://m365.cloud.microsoft/chat"
+_TOKEN_REQUEST = "https://substrate.office.com/m365Copilot/EventListener/Client"
+_TOKEN_SOCKET = "wss://substrate.svc.cloud.microsoft/m365Copilot/ChatHub/user@tenant"
+
+
+async def _capture_async(*, authenticator: BrowserSessionCopilotAuthenticator, page: _CopilotPage) -> str:
+    async def has_token_async(*, token_captured: asyncio.Event) -> bool:
+        return token_captured.is_set()  # The page has already opened everything, so there is nothing to wait for.
+
+    with (
+        patch.object(authenticator, "_ensure_browser_session_async", new=AsyncMock(return_value=page)),
+        patch.object(authenticator, "_minimize_browser_window_async", new=AsyncMock()),
+        patch.object(authenticator, "_wait_for_token_async", new=has_token_async),
+    ):
+        return await authenticator._capture_access_token_on_browser_loop_async()
+
+
 @pytest.mark.parametrize(
-    "websocket_path",
+    "opens,token,connection",
     [
-        "m365Copilot/Chathub",
-        "m365Copilot/ChatHub",
-        "m365Copilot/StreamHub",
-        "m365Copilot/Streamhub",
-        "m365copilot/chathub",
-        "M365COPILOT/STREAMHUB",
-        "m365CoPiLoT/sTrEaMhUb",
+        pytest.param([(_TOKEN_REQUEST, "request")], "request", CopilotConnection.M365, id="current-page"),
+        pytest.param([(_TOKEN_SOCKET, "socket")], "socket", CopilotConnection.M365_LEGACY, id="older-page"),
+        pytest.param(
+            [(_TOKEN_SOCKET, "socket"), (_TOKEN_REQUEST, "request")],
+            "request",
+            CopilotConnection.M365,
+            id="both-prefers-list-order",
+        ),
     ],
 )
-def test_extract_access_token_from_copilot_websocket_url(websocket_path: str) -> None:
-    authenticator = BrowserSessionCopilotAuthenticator()
-    websocket_url = (
-        f"wss://substrate.svc.cloud.microsoft/{websocket_path}/user@tenant"
-        "?access_token=MiXeD%2BToken%2FValue%3D&source=OfficeWeb"
-    )
-
-    result = authenticator._extract_access_token_from_websocket_url(websocket_url=websocket_url)
-
-    assert result == "MiXeD+Token/Value="
-
-
-@pytest.mark.parametrize(
-    "websocket_url",
-    [
-        "ws://substrate.svc.cloud.microsoft/m365Copilot/Chathub/user@tenant?access_token=test-token",
-        "https://substrate.svc.cloud.microsoft/m365Copilot/StreamHub/user@tenant?access_token=test-token",
-        "wss://evil.example/m365Copilot/Chathub/user@tenant?access_token=test-token",
-        "wss://substrate.svc.cloud.microsoft.evil.example/m365Copilot/StreamHub/user@tenant?access_token=test-token",
-        "wss://not-substrate.svc.cloud.microsoft/m365Copilot/StreamHub/user@tenant?access_token=test-token",
-        "wss://substrate.svc.cloud.microsoft/other/path?access_token=test-token",
-        "wss://substrate.svc.cloud.microsoft/m365CopilotOther/StreamHub/user@tenant?access_token=test-token",
-        "wss://substrate.svc.cloud.microsoft/M365COPILOTOther/StreamHub/user@tenant?access_token=test-token",
-        "wss://substrate.svc.cloud.microsoft/other/m365Copilot/StreamHub/user@tenant?access_token=test-token",
-        "wss://substrate.svc.cloud.microsoft/m365Copilot?access_token=test-token",
-        "wss://substrate.svc.cloud.microsoft/m365Copilot/Chathub/user@tenant",
-        "wss://substrate.svc.cloud.microsoft/m365Copilot/StreamHub/user@tenant?access_token=",
-        "wss://substrate.svc.cloud.microsoft/m365Copilot/StreamHub/user@tenant?ACCESS_TOKEN=test-token",
-    ],
-)
-def test_extract_access_token_rejects_unexpected_url(
-    websocket_url: str,
+async def test_capture_chooses_the_first_connection_with_a_token(
+    opens: list[tuple[str, str]], token: str, connection: CopilotConnection
 ) -> None:
     authenticator = BrowserSessionCopilotAuthenticator()
+    page = _CopilotPage({_CHAT_URL: opens})
 
-    result = authenticator._extract_access_token_from_websocket_url(websocket_url=websocket_url)
-    assert result is None
-
-
-@pytest.mark.parametrize("hub", ["Chathub", "StreamHub", "sTrEaMhUb"])
-async def test_handle_websocket_url_resolves_token_future(hub: str) -> None:
-    authenticator = BrowserSessionCopilotAuthenticator()
-    token_future = asyncio.get_running_loop().create_future()
-    websocket_url = f"wss://substrate.svc.cloud.microsoft/m365Copilot/{hub}/user@tenant?access_token=MiXeD-Token"
-
-    authenticator._handle_websocket_url(
-        websocket_url=websocket_url,
-        token_future=token_future,
-    )
-
-    assert await wait_for_completion_async(future=token_future) == "MiXeD-Token"
+    assert await _capture_async(authenticator=authenticator, page=page) == token
+    assert authenticator.connection == connection
+    page.goto.assert_awaited_once_with(_CHAT_URL)
+    assert page.listeners == {}
 
 
-async def test_wait_for_token_async_raises_clear_timeout() -> None:
+async def test_capture_follows_the_callers_order() -> None:
     authenticator = BrowserSessionCopilotAuthenticator(
-        token_capture_timeout_seconds=1,
+        connections=[CopilotConnection.M365_LEGACY, CopilotConnection.M365]
     )
-    token_future = cast("asyncio.Future[str]", asyncio.get_running_loop().create_future())
+    page = _CopilotPage({_CHAT_URL: [(_TOKEN_REQUEST, "request"), (_TOKEN_SOCKET, "socket")]})
 
-    with pytest.raises(
-        TimeoutError,
-        match="Timed out waiting for access token capture.",
+    assert await _capture_async(authenticator=authenticator, page=page) == "socket"
+
+
+async def test_capture_moves_on_to_the_next_page_when_one_sends_no_token() -> None:
+    other = CopilotConnection(name="other", copilot_url="https://copilot.example/chat")
+    authenticator = BrowserSessionCopilotAuthenticator(connections=[other, CopilotConnection.M365])
+    page = _CopilotPage({_CHAT_URL: [(_TOKEN_REQUEST, "request")]})
+
+    await _capture_async(authenticator=authenticator, page=page)
+
+    assert authenticator.connection == CopilotConnection.M365
+    assert page.goto.await_args_list == [call("https://copilot.example/chat"), call(_CHAT_URL)]
+
+
+async def test_capture_tries_another_page_before_returning_to_an_earlier_one() -> None:
+    first, second, third = (
+        CopilotConnection(name=name, copilot_url=page, token_base_url=f"https://{name}.example/api")
+        for name, page in [("first", _CHAT_URL), ("second", "https://copilot.example/chat"), ("third", _CHAT_URL)]
+    )
+    authenticator = BrowserSessionCopilotAuthenticator(connections=[first, second, third])
+    page = _CopilotPage(
+        {
+            _CHAT_URL: [("https://third.example/api/x", "third")],
+            "https://copilot.example/chat": [("https://second.example/api/x", "second")],
+        }
+    )
+
+    assert await _capture_async(authenticator=authenticator, page=page) == "second"
+    assert authenticator.connection == second
+
+
+async def test_capture_keeps_the_chosen_connection_when_refreshing() -> None:
+    authenticator = BrowserSessionCopilotAuthenticator()
+    await _capture_async(authenticator=authenticator, page=_CopilotPage({_CHAT_URL: [(_TOKEN_SOCKET, "socket")]}))
+    page = _CopilotPage({_CHAT_URL: [(_TOKEN_REQUEST, "request"), (_TOKEN_SOCKET, "refreshed")]})
+
+    assert await _capture_async(authenticator=authenticator, page=page) == "refreshed"
+    assert authenticator.connection == CopilotConnection.M365_LEGACY
+
+
+async def test_capture_error_names_every_connection_tried() -> None:
+    authenticator = BrowserSessionCopilotAuthenticator()
+
+    with (
+        patch.object(authenticator, "_close_browser_resources_async", new=AsyncMock()),
+        pytest.raises(TimeoutError, match=r"Timed out waiting for access token capture\..* M365 .*, M365_LEGACY "),
     ):
-        await authenticator._wait_for_token_async(token_future=token_future)
+        await _capture_async(authenticator=authenticator, page=_CopilotPage({}))
+
+
+def test_init_applies_single_settings_to_the_default_connections() -> None:
+    authenticator = BrowserSessionCopilotAuthenticator(
+        copilot_url="https://copilot.example/chat", websocket_base_url="wss://copilot.example/hub"
+    )
+
+    assert [(c.name, c.copilot_url, c.token_base_url) for c in authenticator.connections] == [
+        ("M365", "https://copilot.example/chat", CopilotConnection.M365.token_base_url),
+        ("M365_LEGACY", "https://copilot.example/chat", "wss://copilot.example/hub"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [{"copilot_url": "https://copilot.example/chat"}, {"websocket_base_url": "wss://copilot.example/hub"}],
+)
+def test_init_rejects_connections_with_a_single_setting(setting: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="instead of passing both"):
+        BrowserSessionCopilotAuthenticator(connections=[CopilotConnection.M365], **setting)
+
+
+def test_init_rejects_empty_connections() -> None:
+    with pytest.raises(ValueError, match="at least one CopilotConnection"):
+        BrowserSessionCopilotAuthenticator(connections=[])
 
 
 def test_init_uses_browser_capture_defaults() -> None:
@@ -928,7 +996,8 @@ def test_init_uses_browser_capture_defaults() -> None:
 
     assert authenticator._browser_channel == "msedge"
     assert authenticator._headless is False
-    assert authenticator._copilot_url == "https://m365.cloud.microsoft/chat"
+    assert authenticator.connections == (CopilotConnection.M365, CopilotConnection.M365_LEGACY)
+    assert authenticator.connection == CopilotConnection.M365
 
 
 async def test_capture_access_token_async_keeps_context_until_closed(
@@ -939,8 +1008,7 @@ async def test_capture_access_token_async_keeps_context_until_closed(
         profile_path=profile_path,
     )
 
-    page = MagicMock()
-    page.goto = AsyncMock()
+    page = _CopilotPage({_CHAT_URL: [(_TOKEN_REQUEST, "test-token")]})
 
     browser_context = MagicMock()
     browser_context.pages = []
@@ -963,11 +1031,6 @@ async def test_capture_access_token_async_keeps_context_until_closed(
         ),
         patch.object(
             authenticator,
-            "_wait_for_token_async",
-            new=AsyncMock(return_value="test-token"),
-        ),
-        patch.object(
-            authenticator,
             "_minimize_browser_window_async",
             new=AsyncMock(),
         ) as minimize,
@@ -981,7 +1044,6 @@ async def test_capture_access_token_async_keeps_context_until_closed(
         headless=False,
     )
     browser_context.new_page.assert_awaited_once()
-    page.on.assert_called_once()
     page.goto.assert_awaited_once_with("https://m365.cloud.microsoft/chat")
     minimize.assert_awaited_once_with(page=page)
     browser_context.close.assert_not_awaited()
@@ -1039,20 +1101,11 @@ def test_auth_package_exports_browser_session_authenticator() -> None:
 
 async def test_capture_access_token_async_reuses_existing_page() -> None:
     authenticator = BrowserSessionCopilotAuthenticator()
-    page = MagicMock()
-    page.on = MagicMock()
-    page.remove_listener = MagicMock()
-    page.goto = AsyncMock()
-
+    page = _CopilotPage({_CHAT_URL: [(_TOKEN_REQUEST, "refreshed_token")]})
     authenticator._page = page
 
     try:
         with (
-            patch.object(
-                authenticator,
-                "_wait_for_token_async",
-                new=AsyncMock(return_value="refreshed_token"),
-            ),
             patch.object(
                 authenticator,
                 "_minimize_browser_window_async",
@@ -1065,8 +1118,7 @@ async def test_capture_access_token_async_reuses_existing_page() -> None:
 
     assert result == "refreshed_token"
     page.goto.assert_awaited_once_with("https://m365.cloud.microsoft/chat")
-    page.on.assert_called_once()
-    page.remove_listener.assert_called_once()
+    assert page.listeners == {}
     minimize.assert_awaited_once_with(page=page)
 
 
@@ -1320,60 +1372,6 @@ async def test_close_async_closes_resources_on_browser_thread() -> None:
     assert cleanup_thread_id == owner_thread_id
 
 
-@pytest.mark.parametrize(
-    ("websocket_base_url", "websocket_prefix"),
-    [
-        (
-            "wss://substrate.svc.cloud.microsoft/m365Copilot/ChatHub",
-            "wss://substrate.svc.cloud.microsoft/M365COPILOT/chathub",
-        ),
-        (
-            "wss://substrate.svc.cloud.microsoft/M365COPILOT/sTrEaMhUb",
-            "wss://substrate.svc.cloud.microsoft/m365Copilot/StreamHub",
-        ),
-        ("wss://copilot.example/CuStOm/HuB", "wss://copilot.example/custom/hub"),
-    ],
-)
-def test_extract_access_token_uses_custom_prefix(
-    *,
-    websocket_base_url: str,
-    websocket_prefix: str,
-) -> None:
-    authenticator = BrowserSessionCopilotAuthenticator(websocket_base_url=websocket_base_url)
-
-    assert (
-        authenticator._extract_access_token_from_websocket_url(
-            websocket_url=f"{websocket_prefix}/user@tenant?access_token=MiXeD-Token",
-        )
-        == "MiXeD-Token"
-    )
-    assert (
-        authenticator._extract_access_token_from_websocket_url(
-            websocket_url=f"{websocket_prefix}Other/user@tenant?access_token=MiXeD-Token",
-        )
-        is None
-    )
-    assert (
-        authenticator._extract_access_token_from_websocket_url(
-            websocket_url="wss://substrate.svc.cloud.microsoft/m365Copilot/OtherHub/user@tenant?access_token=MiXeD-Token",
-        )
-        is None
-    )
-
-
-@pytest.mark.parametrize("base_path", ["m365Copilot/", "m365Copilot/Chathub/", "M365COPILOT/CHATHUB///"])
-def test_extract_access_token_accepts_trailing_slash_in_base_url(base_path: str) -> None:
-    authenticator = BrowserSessionCopilotAuthenticator(
-        websocket_base_url=f"wss://substrate.svc.cloud.microsoft/{base_path}",
-    )
-
-    result = authenticator._extract_access_token_from_websocket_url(
-        websocket_url=("wss://substrate.svc.cloud.microsoft/m365Copilot/Chathub/user@tenant?access_token=test-token"),
-    )
-
-    assert result == "test-token"
-
-
 async def test_get_token_async_rejects_new_token_within_expiry_buffer() -> None:
     authenticator = BrowserSessionCopilotAuthenticator(
         expiry_buffer_seconds=300,
@@ -1503,7 +1501,7 @@ async def test_capture_on_browser_loop_cleans_up_on_cancellation() -> None:
         await authenticator._capture_access_token_on_browser_loop_async()
 
     close_resources.assert_awaited_once()
-    page.remove_listener.assert_called_once()
+    assert page.remove_listener.call_count == 2
 
 
 @pytest.mark.parametrize(

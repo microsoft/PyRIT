@@ -1,8 +1,25 @@
 import type { CSSProperties } from 'react'
 
-import { Dialog, DialogSurface, FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { Dialog, DialogSurface, FluentProvider, makeStyles, webLightTheme } from '@fluentui/react-components'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+
+const useHiddenStyles = makeStyles({
+  display: { display: 'none' },
+  opacity: { opacity: 0 },
+  visibility: { visibility: 'hidden' },
+})
+
+describe('generated styles', () => {
+  it.each(['display', 'opacity', 'visibility'] as const)('should hide elements by their %s class', (property) => {
+    function Hidden(): React.ReactElement {
+      return <p className={useHiddenStyles()[property]}>Hidden text</p>
+    }
+    render(<Hidden />)
+
+    expect(screen.getByText('Hidden text')).not.toBeVisible()
+  })
+})
 
 describe('JSDOM focus layout', () => {
   beforeEach(() => {
