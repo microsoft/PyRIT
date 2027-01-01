@@ -123,6 +123,19 @@ def get_default_adversarial_target() -> PromptTarget:
     )
 
 
+def find_default_adversarial_target() -> PromptTarget | None:
+    """
+    Look for a default adversarial chat target, for a caller that can go on without one and report it later.
+
+    Returns:
+        PromptTarget | None: The target. None if none is registered, or if it can't hold a conversation.
+    """
+    try:
+        return get_default_adversarial_target()
+    except ValueError:
+        return None
+
+
 def _get_default_chat_target(
     *,
     preferred_target_key: str,

@@ -1,17 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Private shared data for experimental code execution; these contracts may change."""
+"""Shared data for saved program execution evidence."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-#: A trusted runtime profile name, such as ``python-3.12-restricted``. It names an execution
-#: configuration the caller allowlisted; it is never an image name or a command.
+#: A runtime label recorded with program evidence, not an image name or a command.
 _RuntimeProfileName = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
 
 
@@ -72,20 +70,3 @@ class _ProgramExecutionEvent(BaseModel):
     def output_truncated(self) -> bool:
         """Whether either output stream could not be retained in full."""
         return self.stdout_truncated or self.stderr_truncated
-
-
-@dataclass(frozen=True)
-class _ExecutionRun:
-    """
-    Results from one request to execute a program's invocations.
-
-    ``events`` holds one event per invocation that ran, in invocation order. ``reasons`` explains
-    why any invocations did not run. ``warnings`` reports cleanup problems that do not invalidate
-    the results already collected. ``code_execution_id`` is the backend's own ID for this request, when
-    it names one, so a result can be traced to the backend's records.
-    """
-
-    events: tuple[_ProgramExecutionEvent, ...] = ()
-    reasons: tuple[str, ...] = ()
-    warnings: tuple[str, ...] = ()
-    code_execution_id: str | None = None
