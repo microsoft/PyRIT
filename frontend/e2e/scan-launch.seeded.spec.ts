@@ -4,6 +4,7 @@ import path from 'node:path'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
 import type { RunScenarioRequest, ScenarioRunSummary, TargetListResponse } from '../src/types'
+import { openAccordion } from './_accordion'
 import { compatibilityHeaders } from './_compatibility'
 import { waitForAppReady } from './_runtime'
 
@@ -99,7 +100,7 @@ for (const width of [1280, 390]) {
     await expect(techniqueModule).toHaveAttribute('aria-expanded', 'false')
     await expect(page.getByRole('table')).toHaveCount(0)
 
-    await techniqueModule.click()
+    await openAccordion(techniqueModule, page.getByTestId('scenario-module-technique').locator('.fui-AccordionPanel'))
     await expect(page).toHaveURL('/scanner/launch?open=technique')
     const row = page.getByTestId('scenario-card-technique.execute')
     await expect(row.getByRole('link', { name: 'execute', exact: true })).toHaveAttribute('title', 'technique.execute')
@@ -125,7 +126,10 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/scanner/launch')
     await waitForAppReady(page)
-    await page.getByRole('button', { name: /^Other scenarios/ }).click()
+    await openAccordion(
+      page.getByRole('button', { name: /^Other scenarios/ }),
+      page.getByTestId('scenario-module-other-scenarios').locator('.fui-AccordionPanel'),
+    )
     const listUrl = page.url()
     const row = page.getByTestId('scenario-card-browser_offline')
     const description = row.getByTestId('scenario-description-browser_offline').locator('xpath=..')
