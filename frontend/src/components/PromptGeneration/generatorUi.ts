@@ -1,3 +1,5 @@
+import type { ComponentType } from 'react'
+
 import type { PromptGenerationDetail, PromptGeneratorDescriptor, TargetInstance } from '@/types'
 
 /** Initial values for a generator form, from a template, an earlier generation, or a stored dataset. */
@@ -22,6 +24,35 @@ export interface PromptGenerationFormProps {
   readonly seed: PromptGenerationFormSeed
   /** True while generator metadata reloads; the form keeps its input but can't submit. */
   readonly metadataRefreshing?: boolean
+}
+
+export interface GeneratorFieldsProps<Draft> {
+  readonly value: Draft
+  readonly disabled: boolean
+  /** How each field puts its label, as Fluent means it. A scenario's tray puts labels to the left. */
+  readonly orientation?: 'horizontal' | 'vertical'
+  readonly onChange: (value: Draft) => void
+}
+
+/** One line of a preview: what a setting is, and what it says. */
+export type PreviewLine = readonly [label: string, value: string]
+
+/** A generator's own settings, written once for every page that shows them. */
+export interface GeneratorFields<Draft = unknown> {
+  /** The heading over the fields on the Datasets page. */
+  readonly title: string
+  /** The fields as a saved request fills them, or as a new form starts. */
+  readonly draft: (saved?: Record<string, unknown>) => Draft
+  /** The request the fields make, or null with every reason they don't make one. */
+  readonly parse: (draft: Draft) => { request: Record<string, unknown> | null, errors: string[] }
+  /** The settings as labels and values, for a run preview. */
+  readonly preview: (draft: Draft) => PreviewLine[]
+  readonly Fields: ComponentType<GeneratorFieldsProps<Draft>>
+}
+
+/** Pages keep a draft without knowing what is in it, and pass it back only to the generator that made it. */
+export function generatorFields<Draft>(fields: GeneratorFields<Draft>): GeneratorFields {
+  return fields as unknown as GeneratorFields
 }
 
 export interface PromptGenerationReviewProps {

@@ -196,4 +196,4 @@ async def test_sql_server_plans_each_page_read_for_its_dataset(
     await sqlite_instance.get_seed_group_page_async(dataset_names=["stored", "other"], limit=5)
     planned = [str(read.compile(dialect=mssql.dialect())).endswith("OPTION (RECOMPILE)") for read in statements]
     # A page across datasets can name thousands of them, which SQL Server is slow to plan each time.
-    assert planned == [True, True, False, False]
+    assert planned == [True, False]

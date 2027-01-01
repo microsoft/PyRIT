@@ -89,4 +89,22 @@ describe('RegistryIdentityRow', () => {
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
     expect(toggle).toHaveFocus()
   })
+
+  it('should show name indicators beside the name rather than on a line of their own', () => {
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <Table><TableBody>
+          <RegistryIdentityRow name="adversarial_chat" identity={IDENTITY} columns={1} expanded={false} onToggle={jest.fn()}
+            nameContent={<span data-testid="badge">Adversarial</span>} />
+        </TableBody></Table>
+      </FluentProvider>,
+    )
+    const toggle = screen.getByRole('button', { name: 'Identity for adversarial_chat' })
+    const badgeWrapper = screen.getByTestId('badge').parentElement as HTMLElement
+    // Same flex line as the name, not a block of its own in the cell.
+    expect(toggle.parentElement?.tagName).not.toBe('TD')
+    expect(badgeWrapper.tagName).toBe('SPAN')
+    expect(badgeWrapper.parentElement).toBe(toggle.parentElement)
+    expect(toggle.nextElementSibling).toBe(badgeWrapper)
+  })
 })

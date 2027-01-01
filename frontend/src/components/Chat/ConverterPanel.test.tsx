@@ -24,17 +24,17 @@ jest.mock('@/components/Registry/CreateConverterDialog', () => ({
   __esModule: true,
   default: ({
     open,
-    onCreated,
+    job,
     onClose,
   }: {
     open: boolean
-    onCreated: (converterId: string, isCurrentOpening: boolean) => void
+    job: { onCreated: (converterId: string, isCurrentOpening: boolean) => void }
     onClose: () => void
   }) => {
     if (!open) return null
-    mockPendingCreate = onCreated
+    mockPendingCreate = job.onCreated
     return <>
-      <button onClick={() => onCreated('new-converter', true)}>Complete converter creation</button>
+      <button onClick={() => job.onCreated('new-converter', true)}>Complete converter creation</button>
       <button onClick={onClose}>Dismiss converter creation</button>
     </>
   },

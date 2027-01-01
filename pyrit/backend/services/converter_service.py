@@ -69,11 +69,9 @@ from pyrit.registry import (
     SavedEntryBuilder,
     SavedEntryWrite,
     check_saved_name_available,
-    copied_entry_name,
     creator_metadata,
     delete_registry_entry_async,
     get_class_saveability,
-    prepare_saved_copy_params_async,
     prepare_saved_params_async,
     record_private_references,
     register_saved_entry,
@@ -352,10 +350,12 @@ class ConverterService:
                 raise ValueError("name is required when register=true")
             self._registry.instances.validate_name_available(request.name)
         source = (
-            self._resolve_copy_source(converter_type=request.type, source_spec=request.source)
+            self._registry.resolve_source(name=request.source.source_name, identifier_hash=request.source.source_hash)
             if request.source
             else None
         )
+        if source is not None and type(source) is not self._registry.get_class(request.type):
+            raise ValueError("The source converter type does not match the requested type")
         params, owned_paths = await self._persist_data_uri_params_async(
             converter_type=request.type,
             params=request.source.params if request.source else request.params,
@@ -427,27 +427,19 @@ class ConverterService:
             Any: The built converter.
 
         Raises:
-            ValueError: If the converter type is not found, a copy's converter isn't registered as named, a parameter
-                is invalid, or the request holds an uploaded file.
+            ValueError: If the converter type is not found, a parameter is invalid, or the request holds an uploaded
+                file.
         """
         if request.type not in self._registry:
             raise ValueError(f"Converter type '{request.type}' not found")
-        source = (
-            self._resolve_copy_source(converter_type=request.type, source_spec=request.source)
-            if request.source
-            else None
-        )
-        requested = request.source.params if request.source else request.params
         try:
-            left_empty = self._refuse_saved_uploads(converter_type=request.type, params=requested)
+            left_empty = self._refuse_saved_uploads(converter_type=request.type, params=request.params)
         except NotSaveableError as error:
             # Only a saved recipe is built here, so the advice to create it without saving doesn't apply.
             raise ValueError(error.cause) from error
         return await self._construct_async(
             converter_type=request.type,
-            params={name: None if name in left_empty else value for name, value in requested.items()},
-            source=source,
-            source_spec=request.source,
+            params={name: None if name in left_empty else value for name, value in request.params.items()},
         )
 
     async def check_saveability_async(self, *, request: ConverterSaveabilityRequest) -> SaveabilityResponse:
@@ -528,8 +520,7 @@ class ConverterService:
             SavedEntryWrite: The recipe as written, and whether the converter runs.
 
         Raises:
-            ValueError: If the converter type is not found, the converter a copy copies changed, or a parameter is
-                invalid.
+            ValueError: If the converter type is not found or a parameter is invalid.
             NotSaveableError: If the converter would hold a credential or use an uploaded file, or names a Temporary
                 entry.
             SavedEntryConflictError: If an entry other than the saved converter has the name, or the new settings
@@ -577,17 +568,6 @@ class ConverterService:
             SavedEntryConflictError: If a saved or registered converter already has the name.
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
-        if request.source is not None:
-            return await self._save_converter_copy_async(
-                name=name,
-                request=request,
-                source_spec=request.source,
-                private_references=private_references,
-                owner=owner,
-                recipes_source=recipes_source,
-                expected_version=expected_version,
-                build_unregistered=build_unregistered,
-            )
         converter_cls, params = await self._prepare_saved_params_async(
             converter_type=request.type, params=request.params
         )
@@ -602,83 +582,6 @@ class ConverterService:
             name=name,
             recipe=ComponentRecipe(
                 class_module=converter_cls.__module__, class_name=request.type, params=params, owner=owner
-            ),
-            source=recipes_source,
-            register=lambda metadata, replacing: register_saved_entry(
-                instances=self._registry.instances,
-                instance=converter_obj,
-                name=name,
-                metadata={**creator, **metadata},
-                replacing=replacing,
-            ),
-            expected_version=expected_version,
-            instance=converter_obj,
-            build_unregistered=build_unregistered,
-        )
-        return converter, written
-
-    async def _save_converter_copy_async(
-        self,
-        *,
-        name: str,
-        request: CreateConverterRequest,
-        source_spec: SourceInstanceSpec,
-        private_references: dict[str, str],
-        owner: SavedEntryOwner | None,
-        recipes_source: str | None,
-        expected_version: str | None = None,
-        build_unregistered: SavedEntryBuilder | None = None,
-    ) -> tuple[ConverterInstance, SavedEntryWrite]:
-        """
-        Build a copy of a registered converter with the requested changes, save it, then register it as saved.
-
-        The recipe names the copied converter and holds only the changes, so the copy is rebuilt from that converter
-        at every start and keeps where it sends requests and how it signs in. An optional file the changes leave
-        empty is saved as None, so the copy comes back without its source's file.
-
-        Returns:
-            tuple[ConverterInstance, SavedEntryWrite]: The saved copy, and what the save wrote.
-
-        Raises:
-            NotSaveableError: If the copied converter is Temporary, or a change holds a credential, names a Temporary
-                entry, or is an uploaded file.
-            SavedEntryConflictError: If a saved or registered converter already has the name.
-            SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
-            ValueError: If the copied converter changed, isn't the requested type, or the changes are invalid.
-        """
-        converter_cls = self._registry.get_class(request.type)
-        # A copy can't change its source's connection settings even unsaved, so that refusal comes first: the
-        # refusals below say the copy can still be created without saving it.
-        source = self._resolve_copy_source(converter_type=request.type, source_spec=source_spec)
-        left_empty = self._refuse_saved_uploads(converter_type=request.type, params=source_spec.params)
-        changes = {name: None if name in left_empty else value for name, value in source_spec.params.items()}
-        source_name = copied_entry_name(registry=self._registry, kind=RegistryRecipeKind.CONVERTERS, source=source)
-        check_saved_name_available(instances=self._registry.instances, name=name, expected_version=expected_version)
-        converter_obj = await self._construct_async(
-            converter_type=request.type, params=changes, source=source, source_spec=source_spec
-        )
-        # The library refuses any file parameter a recipe sets, even an empty one, so the emptied ones skip its checks
-        # and are saved as None, which names no file.
-        params = await prepare_saved_copy_params_async(
-            registry=self._registry,
-            type_name=request.type,
-            cls=converter_cls,
-            params={name: value for name, value in changes.items() if name not in left_empty},
-        )
-        params |= dict.fromkeys(sorted(left_empty))
-        converter = self._build_instance_from_object(
-            converter_id=name, converter_obj=converter_obj, origin=RegistryEntryOrigin.SAVED
-        )
-        creator = creator_metadata(name=name, requested_private=request.private, private_references=private_references)
-        written = await save_then_register_async(
-            kind=RegistryRecipeKind.CONVERTERS,
-            name=name,
-            recipe=ComponentRecipe(
-                class_module=converter_cls.__module__,
-                class_name=request.type,
-                params=params,
-                source=source_name,
-                owner=owner,
             ),
             source=recipes_source,
             register=lambda metadata, replacing: register_saved_entry(
@@ -841,23 +744,6 @@ class ConverterService:
         if any(parameter.required for parameter in self._upload_params(converter_type=converter_type).values()):
             return "It needs an uploaded file, which saved converters can't keep yet."
         return None
-
-    def _resolve_copy_source(self, *, converter_type: str, source_spec: SourceInstanceSpec) -> Any:
-        """
-        Find the converter a copy is made from, and refuse a copy that can't be made, saved or not.
-
-        Returns:
-            Any: The registered converter to copy.
-
-        Raises:
-            ValueError: If the converter is no longer registered as shown, isn't the requested type, or a change sets
-                a connection setting a copy keeps from its source.
-        """
-        source = self._registry.resolve_source(name=source_spec.source_name, identifier_hash=source_spec.source_hash)
-        if type(source) is not self._registry.get_class(converter_type):
-            raise ValueError("The source converter type does not match the requested type")
-        self._registry.refuse_copy_locked_changes(source=source, params=source_spec.params)
-        return source
 
     async def _construct_async(
         self,

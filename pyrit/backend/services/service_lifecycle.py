@@ -22,6 +22,7 @@ from pyrit.backend.services.scenario_suite_execution_service import (
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.target_service import get_target_service
 from pyrit.backend.services.technique_service import get_technique_service
+from pyrit.setup.background_initializers import stop_background_work_async
 
 
 def outstanding_estimates() -> int:
@@ -48,6 +49,8 @@ async def close_services_async() -> None:
     """Close existing resources, then invalidate cached registry and memory references."""
     errors: list[BaseException] = []
     for operation_name, close in (
+        # First, while the memory and registries they use are still open.
+        ("background initializers and capability detection", stop_background_work_async),
         ("cached backend services", _close_cached_services_async),
         ("analytics service", close_analytics_service_async),
     ):

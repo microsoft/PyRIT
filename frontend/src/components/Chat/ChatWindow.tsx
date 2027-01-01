@@ -854,13 +854,6 @@ export default function ChatWindow({
     }
   }
 
-  // Clear a retained system prompt when switching to a target that can't use it,
-  // so it isn't silently dropped on send. Preserved across supporting targets to
-  // keep the A/B-testing workflow intact.
-  if (activeTarget && !supportsSystemPrompt && systemPrompt) {
-    setSystemPrompt('')
-  }
-
   const isFindingActionDisabled = Boolean(readConversationById || editDraft !== null || !attackResultId || !activeConversationId
     || isEvidenceUnavailable || isLoadingAttack || isLoadingMessages || awaitingConversationLoad || isTranscriptIncomplete)
 
@@ -2354,6 +2347,10 @@ export default function ChatWindow({
           sendDisabled={sendDisabledReasons.length > 0}
           sendDisabledReasons={sendDisabledReasons}
           repeatDisabledReason={repeatDisabledReason}
+          hasUnappliedPipeline={converters.inputs.some((piece: ConverterInputPiece) => (
+            Boolean(piece.value || piece.file) && !activePieceConversions[piece.id]
+            && (converters.pipelines[piece.pieceType]?.length ?? 0) > 0
+          ))}
           conversionRevisionKey={conversionRevisionKey}
           disabledReasons={inputDisabledReasons}
           targetErrorReason={hasProcessingError ? TARGET_ERROR_LOCK_REASON : undefined}
