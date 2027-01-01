@@ -180,3 +180,13 @@ async def test_html_conversation_memory_printer_writes_file_sink(sqlite_instance
     content = out_path.read_text(encoding="utf-8")
     assert "<!DOCTYPE html>" in content
     assert "persisted message" in content
+
+
+async def test_html_labels_undetermined_inline_score_async() -> None:
+    piece = _piece(role="assistant", original="reply")
+    score = _score(piece_id=str(piece.id))
+    score.set_value(None)
+    printer = HtmlConversationPrinter(source=_StubSource({str(piece.id): [score]}))
+    rendered = await printer.render_async([Message(message_pieces=[piece])], include_scores=True)
+    assert "score: MockScorer = undetermined" in rendered
+    assert "because" in rendered
