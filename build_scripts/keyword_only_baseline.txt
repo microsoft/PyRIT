@@ -51,7 +51,6 @@ pyrit.backend.routes.scenarios:list_scenarios
 pyrit.backend.routes.scenarios:start_scenario_run
 pyrit.backend.routes.scorers:list_scorers
 pyrit.backend.routes.scores:create_manual_score
-pyrit.backend.routes.targets:detect_capabilities_async
 pyrit.backend.routes.targets:list_targets
 pyrit.backend.routes.techniques:validate_technique_edit_async
 pyrit.backend.services.dataset_upload_service:_DatasetMultipartParser.on_part_data
@@ -119,7 +118,7 @@ pyrit.prompt_target.openai.openai_video_target:OpenAIVideoTarget._construct_mess
 pyrit.registry.components.initializer_registry:InitializerRegistry._build_metadata
 pyrit.registry.components.scenario_registry:ScenarioRegistry._build_metadata
 pyrit.registry.registry:Registry._build_metadata
-pyrit.scenario.core.scenario_technique:ScenarioTechnique.__new__
+pyrit.scenario.attack_techniques.scenario_technique:ScenarioTechnique.__new__
 pyrit.scenario:_ScenarioAliasFinder.find_spec
 pyrit.score.scorer:Scorer.scale_value_float
 pyrit.score.scorer_evaluation.krippendorff:krippendorff_alpha

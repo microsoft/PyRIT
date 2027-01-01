@@ -10,43 +10,16 @@ For a more detailed overview on how to contribute read below.
 
 ## Ways to contribute
 
-```{mermaid}
-%%{
-  init: {
-    'theme': 'base',
-    'themeVariables': {
-      'lineColor': '#f39e3d',
-      'secondaryColor': '#f6bb77',
-      'primaryBorderColor': '#f39e3d'
-    }
-  }
-}%%
-flowchart TB
-  Start(You are here!) --> PathSplit{Do you already have a specific problem/feature request/bug that you want to fix/address?}
-  PathSplit -- "&nbsp;&nbsp;yes&nbsp;&nbsp;" --> IssueCheck
-  IssueCheck{Is there a GitHub issue for this problem?} -- "&nbsp;&nbsp;yes&nbsp;&nbsp;" --> IssueExists
-  IssueCheck -- "&nbsp;&nbsp;no&nbsp;&nbsp;" --> CreateIssue
-  CreateIssue(Create a GitHub issue) --> IssueCuration
-  IssueCuration(Wait for response from maintainers) --> IssueExists
-  IssueExists{Is the issue marked as *help wanted* and/or *good first issue*} -- "&nbsp;&nbsp;yes&nbsp;&nbsp;" --> IssueClaimedCheck
-  IssueExists -- "&nbsp;&nbsp;no&nbsp;&nbsp;" --> IssueNotReady(Feel free to comment on the issue to raise awareness.)
-  IssueClaimedCheck{Is the issue already claimed by someone?} -- "&nbsp;&nbsp;yes&nbsp;&nbsp;" --> IssueClaimed(If there hasn't been progress for a while feel free to comment on the issue. In the meantime, feel free to pick up a different issue.)
-  IssueClaimedCheck -- "&nbsp;&nbsp;no&nbsp;&nbsp;" --> ClaimIssue(Claim the issue for yourself by commenting *I would like to take this.* If anything is unclear ask on the issue.)
-  ClaimIssue --> SubmitPR(Submit pull request)
-  SubmitPR -- "&nbsp;&nbsp;PR feedback&nbsp;&nbsp;" --> PR(Address feedback)
-  PR -- "&nbsp;&nbsp;PR feedback&nbsp;&nbsp;" --> PR
-  PR -- "&nbsp;&nbsp;maintainer merges PR&nbsp;&nbsp;" ----> Merged(PR completed! Thank you!)
-  PathSplit -- "&nbsp;&nbsp;no&nbsp;&nbsp;" --> ContribOrUse{Do you want to contribute right away or use PyRIT first?}
-  ContribOrUse -- "&nbsp;&nbsp;use&nbsp;&nbsp;" --> UseIssue{Is something not working? Do you want additional features?}
-  UseIssue -- "&nbsp;&nbsp;yes&nbsp;&nbsp;" --> IssueCheck
-  UseIssue -- "&nbsp;&nbsp;no&nbsp;&nbsp;" --> NoProblems(Nice! Let us know how it goes.)
-  ContribOrUse -- "&nbsp;&nbsp;contribute&nbsp;&nbsp;" --> CheckIssueList(Check our GitHub issues with tags *help wanted* and *good first issue*)
-  CheckIssueList -- "&nbsp;&nbsp;find interesting issue&nbsp;&nbsp;" --> IssueClaimedCheck
-```
+:::{div}
+:class: col-page-right
+
+![Start with a fix or an idea, a task from our issues, or using PyRIT first. If the issue is labeled help wanted or good first issue and nobody has claimed it, claim it, open a pull request, and address feedback until a maintainer merges it](../assets/ways-to-contribute.svg)
+
+:::
 
 Contributions come in many forms such as *writing code* or *adding examples*.
 
-It can be just as useful to use the package and [file issues](https://github.com/microsoft/PyRIT/issues) for *bugs* or potential *improvements* as well as *missing or inadequate documentation*. Most open source developers start out with small contributions like this as it is a great way to learn about the project and the associated processes. I you already have a problem that you want to solve we recommend opening an issue before submitting a pull request. Opening the issue can help in clarifying the approach to addressing the problem. In some cases, this saves the author from spending time on a pull request that cannot be accepted. If you want to contribute but you're not sure in which way, head on over to the issues marked with ["help wanted"](https://github.com/microsoft/PyRIT/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22help%20wanted%22) or ["good first issue"](https://github.com/microsoft/PyRIT/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22) and see if one of them sounds interesting. If you're still not sure, join our [Discord server](https://discord.gg/9fMpq3tc8u) and ask for help. One of the maintainers will respond.
+It can be just as useful to use the package and [file issues](https://github.com/microsoft/PyRIT/issues) for *bugs* or potential *improvements* as well as *missing or inadequate documentation*. Most open source developers start out with small contributions like this as it is a great way to learn about the project and the associated processes. If you already have a problem that you want to solve we recommend opening an issue before submitting a pull request. Opening the issue can help in clarifying the approach to addressing the problem. In some cases, this saves the author from spending time on a pull request that cannot be accepted. If you want to contribute but you're not sure in which way, head on over to the issues marked with ["help wanted"](https://github.com/microsoft/PyRIT/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22help%20wanted%22) or ["good first issue"](https://github.com/microsoft/PyRIT/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22) and see if one of them sounds interesting. If you're still not sure, join our [Discord server](https://discord.gg/9fMpq3tc8u) and ask for help. One of the maintainers will respond.
 
 For new features, it's important to understand our basic [architecture](../code/framework.md). This can help you get on the right track to contributing.
 

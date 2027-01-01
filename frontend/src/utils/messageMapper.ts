@@ -95,8 +95,15 @@ export function subscribeAttachmentUpload(
   }
 }
 
-export async function uploadedFileValue(file: File): Promise<string> {
-  const outcome = await startAttachmentUpload(file)
+/**
+ * The staged value of a file, uploading it unless a recent upload of the same file can be reused.
+ *
+ * A failed upload is kept until the file is picked again, so `retryFailed` uploads that file again.
+ * A file that uploaded fine is reused while its upload is valid.
+ */
+export async function uploadedFileValue(file: File, retryFailed = false): Promise<string> {
+  const failed = ATTACHMENT_UPLOADS.get(file)?.outcome?.status === 'failed'
+  const outcome = await startAttachmentUpload(file, retryFailed && failed)
   if (outcome.status === 'failed') throw new Error(`Upload failed for ${file.name}: ${outcome.detail}`)
   return outcome.value
 }
@@ -357,6 +364,21 @@ function pieceToError(piece: BackendMessagePiece): MessageError | undefined {
   return undefined
 }
 
+/** PyRIT records provider usage once, on the first response piece. */
+function responseTokenUsage(metadata?: Record<string, unknown> | null): string {
+  const read = (key: string): number | undefined => {
+    const value = metadata?.[key]
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  }
+  const total = read('token_usage_total_tokens')
+  const parts = [
+    ['input', read('token_usage_input_tokens')],
+    ['output', read('token_usage_output_tokens')],
+  ].filter(([, count]) => count !== undefined).map(([label, count]) => `${label}: ${count}`).join(', ')
+  if (total !== undefined) return `Tokens: ${total}${parts ? ` (${parts})` : ''}`
+  return parts ? `Tokens (${parts})` : ''
+}
+
 /**
  * Convert a single backend Message DTO to a frontend Message for rendering.
  */
@@ -467,6 +489,9 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     ? msg.role
     : 'user'
 
+  const metadata = msg.message_pieces[0]?.prompt_metadata
+  const tokenUsageDetails = role === 'assistant' ? responseTokenUsage(metadata) : ''
+
   const convertedContent = textParts.join('\n')
   const originalContent = originalTextParts.join('\n')
 
@@ -479,7 +504,8 @@ export function backendMessageToFrontend(msg: BackendMessage): Message {
     role: role as Message['role'],
     content: convertedContent,
     timestamp: msg.created_at,
-    ...(role === 'user' || role === 'assistant' ? generationDisplay(msg.message_pieces[0]?.prompt_metadata) : {}),
+    ...(role === 'user' || role === 'assistant' ? generationDisplay(metadata) : {}),
+    ...(tokenUsageDetails ? { tokenUsageDetails } : {}),
     attachments: attachments.length > 0 ? attachments : undefined,
     displayPieces: displayPieces.length > 0 ? displayPieces : undefined,
     error,

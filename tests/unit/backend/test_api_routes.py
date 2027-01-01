@@ -53,24 +53,23 @@ from pyrit.backend.models.targets import TargetTypeResponse
 from pyrit.backend.routes import version as version_routes
 from pyrit.backend.routes.common import parse_label_query_params, saved_entry_owner_from_request
 from pyrit.backend.routes.scores import _get_user_identifier
-from pyrit.backend.services import AttackService, get_converter_service
+from pyrit.backend.services import AttackService
 from pyrit.backend.services.attack_service import AttackObjectiveConflictError
 from pyrit.backend.services.chat_scoring_service import ChatScoringError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
-from pyrit.converter import SearchReplaceConverter
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_interface import AttackStateConflictError
 from pyrit.models import AttackOutcome, ConverterIdentifier, MessagePiece, Score, TargetCapabilities, TargetIdentifier
-from pyrit.models.catalog import RegistryEntryOrigin, SavedEntryOwner, ServerCredential, TargetInstance
+from pyrit.models.catalog import SavedEntryOwner, ServerCredential, TargetInstance
 from pyrit.registry import (
-    ConverterRegistry,
     NotSaveableError,
     RegistryEntryChangedError,
     RegistryEntryInUseError,
     SavedEntryConflictError,
     SavedEntryStorageError,
+    TargetRegistry,
 )
-from pyrit.registry.instance_registry import registration_origin
+from unit.mocks import MockAgentTarget
 
 
 def _make_message_view(*, role: str = "user", value: str = "hello", sequence: int = 1) -> MessageView:
@@ -443,6 +442,88 @@ class TestAttackRoutes:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "outside the allowed results directory" in response.json()["detail"]
         store.assert_not_awaited()
+
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize("value", ["pics/dog1.png", "data:image/png;base64,@@@@", "aW1h\u00a0Z2U="])
+    def test_create_attack_non_base64_media_returns_400(self, *, client: TestClient, value: str) -> None:
+        """Media that is neither a stored file nor base64 is rejected instead of saved as a junk file."""
+        service = AttackService()
+        with (
+            patch("pyrit.backend.routes.attacks.get_attack_service", return_value=service),
+            patch.object(service._memory, "add_conversation_branches_to_attack_async", new_callable=AsyncMock) as store,
+        ):
+            response = client.post(
+                "/api/attacks",
+                json={
+                    "prepended_conversation": [
+                        {"role": "user", "pieces": [{"data_type": "image_path", "original_value": value}]}
+                    ]
+                },
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "Invalid image_path value" in response.json()["detail"]
+        store.assert_not_awaited()
+
+    def test_create_attack_conflict_returns_409(self, client: TestClient) -> None:
+        """An attack state conflict must return 409 Conflict rather than 404."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.create_attack_async = AsyncMock(
+                side_effect=AttackStateConflictError("The attack could not be created")
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.post("/api/attacks", json={"objective": "conflict"})
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert "could not be created" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
+        ("source_name", "expected_status", "detail"),
+        [
+            ("agent", status.HTTP_400_BAD_REQUEST, "Source instance 'agent' has changed"),
+            ("not registered", status.HTTP_400_BAD_REQUEST, "Source instance 'not registered' has changed"),
+            ("gone", status.HTTP_404_NOT_FOUND, "Source instance 'gone' is missing or ambiguous"),
+        ],
+        ids=["changed", "changed-with-misleading-name", "missing"],
+    )
+    def test_create_attack_separates_changed_from_missing_target(
+        self,
+        *,
+        client: TestClient,
+        agent_target: MockAgentTarget,
+        source_name: str,
+        expected_status: int,
+        detail: str,
+    ) -> None:
+        """The real service's messages answer 400 for a changed target and 404 for a missing one."""
+        TargetRegistry.get_registry_singleton().instances.register(agent_target, name="not registered")
+        binding = {"source_name": source_name, "source_hash": "stale", "temperature": 0.5, "effective_hash": "stale"}
+
+        response = client.post("/api/attacks", json={"target_binding": binding})
+
+        assert response.status_code == expected_status
+        assert response.json()["detail"] == detail
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "The selected target is no longer registered",
+            "The attack target is not registered. Choose New attack without a target.",
+        ],
+    )
+    def test_create_attack_missing_target_variants_return_404(self, client: TestClient, message: str) -> None:
+        """A target that disappears while the attack is created still answers 404 Not Found."""
+        with patch("pyrit.backend.routes.attacks.get_attack_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.create_attack_async = AsyncMock(side_effect=ValueError(message))
+            mock_get_service.return_value = mock_service
+
+            response = client.post("/api/attacks", json={"target_registry_name": "missing"})
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["detail"] == message
 
     def test_get_attack_success(self, client: TestClient) -> None:
         """Test getting an attack by ID."""
@@ -1783,7 +1864,7 @@ class TestTargetRoutes:
             assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_list_targets_includes_target_specific_params(self, client: TestClient) -> None:
-        """Test that target_specific_params (e.g. reasoning_effort) are included in list response."""
+        """Test that target_specific_params (e.g. reasoning_summary) are included in list response."""
         with patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service:
             mock_service = MagicMock()
             mock_service.list_targets_async = AsyncMock(
@@ -1796,10 +1877,10 @@ class TestTargetRoutes:
                                 endpoint="https://api.openai.com",
                                 model_name="o3",
                                 temperature=1.0,
+                                reasoning_effort="high",
                             ),
                             capabilities=TargetCapabilities(supports_multi_turn=True),
                             target_specific_params={
-                                "reasoning_effort": "high",
                                 "reasoning_summary": "auto",
                                 "max_output_tokens": 4096,
                             },
@@ -1815,7 +1896,7 @@ class TestTargetRoutes:
             assert response.status_code == status.HTTP_200_OK
             data = response.json()
             target = data["items"][0]
-            assert target["target_specific_params"]["reasoning_effort"] == "high"
+            assert target["identifier"]["reasoning_effort"] == "high"
             assert target["target_specific_params"]["reasoning_summary"] == "auto"
             assert target["target_specific_params"]["max_output_tokens"] == 4096
 
@@ -2205,39 +2286,6 @@ class TestConverterRoutes:
             True,
         )
 
-    def test_create_converter_saves_a_copy_through_the_api(
-        self, client: TestClient, patch_central_database: None, tmp_path: Path
-    ) -> None:
-        # The cached service holds the registry it was made with, so both start from this test's state.
-        get_converter_service.cache_clear()
-        ConverterRegistry.reset_registry_singleton()
-        source = SearchReplaceConverter(pattern="cat", replace="dog")
-        instances = ConverterRegistry.get_registry_singleton().instances
-        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
-            instances.register(source, name="startup_replace")
-        body = {
-            "name": "bird_replace",
-            "type": "SearchReplaceConverter",
-            "persist": True,
-            "source": {
-                "source_name": "startup_replace",
-                "source_hash": source.get_identifier().hash,
-                "params": {"replace": "bird"},
-            },
-        }
-
-        try:
-            with patch.object(client.app.state, "registry_recipes_source", str(tmp_path), create=True):
-                response = client.post("/api/converters", json=body)
-        finally:
-            get_converter_service.cache_clear()
-            ConverterRegistry.reset_registry_singleton()
-
-        assert response.status_code == status.HTTP_201_CREATED, response.text
-        assert response.json()["origin"] == "saved"
-        saved = json.loads((tmp_path / "converters" / "bird_replace.json").read_text())
-        assert (saved["source"], saved["params"]) == ("startup_replace", {"replace": "bird"})
-
     def test_create_converter_records_no_owner_when_not_saving(self, client: TestClient) -> None:
         with (
             patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service,
@@ -2256,6 +2304,10 @@ class TestConverterRoutes:
             ({}, "name is required when register=true"),
             ({"name": "Shift-Two"}, "Invalid registry name"),
             ({"name": "shift", "register": False}, "persist requires register=true"),
+            (
+                {"name": "shift", "source": {"source_name": "caesar", "source_hash": "a" * 64, "params": {}}},
+                "A copy made with source can't be saved",
+            ),
         ],
     )
     def test_create_converter_checks_what_persist_needs(

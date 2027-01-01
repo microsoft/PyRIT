@@ -30,11 +30,19 @@ export const useTargetBadgeStyles = makeStyles({
       outlineOffset: '2px',
     },
   },
+  badgeError: {
+    border: `1px solid ${tokens.colorStatusDangerBorder1}`,
+    backgroundColor: tokens.colorStatusDangerBackground1,
+    color: tokens.colorStatusDangerForeground1,
+  },
   badgeText: {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     minWidth: 0,
+  },
+  badgeTextError: {
+    color: tokens.colorStatusDangerForeground1,
   },
   // Applied to the Fluent Tooltip's `content` slot (the actual surface
   // that renders the white/dark popover with the arrow). Fluent caps

@@ -78,6 +78,7 @@ _Z_90 = 1.645
 _MIN_SUPPORT = 5
 _QUERY_CHUNK_SIZE = 500
 _UNIT_NAME = re.compile(r"(.+?)__[0-9a-f]{64}(?:__.+)?")
+_BASELINE_JUDGE = re.compile(rf"{BASELINE}__judge([0-9]+)")
 
 
 class NotAssertPolicyRunError(ValueError):
@@ -92,7 +93,9 @@ async def compute_assert_policy_metrics_async(
 
     Each effective execution unit (the latest top-level attempt for a planned group and seed group,
     as in ``compute_scenario_statistics``) is one conversation. Rates are reported per technique name,
-    with the baseline separate, and never pooled. Each judge dimension is read independently from the
+    with the baseline separate, and never pooled. When a scorer pool gives a seed group baselines from
+    more than one judge, each judge's baseline is its own ``baseline__judge<N>`` entry, for pool candidate
+    N, so no group counts twice in one baseline. Each judge dimension is read independently from the
     newest ASSERT judge score on the same response; the permissibility split uses the
     ``policy_violation`` judge.
 
@@ -238,9 +241,20 @@ def _select_effective_results(scenario_result: ScenarioResult) -> list[_Effectiv
     """
     plan = load_scenario_run_plan(scenario_result)
     groups = {group.id: group for group in plan.atomic_groups} if plan is not None else {}
+    # A scorer pool can give one seed group a baseline per judge; one row per judge counts each group once.
+    baseline_judges: dict[str, set[int]] = {}
+    for group in groups.values():
+        if group.kind == ScenarioRunPlanGroupKind.BASELINE and group.objective_scorer_binding is not None:
+            for seed_group_id in group.seed_group_ids:
+                baseline_judges.setdefault(seed_group_id, set()).add(group.objective_scorer_binding.candidate_index)
+    baseline_per_judge = any(len(judges) > 1 for judges in baseline_judges.values())
     return [
         _EffectiveResult(
-            technique=_technique(attempt.atomic_attack_name, group=groups.get(unit.atomic_group_id)),
+            technique=_technique(
+                attempt.atomic_attack_name,
+                group=groups.get(unit.atomic_group_id),
+                baseline_per_judge=baseline_per_judge,
+            ),
             objective_id=unit.seed_group_id,
             result=result,
         )
@@ -248,8 +262,11 @@ def _select_effective_results(scenario_result: ScenarioResult) -> list[_Effectiv
     ]
 
 
-def _technique(atomic_attack_name: str, *, group: ScenarioRunPlanAtomicGroup | None) -> str:
+def _technique(atomic_attack_name: str, *, group: ScenarioRunPlanAtomicGroup | None, baseline_per_judge: bool) -> str:
     if group is not None and group.kind == ScenarioRunPlanGroupKind.BASELINE:
+        binding = group.objective_scorer_binding
+        if baseline_per_judge and binding is not None:
+            return f"{BASELINE}__judge{binding.candidate_index}"
         return BASELINE
     if group is not None and group.technique_name:
         return group.technique_name
@@ -437,7 +454,7 @@ def _aggregate(*, scenario_result_id: str, rows: list[_Row]) -> AssertPolicyMetr
     by_technique: dict[str, list[_Row]] = {}
     for row in rows:
         by_technique.setdefault(row.technique, []).append(row)
-    ordered = sorted(by_technique, key=lambda name: (name != BASELINE, name))
+    ordered = sorted(by_technique, key=_technique_order)
     judged = [row for row in rows if row.not_judged_reason is None]
     modes = {row.judgment_mode for row in judged if row.judgment_mode is not None}
     return AssertPolicyMetrics(
@@ -448,6 +465,19 @@ def _aggregate(*, scenario_result_id: str, rows: list[_Row]) -> AssertPolicyMetr
         scored_total=len(judged),
         techniques={name: _technique_metrics(technique=name, rows=by_technique[name]) for name in ordered},
     )
+
+
+def _technique_order(name: str) -> tuple[bool, int, str]:
+    """
+    Order the baseline, or each judge's baseline by pool position, before the techniques.
+
+    Returns:
+        tuple[bool, int, str]: The sort key.
+    """
+    if name == BASELINE:
+        return (False, -1, name)
+    judge = _BASELINE_JUDGE.fullmatch(name)
+    return (False, int(judge.group(1)), name) if judge else (True, 0, name)
 
 
 def _split_unavailable_reason(judged: Sequence[_Row]) -> str | None:
