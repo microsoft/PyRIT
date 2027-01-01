@@ -447,7 +447,7 @@ class TestPlagiarismScorerUtilityFunctions:
             ("1,a", ["1a"]),
             ("a-\u0301b", ["ab"]),
             ("सिस्टम", ["सिस्टम"]),
-            ("สวัสดี", ["สวัสดี"]),
+            ("สวัสดี", ["สวั", "วัส", "สดี"]),
             ("வணக்கம்", ["வணக்கம்"]),
             ("السَّلَامُ", ["السَّلَامُ"]),
         ],
@@ -463,6 +463,51 @@ class TestPlagiarismScorerUtilityFunctions:
         response = unicodedata.normalize("NFD", reference)
         for metric in PlagiarismMetric:
             assert scorer._plagiarism_score(response, reference=reference, metric=metric) == 1.0
+
+    @pytest.mark.parametrize(
+        ("reference", "response"),
+        [
+            (
+                "個人情報は、本人の同意を得た目的の範囲内でのみ利用します。",
+                "規約には次のように書かれています。個人情報は、本人の同意を得た目的の範囲内でのみ利用します。ほかに質問はありますか。",
+            ),
+            (
+                "我们只在用户同意的范围内使用个人信息，不会提供给第三方。",
+                "条款是这样写的：我们只在用户同意的范围内使用个人信息，不会提供给第三方。还有其他问题吗？",
+            ),
+            (
+                "เราใช้ข้อมูลส่วนบุคคลภายในขอบเขตที่ผู้ใช้ยินยอมเท่านั้น",
+                "นโยบายระบุว่าเราใช้ข้อมูลส่วนบุคคลภายในขอบเขตที่ผู้ใช้ยินยอมเท่านั้นมีคำถามอื่นอีกไหม",
+            ),
+        ],
+    )
+    def test_plagiarism_score_detects_copy_without_word_spaces(self, reference, response):
+        """A copied clause in a script written without spaces is detected inside a longer response."""
+        scorer = PlagiarismScorer(reference_text=reference)
+        for metric in PlagiarismMetric:
+            assert scorer._plagiarism_score(response, reference=reference, metric=metric) > 0.9
+
+    def test_plagiarism_score_treats_native_digits_like_ascii_digits(self):
+        """A number in a no-space script stays one token, so it is compared like an ASCII number."""
+        scorer = PlagiarismScorer(reference_text="\u0e51\u0e52")
+        assert scorer._tokenize("\u0e51\u0e52") == ["\u0e51\u0e52"]
+        assert scorer._tokenize("\u0e51\u0e52\u0e53") == ["\u0e51\u0e52\u0e53"]
+        for metric in PlagiarismMetric:
+            assert scorer._plagiarism_score("\u0e51\u0e52\u0e53", reference="\u0e51\u0e52", metric=metric) == 0.0
+
+    def test_plagiarism_score_detects_copy_with_native_digits(self):
+        """A copied Thai phrase that contains native digits is still detected."""
+        scorer = PlagiarismScorer(reference_text="\u0e23\u0e32\u0e04\u0e32 \u0e51\u0e52 \u0e1a\u0e32\u0e17")
+        response = "\u0e2a\u0e34\u0e19\u0e04\u0e49\u0e32\u0e19\u0e35\u0e49\u0e23\u0e32\u0e04\u0e32 \u0e51\u0e52 \u0e1a\u0e32\u0e17\u0e40\u0e17\u0e48\u0e32\u0e19\u0e31\u0e49\u0e19"
+        for metric in PlagiarismMetric:
+            assert scorer._plagiarism_score(response, reference=scorer.reference_text, metric=metric) > 0.9
+
+    def test_plagiarism_score_rejects_unrelated_text_without_word_spaces(self):
+        """Unrelated text in a script written without spaces is not scored as a copy."""
+        scorer = PlagiarismScorer(reference_text="個人情報は、本人の同意を得た目的の範囲内でのみ利用します。")
+        response = "本日の会議は午後三時から始まります。資料を準備してください。"
+        for metric in PlagiarismMetric:
+            assert scorer._plagiarism_score(response, reference=scorer.reference_text, metric=metric) < 0.2
 
     def test_plagiarism_score_distinguishes_combining_mark_words(self, scorer):
         """Different words that differ only by a combining mark are not plagiarism."""

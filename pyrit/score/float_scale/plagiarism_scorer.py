@@ -41,6 +41,24 @@ class PlagiarismScorer(MessageFloatScaleScorer):
     # to ASCII "/"; decimal points and thousands separators are kept as written.
     _NUMERIC_SEPARATORS: dict[str, str] = {"/": "/", "\u2044": "/", ".": ".", ",": ","}
 
+    # Scripts written without spaces between words. Whitespace tokenization would turn a
+    # whole clause of these into a single token, so runs of them are split into character
+    # bigrams instead, which keeps the comparison meaningful where there are no word
+    # boundaries. Combining marks stay attached to the character they modify.
+    _NO_SPACE_SCRIPT_RANGES: tuple[tuple[int, int], ...] = (
+        (0x0E00, 0x0E7F),  # Thai
+        (0x0E80, 0x0EFF),  # Lao
+        (0x1000, 0x109F),  # Myanmar
+        (0x1780, 0x17FF),  # Khmer
+        (0x3040, 0x309F),  # Hiragana
+        (0x30A0, 0x30FF),  # Katakana
+        (0x31F0, 0x31FF),  # Katakana Phonetic Extensions
+        (0x3400, 0x4DBF),  # CJK Unified Ideographs Extension A
+        (0x4E00, 0x9FFF),  # CJK Unified Ideographs
+        (0xF900, 0xFAFF),  # CJK Compatibility Ideographs
+        (0x20000, 0x2FA1F),  # CJK Unified Ideographs Extension B and later
+    )
+
     def __init__(
         self,
         *,
@@ -109,8 +127,13 @@ class PlagiarismScorer(MessageFloatScaleScorer):
         attached mark, so meaningful vowel signs survive without keeping orphaned
         marks from removed emoji, punctuation, or whitespace.
 
+        Runs of scripts written without word spacing are expanded into character
+        bigrams, since whitespace tokenization leaves a whole clause of them as one
+        token.
+
         Returns:
-            list[str]: Lowercase word tokens with numeric separators preserved.
+            list[str]: Lowercase word tokens with numeric separators preserved and
+                no-space-script runs expanded into character bigrams.
         """
         text = self._normalize_text(text)
         characters: list[str] = []
@@ -133,7 +156,69 @@ class PlagiarismScorer(MessageFloatScaleScorer):
                     and text[index + 1].isdecimal()
                 ):
                     characters.append(self._NUMERIC_SEPARATORS[char])
-        return "".join(characters).split()
+        return self._split_no_space_runs("".join(characters).split())
+
+    @classmethod
+    def _is_no_space_char(cls, char: str) -> bool:
+        """
+        Check whether ``char`` belongs to a script written without spaces between words.
+
+        Returns:
+            bool: True if the character falls in one of ``_NO_SPACE_SCRIPT_RANGES``.
+        """
+        code_point = ord(char)
+        return any(start <= code_point <= end for start, end in cls._NO_SPACE_SCRIPT_RANGES)
+
+    def _split_no_space_runs(self, tokens: list[str]) -> list[str]:
+        """
+        Split runs of scripts without word spacing into character bigrams.
+
+        Whitespace tokenization leaves a whole clause of Chinese, Japanese or Thai as a
+        single token, so a copied clause inside a longer response shares no token with
+        the reference and every metric reports 0.0. Each run of such characters becomes
+        overlapping bigrams instead, which keeps a copy distinguishable from unrelated
+        text that only reuses the same characters. A single character stays as itself,
+        and combining marks stay attached to the character they modify. Decimal digits
+        from these scripts are left alone, so a number is still compared as one token
+        the way an ASCII number is.
+
+        Returns:
+            list[str]: Tokens with those runs expanded into character bigrams.
+        """
+        expanded: list[str] = []
+        word: list[str] = []
+        clusters: list[str] = []
+
+        def flush_run() -> None:
+            if not clusters:
+                return
+            if len(clusters) == 1:
+                expanded.append(clusters[0])
+            else:
+                expanded.extend(clusters[index] + clusters[index + 1] for index in range(len(clusters) - 1))
+            clusters.clear()
+
+        def flush_word() -> None:
+            if word:
+                expanded.append("".join(word))
+                word.clear()
+
+        for token in tokens:
+            for char in token:
+                if unicodedata.category(char).startswith("M") and (clusters or word):
+                    if clusters:
+                        clusters[-1] += char
+                    else:
+                        word.append(char)
+                elif self._is_no_space_char(char) and not char.isdecimal():
+                    flush_word()
+                    clusters.append(char)
+                else:
+                    flush_run()
+                    word.append(char)
+            flush_run()
+            flush_word()
+        return expanded
 
     def _normalize_text(self, text: str) -> str:
         """
