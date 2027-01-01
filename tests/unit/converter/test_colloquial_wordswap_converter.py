@@ -100,6 +100,7 @@ async def test_colloquial_custom_substitutions_ignore_later_caller_changes_async
     "custom_substitutions,match",
     [
         ({"thank you": ["terima kasih"]}, "single word"),
+        ({"\u0301a": ["b"]}, "single word"),  # starts with a combining mark
         ({"mother": ["mama"], "Mother": ["mak"]}, "more than one key"),
     ],
 )
@@ -229,6 +230,7 @@ async def test_punctuation_attached_to_words(input_text, expected_output):
         "\u0b85\u0bae\u0bcd\u0bae\u0bbe",  # Tamil "mother", with a virama
         "\u0e1e\u0e35\u0e48",  # Thai "older sibling", with a tone mark
         "pe\u0300re",  # French "father", decomposed
+        "\u0646\u0648\u0647\u200c\u0647\u0627",  # Persian "grandchildren", with a zero-width non-joiner
     ],
 )
 async def test_swaps_words_with_combining_marks_async(word: str) -> None:
@@ -318,3 +320,8 @@ def test_identifier_identifies_wordswap_files_by_path() -> None:
         "custom_substitutions_hash"
         not in ColloquialWordswapConverter(wordswap_path="filipino.yaml").get_identifier().params
     )
+
+
+def test_identifier_records_the_word_pattern_version() -> None:
+    # Words with combining marks convert differently than before, and earlier results record no version.
+    assert ColloquialWordswapConverter().get_identifier().params["word_pattern_version"] == 1

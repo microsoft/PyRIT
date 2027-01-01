@@ -5,12 +5,11 @@ import string
 
 import regex
 
-from pyrit.common.text_helper import graphemes
+from pyrit.common.text_helper import WORD_PATTERN, graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
 _WORD_START_PATTERN = r"[\p{L}\p{N}_]"
-_WORD_PATTERN = r"[\p{L}\p{N}_][\p{L}\p{N}\p{M}\p{Join_Control}_]*"
 
 
 class InsertPunctuationConverter(Converter):
@@ -135,7 +134,7 @@ class InsertPunctuationConverter(Converter):
         # Words list contains single spaces, single word without punctuations, single punctuations.
         # A word starts with a letter, number, or underscore. Combining marks (accents, vowel signs)
         # and zero-width joiners belong to the word they follow, so they are never split off.
-        words = regex.findall(rf"{_WORD_PATTERN}|\s|.", prompt, flags=regex.DOTALL)
+        words = regex.findall(rf"{WORD_PATTERN}|\s|.", prompt, flags=regex.DOTALL)
         # Maintains indices for actual "words", i.e. letters and numbers not divided by punctuations
         word_indices = [i for i in range(len(words)) if regex.match(_WORD_START_PATTERN, words[i])]
         # Calculate the number of insertions
