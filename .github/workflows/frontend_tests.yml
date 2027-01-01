@@ -24,9 +24,59 @@ env:
   PYTHON_VERSION: "3.11"
 
 jobs:
-  unit-tests:
-    name: Frontend Unit Tests & Coverage
+  changes:
+    name: Frontend Changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      frontend: ${{ steps.compare.outputs.frontend }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request's merge commit has its base as the first parent.
+          fetch-depth: 2
+
+      - name: Compare the frontend with the base
+        id: compare
+        env:
+          MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        # Only a clean comparison writes "false". The unit tests run on any other result.
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              base='HEAD^1'
+              ;;
+            merge_group)
+              # Include the pull requests queued ahead, whose own checks may not have passed yet.
+              git fetch --no-tags --depth=1 origin "$MERGE_GROUP_BASE_REF"
+              base=FETCH_HEAD
+              ;;
+            *)
+              echo "Running the unit tests for every $GITHUB_EVENT_NAME."
+              exit 0
+              ;;
+          esac
+          if git diff --quiet "$base" HEAD -- frontend .github/workflows/frontend_tests.yml; then
+            echo "Nothing the unit tests read has changed."
+            echo "frontend=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  unit-test-shards:
+    name: Frontend Unit Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.frontend != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    outputs:
+      total: ${{ strategy.job-total }}
     permissions:
       contents: read
     defaults:
@@ -34,6 +84,60 @@ jobs:
         working-directory: frontend
 
     steps:
+      # A change outside frontend/ skips these tests, so a test that reads anything else must fail here.
+      - name: Checkout only the frontend
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: /frontend/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit test shard with coverage
+        # The merged coverage has to meet the thresholds, not each shard's.
+        run: npm run test:coverage -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --coverageReporters=json --coverageThreshold='{}'
+
+      - name: Upload shard coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-coverage-${{ matrix.shard }}
+          path: frontend/coverage/coverage-final.json
+          if-no-files-found: error
+          # Keep successful shards available when only failed jobs are rerun.
+          overwrite: true
+          retention-days: 7
+
+  unit-tests:
+    name: Frontend Unit Tests & Coverage
+    needs: [changes, unit-test-shards]
+    # A required check that its own condition skips counts as passed.
+    if: ${{ always() && needs.changes.outputs.frontend != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Fail unless every unit test shard passed
+        if: needs.unit-test-shards.result != 'success'
+        working-directory: .
+        env:
+          SHARD_RESULT: ${{ needs.unit-test-shards.result }}
+        run: |
+          echo "::error::All unit test shards must succeed (result=$SHARD_RESULT)."
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -47,15 +151,24 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests with coverage
-        run: npm run test:coverage
+      - name: Download shard coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unit-coverage-*
+          path: frontend/shard-coverage/
+
+      - name: Check the combined coverage
+        env:
+          EXPECTED_SHARDS: ${{ needs.unit-test-shards.outputs.total }}
+        run: node mergeCoverage.ts "$EXPECTED_SHARDS" shard-coverage
 
       - name: Upload coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: coverage-report
           path: frontend/coverage/
+          overwrite: true
           retention-days: 7
 
   e2e-shards:
@@ -74,6 +187,10 @@ jobs:
             config: playwright.config.ts
             shard: 2
             total: 2
+          - project: dev-server
+            config: playwright.config.ts
+            shard: 1
+            total: 1
           - project: seeded
             config: playwright.config.ts
             shard: 1
@@ -164,8 +281,8 @@ jobs:
           CI: true
           # Mock specs still use the backend for auth bootstrap and some API calls.
           E2E_SEEDED_MODE: true
-          # Mock specs import /src modules that only the Vite dev server serves.
-          E2E_PRODUCTION_FRONTEND: ${{ matrix.project == 'seeded' }}
+          # Only dev-server tests load source files, which a production build does not serve.
+          E2E_PRODUCTION_FRONTEND: ${{ matrix.project != 'dev-server' }}
           FAIL_ON_SKIPPED_TESTS: true
 
       - name: Upload Playwright blob report

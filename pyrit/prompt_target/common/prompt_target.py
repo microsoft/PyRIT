@@ -4,7 +4,7 @@
 import abc
 import itertools
 import logging
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -47,7 +47,11 @@ from pyrit.prompt_target.common.target_capabilities import (
 )
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
-from pyrit.prompt_target.common.target_send_context import TargetSendContext
+from pyrit.prompt_target.common.target_send_context import (
+    _TOOL_ROUND_SEND_CONTEXT,
+    TargetSendContext,
+    _clear_request_send_metadata,
+)
 from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, target_trace_context
 
 if TYPE_CHECKING:
@@ -173,6 +177,10 @@ class PromptTarget(Identifiable):
     # The target a copy reports its health into, so its registered source reflects the copy's requests.
     _health_source: "PromptTarget | None" = None
     _credential_generation: int = 0
+    # Why the latest capability detection of this target failed, or None when it didn't.
+    _capability_detection_error: str | None = None
+    # The configuration before detection first changed it, or None when detection hasn't.
+    _configuration_before_detection: TargetConfiguration | None = None
 
     # Class-level default configuration for this target type.
     #
@@ -452,6 +460,7 @@ class PromptTarget(Identifiable):
         Raises:
             ValueError: An effective data type or file type is unsupported or tool history is invalid.
         """
+        messages = self._history_for_replay(messages)
         supported = set(self.capabilities.supported_input_modalities)
         unsupported = {
             piece.converted_value_data_type for message in messages for piece in message.message_pieces
@@ -612,9 +621,11 @@ class PromptTarget(Identifiable):
             ):
                 if send_context:
                     send_context.mark_target_invoked()
+                tool_round_token = _TOOL_ROUND_SEND_CONTEXT.set(send_context)
                 try:
                     response = await self._send_and_record_health_async(normalized_conversation=normalized_conversation)
                 finally:
+                    _TOOL_ROUND_SEND_CONTEXT.reset(tool_round_token)
                     provider_reference = ProviderTraceReference.from_metadata(
                         normalized_request.get_piece().prompt_metadata
                     )
@@ -631,17 +642,10 @@ class PromptTarget(Identifiable):
                         for piece in message.message_pieces:
                             piece.prompt_metadata.update(generation_info.to_metadata())
             self._validate_request_generation_info(config=generation_config, info=generation_info)
-            for response_message in response:
-                for piece in response_message.message_pieces:
-                    piece.prompt_metadata = {
-                        key: value
-                        for key, value in piece.prompt_metadata.items()
-                        if key not in (RequestTraceContext.METADATA_KEY, RequestTraceContext.REQUEST_METADATA_KEY)
-                    }
-                    ProviderTraceReference.clear_metadata(piece.prompt_metadata)
-                    RequestGenerationConfig.clear_metadata(piece.prompt_metadata)
-                    RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
-                    if generation_info is not None:
+            _clear_request_send_metadata(response)
+            if generation_info is not None:
+                for response_message in response:
+                    for piece in response_message.message_pieces:
                         piece.prompt_metadata.update(generation_info.to_metadata())
             send_succeeded = True
             return response
@@ -850,6 +854,24 @@ class PromptTarget(Identifiable):
         """
         return self._health_owner()._health
 
+    @property
+    def capability_detection_error(self) -> str | None:
+        """
+        Why the latest capability detection of this target failed, or None when it didn't.
+
+        The target keeps the capabilities it had. Applying capabilities or changing the credentials forgets it.
+        """
+        return self._capability_detection_error
+
+    def record_capability_detection_error(self, *, reason: str | None) -> None:
+        """
+        Record that detecting this target's capabilities failed, or that it works again.
+
+        Args:
+            reason (str | None): Why it failed, without credentials. None clears an earlier failure.
+        """
+        self._capability_detection_error = reason
+
     def _record_health(self, *, health: TargetHealth, generation: int) -> None:
         """
         Record what a request or a health check showed, unless the credentials changed since it started.
@@ -868,6 +890,29 @@ class PromptTarget(Identifiable):
             return
         owner._health = health
         owner._health_event = next(_health_events)
+
+    def _recorded_health_without_test_request(self) -> TargetHealth | None:
+        """
+        Get what requests through this target showed, for a health check that couldn't send it a test request.
+
+        ``check_target_health_async`` answers with it instead of a check that couldn't tell. It's judged as a run
+        judges health after a failed attempt: unhealthy health stands however old, and other health until a request
+        through the target fails after it. Composite targets override this to combine their inner targets'.
+
+        Returns:
+            TargetHealth | None: The recorded health while it stands, or None when none stands or when this target's
+                checks send test requests, whose results answer instead.
+        """
+        if self._SUPPORTS_HEALTH_PROBE:
+            return None
+        # Local import to avoid a circular dependency: the health check module imports this one.
+        from pyrit.prompt_target.common.target_health import _recorded_health_stands
+
+        owner = self._health_owner()
+        health = owner._health
+        if health is None or not _recorded_health_stands(target=owner, health=health):
+            return None
+        return health
 
     @property
     def supports_credential_updates(self) -> bool:
@@ -896,6 +941,7 @@ class PromptTarget(Identifiable):
         self._health_source = None
         self._credential_generation += 1
         self._health = None
+        self._capability_detection_error = None
         # A health check of the old credentials doesn't answer for the new ones.
         self._health_probe = None
 
@@ -1006,6 +1052,10 @@ class PromptTarget(Identifiable):
         """
         return frozenset()
 
+    def _history_for_replay(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """Return the history this adapter can replay, without changing saved messages."""
+        return messages
+
     def _get_history_piece_data_type(
         self, *, message_piece: MessagePiece, has_text_piece: bool
     ) -> PromptDataType | None:
@@ -1070,7 +1120,7 @@ class PromptTarget(Identifiable):
         )
         persisted_messages = filter_non_replayable_messages(messages=persisted_messages)
         history = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
-        conversation = [*history, message]
+        conversation = [*self._history_for_replay(history), message]
         normalized = await self.configuration.normalize_async(
             messages=conversation,
             normalizer_overrides=normalizer_overrides,
@@ -1494,6 +1544,50 @@ class PromptTarget(Identifiable):
             policy=self._configuration.policy,
             normalizer_overrides=self._configuration.normalizer_overrides,
         )
+        self._capability_detection_error = None
+
+    @property
+    def declared_configuration(self) -> TargetConfiguration:
+        """
+        The configuration this target had before automatic detection changed its capabilities.
+
+        It's the same each time the target is built, whether or not detection has run.
+        """
+        return self._configuration_before_detection or self._configuration
+
+    @property
+    def capabilities_before_detection(self) -> TargetCapabilities:
+        """The capabilities this target had before automatic detection, or its current ones when it hasn't run."""
+        before = self._configuration_before_detection
+        return before.capabilities if before is not None else self.capabilities
+
+    def apply_detected_capabilities(self, *, capabilities: TargetCapabilities) -> None:
+        """
+        Apply what automatic detection found, keeping ``declared_configuration``.
+
+        Args:
+            capabilities (TargetCapabilities): The detected capabilities.
+        """
+        self._configuration_before_detection = self.declared_configuration
+        self.apply_capabilities(capabilities=capabilities)
+
+    async def discover_capabilities_async(
+        self, *, check_async: Callable[["PromptTarget"], Awaitable[TargetCapabilities]]
+    ) -> TargetCapabilities:
+        """
+        Discover what this target supports, using the given check for each target that would get its requests.
+
+        ``discover_target_capabilities_async`` and ``TargetRegistry`` call this. Composite targets override it to
+        check their inner targets and combine the results.
+
+        Args:
+            check_async (Callable[[PromptTarget], Awaitable[TargetCapabilities]]): Sends one target test requests and
+                returns what it supports.
+
+        Returns:
+            TargetCapabilities: What this target supports. It isn't applied.
+        """
+        return await check_async(self)
 
     @classmethod
     def _mask_unimplemented_capabilities(cls, *, capabilities: TargetCapabilities) -> TargetCapabilities:

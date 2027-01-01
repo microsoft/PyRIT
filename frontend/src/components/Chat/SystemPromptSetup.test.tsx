@@ -11,10 +11,10 @@ const TestWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 /** Stateful harness mirroring how ChatWindow owns the systemPrompt value. */
 function Harness({
   initial = '',
-  disabled = false,
+  unsupportedReason,
 }: {
   initial?: string
-  disabled?: boolean
+  unsupportedReason?: string
 }) {
   const [value, setValue] = useState(initial)
   return (
@@ -22,7 +22,7 @@ function Harness({
       <SystemPromptSetup
         value={value}
         onChange={setValue}
-        disabled={disabled}
+        unsupportedReason={unsupportedReason}
       />
     </TestWrapper>
   )
@@ -80,22 +80,37 @@ describe('SystemPromptSetup', () => {
   })
 
   describe('when the target does not support system prompts', () => {
-    const disabledReason = 'This target does not support system prompts.'
+    const unsupportedReason = 'This target does not support system prompts.'
 
     it('disables the toggle and shows the reason', () => {
-      render(<Harness disabled />)
+      render(<Harness unsupportedReason={unsupportedReason} />)
 
       expect(screen.getByRole('button', { name: /system prompt/i })).toBeDisabled()
-      expect(screen.getByText(disabledReason)).toBeInTheDocument()
+      expect(screen.getByText(unsupportedReason)).toBeInTheDocument()
     })
 
     it('does not expand when the disabled toggle is clicked', async () => {
       const user = userEvent.setup()
-      render(<Harness disabled />)
+      render(<Harness unsupportedReason={unsupportedReason} />)
 
       await user.click(screen.getByRole('button', { name: /system prompt/i }))
 
       expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    })
+
+    it('lets a prompt that is already typed be read and removed without losing focus', async () => {
+      const user = userEvent.setup()
+      render(<Harness initial="Keep this" unsupportedReason={unsupportedReason} />)
+      const toggle = screen.getByRole('button', { name: /system prompt/i })
+
+      await user.click(toggle)
+      const input = screen.getByRole('textbox', { name: /system prompt/i })
+      expect(input).toHaveValue('Keep this')
+      await user.clear(input)
+      expect(input).toHaveFocus()
+
+      await user.click(toggle)
+      expect(toggle).toBeDisabled()
     })
   })
 })

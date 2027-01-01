@@ -18,6 +18,7 @@ import type {
 } from '../src/types'
 import { presetEditorRoutePath, presetScannerRoutePath, PRESETS_ROUTE } from '../src/components/ScenarioPresets/presetRoutes'
 import { scenarioRunRoutePath } from '../src/utils/routeParams'
+import { openAccordion } from './_accordion'
 import { compatibilityHeaders, getCompatibilityId } from './_compatibility'
 
 const SCENARIO = 'technique_acceptance'
@@ -88,6 +89,11 @@ async function createPreset(page: Page, preset: ScenarioPreset): Promise<void> {
 /** Presets outlive a test, so each repeat and retry saves its own. */
 function presetName(prefix: string, viewName: string, testInfo: TestInfo): string {
   return `${prefix}_${viewName}_repeat${testInfo.repeatEachIndex}_retry${testInfo.retry}`
+}
+
+/** Opens a collapsible card and waits for its panel to stop moving, so a click inside it lands. */
+async function openCard(toggle: Locator, card: Locator): Promise<void> {
+  await openAccordion(toggle, card.locator('.fui-AccordionPanel'))
 }
 
 /** The GUI lists a stored scenario only inside a preset (a backend suite), so put it in one. */
@@ -195,7 +201,10 @@ for (const view of VIEWPORTS) {
 
       await page.goto(PRESETS_ROUTE)
       await page.getByRole('region', { name: 'Default Labels' }).getByRole('button', { name: 'Clear', exact: true }).click()
-      await page.getByRole('button', { name: new RegExp(`^${name}_set 1 scenario`) }).click()
+      await openCard(
+        page.getByRole('button', { name: new RegExp(`^${name}_set 1 scenario`) }),
+        page.getByTestId(`registry-suite-${name}_set`),
+      )
       await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
       await expect(page).toHaveURL(presetEditorRoutePath(name))
       await expect(page.getByTestId('scenario-preset-editor')).toBeVisible({ timeout: 30_000 })
@@ -387,7 +396,10 @@ for (const view of VIEWPORTS) {
     ): Promise<void> => {
       await page.goto('/scanner/launch')
       // Scenarios registered outside PyRIT's packages are listed under Other scenarios.
-      await page.getByRole('button', { name: /^Other scenarios/ }).click()
+      await openCard(
+        page.getByRole('button', { name: /^Other scenarios/ }),
+        page.getByTestId('scenario-module-other-scenarios'),
+      )
       for (const [scenarioName, technique, policy, baseline] of [
         [SCENARIO, 'offline_plain', 'enabled', true],
         ['technique_no_baseline', 'offline_rot13', 'forbidden', false],
@@ -462,10 +474,10 @@ for (const view of VIEWPORTS) {
     })
 
     test('creates a preset, adds and shares a scenario, removes it, and deletes the preset', async (
-      { page }: { page: Page },
+      { page }: { page: Page }, testInfo: TestInfo,
     ): Promise<void> => {
       const headers = compatibilityHeaders()
-      const name = `presets_${view.name}_${test.info().retry}`
+      const name = presetName('presets', view.name, testInfo)
       const firstScenario = `${name}_${SCENARIO}`
       const secondScenario = `${firstScenario}_2`
       const readSuite = async (suiteName: string) => page.request.get(`/api/scenario-suites/${suiteName}`, { headers })
@@ -513,7 +525,7 @@ for (const view of VIEWPORTS) {
 
       await createSuiteHolding(page, `${name}_shared`, firstScenario)
       await page.reload()
-      await toggle.click()
+      await openCard(toggle, card)
       await expect(card.getByTestId(`suite-member-${added.suite.entries[0].entry_id}`))
         .toContainText('Also in 1 other preset')
       await card.getByRole('button', { name: `Edit ${firstScenario}`, exact: true }).click()
@@ -527,7 +539,7 @@ for (const view of VIEWPORTS) {
       await expect(page.getByRole('heading', { level: 1, name: `Edit ${SCENARIO}` })).toBeVisible()
       await page.getByRole('button', { name: 'Cancel', exact: true }).click()
 
-      await toggle.click()
+      await openCard(toggle, card)
       await card.getByRole('button', { name: `Remove ${secondScenario} from ${name}`, exact: true }).click()
       await expect(card.getByRole('heading', { level: 2 })).toHaveText(`${name} 1 scenario`)
       const removed = await (await readSuite(name)).json()
