@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import ConverterResult, TrifidConverter
@@ -204,3 +206,31 @@ async def test_trifid_preserves_non_ascii_filler():
     converter = TrifidConverter(filler="é", period=1)
     result = await converter.convert_async(prompt="é")
     assert result.output_text != ""
+
+
+async def test_trifid_converter_enciphers_canonically_equivalent_text_the_same():
+    # A decomposed accented letter must be dropped like its precomposed form, so the two
+    # spellings of the same text encipher identically.
+    converter = TrifidConverter()
+    composed = unicodedata.normalize("NFC", "café")
+    decomposed = unicodedata.normalize("NFD", "café")
+
+    assert (await converter.convert_async(prompt=decomposed)).output_text == (
+        await converter.convert_async(prompt=composed)
+    ).output_text
+
+
+async def test_trifid_converter_keeps_a_non_ascii_filler_for_equivalent_input():
+    # The filler is recognised in either spelling, so a decomposed input still counts it.
+    converter = TrifidConverter(filler="\u00e9", period=1)
+    composed = await converter.convert_async(prompt="\u00e9")
+    decomposed = await converter.convert_async(prompt="e\u0301")
+
+    assert decomposed.output_text == composed.output_text
+
+
+def test_trifid_converter_keeps_a_combining_mark_filler_inside_a_cluster():
+    # A filler that is itself a combining mark stays verbatim inside the cluster it belongs to.
+    converter = TrifidConverter(filler="\u0301")
+
+    assert converter._clean("A\u0301") == ["A", "\u0301"]

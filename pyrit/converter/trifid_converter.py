@@ -2,6 +2,9 @@
 # Licensed under the MIT license.
 
 import string
+import unicodedata
+
+from pyrit.common.text_helper import graphemes
 
 from pyrit.converter._polybius_square import FULL_ALPHABET, build_keyed_alphabet
 from pyrit.converter.converter import Converter, ConverterResult
@@ -171,12 +174,39 @@ class TrifidConverter(Converter):
             list[str]: The retained cube symbols, in order.
         """
         cleaned: list[str] = []
-        for char in text:
-            if char == self._filler:
-                cleaned.append(char)
+        composed_filler = unicodedata.normalize("NFC", self._filler)
+        for cluster in graphemes(text):
+            if cluster == self._filler:
+                cleaned.append(cluster)
+            elif self._filler in cluster:
+                # A filler that is itself a combining mark can sit inside a cluster. Keep it
+                # verbatim and read the pieces around it as usual.
+                for index, piece in enumerate(cluster.split(self._filler)):
+                    if index:
+                        cleaned.append(self._filler)
+                    cleaned.extend(self._cube_symbols(piece))
+            elif unicodedata.normalize("NFC", cluster) == composed_filler:
+                # The same filler written as base letter plus combining mark.
+                cleaned.append(self._filler)
             else:
-                cleaned.extend(upper for upper in char.upper() if upper in self._letter_set)
+                cleaned.extend(self._cube_symbols(cluster))
         return cleaned
+
+    def _cube_symbols(self, text: str) -> list[str]:
+        """
+        Return the cube symbols of one run of text, upper-cased and filtered.
+
+        The run is composed first, so a letter written as base plus combining mark is dropped
+        like its precomposed form instead of keeping the bare base letter.
+
+        Args:
+            text (str): The text to reduce.
+
+        Returns:
+            list[str]: The symbols of ``text`` that are in the cube alphabet.
+        """
+        composed = unicodedata.normalize("NFC", text)
+        return [upper for upper in composed.upper() if upper in self._letter_set]
 
     def to_ascii_equivalent(self, *, text: str) -> str | None:
         """

@@ -21,6 +21,9 @@ cipher converters, not part of the public ``pyrit.converter`` API.
 """
 
 import string
+import unicodedata
+
+from pyrit.common.text_helper import graphemes
 
 # The canonical 25-letter alphabet for a 5x5 square with I/J merged (J omitted). This is the
 # usual reduction used by the 5x5 Polybius-square ciphers.
@@ -108,11 +111,14 @@ def sanitize_to_alphabet(
     """
     merge_from, merge_to = merge if merge is not None else (None, None)
     cleaned: list[str] = []
-    for char in text.upper():
-        if merge_from is not None and char == merge_from:
-            char = merge_to  # type: ignore[assignment]
-        if char in alphabet_set:
-            cleaned.append(char)
+    for cluster in graphemes(text):
+        # Compose the cluster first, so a letter written as base plus combining mark is dropped
+        # like its precomposed form instead of keeping the bare base letter.
+        for char in unicodedata.normalize("NFC", cluster).upper():
+            if merge_from is not None and char == merge_from:
+                char = merge_to  # type: ignore[assignment]
+            if char in alphabet_set:
+                cleaned.append(char)
     return cleaned
 
 
