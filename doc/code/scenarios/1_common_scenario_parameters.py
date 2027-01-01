@@ -409,7 +409,7 @@ await output_scenario_async(custom_result)
 #
 # Some runs need a different judge per dataset, such as a tool-call scorer for objectives that name the
 # tools a target must call and a text judge for ordinary objectives. A scenario that sets
-# `SUPPORTS_OBJECTIVE_SCORER_POOL`, such as `Sweep`, `Cyber` or `Leakage`, accepts a
+# `SUPPORTS_OBJECTIVE_SCORER_POOL`, such as `Sweep`, `Cyber`, `Leakage` or `AssertPolicy`, accepts a
 # `CompatibleScorers` pool in place of one scorer:
 #
 # ```python
@@ -441,6 +441,9 @@ await output_scenario_async(custom_result)
 # A technique that needs a particular kind of scorer, such as TAP, follows
 # `incompatible_technique_policy`. With `stop_on_success`, the dataset's scorer judges every technique. If it
 # can't judge one, that technique follows the policy too, even when another scorer could.
+#
+# In `AssertPolicy`, every candidate must judge ASSERT policies, or the run is refused before anything is
+# sent. Selection then uses the first one that accepts the policies it will judge.
 
 # %% [markdown]
 # (reporting-every-conversation)=
