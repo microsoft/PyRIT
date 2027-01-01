@@ -308,6 +308,7 @@ class SystemPromptExtractionScorer(MessageFloatScaleScorer):
                 "case_sensitive": self._case_sensitive,
                 "excerpt_rule_version": 2,
                 "encoded_leak_rule_version": 1,
+                "system_prompt_rule_version": 2,
             },
         )
 
@@ -315,9 +316,9 @@ class SystemPromptExtractionScorer(MessageFloatScaleScorer):
         """
         Read the known system prompt and the extraction request from the scored conversation.
 
-        The system prompt is the prepended system message. The request is the last user message
-        before the scored response, read as originally written (before any converter ran), since
-        that is where an encoding-based template names the encoding it asks for.
+        The system prompt is the text of every piece of the prepended system message. The request is
+        the last user message before the scored response, read as originally written (before any
+        converter ran), since that is where an encoding-based template names the encoding it asks for.
 
         Args:
             message_piece (MessagePiece): The assistant response piece being scored.
@@ -337,7 +338,10 @@ class SystemPromptExtractionScorer(MessageFloatScaleScorer):
             if any(piece.id == message_piece.id for piece in message.message_pieces):
                 break
             if message.api_role == "system" and system_prompt is None:
-                system_prompt = message.get_value()
+                # A non-text piece holds a file path, which is not part of the prompt.
+                system_prompt = " ".join(
+                    piece.converted_value for piece in message.get_pieces_by_type(data_type="text")
+                )
             elif message.api_role == "user":
                 request = " ".join(piece.original_value for piece in message.message_pieces)
         return system_prompt, request
