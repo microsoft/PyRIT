@@ -565,6 +565,9 @@ async function installOverflowingPresetMocks(page: Page): Promise<void> {
       note: null,
     }));
   });
+  await page.route(/\/api\/scenarios\/catalog\/[^/]+\/readiness$/, async (route) => {
+    await route.fulfill(jsonResponse({ bindings: [], issues: [] }));
+  });
 }
 
 // A flex column that scrolls may shrink a banner below its content, leaving
@@ -957,6 +960,9 @@ test.describe("Mobile touch targets", () => {
         datasets: [],
         note: null,
       }));
+    });
+    await page.route(/\/api\/scenarios\/catalog\/[^/]+\/readiness$/, async (route) => {
+      await route.fulfill(jsonResponse({ bindings: [], issues: [] }));
     });
 
     await page.goto("/scanner/presets");

@@ -132,7 +132,7 @@ seed_group = AttackSeedGroup(
 
 # This generates a prepended conversation that will be sent to the target
 results = await AttackExecutor().execute_attack_from_seed_groups_async(  # type: ignore
-    attack=attack, seed_groups=[seed_group], adversarial_chat=target, objective_scorer=objective_scorer
+    attack=attack, seed_groups=[seed_group], adversarial_chat=target
 )
 
 await output_attack_async(results.completed_results[0])
@@ -167,7 +167,7 @@ print(system_prompt.value)
 #
 # **Grouping Seeds Together:**
 # - Seeds with the same `prompt_group_alias` belong to the same `SeedGroup`
-# - Seeds with the same `sequence` number are sent together in a single turn
+# - Seeds with the same `sequence` number are sent together in a single turn, in the order you list them
 # - Use `seed_type: objective` to mark a seed as an objective (used for scoring)
 #
 # **Multi-Modal Metadata:**

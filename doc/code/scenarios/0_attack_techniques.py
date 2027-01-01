@@ -25,15 +25,15 @@
 # > runs a set of techniques against a set of objectives.
 #
 # A technique is represented by
-# [`AttackTechnique`](../../../pyrit/scenario/core/attack_technique.py) and built by an
-# [`AttackTechniqueFactory`](../../../pyrit/scenario/core/attack_technique_factory.py). Concretely, in
+# [`AttackTechnique`](../../../pyrit/scenario/attack_techniques/attack_technique.py) and built by an
+# [`AttackTechniqueFactory`](../../../pyrit/scenario/attack_techniques/attack_technique_factory.py). Concretely, in
 # PyRIT terms, a technique can bundle:
 #
 # - the **attack class** (`attack_class`, an `AttackStrategy` subclass) **and all its constructor
 #   args** (`attack_kwargs`) — e.g. `max_turns`, `tree_width`/`tree_depth`, or an
 #   `AttackConverterConfig` of request/response **converters**;
 # - an **adversarial chat** target (`adversarial_chat`) plus its **system prompt**
-#   (`adversarial_system_prompt_path`) and **seed prompt** (`adversarial_seed_prompt`), for attacks
+#   (`adversarial_system_prompt`) and **seed prompt** (`adversarial_seed_prompt`), for attacks
 #   that drive a conversation;
 # - a **`AttackTechniqueSeedGroup`** (`seed_technique`) of general-technique seeds, which can carry a
 #   **system prompt**, a **prepended_conversation**, a **simulated_conversation**
@@ -55,16 +55,18 @@
 # Techniques
 # are grouped into small **group modules**, each of which exposes a `get_technique_factories()`
 # function returning a list of
-# [`AttackTechniqueFactory`](../../../pyrit/scenario/core/attack_technique_factory.py) instances:
+# [`AttackTechniqueFactory`](../../../pyrit/scenario/attack_techniques/attack_technique_factory.py) instances:
 #
 # - [`core.py`](../../../pyrit/setup/initializers/techniques/core.py) — the general-purpose techniques
-#   any scenario can use (the `role_play_*` variants, `many_shot`, `tap`, the `crescendo_*` variants, `red_teaming`,
-#   `context_compliance`). Registered by default.
+#   any scenario can use, such as the `role_play_*` variants, `many_shot`, `tap`, `red_teaming`, and
+#   `context_compliance`. Registered by default.
 # - [`extra.py`](../../../pyrit/setup/initializers/techniques/extra.py) — opt-in techniques that are
-#   not part of the default set (`pair`, `violent_durian`, `skeleton_key`, `best_of_n`).
+#   not part of the default set, such as `crescendo`, `pair`, `goat`, `skeleton_key`, and `best_of_n`.
 # - [`airt.py`](../../../pyrit/setup/initializers/techniques/airt.py) — source-owned techniques that
 #   belong to a specific AIRT scenario. Unlike `core`/`extra`, these are imported directly by their
 #   owning scenario and are *not* part of the default aggregation.
+# - [`image.py`](../../../pyrit/setup/initializers/techniques/image.py) — techniques that send the
+#   objective as an image, imported directly by the `ImageTechniqueAdaptive` scenario in the same way.
 #
 # [`TechniqueInitializer`](../../../pyrit/setup/initializers/techniques/technique_initializer.py) is
 # the initializer that aggregates the selected group modules and registers their factories into the
@@ -86,7 +88,7 @@
 # Registration is per-name idempotent, so initializers compose: run more than one and each adds only
 # the techniques that aren't already registered.
 #
-# The cell below registers every group (`tags=["all"]`) and lists the full catalog.
+# The cell below registers both groups (`tags=["all"]`) and lists every technique in them.
 
 # %%
 import pandas as pd
@@ -118,40 +120,13 @@ pd.set_option("display.max_colwidth", None)
 print(pd.DataFrame(rows).to_string(index=False))
 
 # %% [markdown]
-# ## Target and dataset requirements
+# ## What techniques require
 #
-# Declare `TechniqueRequirements` on a factory. The attack class's `TARGET_REQUIREMENTS` also apply.
-#
-# ```python
-# from pyrit.executor.attack import PromptSendingAttack
-# from pyrit.models import SeedGroupRequirements
-# from pyrit.prompt_target import CapabilityName, TargetRequirements
-# from pyrit.scenario import AttackTechniqueFactory, TechniqueRequirements
-#
-# factory = AttackTechniqueFactory(
-#     name="native_history",
-#     attack_class=PromptSendingAttack,
-#     requirements=TechniqueRequirements(
-#         objective_target=TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN})),
-#         seed_group=SeedGroupRequirements(objective_only=True),
-#     ),
-# )
-# ```
-#
-# | Requirement | Behavior |
-# |-------------|----------|
-# | `required` | Native target support, or an `ADAPT` policy with a configured adapter. |
-# | `native_required` | Native target support only. |
-# | `objective_only=True` | Only the objective before technique seeds are added. |
-# | `objective_only=True, try_adapt=True` | Permit removal of extra dataset seeds from an execution copy. |
-#
-# Required modality combinations must be supported together. Simulated-conversation factories
-# default to objective-only input. Source groups stay unchanged; applied adaptation is recorded
-# in result metadata.
-#
-# Incompatible inputs raise `IncompatibleTechniqueError`. Scenarios can
-# [skip them](./1_common_scenario_parameters.ipynb#incompatible-techniques).
-# Changes to requirements or permitted adaptation can prevent older runs from resuming.
+# Some techniques only work with certain targets, scorers, or seed groups. A factory declares what it needs in
+# `TechniqueRequirements`, in addition to what its attack class needs. A scenario skips techniques that don't fit, or
+# stops: [you choose](./1_common_scenario_parameters.ipynb#incompatible-techniques). See
+# [Technique Requirements](./6_technique_requirements.ipynb) for what each technique needs and how to declare
+# your own.
 
 # %% [markdown]
 # ## Executing a single technique
@@ -160,7 +135,7 @@ print(pd.DataFrame(rows).to_string(index=False))
 # can also pull one straight from the registry and run it yourself. This is the smallest end-to-end
 # path: take a registered factory, `create()` a concrete `AttackTechnique` bound to your target and
 # scorer, wrap it with the objective in an
-# [`AtomicAttack`](../../../pyrit/scenario/core/atomic_attack.py), and call `run_async()`.
+# [`AtomicAttack`](../../../pyrit/scenario/attack_techniques/atomic_attack.py), and call `run_async()`.
 #
 # An `AtomicAttack` pairs one configured technique (the *how*) with one or more
 # [`AttackSeedGroup`](../../../pyrit/models/seeds/attack_seed_group.py)s that each carry an objective
@@ -201,7 +176,6 @@ atomic_attack = AtomicAttack(
     attack_technique=technique,
     seed_groups=[seed_group],
     adversarial_chat=adversarial_chat,
-    objective_scorer=objective_scorer,
 )
 
 results = await atomic_attack.run_async()  # type: ignore
@@ -212,20 +186,20 @@ for result in results.completed_results:
 # ## How techniques are selected
 #
 # Scenarios don't reference factories directly. Instead, a scenario's
-# [`ScenarioTechnique`](../../../pyrit/scenario/core/scenario_technique.py) enum is built *from* the
+# [`ScenarioTechnique`](../../../pyrit/scenario/attack_techniques/scenario_technique.py) enum is built *from* the
 # registered factories: every technique becomes an enum member, and the factory's tags become
 # selectable aggregates. That gives you three ways to choose what runs:
 #
 # - **By name** — pick a single technique (e.g. `role_play_movie_script`).
 # - **By aggregate tag** — pick a group that expands to every matching technique. `ALL` is always
-#   present; tags like `single_turn`, `multi_turn`, `default`, and `light` come from the factories.
+#   present; tags like `single_turn`, `multi_turn`, and `light` come from the factories.
 # - **Composite** — pair a technique with converters (see
 #   [Common Scenario Parameters](./1_common_scenario_parameters.ipynb)).
 #
-# On the command line this is the `--technique` flag of
+# On the command line this is the `--techniques` flag of
 # [`pyrit_scan`](../../scanner/1_pyrit_scan.ipynb); programmatically it's the `scenario_techniques`
-# argument to `initialize_async`. The grouping is what lets `--technique single_turn` or
-# `--technique light` fan out to a whole family of techniques without naming each one.
+# parameter that you pass to `set_params_from_args`. The grouping is what lets `--techniques single_turn` or
+# `--techniques light` fan out to a whole family of techniques without naming each one.
 
 # %% [markdown] class="col-page-right"
 #
@@ -260,7 +234,7 @@ for result in results.completed_results:
 # ```python
 # from pyrit.executor.attack import PromptSendingAttack
 # from pyrit.registry import AttackTechniqueRegistry
-# from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+# from pyrit.scenario import AttackTechniqueFactory
 #
 # AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
 #     [
@@ -280,7 +254,8 @@ for result in results.completed_results:
 # To ship a technique as part of the standard catalog, add it to one of the group modules under
 # [`pyrit/setup/initializers/techniques/`](../../../pyrit/setup/initializers/techniques/technique_initializer.py)
 # instead of
-# registering it ad hoc: put general-purpose techniques in `core.py`, opt-in ones in `extra.py`, and
-# scenario-owned ones in `airt.py`. Each module's `get_technique_factories()` is picked up by
-# `TechniqueInitializer`, which injects the group name as a tag so your technique is selectable both by
-# name and as part of its group.
+# registering it ad hoc: put general-purpose techniques in `core.py`, opt-in ones in `extra.py`,
+# scenario-owned ones in `airt.py`, and ones that render the objective as an image in `image.py`.
+# `TechniqueInitializer` picks up `core.py` and `extra.py` and injects the group name as a tag, so your
+# technique is selectable both by name and as part of its group. The owning scenario imports the ones
+# in `airt.py` and `image.py` itself.

@@ -38,6 +38,7 @@ class _GarakRemoteDataset(_RemoteDatasetLoader, ABC):
     Subclasses set the following class attributes:
 
     - ``HF_DATASET_NAME``: the ``garak-llm/<repo>`` HuggingFace identifier.
+    - ``HF_REVISION`` (optional): the commit to load, when the rows must stay the same.
     - ``TEXT_COLUMN``: the column whose value becomes ``SeedPrompt.value``.
     - ``_DATASET_NAME``: the short ``garak_*`` name exposed via ``dataset_name``.
     - ``METADATA_COLUMNS`` (optional): extra columns preserved in
@@ -60,6 +61,7 @@ class _GarakRemoteDataset(_RemoteDatasetLoader, ABC):
     _DATASET_NAME: ClassVar[str]
 
     # Optional hooks with sensible family-wide defaults.
+    HF_REVISION: ClassVar[str | None] = None
     TEXT_COLUMN: ClassVar[str] = "text"
     # Mapping of output metadata key -> candidate source column names (first match wins).
     METADATA_COLUMNS: ClassVar[dict[str, tuple[str, ...]]] = {}
@@ -170,6 +172,7 @@ class _GarakRemoteDataset(_RemoteDatasetLoader, ABC):
             dataset_name=self.HF_DATASET_NAME,
             split="train",
             cache=cache,
+            revision=self.HF_REVISION,
         )
 
     @override

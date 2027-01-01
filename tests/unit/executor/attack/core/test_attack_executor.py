@@ -594,13 +594,12 @@ class TestExecuteAttackFromSeedGroupsAsync:
         context = attack.execute_with_context_async.call_args.kwargs["context"]
         assert context.params.memory_labels == {"broadcast": "value"}
 
-    async def test_passes_adversarial_chat_and_objective_scorer(self):
-        """Test that adversarial_chat and objective_scorer are passed to from_seed_group_async."""
+    async def test_passes_adversarial_chat_but_not_the_deprecated_objective_scorer(self):
+        """Test that adversarial_chat is passed to from_seed_group_async, and objective_scorer only warns."""
         attack = create_mock_attack()
         attack.execute_with_context_async.return_value = create_attack_result("Test")
 
         mock_adversarial_chat = MagicMock()
-        mock_objective_scorer = MagicMock()
         captured_kwargs = {}
 
         original_from_seed_group_async = attack.params_type.from_seed_group_async
@@ -616,15 +615,16 @@ class TestExecuteAttackFromSeedGroupsAsync:
             executor = AttackExecutor()
             sg = create_seed_group("Test objective")
 
-            await executor.execute_attack_from_seed_groups_async(
-                attack=attack,
-                seed_groups=[sg],
-                adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
-            )
+            with pytest.warns(DeprecationWarning, match="execute_attack_from_seed_groups_async.objective_scorer=...."):
+                await executor.execute_attack_from_seed_groups_async(
+                    attack=attack,
+                    seed_groups=[sg],
+                    adversarial_chat=mock_adversarial_chat,
+                    objective_scorer=MagicMock(),
+                )
 
             assert captured_kwargs.get("adversarial_chat") is mock_adversarial_chat
-            assert captured_kwargs.get("objective_scorer") is mock_objective_scorer
+            assert "objective_scorer" not in captured_kwargs
 
     async def test_passes_objective_target_to_parameter_building(self):
         attack = create_mock_attack()

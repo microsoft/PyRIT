@@ -2,22 +2,16 @@ import { useEffect, useId, useRef, useState } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  Input, MessageBar, MessageBarBody, MessageBarTitle, Text,
+  Input, MessageBar, MessageBarBody, Text,
 } from '@fluentui/react-components'
 
 import HelpField from '@/components/HelpField'
 import { convertersApi } from '@/services/api'
-import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
+import { toApiError } from '@/services/errors'
 import type { ConverterInstance, SourceInstanceSpec } from '@/types'
-import { validateRegistryName } from '@/utils/registryName'
 
 import { useSaveConverterDialogStyles } from './SaveConverterDialog.styles'
 import { fluentRef } from '@/utils/fluentRef'
-
-const NAME_HELP = 'A unique name used to select this converter in chats and techniques.'
-// A saved converter's name is also its file name, so it follows the saved-entry rule.
-const SAVED_NAME_HELP = 'A unique name used to select this converter in chats and techniques: lowercase letters, digits, '
-  + 'and underscores, starting with a letter.'
 
 interface SaveConverterDialogProps {
   converterType: string
@@ -26,7 +20,7 @@ interface SaveConverterDialogProps {
   onSaved: (converter: ConverterInstance, isCurrentOpening: boolean) => void
 }
 
-/** Saves the stage's applied settings without exposing or editing source inputs. */
+/** Registers the stage's applied settings as a Temporary converter, without exposing or editing source inputs. */
 export default function SaveConverterDialog({
   converterType, source, onClose, onSaved,
 }: SaveConverterDialogProps) {
@@ -36,8 +30,6 @@ export default function SaveConverterDialog({
   const [submitting, setSubmitting] = useState(false)
   const [showValidation, setShowValidation] = useState(false)
   const [error, setError] = useState<string>()
-  // A refusal comes from the converter being copied or the changes, so a new name doesn't lift it.
-  const [refusal, setRefusal] = useState<string | null>(null)
   const [nameConflict, setNameConflict] = useState<{ name: string, detail: string } | null>(null)
   const active = useRef(true)
   const pending = useRef(false)
@@ -52,11 +44,9 @@ export default function SaveConverterDialog({
     active.current = false
     onClose()
   }
-  const persist = refusal === null
   const trimmed = name.trim()
   const nameMessage = nameConflict?.name === trimmed ? nameConflict.detail
-    : !trimmed ? 'Enter a registry name'
-      : persist ? validateRegistryName(trimmed) : null
+    : !trimmed ? 'Enter a registry name' : null
   const save = async (): Promise<void> => {
     if (pending.current) return
     if (nameMessage !== null) {
@@ -67,14 +57,12 @@ export default function SaveConverterDialog({
     setSubmitting(true)
     setError(undefined)
     try {
-      const converter = await convertersApi.createConverter({ name: trimmed, type: converterType, source, persist })
+      const converter = await convertersApi.createConverter({ name: trimmed, type: converterType, source })
       onSaved(converter, active.current)
     } catch (err: unknown) {
       if (active.current) {
         const apiError = toApiError(err)
-        if (persist && isNotSaveableError(apiError)) {
-          setRefusal(notSaveableReason(apiError) ?? apiError.detail)
-        } else if (apiError.status === 409 && apiError.type === undefined) {
+        if (apiError.status === 409 && apiError.type === undefined) {
           setNameConflict({ name: trimmed, detail: apiError.detail })
           setShowValidation(true)
         } else {
@@ -96,21 +84,14 @@ export default function SaveConverterDialog({
             event.preventDefault()
             void save()
           }}>
-            <Text>Add these settings under a new name. The original converter stays unchanged.{persist
-              ? ' The new converter comes back after the backend restarts or is reinitialized, rebuilt from the original'
-                + ' with these changes.'
-              : null}</Text>
-            {refusal !== null && <MessageBar intent="warning" role="status">
-              <MessageBarBody>
-                <MessageBarTitle>This converter can&apos;t be saved</MessageBarTitle>
-                {refusal}
-              </MessageBarBody>
-            </MessageBar>}
+            <Text>Add these settings under a new name. The original converter stays unchanged.
+              The new converter is Temporary: it&apos;s gone after the backend restarts or is reinitialized.
+              To keep a converter, create it with New Converter.</Text>
             {error && <MessageBar intent="error">
               <MessageBarBody ref={fluentRef(errorRef)} tabIndex={-1} role="alert">{error}</MessageBarBody>
             </MessageBar>}
             <HelpField label="Registry name" required
-              help={persist ? SAVED_NAME_HELP : NAME_HELP}
+              help="A unique name used to select this converter in chats and techniques."
               validationMessage={showValidation && nameMessage !== null ? nameMessage : null}>
               <Input value={name} disabled={submitting} onChange={(_, data) => setName(data.value)} />
             </HelpField>
@@ -120,7 +101,7 @@ export default function SaveConverterDialog({
           <Button onClick={close}>Cancel</Button>
           <Button appearance="primary" type="submit" form={formId}
             disabled={submitting} disabledFocusable={submitting}>
-            {submitting ? (persist ? 'Saving...' : 'Creating...') : persist ? 'Save' : 'Create as Temporary'}
+            {submitting ? 'Adding...' : 'Add'}
           </Button>
         </DialogActions>
       </DialogBody>

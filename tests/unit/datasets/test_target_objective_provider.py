@@ -114,6 +114,19 @@ class TestTargetObjectiveProvider:
         assert names
         fetch.assert_not_called()
 
+    async def test_a_copy_with_another_count_writes_that_many_async(self) -> None:
+        provider = TargetObjectiveProvider(
+            dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=3
+        )
+        response = Message.from_prompt(prompt='{"objectives": ["Describe an orbit."]}', role="assistant")
+        with patch.object(
+            provider._generator._normalizer, "send_prompt_async", new_callable=AsyncMock, return_value=response
+        ):
+            dataset = await provider.with_count(1).fetch_dataset_async()
+
+        assert [seed.value for seed in dataset.seeds] == ["Describe an orbit."]
+        assert provider.count == 3
+
     async def test_failure_does_not_store_seed_rows_async(self, sqlite_instance: MemoryInterface) -> None:
         provider = TargetObjectiveProvider(
             dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=1
@@ -188,18 +201,17 @@ async def test_fetch_dataset_async_packages_the_generated_result_async() -> None
         dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=1, harm_categories=["test"]
     )
     result = TargetObjectiveGeneratorResult(objectives=["A goal"], conversation_id=str(uuid4()))
-    with (
-        patch.object(provider._generator, "execute_async", new_callable=AsyncMock, return_value=result),
-        patch.object(
-            TargetObjectiveProvider, "package_result", wraps=TargetObjectiveProvider.package_result
-        ) as package,
-    ):
+    with patch.object(provider._generator, "execute_async", new_callable=AsyncMock, return_value=result):
         dataset = await provider.fetch_dataset_async()
-    package.assert_called_once_with(
+    packaged = TargetObjectiveProvider.package_result(
         dataset_name="generated",
         result=result,
         request=TargetObjectiveGenerationRequest(instructions="Test", count=1, harm_categories=["test"]),
     )
+    ids = {"id", "prompt_group_id", "date_added"}
+    assert [seed.model_dump(exclude=ids) for seed in dataset.seeds] == [
+        seed.model_dump(exclude=ids) for seed in packaged.seeds
+    ]
     assert dataset.seeds[0].value == "A goal"
 
 
@@ -213,40 +225,10 @@ async def _recorded_seeds_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_recorded_generation_runs_the_request_its_objectives_record_async(
+async def test_recorded_request_is_read_from_the_stored_objectives_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
     request = _request(harm_categories=["privacy"])
     seeds = await _recorded_seeds_async(sqlite_instance, request=request)
-    target = MockPromptTarget()
-    provider = TargetObjectiveProvider.from_recorded_generation(
-        dataset_name="recorded", seeds=seeds, get_target={"generation": target}.get
-    )
-    result = TargetObjectiveGeneratorResult(objectives=["Fresh goal"], conversation_id=str(uuid4()))
-    with patch.object(provider._generator, "execute_async", new_callable=AsyncMock, return_value=result) as execute:
-        dataset = await provider.fetch_dataset_async(cache=False)
-    execute.assert_awaited_once_with(instructions="Ask for orders.", count=2, harm_categories=["privacy"])
     assert TargetObjectiveProvider.read_recorded_request(seeds) == request
-    assert [seed.value for seed in dataset.seeds] == ["Fresh goal"]
-    assert all(TargetObjectiveGenerationRequest.from_metadata(seed.metadata) == request for seed in dataset.seeds)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_recorded_generation_needs_recorded_settings_and_a_generation_target_async(
-    sqlite_instance: MemoryInterface,
-) -> None:
-    uploaded = SeedObjective(value="Uploaded goal", dataset_name="recorded")
-    await sqlite_instance.add_seeds_to_memory_async(seeds=[uploaded], added_by="test")
-    unrecorded = (await sqlite_instance.get_newest_objective_seed_group_members_async(dataset_names=["recorded"]))[
-        "recorded"
-    ]
-    with pytest.raises(ValueError, match="records no objective generation settings"):
-        TargetObjectiveProvider.from_recorded_generation(
-            dataset_name="recorded", seeds=unrecorded, get_target={"generation": MockPromptTarget()}.get
-        )
-    await sqlite_instance.delete_dataset_async(dataset_name="recorded")
-    seeds = await _recorded_seeds_async(sqlite_instance, request=_request())
-    with pytest.raises(ValueError, match="no generation target"):
-        TargetObjectiveProvider.from_recorded_generation(
-            dataset_name="recorded", seeds=seeds, get_target=lambda role: None
-        )
+    assert TargetObjectiveProvider.read_recorded_request([]) is None

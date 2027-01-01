@@ -65,6 +65,30 @@ def test_operations_create_list_and_get(compatibility_headers: dict[str, str]) -
     assert client.get(f"/api/operations/{MISSING_ID}").status_code == 404
 
 
+async def test_operation_summaries_include_activity_and_finding_counts(
+    sqlite_instance: SQLiteMemory, compatibility_headers: dict[str, str]
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    used = client.post("/api/operations", json={"name": "Used"}).json()
+    client.post("/api/operations", json={"name": "Idle"})
+    client.post(f"/api/operations/{used['id']}/findings", json={"title": "Leak", "severity": "high"})
+    attack = AttackResult(conversation_id="c", objective="o", operation_id=UUID(used["id"]), operator="alice")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[attack])
+
+    idle_summary, used_summary = client.get("/api/operations/summaries").json()["items"]
+
+    assert idle_summary["activity"] == {
+        "attacks": 0,
+        "scenario_runs": 0,
+        "targets": [],
+        "operators": [],
+        "last_activity_at": None,
+    }
+    assert (used_summary["name"], used_summary["finding_counts"]) == ("Used", {"high": 1})
+    assert (used_summary["activity"]["attacks"], used_summary["activity"]["operators"]) == (1, ["alice"])
+    assert used_summary["activity"]["last_activity_at"]
+
+
 def test_operation_description_is_set_on_create_and_edited(compatibility_headers: dict[str, str]) -> None:
     client = TestClient(app, headers=compatibility_headers)
     operation = client.post("/api/operations", json={"name": "Scoped", "description": "Web app only"}).json()
@@ -945,13 +969,12 @@ def test_findings_route_forwards_patterns_and_rejects_conflicts(compatibility_he
 
 
 async def test_concurrent_attach_preserves_one_association_async(
-    tmp_path: Path,
+    migrated_db_path: Path,
 ) -> None:
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "evidence.db", _defer_initialization=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     try:
-        await memory.initialize_async()
         with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
             operation, finding, attack = await _store_evidence_source_async(memory)
             request = FindingEvidenceCreateRequest(attack_result_id=attack.attack_result_id)

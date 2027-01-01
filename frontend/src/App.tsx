@@ -31,6 +31,7 @@ import FeedbackDialogLoading from './components/Feedback/FeedbackDialogLoading'
 import { useAttackTargetResolution } from './hooks/useAttackTargetResolution'
 import { useAuthConfig } from './auth/AuthConfigContext'
 import { useTargetPreferences } from './hooks/useTargetPreferences'
+import { RegisteredTargetsContext } from './hooks/useReadinessCheck'
 import { useTargetRegistry } from './hooks/useTargetRegistry'
 import { useTargetCapabilityDetection } from './hooks/useTargetCapabilityDetection'
 import { useOperationSelection } from './hooks/useOperationSelection'
@@ -352,13 +353,16 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   }
   const capabilityDetection = useTargetCapabilityDetection({
     generation,
-    onTargetDetected: (updated, previous) => {
+    onTargetDetected: (updated, previous, requested) => {
       registry.rememberTarget(updated)
-      if (sameTarget(targetDefaults.adversarialTarget, previous)) {
+      // Startup's detections must not change what the user saved.
+      if (requested && sameTarget(targetDefaults.adversarialTarget, previous)) {
         targetDefaults.setDefault('adversarial', updated.capabilities?.supports_multi_turn ? updated : null)
       }
     },
   })
+  const { follow: followDetections } = capabilityDetection
+  useEffect(() => { followDetections(registry.targets) }, [followDetections, registry.targets])
 
   // The URL is the source of truth for which attack/conversation is open.
   const conversationMatch = matchPath(
@@ -1174,7 +1178,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               && !targetDefaults.adversarialTarget && (
               <MessageBar intent="warning">
                 <MessageBarBody>
-                  The saved default adversarial target is unavailable or has changed. Select a new default in the registry.
+                  {resolveTargetReference(targetDefaults.preferences.adversarial, registry.targets)
+                    ? "The saved default adversarial target doesn't support multi-turn conversations."
+                    : 'The saved default adversarial target is unavailable or has changed.'}
+                  {' '}Select a new default in the registry.
                   <Button appearance="subtle" onClick={() => setDefaultTarget('adversarial', null)}>
                     Clear adversarial default
                   </Button>
@@ -1186,6 +1193,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 currentView lags behind the URL (the tour reads it to decide where to go).
                 The boundary keeps a failed screen inside the shell, so navigation still works. */}
             <ScreenLoadingProvider track={initialScreenShown ? null : trackScreenLoading}>
+            <RegisteredTargetsContext.Provider value={registry.targets}>
             <ErrorBoundary variant="section" resetKeys={[screenKey(location.pathname)]}>
             <Suspense key={screenKey(location.pathname)} fallback={<ScreenLoading />}>
             <Routes>
@@ -1358,6 +1366,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             <ScreenCommitted onCommit={markScreenCommitted} />
             </Suspense>
             </ErrorBoundary>
+            </RegisteredTargetsContext.Provider>
             </ScreenLoadingProvider>
           </MainLayout>
           {feedbackOpen && (
