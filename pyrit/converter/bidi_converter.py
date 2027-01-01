@@ -73,7 +73,13 @@ class BidiConverter(Converter):
         Returns:
             ComponentIdentifier: The identifier for this converter.
         """
-        return self._create_identifier(params={"scheme": self._scheme})
+        return self._create_identifier(
+            params={
+                # Version 1 wraps each line; earlier results wrapped the whole prompt and record no version.
+                "line_wrapping_version": 1,
+                "scheme": self._scheme,
+            },
+        )
 
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
         """

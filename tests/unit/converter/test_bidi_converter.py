@@ -72,6 +72,11 @@ async def test_conversion_is_deterministic(scheme):
     assert first.output_text == second.output_text
 
 
+def test_identifier_records_the_line_wrapping_version():
+    # Earlier versions wrapped the whole prompt once, so their results must not share this identity
+    assert BidiConverter().get_identifier().params["line_wrapping_version"] == 1
+
+
 def test_invalid_scheme_raises():
     with pytest.raises(ValueError):
         BidiConverter(scheme="nonsense")
