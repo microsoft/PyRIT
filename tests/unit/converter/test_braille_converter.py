@@ -11,6 +11,8 @@ UEB_SYMBOL_CELLS = {
     "#": "\u2838\u2839",  # dots 456, dots 1456
     "%": "\u2828\u2834",  # dots 46, dots 356
     "&": "\u2808\u282f",  # dot 4, dots 12346
+    "(": "\u2810\u2823",  # dot 5, dots 126
+    ")": "\u2810\u281c",  # dot 5, dots 345
     "*": "\u2810\u2814",  # dot 5, dots 35
     "+": "\u2810\u2816",  # dot 5, dots 235
     "/": "\u2838\u280c",  # dots 456, dots 34
@@ -273,6 +275,27 @@ async def test_braille_converter_dollar_resets_number_mode(prompt, expected):
 async def test_braille_converter_hyphen_resets_number_mode(prompt, expected):
     """A hyphen ends numeric mode (UEB rule 6.3.1), so digits after it get a fresh
     number indicator and a letter after it is written as it is after a space."""
+    converter = BrailleConverter()
+
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+    assert result.output_text == expected
+
+
+@pytest.mark.parametrize(
+    "prompt, expected",
+    [
+        ("(a)", "\u2810\u2823\u2801\u2810\u281c"),
+        ("f(x)", "\u280b\u2810\u2823\u282d\u2810\u281c"),
+        ("(12)", "\u2810\u2823\u283c\u2801\u2803\u2810\u281c"),
+        ("(1)a", "\u2810\u2823\u283c\u2801\u2810\u281c\u2801"),
+    ],
+    ids=["around-letter", "call", "around-number", "letter-after-closing"],
+)
+async def test_braille_converter_parentheses_are_distinct_async(prompt: str, expected: str) -> None:
+    """Round parentheses are two-cell UEB signs (section 7, Punctuation): dot 5 with dots 126 opens and
+    dot 5 with dots 345 closes. One shared cell for both (dots 2356) leaves the reader
+    unable to tell an opening parenthesis from a closing one. A closing parenthesis ends
+    numeric mode, so a letter after it takes no letter sign."""
     converter = BrailleConverter()
 
     result = await converter.convert_async(prompt=prompt, input_type="text")
