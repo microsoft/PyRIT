@@ -3,6 +3,7 @@
 
 import codecs
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.word_level_converter import WordLevelConverter
 
 
@@ -21,4 +22,5 @@ class ROT13Converter(WordLevelConverter):
         Returns:
             str: The converted word.
         """
-        return codecs.encode(word, "rot13")
+        # A letter carrying a combining mark is kept whole, like a precomposed accented letter.
+        return "".join(codecs.encode(cluster, "rot13") if len(cluster) == 1 else cluster for cluster in graphemes(word))

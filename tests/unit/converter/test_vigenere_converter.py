@@ -108,3 +108,12 @@ async def test_vigenere_converter_input_not_supported():
     converter = VigenereConverter(key="key")
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+async def test_vigenere_converter_keeps_a_letter_with_a_combining_mark_whole():
+    # "e" + U+0301 is one character, kept whole like a precomposed "\u00e9". It does not
+    # consume a key letter, so the rest of the text is enciphered the same.
+    converter = VigenereConverter(key="pyrit")
+    precomposed = await converter.convert_async(prompt="caf\u00e9 secret")
+    decomposed = await converter.convert_async(prompt="cafe\u0301 secret")
+    assert decomposed.output_text == precomposed.output_text.replace("\u00e9", "e\u0301")

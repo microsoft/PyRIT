@@ -4,6 +4,7 @@
 import math
 import string
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter._cipher_description import CIPHER_EXAMPLE, maybe_render_description
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -49,8 +50,12 @@ class AffineConverter(Converter):
                 a description of the cipher, and an example encoded using the cipher.
 
         Raises:
-            ValueError: If ``a`` is not coprime to 26.
+            ValueError: If ``a`` or ``b`` is not an integer, or ``a`` is not coprime to 26.
         """
+        for name, value in (("a", a), ("b", b)):
+            # bool is an int subclass, but True/False as a key is almost certainly a mistake.
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"Affine key '{name}' must be an integer, got {value!r}.")
         if math.gcd(a, 26) != 1:
             raise ValueError(
                 f"Affine multiplier 'a'={a} is invalid; it must be coprime to 26 "
@@ -126,4 +131,7 @@ class AffineConverter(Converter):
         alphabet = (string.ascii_lowercase, string.ascii_uppercase)
         enciphered_alphabet = tuple(map(encipher, alphabet))
         translation_table = str.maketrans("".join(alphabet), "".join(enciphered_alphabet))
-        return text.translate(translation_table)
+        # A letter carrying a combining mark is kept whole, like a precomposed accented letter.
+        return "".join(
+            cluster.translate(translation_table) if len(cluster) == 1 else cluster for cluster in graphemes(text)
+        )

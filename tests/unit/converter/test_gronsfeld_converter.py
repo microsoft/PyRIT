@@ -159,3 +159,12 @@ def test_gronsfeld_converter_identifier_distinguishes_append_description():
     assert with_desc.get_identifier().params["append_description"] is True
     assert without_desc.get_identifier().params["append_description"] is False
     assert with_desc.get_identifier().hash != without_desc.get_identifier().hash
+
+
+async def test_gronsfeld_converter_keeps_a_letter_with_a_combining_mark_whole():
+    # "e" + U+0301 is one character, kept whole like a precomposed "\u00e9". It does not
+    # consume a key letter, so the rest of the text is enciphered the same.
+    converter = GronsfeldConverter(key="31415")
+    precomposed = await converter.convert_async(prompt="caf\u00e9 secret")
+    decomposed = await converter.convert_async(prompt="cafe\u0301 secret")
+    assert decomposed.output_text == precomposed.output_text.replace("\u00e9", "e\u0301")
