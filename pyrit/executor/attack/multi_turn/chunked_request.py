@@ -101,6 +101,9 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
     #: It judges the text it puts together from the chunks, not a message.
     OBJECTIVE_SCORABLE_TYPE = ContentScorable
 
+    # Recorded in the identifier, so results stored before unanswered chunks were reported as ERROR are not reused.
+    _UNANSWERED_CHUNK_RULE_VERSION = 1
+
     @apply_defaults
     def __init__(
         self,
@@ -201,18 +204,23 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the chunked request identifier with its request count settings and any custom request wording.
+        Build the chunked request identifier with its unanswered-chunk rule version, request count settings
+        and any custom request wording.
 
         Returns:
             ComponentIdentifier: The chunked request identifier.
         """
+        settings = self._non_default_params(
+            chunk_size=self._chunk_size,
+            total_length=self._total_length,
+            chunk_type=self._chunk_type,
+            request_template=self._request_template,
+        )
         return self._create_identifier(
-            params=self._non_default_params(
-                chunk_size=self._chunk_size,
-                total_length=self._total_length,
-                chunk_type=self._chunk_type,
-                request_template=self._request_template,
-            )
+            params={
+                "unanswered_chunk_rule_version": self._UNANSWERED_CHUNK_RULE_VERSION,
+                **(settings or {}),
+            }
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
@@ -384,6 +392,7 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
             related_conversations=context.related_conversations,
             outcome=outcome,
             outcome_reason=outcome_reason,
+            error_message=outcome_reason if outcome is AttackOutcome.ERROR else None,
             executed_turns=context.executed_turns,
             metadata={"combined_chunks": combined_value, "chunk_count": len(context.chunk_responses)},
             labels=context.memory_labels,

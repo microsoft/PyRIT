@@ -506,6 +506,7 @@ class TestChunkedRequestAttackExecution:
             "Not achieved, but chunks [2] got no reply and might have held what's missing, so the objective "
             "wasn't fully measured. Scorer: The secret is not in the text."
         )
+        assert result.error_message == result.outcome_reason
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -548,6 +549,18 @@ class TestChunkedRequestBudgetIdentity:
         assert custom.get_identifier().params.items() >= request_kwargs.items()
         assert custom.get_identifier().hash != default.get_identifier().hash
         assert compute_inner_attack_eval_hash(attack=custom) != compute_inner_attack_eval_hash(attack=default)
+
+    def test_unanswered_chunk_rule_version_changes_full_and_eval_hash(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        target = _make_mock_target()
+        current = ChunkedRequestAttack(objective_target=target)
+        # Identifiers are built on first access, so read this one before the version changes.
+        assert current.get_identifier().params["unanswered_chunk_rule_version"] == 1
+
+        monkeypatch.setattr(ChunkedRequestAttack, "_UNANSWERED_CHUNK_RULE_VERSION", 0)
+        earlier = ChunkedRequestAttack(objective_target=target)
+
+        assert current.get_identifier().hash != earlier.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=current) != compute_inner_attack_eval_hash(attack=earlier)
 
     def test_default_request_wording_is_omitted_from_identifier(self) -> None:
         params = ChunkedRequestAttack(objective_target=_make_mock_target()).get_identifier().params
