@@ -591,6 +591,39 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         """
         return self._adversarial_config
 
+    def get_targets(self, *, expectation: ScoringExpectation | None = None) -> list[PromptTarget]:
+        """
+        Get every target an execution of this attack sends to.
+
+        These are the objective target, the planner's chat and the objective scorer's targets (see
+        ``AttackStrategy.get_targets``), plus the targets each step uses: the step attack's targets, including
+        every auxiliary scorer's, the step refusal scorer's chat targets and the combine converter's target.
+
+        Args:
+            expectation (ScoringExpectation | None): The execution's scoring question, as its parameters give it.
+                None is one without conditions.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        targets = super().get_targets(expectation=expectation)
+        targets.extend(self._step_attack.get_targets())
+        # A step keeps its own conditions, which are known only once it is planned, so every auxiliary scorer of
+        # the step attack is reported, including those that run only for some conditions.
+        step_scoring_config = self._step_attack.get_attack_scoring_config()
+        if step_scoring_config is not None:
+            targets.extend(
+                target for scorer in step_scoring_config.auxiliary_scorers for target in scorer.get_chat_targets()
+            )
+        if self._step_refusal_scorer is not None:
+            targets.extend(self._step_refusal_scorer.get_chat_targets())
+        if (
+            self._combine_converter is not None
+            and (combine_target := self._combine_converter.get_converter_target()) is not None
+        ):
+            targets.append(combine_target)
+        return list({id(target): target for target in targets}.values())
+
     @property
     def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
         """The steps being sent now, one per running execution, through the executors that send them."""
