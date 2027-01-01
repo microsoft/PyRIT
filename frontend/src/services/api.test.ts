@@ -33,6 +33,7 @@ import {
   convertersApi,
   scorersApi,
   savedEntriesApi,
+  savedRecipesApi,
   attacksApi,
   labelsApi,
   scenariosApi,
@@ -1006,6 +1007,18 @@ describe("api service", () => {
 
       expect(apiClient.delete).toHaveBeenCalledWith("/saved-entries/converters/custom%2Fname", { params });
     });
+
+    it("should read and replace a saved entry's recipe through its own kind", async () => {
+      const file = { version: "v1", problem: null, recipe: { params: {} } };
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: file });
+      (apiClient.put as jest.Mock).mockResolvedValueOnce({ data: file });
+
+      await expect(savedRecipesApi.read("converters", "custom/name")).resolves.toEqual(file);
+      await expect(savedRecipesApi.replace("converters", "custom/name", "v1", file.recipe)).resolves.toBeUndefined();
+
+      expect(apiClient.get).toHaveBeenCalledWith("/converters/custom%2Fname/recipe");
+      expect(apiClient.put).toHaveBeenCalledWith("/converters/custom%2Fname", { expected_version: "v1", recipe: file.recipe });
+    });
   });
 
   describe("attacksApi", () => {
@@ -1488,9 +1501,7 @@ describe("api service", () => {
       const request = {
         target_name: "my-target",
         techniques: ["prompt_sending"],
-        dataset_names: ["harmbench"],
-        max_dataset_size: 4,
-        dataset_filters: { harm_categories: ["violence"] },
+        seed_groups: { dataset_names: ["harmbench"], max_seed_groups: 4, harm_categories: ["violence"] },
         include_baseline: false,
         scenario_params: { num_jailbreaks: 2, num_attempts_per_template: 1 },
       };
@@ -1535,7 +1546,6 @@ describe("api service", () => {
         target_name: "my-target",
         techniques: ["prompt_injection"],
         max_concurrency: 10,
-        max_retries: 0,
         include_baseline: true,
         labels: { operator: "roakey" },
       };

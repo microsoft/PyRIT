@@ -19,7 +19,7 @@ from sqlalchemy.exc import OperationalError
 from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_LABEL_VALUE_LENGTH
 from pyrit.backend.services import get_dataset_service
-from pyrit.backend.services.seed_group_selection import resolve_seed_group_selection_async
+from pyrit.backend.services.seed_group_selection import resolve_seed_group_list_async
 from pyrit.common.utils import to_sha256
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.memory import MemoryInterface, SeedEntry
@@ -31,7 +31,6 @@ from pyrit.models import (
     PromptDataType,
     Seed,
     SeedDataset,
-    SeedGroupSelection,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -134,6 +133,27 @@ async def test_list_seed_groups_reports_a_damaged_stored_seed_as_a_server_error_
     assert response.status_code == 500
     assert response.json()["title"] == "Stored data unreadable"
     assert response.json()["detail"].startswith(f"Stored seed {seed.id} in dataset '{DATASET}' can't be read: ")
+
+
+@pytest.mark.parametrize("editable", [False, True])
+async def test_seed_groups_with_an_objective_are_listed_by_its_date_async(
+    *, client: AsyncClient, sqlite_instance: MemoryInterface, editable: bool
+) -> None:
+    group, start = uuid4(), datetime(2026, 1, 1, tzinfo=UTC)
+    common: dict[str, Any] = {"dataset_name": DATASET, "added_by": "test"}
+    await _store(
+        sqlite_instance,
+        SeedPrompt(value="oldest", prompt_group_id=group, date_added=start, **common),
+        SeedObjective(value="newest", prompt_group_id=group, date_added=start + timedelta(days=2), **common),
+        SeedObjective(value="between", date_added=start + timedelta(days=1), **common),
+    )
+    params = {"dataset_name": DATASET, "editable": editable}
+
+    objectives = (await client.get(URL, params={**params, "seed_type": "objective"})).json()
+    everything = (await client.get(URL, params=params)).json()
+
+    assert [item["preview"] for item in objectives["items"]] == ["newest", "between"]
+    assert [item["preview"] for item in everything["items"]] == ["between", "newest"]
 
 
 @pytest.mark.parametrize("editable", [False, True])
@@ -361,9 +381,7 @@ async def test_seed_group_fingerprint_matches_on_list_and_detail(client: AsyncCl
     browsed = StoredSeedGroupReference(
         dataset_name=DATASET, group_id=detail.json()["group_id"], fingerprint=fingerprint
     )
-    resolved = await resolve_seed_group_selection_async(
-        selection=SeedGroupSelection(seed_groups=[browsed]), memory=sqlite_instance
-    )
+    resolved = await resolve_seed_group_list_async(entries=[browsed], memory=sqlite_instance)
     assert [member.id for member in resolved[0].members] == [seed.id]
 
 
@@ -410,6 +428,8 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
     assert preview_media["value_url"].startswith(f"/api/media?path={quote(str(first))}&")
     # The picture shows with the row's prompt, so only the next turn's image is attached.
     assert (prompt_row["piece_count"], prompt_row["attached_prompts"]) == (3, 1)
+    # Seeds of one turn share a sequence, and an objective is not sent as a turn of its own.
+    assert (prompt_row["turn_count"], objective_row["turn_count"]) == (2, 1)
     assert (objective_row["preview_seed_id"], objective_row["preview_media"]) == (str(objective.id), [])
     assert objective_row["attached_prompts"] == 1
     # The dataset counts attached prompts the same way its rows do.
@@ -519,6 +539,51 @@ async def test_load_dataset_stores_a_missing_provider_dataset_once_async(client:
     # The page shows the loaded dataset at once, so its attached prompts are counted.
     assert body["attached_prompts"] == 0
     provider.fetch_dataset_async.assert_awaited_once()
+
+
+async def test_reload_dataset_replaces_the_stored_copy_and_a_failed_one_keeps_it_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store(sqlite_instance, SeedObjective(value="Edited by hand", dataset_name="loadable", added_by="test"))
+    provider = _loading_provider()
+    payload = {"dataset_name": "loadable", "reload": True}
+    with (
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"loadable": provider}),
+        patch.object(
+            SeedDatasetProvider,
+            "get_all_dataset_descriptors_async",
+            return_value={"loadable": SeedDatasetDescriptor(name="loadable")},
+        ),
+    ):
+        reloaded = await client.post("/api/datasets/load", json=payload)
+        provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
+        provider.fetch_dataset_async.side_effect = requests.ConnectionError("Max retries exceeded")
+        failed = await client.post("/api/datasets/load", json=payload)
+
+        async def edit_during_fetch_async(**kwargs: Any) -> Any:
+            await _store(sqlite_instance, SeedObjective(value="Added", dataset_name="loadable", added_by="test"))
+            return provider.fetch_dataset_async.return_value
+
+        provider.fetch_dataset_async.side_effect = edit_during_fetch_async
+        changed = await client.post("/api/datasets/load", json=payload)
+
+    assert (reloaded.status_code, reloaded.json()["seed_group_count"]) == (200, 2)
+    assert (failed.status_code, "Max retries exceeded" in failed.json()["detail"]) == (502, True)
+    stored = await sqlite_instance.get_seeds_async(dataset_name="loadable")
+    assert (changed.status_code, "changed while it was reloading" in changed.json()["detail"]) == (409, True)
+    assert sorted(seed.value for seed in stored) == ["Added", "Objective 0", "Objective 1"]
+
+
+async def test_reload_dataset_rejects_a_stored_dataset_without_a_provider_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    await _store(sqlite_instance, _prompt("kept"))
+    with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={}):
+        response = await client.post("/api/datasets/load", json={"dataset_name": DATASET, "reload": True})
+
+    assert response.status_code == 400
+    assert "no provider to reload" in response.json()["detail"]
+    assert [seed.value for seed in await sqlite_instance.get_seeds_async(dataset_name=DATASET)] == ["kept"]
 
 
 async def test_one_dataset_lists_its_authors_license_and_paper_async(

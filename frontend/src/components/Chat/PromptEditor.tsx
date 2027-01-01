@@ -18,6 +18,7 @@ interface PromptEditorProps {
   onAttachmentsChange: (attachments: MessageAttachment[]) => void
   disabled?: boolean
   disabledReason?: string
+  hasError?: boolean | undefined
   fileDropEnabled?: boolean
   header?: ReactNode
   setup?: ReactNode
@@ -66,7 +67,7 @@ function attachmentIcon(kind: MessageAttachment['type']): string {
 }
 
 export default function PromptEditor({
-  text, attachments, onInputChange, onAttachmentsChange, disabled = false, disabledReason, fileDropEnabled = true,
+  text, attachments, onInputChange, onAttachmentsChange, disabled = false, disabledReason, hasError = false, fileDropEnabled = true,
   header, setup, warning, actions,
   attachmentMenuItems, showTextInput = true, textareaRef: externalTextareaRef, onKeyDown,
   onToggleConverterPanel, isConverterPanelOpen, undoLastSend, convertedValue, onConvertedValueChange,
@@ -127,7 +128,8 @@ export default function PromptEditor({
     event.target.value = ''
   }
 
-  return <FileDropZone ref={rootRef} className={styles.inputWrapper} testId="prompt-editor" disabled={disabled} disabledReason={disabledReason}
+  return <FileDropZone ref={rootRef} className={mergeClasses(styles.inputWrapper, hasError && styles.inputWrapperError)}
+    testId="prompt-editor" disabled={disabled} disabledReason={disabledReason}
     enabled={fileDropEnabled} onFiles={addFiles}>
     {header && <div className={styles.editHeader}>{header}</div>}
     {setup}

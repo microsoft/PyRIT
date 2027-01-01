@@ -1,5 +1,4 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
 
 import {
   Badge,
@@ -37,22 +36,15 @@ import { useSeedGroupDetail } from '@/hooks/useSeedGroups'
 import type { ImportDestinationType, SeedGroupSummary, SeedPreviewMedia, SeedRecord } from '@/types'
 import { buildSeedImport } from '@/utils/seedImport'
 
-import { SEED_TYPE_DESCRIPTIONS, SEED_TYPE_LABELS } from './seedGroupQuery'
-import { attachedGroups, rowMainMember } from './seedRows'
-import { highlightParts } from './searchHighlight'
+import { AttachedPrompts, Highlighted } from './AttachedPrompts'
+import { SEED_TYPE_LABELS } from './seedGroupQuery'
+import { MEDIA_LABELS, ROW_GONE, attachedLabel, rowMainMember } from './seedRows'
 import SeedMedia from './SeedMedia'
 import { useSeedTableStyles } from './SeedTable.styles'
 import { SeedUseItems } from './SeedUseMenu'
 
 /** Below this table width, harm categories move under the text so the row menu stays in view. */
 export const COMPACT_TABLE_WIDTH = 760
-
-/** Media sent with the row's own prompt is part of the row, so it is named by kind; other media are attached. */
-const MEDIA_LABELS: Partial<Record<string, string>> = {
-  image_path: 'Image',
-  audio_path: 'Audio',
-  video_path: 'Video',
-}
 
 export interface SeedTableProps {
   /** The dataset's name; empty for the seeds stored without one. */
@@ -76,6 +68,8 @@ export interface SeedTableProps {
   readonly onEdit?: (groupId: string, label: string) => void
   /** Offers Delete in each row's menu, named for the row. */
   readonly onDelete?: (groupId: string, label: string) => void
+  /** Turns off Edit and Delete on every row. */
+  readonly editingDisabled?: boolean
   /** A row just added, marked until the page changes. */
   readonly highlightedGroupId?: string | null
   /** A count per saved row, so its loaded details are read again. */
@@ -106,26 +100,6 @@ function rowLabels(items: readonly SeedGroupSummary[]): string[] {
 }
 
 const GROUP_HELP = 'Each row is one seed group, showing its objective, or else its first prompt.'
-
-/** A row's details 404 when the dataset was deleted or its rows replaced since the page loaded. */
-const ROW_GONE = 'This row is no longer in the dataset.'
-
-function attachedLabel(count: number): string {
-  return count === 1 ? '1 attached prompt' : `${count.toLocaleString('en-US')} attached prompts`
-}
-
-function Highlighted({ text, search }: { text: string; search: string }) {
-  const styles = useSeedTableStyles()
-  return (
-    <>
-      {highlightParts(text, search).map((part) => (
-        part.match
-          ? <mark key={part.start} className={styles.mark}>{part.text}</mark>
-          : <span key={part.start}>{part.text}</span>
-      ))}
-    </>
-  )
-}
 
 function HarmChips({ categories }: { categories: readonly string[] }) {
   const styles = useSeedTableStyles()
@@ -159,10 +133,12 @@ interface RowMenuProps {
   readonly onDetails: SeedTableProps['onDetails']
   readonly registerMenuButton?: SeedTableProps['registerMenuButton']
   readonly onDelete?: SeedTableProps['onDelete']
+  readonly editingDisabled: boolean
 }
 
 function RowMenu({
   item, label, detail, hasActiveAttack, hasActiveConversation, onOpen, onUse, onDetails, registerMenuButton, onDelete,
+  editingDisabled,
 }: RowMenuProps) {
   const styles = useSeedTableStyles()
   const toast = useAppToast()
@@ -218,82 +194,13 @@ function RowMenu({
           <MenuItem icon={<CopyRegular />} disabled={copyable == null} onClick={copy}>Copy text</MenuItem>
           <MenuItem icon={<TextBulletListSquareRegular />} onClick={() => { onDetails(item.group_id) }}>Details</MenuItem>
           {onDelete ? (
-            <MenuItem icon={<DeleteRegular />} onClick={() => { onDelete(item.group_id, label) }}>Delete…</MenuItem>
+            <MenuItem icon={<DeleteRegular />} disabled={editingDisabled} onClick={() => { onDelete(item.group_id, label) }}>
+              Delete…
+            </MenuItem>
           ) : null}
         </MenuList>
       </MenuPopover>
     </Menu>
-  )
-}
-
-function AttachedPrompts({ item, detail, search, compact }: {
-  item: SeedGroupSummary
-  detail: ReturnType<typeof useSeedGroupDetail>
-  search: string
-  compact: boolean
-}) {
-  const styles = useSeedTableStyles()
-  // A failed background refresh keeps the loaded prompts on screen.
-  if (detail.error && !detail.detail) {
-    return (
-      <div role="alert">
-        <p className={styles.note}>{"Couldn't load the attached prompts."} {detail.error.detail}</p>
-        <Button className={styles.touchTarget} size="small" onClick={detail.retry}>Try again</Button>
-      </div>
-    )
-  }
-  if (detail.notFound) return <p className={styles.note} role="status">{ROW_GONE}</p>
-  if (!detail.detail) return <Spinner size="tiny" label="Loading attached prompts…" />
-  const shownIds = new Set([...item.preview_media.map((media) => media.id), ...(item.preview_seed_id ? [item.preview_seed_id] : [])])
-  const groups = attachedGroups(detail.detail.members, shownIds)
-  return (
-    <>
-      {detail.error ? <p className={styles.note}>{"Couldn't refresh this row; showing what was loaded."}</p> : null}
-      <dl className={mergeClasses(styles.attachedList, compact && styles.attachedListStacked)} aria-label="Attached prompts">
-        {groups.flatMap((group) => group.members.map((member, index) => (
-          <AttachedMember
-            key={`${group.key}:${member.id}`}
-            label={index === 0 ? group.label : ''}
-            member={member}
-            search={search}
-            onRefreshUrl={() => detail.refreshDisplayUrls(member.id)}
-          />
-        )))}
-      </dl>
-    </>
-  )
-}
-
-function AttachedMember({ label, member, search, onRefreshUrl }: {
-  label: string
-  member: SeedRecord
-  search: string
-  onRefreshUrl: () => Promise<string | null>
-}) {
-  const styles = useSeedTableStyles()
-  let content: ReactNode
-  if (member.seed_type === 'simulated_conversation') {
-    content = <span className={styles.note}>{SEED_TYPE_DESCRIPTIONS.simulated_conversation}</span>
-  } else if (MEDIA_LABELS[member.data_type] != null || member.data_type === 'binary_path') {
-    content = (
-      <span className={styles.media}>
-        <SeedMedia
-          dataType={member.data_type}
-          value={member.value}
-          valueUrl={member.value_url}
-          label={`Attached ${(MEDIA_LABELS[member.data_type] ?? 'file').toLowerCase()}`}
-          onRefreshUrl={onRefreshUrl}
-        />
-      </span>
-    )
-  } else {
-    content = <p className={styles.text}><Highlighted text={member.value} search={search} /></p>
-  }
-  return (
-    <>
-      <dt className={styles.attachedLabel}>{label}</dt>
-      <dd className={styles.attachedValue}>{content}</dd>
-    </>
   )
 }
 
@@ -328,6 +235,7 @@ function SeedRow({
   registerMenuButton,
   onEdit,
   onDelete,
+  editingDisabled = false,
 }: SeedRowProps) {
   const styles = useSeedTableStyles()
   const panelId = useId()
@@ -459,6 +367,7 @@ function SeedRow({
                 appearance="subtle"
                 icon={<EditRegular />}
                 aria-label={`Edit ${rowLabel}`}
+                disabledFocusable={editingDisabled}
                 onClick={() => { onEdit(item.group_id, rowLabel) }}
               />
             ) : null}
@@ -471,6 +380,7 @@ function SeedRow({
               onOpen={() => { setWantDetail(true) }}
               onUse={onUse}
               onDetails={onDetails}
+              editingDisabled={editingDisabled}
               {...(onDelete ? { onDelete } : {})}
               {...(registerMenuButton ? { registerMenuButton } : {})}
             />
