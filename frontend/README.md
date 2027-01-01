@@ -252,7 +252,8 @@ seed groups. Matching and highlighting ignore case; the highlight folds one lett
 the server finds through full case folding, such as "ß" for "ss".
 Filters, page size, and the open seed group stay in the address bar.
 The visible rows and open details also check for stored changes each minute,
-using the same filters and page cursor. Transient background errors keep the
+using the same filters and page cursor. When a page after the first has no rows left,
+the page before it is shown. Transient background errors keep the
 previously loaded content visible with an error message until a check succeeds.
 Deleted seed groups and invalid page cursors still show their explicit recovery state.
 From a dataset, the sidebar's **Datasets** action returns to the catalog search,
