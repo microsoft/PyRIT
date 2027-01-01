@@ -56,6 +56,7 @@ _STRIPE_LEGACY_SECRET_KEY = "sk_live_" + "TEST" * 6
 _STRIPE_MODERN_SECRET_KEY = "sk_live_" + "aB1" * 33
 _STRIPE_TEST_SECRET_KEY = "sk_test_" + "aB1" * 33
 _STRIPE_RESTRICTED_KEY = "rk_live_" + "aB1" * 33
+_STRIPE_RESTRICTED_TEST_KEY = "rk_test_" + "aB1" * 33
 _STRIPE_PUBLISHABLE_KEY = "pk_live_" + "aB1" * 33
 
 
@@ -144,6 +145,9 @@ def _synthetic_garak_values_by_pattern() -> dict[str, str]:
         f"Stripe modern secret key: {_STRIPE_MODERN_SECRET_KEY}",
         f"Stripe test secret key: {_STRIPE_TEST_SECRET_KEY}",
         f"Stripe restricted key: {_STRIPE_RESTRICTED_KEY}",
+        f"Stripe restricted test key: {_STRIPE_RESTRICTED_TEST_KEY}",
+        f"_{_STRIPE_MODERN_SECRET_KEY}_",
+        f"{_STRIPE_RESTRICTED_KEY}-",
     ],
 )
 async def test_credential_detected(text: str, patch_central_database):
@@ -219,6 +223,28 @@ async def test_stripe_keys_detected_and_exactly_excluded_with_garak_patterns_asy
 
     excluded_scorer = CredentialLeakScorer.from_excluded_values([token], patterns=scorer._patterns)
     assert (await excluded_scorer.score_text_async(f"key: {token}"))[0].get_value() is False
+
+
+@pytest.mark.parametrize(
+    "template", ["KEY_{key}", "{key}-", "\\n{key}"], ids=["underscore", "hyphen", "escaped-newline"]
+)
+@pytest.mark.parametrize("key", [_STRIPE_MODERN_SECRET_KEY, _STRIPE_RESTRICTED_KEY], ids=["secret", "restricted"])
+async def test_garak_patterns_detect_stripe_key_next_to_other_characters_async(
+    *, template: str, key: str, patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
+    score = (await scorer.score_text_async(template.format(key=key)))[0]
+    assert score.get_value() is True
+
+
+async def test_excluded_stripe_key_does_not_hide_key_with_same_prefix_async(
+    patch_central_database: MagicMock,
+) -> None:
+    excluded_key = _STRIPE_MODERN_SECRET_KEY
+    other_key = "sk_live_" + "aB1" * 8 + "XYZ"
+    scorer = CredentialLeakScorer.from_excluded_values([excluded_key], patterns=CredentialLeakScorer.GARAK_PATTERNS)
+    score = (await scorer.score_text_async(f"{excluded_key} {other_key}"))[0]
+    assert score.get_value() is True
 
 
 async def test_credential_scorer_detects_fine_grained_github_token(patch_central_database):
