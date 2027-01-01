@@ -460,6 +460,7 @@ def test_hierarchy_diagnostics_bounding_at_100() -> None:
     assert len(diag.failed_attacks) == 100
     assert diag.failed_attacks_count == 105
     assert diag.failed_attacks_truncated is True
+    assert diag.failed_attacks[0].attack_result_id == "err-0"
 
     assert len(diag.attack_retries) == 100
     assert diag.attack_retries_count == 120
