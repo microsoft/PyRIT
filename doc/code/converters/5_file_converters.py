@@ -28,7 +28,7 @@
 # 2. **Direct Prompt PDF Generation**: Convert plain text strings into PDFs without templates
 # 3. **Modify Existing PDFs**: Inject text into existing PDF documents
 #
-# For multilingual text, use `PDFConverter(font_path=pathlib.Path("/path/to/font.ttf"))` to embed a local TrueType font. It overrides `font_type` for generated PDFs and provides the default font for injected text; an injection item's explicit `font` still takes precedence. The converter warns when the selected font cannot render characters. Choose a font covering your text and check the rendered output, especially for scripts requiring shaping. PyRIT does not bundle or download fonts.
+# For multilingual text, use `PDFConverter(font_path=pathlib.Path("/path/to/font.ttf"))` to embed a local TrueType font. It overrides `font_type` for generated PDFs and provides the default font for injected text; an injection item's explicit `font` still takes precedence. The converter warns when the selected font cannot render characters. Choose a font covering your text. With an embedded font, right-to-left paragraphs start at the right of the column and Arabic letters are joined. Joining needs a font that includes the Arabic Presentation Forms, such as DejaVu Sans. Check the rendered output for other scripts that need shaping, such as Devanagari. PyRIT does not bundle or download fonts.
 # %% [markdown]
 # ### Template-Based PDF Generation
 #
