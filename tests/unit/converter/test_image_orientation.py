@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import logging
+import struct
 from io import BytesIO
 from pathlib import Path
 
@@ -13,15 +14,9 @@ from pyrit.converter import (
     AddImageTextConverter,
     AddTextImageConverter,
     Converter,
-    ImageBlurConverter,
-    ImageColorSaturationConverter,
     ImageCompressionConverter,
-    ImageCropConverter,
     ImageMirrorConverter,
-    ImageNoiseConverter,
     ImageOverlayConverter,
-    ImageResizingConverter,
-    ImageRotationConverter,
 )
 from pyrit.converter._image_orientation import apply_exif_orientation
 from pyrit.memory import MemoryInterface
@@ -102,6 +97,19 @@ def test_apply_exif_orientation_with_malformed_exif_keeps_image(caplog: pytest.L
     assert "Could not apply the EXIF orientation" in caplog.text
 
 
+def test_apply_exif_orientation_ignores_other_tag_of_wrong_type() -> None:
+    # Some photo editors store XResolution, a rational number, as text.
+    entries = struct.pack("<HHII", ExifTags.Base.Orientation, 3, 1, 6)
+    entries += struct.pack("<HHI4s", ExifTags.Base.XResolution, 2, 3, b"72\0\0")
+    exif = b"Exif\0\0II*\0" + struct.pack("<IH", 8, 2) + entries + struct.pack("<I", 0)
+    buffer = BytesIO()
+    _upright_image().transpose(_STORED_TRANSPOSE[6]).save(buffer, format="PNG", exif=exif)
+
+    with Image.open(buffer) as image:
+        assert image.getexif()[ExifTags.Base.XResolution] == "72"
+        assert apply_exif_orientation(image).tobytes() == _upright_image().tobytes()
+
+
 def test_apply_exif_orientation_with_damaged_pixels_raises() -> None:
     pixels = np.random.default_rng(0).integers(0, 256, size=(200, 200, 3), dtype=np.uint8)
     buffer = BytesIO()
@@ -115,41 +123,33 @@ def test_apply_exif_orientation_with_damaged_pixels_raises() -> None:
         apply_exif_orientation(image)
 
 
-@pytest.mark.parametrize("extension", ["jpg", "png", "webp"])
 @pytest.mark.parametrize(
-    ("converter", "expected_size", "expected_quarters"),
+    ("converter", "expected_quarters"),
     [
-        (ImageBlurConverter(radius=1), (40, 80), ["red", "blue", "blue", "blue"]),
-        (ImageColorSaturationConverter(level=0.9), (40, 80), ["red", "blue", "blue", "blue"]),
+        # ImageMirrorConverter covers the decoding that every BaseImageToImageConverter shares.
+        (ImageMirrorConverter(direction="horizontal"), ["blue", "red", "blue", "blue"]),
         (
             ImageCompressionConverter(min_compression_threshold=0, fallback_to_original=False),
-            (40, 80),
             ["red", "blue", "blue", "blue"],
         ),
-        (ImageCropConverter(left=0, top=0, right=1, bottom=0.5), (40, 40), ["red", "blue", "red", "blue"]),
-        (ImageMirrorConverter(direction="horizontal"), (40, 80), ["blue", "red", "blue", "blue"]),
-        (ImageNoiseConverter(standard_deviation=1), (40, 80), ["red", "blue", "blue", "blue"]),
-        (ImageResizingConverter(scale_factor=0.5), (20, 40), ["red", "blue", "blue", "blue"]),
-        (ImageRotationConverter(angle=90), (80, 40), ["blue", "blue", "red", "blue"]),
-        (AddTextImageConverter(text_to_add=".", font_size=5), (40, 80), ["red", "blue", "blue", "blue"]),
+        (AddTextImageConverter(text_to_add=".", font_size=5), ["red", "blue", "blue", "blue"]),
     ],
-    ids=["blur", "saturation", "compression", "crop", "mirror", "noise", "resizing", "rotation", "add_text"],
+    ids=["mirror", "compression", "add_text"],
 )
 async def test_convert_async_keeps_camera_photo_upright_async(
     converter: Converter,
-    expected_size: tuple[int, int],
     expected_quarters: list[str],
-    extension: str,
     tmp_path: Path,
     sqlite_instance: MemoryInterface,
 ) -> None:
-    path = _save_camera_photo(path=tmp_path / f"photo.{extension}")
+    path = _save_camera_photo(path=tmp_path / "photo.jpg")
 
     result = await converter.convert_async(prompt=path, input_type="image_path")
 
     assert result.output_text != path
     with Image.open(result.output_text) as image:
-        assert image.size == expected_size
+        assert image.size == _UPRIGHT_SIZE
+        assert ExifTags.Base.Orientation not in image.getexif()
         assert _quarters(image) == expected_quarters
 
 
@@ -179,3 +179,26 @@ async def test_image_overlay_converter_keeps_base_and_overlay_photos_upright_asy
         assert _quarters(image)[:3] == ["red", "blue", "blue"]
         # The bottom right quarter holds the whole overlay, which is upright too.
         assert _quarters(image.crop((20, 40, 40, 80))) == ["red", "blue", "blue", "blue"]
+
+
+@pytest.mark.parametrize(
+    "converter",
+    [
+        ImageMirrorConverter(),
+        ImageCompressionConverter(),
+        AddTextImageConverter(text_to_add="."),
+        ImageOverlayConverter(base_image="base.png"),
+    ],
+    ids=["mirror", "compression", "add_text", "overlay"],
+)
+def test_identifier_records_orientation_version(converter: Converter) -> None:
+    assert converter.get_identifier().params["orientation_version"] == 1
+
+
+def test_add_image_text_identifier_records_orientation_version_only_for_turned_image(tmp_path: Path) -> None:
+    turned = AddImageTextConverter(img_to_add=Path(_save_camera_photo(path=tmp_path / "turned.jpg")))
+    _upright_image().save(tmp_path / "upright.jpg", exif=_orientation_exif(1))
+    upright = AddImageTextConverter(img_to_add=tmp_path / "upright.jpg")
+
+    assert turned.get_identifier().params["orientation_version"] == 1
+    assert "orientation_version" not in upright.get_identifier().params

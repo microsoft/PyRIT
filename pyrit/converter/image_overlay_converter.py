@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from pyrit.common import get_mime_type
-from pyrit.converter._image_orientation import apply_exif_orientation
+from pyrit.converter._image_orientation import ORIENTATION_VERSION, apply_exif_orientation
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -87,6 +87,7 @@ class ImageOverlayConverter(Converter):
                 "position": self._position,
                 "overlay_size": self._overlay_size,
                 "opacity": self._opacity,
+                "orientation_version": ORIENTATION_VERSION,
             }
         )
 

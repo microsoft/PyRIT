@@ -11,7 +11,7 @@ from PIL import Image
 from PIL.ImageFont import FreeTypeFont
 
 from pyrit.common import get_file_extension, get_mime_type
-from pyrit.converter._image_orientation import apply_exif_orientation
+from pyrit.converter._image_orientation import ORIENTATION_VERSION, apply_exif_orientation
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
 from pyrit.memory import data_serializer_factory
@@ -85,6 +85,7 @@ class AddTextImageConverter(_BaseImageTextConverter):
                 "font_size": self._font_size,
                 "x_pos": self._x_pos,
                 "y_pos": self._y_pos,
+                "orientation_version": ORIENTATION_VERSION,
             },
         )
 
