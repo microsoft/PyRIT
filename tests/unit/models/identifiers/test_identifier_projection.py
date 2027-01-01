@@ -6,6 +6,7 @@
 from pyrit.models import (
     AttackTechniqueIdentifier,
     ComponentIdentifier,
+    ScorerIdentifier,
     TargetIdentifier,
     project_behavioral_identity,
 )
@@ -122,8 +123,6 @@ class TestProjectBehavioralIdentity:
 
     def test_scorer_expansion_target_projects_and_unwraps_even_when_rehydrated_as_plain_identifier(self) -> None:
         """ScorerIdentifier declares expansion_target as a target constructor reference."""
-        from pyrit.models import ScorerIdentifier
-
         inner = ComponentIdentifier(
             class_name="OpenAIChatTarget",
             class_module="pyrit.prompt_target",

@@ -30,6 +30,7 @@ from typing import Any, get_args, get_origin
 
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier
 from pyrit.models.identifiers.evaluation_markers import EvalMarker, Exclude, Include, Unwrap
+from pyrit.models.identifiers.target_identifier import TargetIdentifier
 from pyrit.models.parameter import ComponentType
 
 
@@ -61,8 +62,9 @@ def resolve_child_type(annotation: Any) -> type[ComponentIdentifier]:
 
 
 def field_marker(model_cls: type[ComponentIdentifier], field_name: str) -> EvalMarker | None:
-    """Return the ``EvalMarker`` attached to a field, or ``None`` if unmarked."""
-    for meta in model_cls.model_fields[field_name].metadata:
+    """Return the ``EvalMarker`` attached to a field, or ``None`` if unmarked or not a field."""
+    field = model_cls.model_fields.get(field_name)
+    for meta in field.metadata if field else ():
         if isinstance(meta, EvalMarker):
             return meta
     return None
@@ -112,31 +114,24 @@ def type_unwrap_field(model_cls: type[ComponentIdentifier]) -> str | None:
     return None
 
 
-def _child_type_for_slot(
-    *,
-    parent_type: type[ComponentIdentifier],
-    child_name: str,
-    child_identifier: ComponentIdentifier,
-    declared: bool,
-) -> type[ComponentIdentifier]:
+def child_slot_types(model_cls: type[ComponentIdentifier]) -> dict[str, type[ComponentIdentifier]]:
     """
-    Resolve the identifier type governing one child slot.
+    Map each child slot a type declares to the identifier type whose markers govern it.
 
-    The declared field annotation wins so that a slot declared as a
-    ``TargetIdentifier`` is projected as a target even when the stored instance
-    was rehydrated as a plain ``ComponentIdentifier``. Undeclared slots fall back
-    to the runtime instance's own class.
+    A slot is a promoted child field or a target in ``constructor_references``. The
+    declaration decides the type, so a target is projected as a target even when the
+    stored instance was rehydrated as a plain ``ComponentIdentifier``.
 
     Returns:
-        type[ComponentIdentifier]: The type whose markers govern the child.
+        dict[str, type[ComponentIdentifier]]: The governing type of each slot, by name.
     """
-    if declared:
-        return resolve_child_type(parent_type.model_fields[child_name].annotation)
-    if parent_type.constructor_references.get(child_name) is ComponentType.TARGET:
-        from pyrit.models.identifiers.target_identifier import TargetIdentifier
-
-        return TargetIdentifier
-    return type(child_identifier)
+    slot_types = {
+        name: resolve_child_type(model_cls.model_fields[name].annotation) for name in model_cls._promoted_child_fields()
+    }
+    for name, component_type in model_cls.constructor_references.items():
+        if component_type is ComponentType.TARGET:
+            slot_types.setdefault(name, TargetIdentifier)
+    return slot_types
 
 
 def project_behavioral_identity(
@@ -182,24 +177,15 @@ def project_behavioral_identity(
             if fallback_value is not None and fallback_value != "":
                 parameters[primary_name] = fallback_value
 
-    declared_child_fields = identifier_type._promoted_child_fields()
+    slot_types = child_slot_types(identifier_type)
     children: dict[str, ComponentIdentifier | list[ComponentIdentifier]] = {}
     for child_name, child_value in identifier.children.items():
-        declared = child_name in declared_child_fields
-        if declared and isinstance(field_marker(identifier_type, child_name), Exclude):
+        if child_name in slot_types and isinstance(field_marker(identifier_type, child_name), Exclude):
             continue
 
         child_identifiers = child_value if isinstance(child_value, list) else [child_value]
         projected_children = [
-            project_behavioral_identity(
-                child,
-                identifier_type=_child_type_for_slot(
-                    parent_type=identifier_type,
-                    child_name=child_name,
-                    child_identifier=child,
-                    declared=declared,
-                ),
-            )
+            project_behavioral_identity(child, identifier_type=slot_types.get(child_name, type(child)))
             for child in child_identifiers
         ]
         children[child_name] = projected_children if isinstance(child_value, list) else projected_children[0]

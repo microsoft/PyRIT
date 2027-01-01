@@ -42,7 +42,6 @@ import pyrit
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from pyrit.models.identifiers.evaluation_markers import EvalMarker
     from pyrit.models.parameter import ComponentType
 
 #: The set of value types allowed inside ``ComponentIdentifier.params``. Params
@@ -279,12 +278,9 @@ class ComponentIdentifier(BaseModel):
     #: identity fields, keyed by argument name. A promoted child field gets its own
     #: persistence column, so a reference whose identity is already carried in
     #: ``children`` (e.g. a scorer's observation ``source``) is declared here
-    #: instead, which leaves stored identities and their schema unchanged.
+    #: instead, which leaves stored identities and their schema unchanged. A target
+    #: declared here counts toward evaluation the way a promoted target field does.
     constructor_references: ClassVar[Mapping[str, ComponentType]] = MappingProxyType({})
-
-    #: Optional ``Evaluate.*`` markers for ``constructor_references`` entries whose
-    #: identity lives in ``children`` without a promoted persistence column.
-    constructor_reference_eval_markers: ClassVar[Mapping[str, EvalMarker]] = MappingProxyType({})
 
     #: Whether params without a declared field still feed the eval hash once a declared param
     #: field is ``Evaluate.Exclude()``. False (the default) turns the type's kept declared fields

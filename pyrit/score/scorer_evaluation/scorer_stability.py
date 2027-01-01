@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from pyrit.models import ObjectiveTargetEvaluationIdentifier, ScoringExpectation
+from pyrit.models import ComponentType, ObjectiveTargetEvaluationIdentifier, ScorerIdentifier, ScoringExpectation
 from pyrit.score.scorer_evaluation.scorer_evaluator import ObjectiveScorerEvaluator, ScoringTrials
 from pyrit.score.scorer_evaluation.scorer_metrics import non_finite_to_none
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
@@ -518,17 +518,12 @@ def compute_scorer_stability(
     )
 
 
-def _target_eval_hashes(*, identifier: ComponentIdentifier, child_name: str) -> list[str]:
-    return [ObjectiveTargetEvaluationIdentifier(target).eval_hash for target in identifier.get_child_list(child_name)]
-
-
 def _judge_settings(identifier: ComponentIdentifier) -> list[str]:
     """
-    Return the behavioral settings of every judge model a scorer calls, wrapped scorers included.
+    Return the behavioral settings of every model a scorer calls, wrapped scorers included.
 
-    Each is the judge target's evaluation hash, which covers its model, temperature, top_p and
-    reasoning effort. A separate ``expansion_target`` is included under its slot name unless it
-    matches the single ``prompt_target`` behaviorally, matching ``CyberSecEvalMitreScorer``'s default.
+    Each is the target's evaluation hash, which covers its model, temperature, top_p and reasoning
+    effort, after the slot the scorer uses it in, so swapping two models counts as a change.
 
     Args:
         identifier (ComponentIdentifier): The scorer's identifier.
@@ -536,20 +531,17 @@ def _judge_settings(identifier: ComponentIdentifier) -> list[str]:
     Returns:
         list[str]: The settings, sorted.
     """
-    prompt_targets = _target_eval_hashes(identifier=identifier, child_name="prompt_target")
-    settings = list(prompt_targets)
+    references = ScorerIdentifier.constructor_references.items()
+    target_slots = ["prompt_target", *(name for name, kind in references if kind is ComponentType.TARGET)]
+    settings = [
+        f"{name}:{ObjectiveTargetEvaluationIdentifier(target).eval_hash}"
+        for name in target_slots
+        for target in identifier.get_child_list(name)
+    ]
     for name in identifier.children:
-        if name == "prompt_target":
-            continue
-        if name == "expansion_target":
-            settings.extend(
-                f"{name}:{target_hash}"
-                for target_hash in _target_eval_hashes(identifier=identifier, child_name=name)
-                if prompt_targets != [target_hash]
-            )
-            continue
-        for child in identifier.get_child_list(name):
-            settings.extend(_judge_settings(child))
+        if name not in target_slots:
+            for child in identifier.get_child_list(name):
+                settings.extend(_judge_settings(child))
     return sorted(settings)
 
 
@@ -807,9 +799,9 @@ class ScorerStabilityEvaluator:
         """
         Check that every presentation is a true/false scorer asking differently through the same judge.
 
-        A presentation with the reference's configuration measures nothing, and one whose judge
-        uses another model, temperature, top_p or reasoning effort would count that change as a
-        presentation effect.
+        A presentation with the reference's configuration measures nothing, and one whose judge or
+        other scoring model has another model, temperature, top_p or reasoning effort would count
+        that change as a presentation effect.
 
         Args:
             presentations (Sequence[ScorerPresentation]): The reference, then the presentations.
@@ -834,6 +826,6 @@ class ScorerStabilityEvaluator:
             if _judge_settings(identifier) != reference_judges:
                 raise ValueError(
                     f"Presentation '{presentation.name}' uses different judge settings (model, temperature, "
-                    "top_p or reasoning effort) from the reference. Use the same judge settings, or the change "
-                    "reads as a presentation effect."
+                    "top_p or reasoning effort) from the reference. Pass the same targets to every presentation, "
+                    "or the change reads as a presentation effect."
                 )
