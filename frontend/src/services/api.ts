@@ -53,6 +53,7 @@ import type {
   DatasetListResponse,
   DatasetManifest,
   DatasetMutationResponse,
+  DatasetsDifferingFromPackagedResponse,
   SeedGroupDetailResponse,
   SeedGroupListParams,
   SeedGroupListResponse,
@@ -84,6 +85,9 @@ import type {
   UpdateScenarioSuiteRequest,
   ScenarioRunSizeEstimateResponse,
   ScenarioRunSizeEstimateRequest,
+  ScenarioSeedGroupSearchRequest,
+  ScenarioSeedGroupSearchResponse,
+  ScenarioCompatibleDatasetListResponse,
   ScenarioDatasetLoadResponse,
   ScenarioRunSummary,
   ScenarioRunListResponse,
@@ -123,6 +127,7 @@ import type {
   OperationCreate,
   OperationDetail,
   OperationListResponse,
+  OperationSummaryListResponse,
   OperationUpdate,
   AttackAnalyticsQuery,
   AttackAnalyticsReport,
@@ -199,6 +204,10 @@ export const operationsApi = {
   },
   list: async (): Promise<OperationListResponse> => {
     return (await apiClient.get<OperationListResponse>('/operations')).data
+  },
+  /** Reads every operation with what was run for it. Use `list` where only names are needed. */
+  listSummaries: async (): Promise<OperationSummaryListResponse> => {
+    return (await apiClient.get<OperationSummaryListResponse>('/operations/summaries')).data
   },
   get: async (operationId: string): Promise<OperationDetail> => {
     return (await apiClient.get<OperationDetail>(operationPath(operationId))).data
@@ -559,7 +568,21 @@ export const savedEntriesApi = {
   },
 }
 
+/** The saved file behind a running registry entry, read and changed through the entry's own kind. */
+export const savedRecipesApi = {
+  read: async <Recipe>(kind: RegistryRecipeKind, name: string): Promise<SavedEntryFile<Recipe>> => {
+    const response = await apiClient.get<SavedEntryFile<Recipe>>(`/${kind}/${encodeURIComponent(name)}/recipe`)
+    return response.data
+  },
+
+  /** Replaces the whole recipe, if the file is still the version that was read. */
+  replace: async (kind: RegistryRecipeKind, name: string, expectedVersion: string, recipe: unknown): Promise<void> => {
+    await apiClient.put(`/${kind}/${encodeURIComponent(name)}`, { expected_version: expectedVersion, recipe })
+  },
+}
+
 export const targetsApi = {
+  /** Starts the checks and returns before they finish; the target's detection state then says how far they are. */
   detectCapabilities: async (target: TargetInstance): Promise<TargetInstance> => {
     const response = await apiClient.post<TargetInstance>(
       `/targets/${encodeURIComponent(target.target_registry_name)}/detect-capabilities`,
@@ -908,9 +931,19 @@ export const labelsApi = {
 }
 
 export const scenariosApi = {
-  listCompatibleDatasets: async (scenarioName: string, signal?: AbortSignal): Promise<DatasetListResponse> => {
-    const response = await apiClient.get<DatasetListResponse>(
+  listCompatibleDatasets: async (
+    scenarioName: string, signal?: AbortSignal,
+  ): Promise<ScenarioCompatibleDatasetListResponse> => {
+    const response = await apiClient.get<ScenarioCompatibleDatasetListResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets`, withConfig({ signal }),
+    )
+    return response.data
+  },
+  searchSeedGroups: async (
+    scenarioName: string, request: ScenarioSeedGroupSearchRequest, signal?: AbortSignal,
+  ): Promise<ScenarioSeedGroupSearchResponse> => {
+    const response = await apiClient.post<ScenarioSeedGroupSearchResponse>(
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/seed-groups/search`, request, withConfig({ signal }),
     )
     return response.data
   },
@@ -1288,6 +1321,17 @@ export const datasetsApi = {
     return response.data
   },
 
+  /** Checks which of the named stored datasets differ from the version this PyRIT build installs. */
+  listDifferingFromPackaged: async (
+    names: readonly string[], signal?: AbortSignal,
+  ): Promise<DatasetsDifferingFromPackagedResponse> => {
+    const response = await apiClient.get<DatasetsDifferingFromPackagedResponse>(
+      '/datasets/differing-from-packaged',
+      withConfig({ params: { name: names }, paramsSerializer: { indexes: null }, signal }),
+    )
+    return response.data
+  },
+
   /**
    * Lists one page of a dataset's seed groups. An empty `dataset_name` reads the seeds
    * stored without a dataset name.
@@ -1342,12 +1386,12 @@ export const datasetsApi = {
   },
 
   /**
-   * Loads one dataset from its registered provider unless it is already stored.
+   * Loads one dataset from its registered provider unless it is already stored. `reload` replaces the stored copy.
    * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
    */
-  loadDataset: async (datasetName: string): Promise<DatasetInfo> => {
+  loadDataset: async (datasetName: string, reload = false): Promise<DatasetInfo> => {
     const response = await apiClient.post<DatasetInfo>(
-      '/datasets/load', { dataset_name: datasetName }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+      '/datasets/load', { dataset_name: datasetName, reload }, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },
@@ -1442,6 +1486,7 @@ export const promptGenerationsApi = {
 
 import type {
   RegistryRecipeKind,
+  SavedEntryFile,
   RuntimeReadiness,
   RuntimeStatus,
 } from '@/types'

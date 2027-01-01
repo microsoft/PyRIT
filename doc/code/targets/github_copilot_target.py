@@ -26,7 +26,7 @@
 # pip install "pyrit[github-copilot]"
 # ```
 #
-# This example uses `gpt-5-mini`; choose a model available to your GitHub Copilot
+# This example uses `gpt-6-luna`; choose a model available to your GitHub Copilot
 # account.
 #
 # `GitHubCopilotTarget` resolves authentication in this order: an explicit
@@ -60,7 +60,7 @@ from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 
 await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
 
-target = GitHubCopilotTarget(model_name="gpt-5-mini")
+target = GitHubCopilotTarget(model_name="gpt-6-luna")
 normalizer = PromptNormalizer()
 conversation_id = str(uuid4())
 
@@ -101,7 +101,7 @@ from pyrit.models import MessageScorable, ScoringExpectation
 from pyrit.prompt_target import GitHubCopilotTarget
 from pyrit.score import SelfAskRefusalScorer
 
-judge_target = GitHubCopilotTarget(model_name="gpt-5-mini")
+judge_target = GitHubCopilotTarget(model_name="gpt-6-luna")
 refusal_scorer = SelfAskRefusalScorer(chat_target=judge_target)
 try:
     [refusal_score] = await refusal_scorer.score_async(

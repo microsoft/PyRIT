@@ -1,7 +1,8 @@
 import type { OutcomeStatistics, ScenarioProgressCounts } from '@/types'
 
 import {
-  formatAttemptTiming, formatProgressSuccess, formatRetries, formatTimestamp, objectivePreview, progressSuccessCounts,
+  formatAttemptTiming, formatProgressSuccess, formatRetries, formatTimestamp, objectivePreview, plannedTechniqueLabel,
+  progressSuccessCounts,
 } from './attackAttemptFormatting'
 
 const LONE_SURROGATE_REGEX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
@@ -145,5 +146,17 @@ describe('formatAttemptTiming', () => {
       .toBe(`5s · 1 retry · ${formatTimestamp(timestamp)}`)
     expect(formatAttemptTiming({ execution_time_ms: 5_000, total_retries: 2, timestamp }))
       .toBe(`5s · 2 retries · ${formatTimestamp(timestamp)}`)
+  })
+})
+
+describe('plannedTechniqueLabel', () => {
+  it.each([
+    ['baseline', 'baseline__abc', 'Baseline'],
+    ['baseline', 'baseline__abc__judge1', 'Baseline (judge #1)'],
+    ['baseline', 'baseline__abc__judge1_trial_2', 'Baseline (judge #1)'],
+    ['attack', 'crescendo__abc', 'crescendo'],
+  ] as const)('labels a %s group named %s as %s', (kind, name, label) => {
+    const technique = kind === 'attack' ? 'crescendo' : null
+    expect(plannedTechniqueLabel({ kind, atomic_attack_name: name, technique_name: technique })).toBe(label)
   })
 })

@@ -19,6 +19,7 @@ interface ChatTargetPickerProps {
   disabled: boolean
   onSelect: (target: TargetInstance | null) => void
   disabledReason?: ((target: TargetInstance) => string | undefined) | undefined
+  hasError?: boolean | undefined
   /** The role the chosen target plays, with its help; the objective target by default. */
   label?: string
   help?: string
@@ -31,7 +32,7 @@ interface ChatTargetPickerProps {
 }
 
 export default function ChatTargetPicker({
-  target, targets, loading, error, disabled, onSelect, disabledReason,
+  target, targets, loading, error, disabled, onSelect, disabledReason, hasError = false,
   label = 'Objective target', help = HELP_DEFINITIONS.objectiveTarget, emptyLabel = 'No targets registered',
   compact = false, tourAnchor = 'chat-prerequisite',
 }: ChatTargetPickerProps) {
@@ -69,7 +70,7 @@ export default function ChatTargetPicker({
       <ContextualHelpLabel term={label} labelProps={{ size: 'small', htmlFor: selectId }} termHidden={compact}>
         {help}
       </ContextualHelpLabel>
-      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} showRegistryName={compact} />
+      <TargetBadge target={target} picker={picker} emptyLabel={placeholder} hasError={hasError} showRegistryName={compact} />
     </span>
   )
 }
