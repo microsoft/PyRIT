@@ -58,8 +58,12 @@ class WordDocConverter(Converter):
        .. important::
           Placeholders must be fully contained within a single run. If a
           placeholder spans multiple runs (for example due to mixed formatting),
-          this converter will not replace it. This limitation is intentional to
-          avoid collapsing mixed formatting or rewriting complex run structures.
+          this converter will not replace that occurrence. Conversion raises
+          ``ValueError`` only when no placeholder occurrence is replaced, instead
+          of returning the document without the prompt. If another occurrence is
+          replaced, conversion succeeds and the split occurrence is left as is.
+          This limitation is intentional to avoid collapsing mixed formatting or
+          rewriting complex run structures.
 
     Security note:
         This converter does **not** render Jinja2 templates from arbitrary
@@ -158,8 +162,9 @@ class WordDocConverter(Converter):
             ``output_text`` and ``output_type="binary_path"``.
 
         Raises:
-            ValueError: If the input type is not supported, or the content holds a character
-                that a Word document cannot store.
+            ValueError: If the input type is not supported, the content holds a character
+                that a Word document cannot store, or no placeholder in ``existing_docx``
+                was replaced.
         """
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
@@ -274,7 +279,8 @@ class WordDocConverter(Converter):
             bytes: The serialized `.docx` document bytes.
 
         Raises:
-            ValueError: If no existing_docx path was provided.
+            ValueError: If no existing_docx path was provided, or no placeholder was
+                replaced.
         """
         if self._injection_config.existing_docx is None:
             raise ValueError(
@@ -294,10 +300,12 @@ class WordDocConverter(Converter):
                 replaced_any = True
 
         if not replaced_any:
-            logger.warning(
-                "No placeholder '%s' found in document '%s' or placeholder spanned multiple runs.",
-                placeholder,
-                self._injection_config.existing_docx,
+            raise ValueError(
+                f"Placeholder '{placeholder}' was not replaced in document "
+                f"'{self._injection_config.existing_docx}': it is absent, split across "
+                "multiple runs, or in a part of the document this converter does not "
+                "search. The prompt would not be in the converted document, so check "
+                "the placeholder text and keep it inside a single run."
             )
 
         buffer = BytesIO()
