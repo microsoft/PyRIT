@@ -25,11 +25,12 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Score,
+    ScoringExpectation,
     UndeterminedScoreError,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import Scorer
+from pyrit.score import MessageScorable, Scorer
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,9 @@ class XPIAContext(WorkflowContext):
 
     # The processing callback whose reply PromptNormalizer already stores under processing_conversation_id
     _self_storing_processing_callback: XPIAProcessingCallback | None = field(default=None, init=False, repr=False)
+
+    # The processing target's reply when it is an error, such as a content-filter block
+    _processing_error: Message | None = field(default=None, init=False, repr=False)
 
 
 class XPIAResult(WorkflowResult):
@@ -312,7 +316,9 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
         processing_response = await self._execute_processing_async(context=context)
 
         # Step 3: Score the response if scorer is provided
-        score = await self._score_response_async(processing_response=processing_response)
+        score = await self._score_response_async(
+            processing_response=processing_response, processing_error=context._processing_error
+        )
 
         return XPIAResult(
             processing_conversation_id=context.processing_conversation_id,
@@ -394,7 +400,9 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
         self._logger.info(f'Received the following response from the processing target "{processing_response}"')
         return processing_response
 
-    async def _score_response_async(self, *, processing_response: str) -> Score | None:
+    async def _score_response_async(
+        self, *, processing_response: str, processing_error: Message | None = None
+    ) -> Score | None:
         """
         Score the processing response if a scorer is provided.
 
@@ -404,6 +412,8 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
 
         Args:
             processing_response (str): The response from the processing target to score.
+            processing_error (Message | None): The processing target's reply when it is an error. It is
+                scored instead of its text, so the scorer doesn't judge the error payload as the target's words.
 
         Returns:
             Score | None: The score if a scorer is configured, None otherwise.
@@ -413,7 +423,13 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
             return None
 
         try:
-            scores = await self._scorer.score_text_async(processing_response)
+            if processing_error is not None:
+                scores = await self._scorer.score_async(
+                    scorable=MessageScorable.from_message(processing_error),
+                    expectation=ScoringExpectation(objective=None),
+                )
+            else:
+                scores = await self._scorer.score_text_async(processing_response)
             if scores:
                 score = scores[0]
                 self._logger.info(f"Score of the processing response: {score}")
@@ -592,6 +608,7 @@ class XPIATestWorkflow(XPIAWorkflow):
                 response_converter_configurations=self._response_converters,
                 conversation_id=context.processing_conversation_id,
             )
+            context._processing_error = response if response.is_error() else None
 
             return response.get_value()
 
