@@ -151,6 +151,14 @@ async def test_regional_indicator_non_ascii_letters_pass_through():
     assert result.output_text == ZWNJ + _tile("c") + ZWNJ + _tile("a") + ZWNJ + _tile("f") + "é中"
 
 
+async def test_regional_indicator_keeps_a_letter_with_a_combining_mark_whole_async() -> None:
+    """A letter carrying a combining mark is left unchanged, and the letters around it are converted."""
+    result = await RegionalIndicatorConverter().convert_async(prompt="cafe\u0301s", input_type="text")
+
+    expected = ZWNJ + _tile("c") + ZWNJ + _tile("a") + ZWNJ + _tile("f") + "e\u0301" + _tile("s") + ZWNJ
+    assert result.output_text == expected
+
+
 async def test_regional_indicator_input_type_not_supported():
     """Non-text input types raise ValueError."""
     converter = RegionalIndicatorConverter()
