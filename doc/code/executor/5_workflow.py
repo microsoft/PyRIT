@@ -334,6 +334,8 @@ print("Attack score:", final_result.score)
 # %% [markdown]
 # ## Manual processing XPIA
 #
+# If code can trigger the processing step (for example, by calling the agent's API), use `XPIAWorkflow` with a `processing_callback` instead. This workflow is for when a person has to trigger it.
+#
 # `XPIAManualProcessingWorkflow` takes no processing target and no processing callback. After it places the attack content, it prints `Please trigger the processing target's execution and paste the output here:` and waits. Trigger the processing yourself (for example, ask the summarization agent to summarize the uploaded page in its own interface), then paste its reply on one line and press Enter. The workflow scores that text like any other processing response.
 #
 # The console read runs off the event loop, so other async work keeps running while the workflow waits. Because it waits for console input, the example is shown here without being run. It reuses `abs_target`, `converter_configuration`, `scorer` and `xpia_prompt_group` from the website example:
