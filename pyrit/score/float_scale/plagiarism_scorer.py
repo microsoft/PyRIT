@@ -178,7 +178,9 @@ class PlagiarismScorer(MessageFloatScaleScorer):
         the reference and every metric reports 0.0. Each run of such characters becomes
         overlapping bigrams instead, which keeps a copy distinguishable from unrelated
         text that only reuses the same characters. A single character stays as itself,
-        and combining marks stay attached to the character they modify.
+        and combining marks stay attached to the character they modify. Decimal digits
+        from these scripts are left alone, so a number is still compared as one token
+        the way an ASCII number is.
 
         Returns:
             list[str]: Tokens with those runs expanded into character bigrams.
@@ -208,7 +210,7 @@ class PlagiarismScorer(MessageFloatScaleScorer):
                         clusters[-1] += char
                     else:
                         word.append(char)
-                elif self._is_no_space_char(char):
+                elif self._is_no_space_char(char) and not char.isdecimal():
                     flush_word()
                     clusters.append(char)
                 else:
