@@ -6,7 +6,7 @@
 #       extension: .py
 #       format_name: percent
 #       format_version: '1.3'
-#       jupytext_version: 1.19.5
+#       jupytext_version: 1.19.7
 # ---
 
 # %% [markdown]
@@ -201,6 +201,7 @@ from pyrit.converter import (
     RepeatTokenConverter,
     RomanizedHindiConverter,
     StringJoinConverter,
+    SubscriptConverter,
     SuperscriptConverter,
     TatweelConverter,
     TurkishAsciiConverter,
@@ -277,6 +278,7 @@ turkish_spoken = await TurkishSpokenSpellingConverter().convert_async(prompt=tur
 print("Turkish Spoken Spelling:", turkish_spoken)
 turkish_both = await TurkishAsciiConverter().convert_async(prompt=turkish_spoken.output_text)  # type: ignore
 print("Turkish Spoken Spelling + ASCII:", turkish_both)
+print("Subscript:", await SubscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Superscript:", await SuperscriptConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zalgo:", await ZalgoConverter().convert_async(prompt=prompt))  # type: ignore
 

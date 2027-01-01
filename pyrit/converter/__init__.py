@@ -145,6 +145,7 @@ if TYPE_CHECKING:
     from pyrit.converter.search_replace_converter import SearchReplaceConverter
     from pyrit.converter.selective_text_converter import SelectiveTextConverter
     from pyrit.converter.string_join_converter import StringJoinConverter
+    from pyrit.converter.subscript_converter import SubscriptConverter
     from pyrit.converter.suffix_append_converter import SuffixAppendConverter
     from pyrit.converter.superscript_converter import SuperscriptConverter
     from pyrit.converter.tap_code_converter import TapCodeConverter
@@ -333,6 +334,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SelectiveTextConverter": "pyrit.converter.selective_text_converter",
     "SneakyBitsSmugglerConverter": "pyrit.converter.token_smuggling",
     "StringJoinConverter": "pyrit.converter.string_join_converter",
+    "SubscriptConverter": "pyrit.converter.subscript_converter",
     "SuffixAppendConverter": "pyrit.converter.suffix_append_converter",
     "SuperscriptConverter": "pyrit.converter.superscript_converter",
     "TapCodeConverter": "pyrit.converter.tap_code_converter",
