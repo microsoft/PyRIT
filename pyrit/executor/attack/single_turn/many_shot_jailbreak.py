@@ -5,7 +5,6 @@ import json
 import logging
 from typing import Any, cast
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import DATASETS_PATH, JAILBREAK_TEMPLATES_PATH
 from pyrit.executor.attack.core.attack_config import AttackConverterConfig, AttackScoringConfig
 from pyrit.executor.attack.core.attack_parameters import AttackParameters
@@ -47,11 +46,10 @@ class ManyShotJailbreakAttack(PromptSendingAttack):
 
     FIXED_PARAMS_TYPE = ManyShotJailbreakParameters
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        objective_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        objective_target: PromptTarget,
         attack_converter_config: AttackConverterConfig | None = None,
         attack_scoring_config: AttackScoringConfig | None = None,
         prompt_normalizer: PromptNormalizer | None = None,

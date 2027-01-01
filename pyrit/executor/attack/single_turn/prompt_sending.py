@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults, warn_if_set
+from pyrit.common import warn_if_set
 from pyrit.common.random_context import random_execution
 from pyrit.exceptions import ComponentRole, execution_context
 from pyrit.executor.attack.component import ConversationManager, PrependedConversationConfig
@@ -76,11 +76,10 @@ class PromptSendingAttack(SingleTurnAttackStrategy):
     # Unlike other attacks, prompt sending also works against targets that never reply.
     TARGET_REQUIREMENTS = TargetRequirements()
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        objective_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        objective_target: PromptTarget,
         attack_converter_config: AttackConverterConfig | None = None,
         attack_scoring_config: AttackScoringConfig | None = None,
         prompt_normalizer: PromptNormalizer | None = None,

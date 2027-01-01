@@ -10,7 +10,6 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.executor.attack.component.conversation_manager import ConversationManager
 from pyrit.executor.attack.core import AttackParamsT
 from pyrit.executor.attack.core.attack_config import AttackConverterConfig
@@ -65,11 +64,10 @@ class BargeInAttack(AttackStrategy["BargeInAttackContext[Any]", AttackResult]):
         native_required=frozenset({CapabilityName.RESPONSES}),
     )
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        objective_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        objective_target: PromptTarget,
         attack_converter_config: AttackConverterConfig | None = None,
         prompt_normalizer: PromptNormalizer | None = None,
         params_type: type[AttackParamsT] = AttackParameters,  # type: ignore[ty:invalid-parameter-default]

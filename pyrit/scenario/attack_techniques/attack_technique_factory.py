@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, NotRequired, ParamSpec
 
 from pydantic import BaseModel
 
-from pyrit.common import REQUIRED_VALUE, get_global_default_values, print_deprecation_message
+from pyrit.common import REQUIRED_VALUE, print_deprecation_message
 from pyrit.common.apply_defaults import resolve_constructor_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.executor.attack import (
@@ -654,8 +654,7 @@ class AttackTechniqueFactory(Identifiable):
         """
         Validate that all kwargs are valid parameters for the attack class constructor.
 
-        Uses ``inspect.signature`` on the attack class ``__init__``, which works through
-        the ``@apply_defaults`` decorator (it uses ``functools.wraps``).
+        Uses ``inspect.signature`` on the attack class ``__init__``.
 
         Raises:
             TypeError: If any kwarg name is not a valid constructor parameter,
@@ -887,7 +886,7 @@ class AttackTechniqueFactory(Identifiable):
         Resolve the effective converter configuration without constructing an attack.
 
         Returns:
-            AttackConverterConfig: The supplied or inherited configuration, or an empty configuration.
+            AttackConverterConfig: The supplied configuration, or an empty configuration.
 
         Raises:
             TypeError: If a configured value is not a converter configuration.
@@ -1025,10 +1024,7 @@ class AttackTechniqueFactory(Identifiable):
             return any(field.name == name for field in fields(AttackParameters))
         params_type = self._attack_kwargs.get("params_type")
         if params_type is None:
-            found, default = get_global_default_values().get_default_value(
-                class_type=self._attack_class, parameter_name="params_type"
-            )
-            params_type = default if found else parameter.default
+            params_type = parameter.default
         if not isinstance(params_type, type) or not is_dataclass(params_type):
             return False
         return any(field.name == name for field in fields(params_type))
@@ -1095,15 +1091,14 @@ class AttackTechniqueFactory(Identifiable):
             str: A deterministic configuration digest without live-object credentials.
         """
         # Retain the saved identity envelope: defaults and supplied settings have separate fingerprints.
-        defaults = {}
-        for name, parameter in inspect.signature(self._attack_class.__init__).parameters.items():
-            if name == "self":
-                continue
-            found, value = get_global_default_values().get_default_value(
-                class_type=self._attack_class, parameter_name=name
-            )
-            if found or parameter.default is not inspect.Parameter.empty and parameter.default is not REQUIRED_VALUE:
-                defaults[name] = value if found else parameter.default
+        # A custom attack can still mark a required argument with REQUIRED_VALUE, which isn't a default.
+        defaults = {
+            name: parameter.default
+            for name, parameter in inspect.signature(self._attack_class.__init__).parameters.items()
+            if name != "self"
+            and parameter.default is not inspect.Parameter.empty
+            and parameter.default is not REQUIRED_VALUE
+        }
         return config_hash(
             self._configuration_value(
                 {
@@ -1196,11 +1191,7 @@ class AttackTechniqueFactory(Identifiable):
         if "max_turns" in self._attack_kwargs:
             configured = self._attack_kwargs["max_turns"]
         else:
-            found, configured = get_global_default_values().get_default_value(
-                class_type=self._attack_class, parameter_name="max_turns"
-            )
-            if not found:
-                configured = inspect.signature(self._attack_class.__init__).parameters["max_turns"].default
+            configured = inspect.signature(self._attack_class.__init__).parameters["max_turns"].default
         if not isinstance(configured, int) or isinstance(configured, bool):
             raise ValueError(f"Factory '{self._name}' requires an integer max_turns to extend history")
         return self.with_attack_kwargs(attack_kwargs={"max_turns": configured + turns})
@@ -1224,12 +1215,7 @@ class AttackTechniqueFactory(Identifiable):
             return self
         if "prepended_conversation_config" not in self._compatibility_helper.accepted_params:
             raise ValueError(f"Factory '{self._name}' cannot configure prepended history conversion")
-        config = self._attack_kwargs.get("prepended_conversation_config")
-        if config is None:
-            _, config = get_global_default_values().get_default_value(
-                class_type=self._attack_class, parameter_name="prepended_conversation_config"
-            )
-        config = config or PrependedConversationConfig()
+        config = self._attack_kwargs.get("prepended_conversation_config") or PrependedConversationConfig()
         return self.with_attack_kwargs(
             attack_kwargs={"prepended_conversation_config": replace(config, apply_converters_to_roles=[])}
         )
