@@ -8,6 +8,7 @@ from colorama import Fore, Style
 from pyrit.analytics.outcome_statistics import success_percentage
 from pyrit.models import (
     AttackOutcome,
+    OutcomeStatistics,
     ScenarioObjectiveCounts,
     ScenarioObjectiveScorerScope,
     ScenarioObjectiveScorerStatistics,
@@ -15,6 +16,7 @@ from pyrit.models import (
 )
 from pyrit.output._derivation import (
     ScenarioOverview,
+    SuiteEntryStatistics,
     attack_score_display,
     attack_technique_label,
     format_rate,
@@ -34,6 +36,19 @@ _ATTACK_OUTCOME_COLORS = {
     AttackOutcome.FAILURE: Fore.GREEN,
     AttackOutcome.UNDETERMINED: Fore.YELLOW,
 }
+
+
+def _outcome_counts(counts: OutcomeStatistics | SuiteEntryStatistics) -> str:
+    """
+    Spell out how the executions behind a success rate ended.
+
+    Returns:
+        str: The count of each outcome.
+    """
+    return (
+        f"{counts.successes} succeeded, {counts.failures} failed, "
+        f"{counts.undetermined} undetermined, {counts.errors} errors"
+    )
 
 
 def _single_objective_scorer_line(overview: ScenarioOverview, *, run_scorer_hash: str | None) -> str | None:
@@ -240,6 +255,13 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                     self._get_rate_color(overall_rate) if overall_rate is not None else Fore.CYAN,
                 )
             )
+            if overview.outcomes is not None:
+                lines.append(
+                    self._format_colored(
+                        f"{self._indent * 2}• Outcomes: {_outcome_counts(overview.outcomes)}",
+                        Fore.GREEN,
+                    )
+                )
             scorer_line = _single_objective_scorer_line(overview, run_scorer_hash=run_scorer_hash)
             if scorer_line:
                 lines.append(self._format_colored(f"{self._indent * 2}• Objective Scorer: {scorer_line}", Fore.GREEN))
@@ -278,6 +300,13 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                 lines.append(
                     self._format_colored(f"{self._indent}{rate_label}: {baseline.success_percentage}%", Fore.CYAN)
                 )
+            if baseline.successes is not None:
+                lines.append(
+                    self._format_colored(
+                        f"{self._indent}Outcomes: {_outcome_counts(baseline)}",
+                        Fore.CYAN,
+                    )
+                )
 
         lines.append(self._render_section_header("Per-Group Breakdown"))
         group_summaries = list(overview.groups)
@@ -308,6 +337,13 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
                     f"{self._indent * 2}• {rate_label}: {group.success_rate}%", self._get_rate_color(group.success_rate)
                 )
             )
+            if group.outcomes is not None:
+                lines.append(
+                    self._format_colored(
+                        f"{self._indent * 2}• Outcomes: {_outcome_counts(group.outcomes)}",
+                        Fore.YELLOW,
+                    )
+                )
 
         lines.append(self._render_footer())
         parts.append("".join(lines))
@@ -362,8 +398,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
         if outcomes is not None:
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Outcomes: {outcomes.successes} succeeded, {outcomes.failures} failed, "
-                    f"{outcomes.undetermined} undetermined, {outcomes.errors} errors",
+                    f"{self._indent * 2}• Outcomes: {_outcome_counts(outcomes)}",
                     Fore.YELLOW,
                 )
             )
