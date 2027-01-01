@@ -18,6 +18,7 @@ from pyrit.exceptions import (
     get_retry_max_num_attempts,
     handle_bad_request_exception,
 )
+from pyrit.exceptions.exception_classes import _limit_retry_attempts
 from pyrit.models import (
     ComponentIdentifier,
     JsonResponseConfig,
@@ -60,12 +61,14 @@ from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider
 from pyrit.prompt_target.common.utils import (
     advertises_function_tools,
     build_empty_truncated_response,
+    is_credential_header,
     limit_requests_per_minute,
     validate_frequency_penalty,
     validate_presence_penalty,
     validate_temperature,
     validate_top_p,
     warn_truncated_response,
+    without_credentials,
 )
 from pyrit.prompt_target.openai.openai_chat_audio_config import OpenAIChatAudioConfig
 
@@ -249,6 +252,10 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     """
 
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
+    # The provider prefix of a model name counts as a destination, like an endpoint.
+    destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True, "model_name": False})
+    # LiteLLM sends OpenAI and OpenAI-compatible routes through the OpenAI SDK, which adds these headers.
+    server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
     # A model name's provider prefix chooses where requests and the key go.
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
         {"model_name", "endpoint", "api_key", "headers", "extra_body_parameters"}
@@ -260,23 +267,13 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     # provider override these; None skips the lookup and leaves it to LiteLLM.
     _API_KEY_ENVIRONMENT_VARIABLE: ClassVar[str | None] = "LITELLM_API_KEY"
     _ENDPOINT_ENVIRONMENT_VARIABLE: ClassVar[str | None] = "LITELLM_ENDPOINT"
-    # Header names, compared case-insensitively, that identifiers never record.
-    _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "authorization",
-            "proxy-authorization",
-            "x-api-key",
-            "api-key",
-            "ocp-apim-subscription-key",
-            "cookie",
-            "set-cookie",
-        }
-    )
 
     # Fallback only. The real per-instance configuration is normally derived from LiteLLM's
     # model metadata at construction time (see ``_derive_capabilities_from_litellm``).
     _SUPPORTS_TOOL_CALL_HISTORY = True
     _SUPPORTS_CHAT_CAPABILITY_PROBES = True
+    # A health check's test request is one short completion.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
@@ -491,7 +488,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         """
         Build the identifier with LiteLLM-specific behavioral parameters.
 
-        The API key is intentionally excluded.
+        The API key and passthrough credentials are intentionally excluded.
 
         Returns:
             ComponentIdentifier: The identifier for this target instance.
@@ -507,7 +504,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
                 "seed": self._seed,
                 "n": self._n,
                 "stop": self._stop,
-                "extra_body_parameters": self._extra_body_parameters,
+                "extra_body_parameters": without_credentials(self._extra_body_parameters),
                 **self._tool_identifier_params(),
             },
         )
@@ -520,7 +517,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             dict[str, str] | None: The non-credential headers, or None when there are none.
         """
         return {
-            name: value for name, value in (self._headers or {}).items() if name.lower() not in self._CREDENTIAL_HEADERS
+            name: value for name, value in (self._headers or {}).items() if not is_credential_header(name=name)
         } or None
 
     def get_reconstruction_parameters(self) -> dict[str, object]:
@@ -547,9 +544,19 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             "custom_configuration": self.configuration,
         }
 
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key and the request header values this target sends.
+
+        Returns:
+            tuple[str, ...]: The values set as text; a token provider's tokens aren't held.
+        """
+        values = (self._api_key, *(self._headers or {}).values())
+        return tuple(value for value in values if isinstance(value, str) and value)
+
     def attach_reconstruction_source(self, source: object) -> None:
         """
-        Share request pacing and credential status, not behavioral configuration.
+        Share request pacing and health, not behavioral configuration.
 
         Args:
             source (object): The registered target this copy was built from.
@@ -709,7 +716,8 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             "seed": self._seed,
             "n": self._n,
             "stop": self._stop,
-            "num_retries": self._num_retries,
+            # A retry_attempt_limit scope, such as a health check's, caps LiteLLM's retries as it caps PyRIT's.
+            "num_retries": _limit_retry_attempts(self._num_retries + 1) - 1,
             "response_format": build_response_format(json_config=json_config),
         }
 

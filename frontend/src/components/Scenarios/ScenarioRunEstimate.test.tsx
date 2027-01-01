@@ -65,7 +65,7 @@ describe('ScenarioRunEstimate', () => {
       estimated_attack_count: null,
       components: [],
       note: null,
-    }, 'request')
+    })
     render(
       <TestWrapper>
         <ScenarioRunEstimateDetails state={state} />
@@ -83,7 +83,7 @@ describe('ScenarioRunEstimate', () => {
       dataset_size: { kind: 'bounded', value: 4 },
       estimated_attack_count: null,
       maximum_attack_count: 8,
-    }, 'request')
+    })
     render(
       <TestWrapper>
         <ScenarioRunEstimateSummary state={state} />
@@ -105,7 +105,7 @@ describe('ScenarioRunEstimate', () => {
         configured_caps: [],
         selection_note: null,
       }],
-    }, 'default')
+    })
     render(
       <TestWrapper>
         <ScenarioRunEstimateSummary state={state} />
@@ -117,7 +117,7 @@ describe('ScenarioRunEstimate', () => {
   })
 
   it('renders only the authoritative total and formula in the detailed preview', () => {
-    const state = mapScenarioRunEstimate(EXACT_ESTIMATE, 'request')
+    const state = mapScenarioRunEstimate(EXACT_ESTIMATE)
 
     render(
       <TestWrapper>
@@ -149,7 +149,7 @@ describe('ScenarioRunEstimate', () => {
       minimum_attack_count: minimum,
       maximum_attack_count: maximum,
       components: [],
-    }, 'default')
+    })
     render(
       <TestWrapper>
         <ScenarioRunEstimateSummary state={state} />
@@ -159,7 +159,7 @@ describe('ScenarioRunEstimate', () => {
   })
 
   it('supports loading, conditional null totals, unavailable, and stale states', () => {
-    const loading: ScenarioRunEstimateState = { status: 'loading', scope: 'request' }
+    const loading: ScenarioRunEstimateState = { status: 'loading' }
     const { rerender } = render(
       <TestWrapper>
         <ScenarioRunEstimateDetails state={loading} />
@@ -175,7 +175,7 @@ describe('ScenarioRunEstimate', () => {
       components: [{ label: 'Possible attacks', count: 20, is_baseline: false, note: null }],
       datasets: [],
       note: null,
-    }, 'default')
+    })
     rerender(
       <TestWrapper>
         <ScenarioRunEstimateDetails state={conditional} />
@@ -194,7 +194,7 @@ describe('ScenarioRunEstimate', () => {
       components: [],
       datasets: [],
       note: 'Target capability is not available.',
-    }, 'request')
+    })
     rerender(
       <TestWrapper>
         <ScenarioRunEstimateSummary state={unavailable} />
@@ -205,7 +205,7 @@ describe('ScenarioRunEstimate', () => {
     expect(screen.getByText('Configured run size unavailable')).toBeInTheDocument()
     expect(screen.getByText('Target capability is not available.')).toBeInTheDocument()
 
-    const exact = mapScenarioRunEstimate(EXACT_ESTIMATE, 'request')
+    const exact = mapScenarioRunEstimate(EXACT_ESTIMATE)
     if (exact.status !== 'available') {
       throw new Error('Expected exact estimate to map to an available state.')
     }

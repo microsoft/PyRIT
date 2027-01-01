@@ -19,6 +19,7 @@ from pyrit.score.observation import (
     LocalFileSurfaceSource,
     ObservationSource,
     OtelTraceSource,
+    SavedObservationSource,
 )
 from pyrit.setup.initialization import reset_setup_registries
 
@@ -64,7 +65,12 @@ class TestDiscovery:
 
     def test_discovers_exported_sources(self, registry: SourceRegistry):
         names = registry.get_class_names()
-        assert {"ConversationSource", "LocalFileSurfaceSource", "OtelTraceSource"} <= set(names)
+        assert {
+            "ConversationSource",
+            "LocalFileSurfaceSource",
+            "OtelTraceSource",
+            "SavedObservationSource",
+        } <= set(names)
 
     def test_skips_protocols_and_non_source_exports(self, registry: SourceRegistry):
         names = set(registry.get_class_names())
@@ -91,6 +97,11 @@ class TestInstances:
         source = registry.create_instance("LocalFileSurfaceSource", root=str(tmp_path), max_files=5)
         assert isinstance(source, LocalFileSurfaceSource)
         assert source.get_identifier().params["max_files"] == 5
+
+    def test_create_instance_builds_saved_observation_source(self, *, registry: SourceRegistry) -> None:
+        source = registry.create_instance("SavedObservationSource", record_path="record.json")
+        assert isinstance(source, SavedObservationSource)
+        assert source.get_identifier().params["record_path"] == str(Path("record.json").resolve())
 
     def test_create_named_instance_stores_source(self, registry: SourceRegistry, tmp_path: Path):
         source = registry.create_named_instance(

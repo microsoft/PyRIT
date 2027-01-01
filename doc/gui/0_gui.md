@@ -39,12 +39,38 @@ to new work; changes do not alter saved results.
 
 ![Home page with workflows and recent work](images/home.png)
 
+## Agent pane
+
+Select **Agent** in the header to open the Agent pane beside any page, or over it in narrow windows.
+Drag the pane's edge to resize it, or double-click the edge to reset its width.
+
+The **Agent target** list shows every registered target; one that can't act as the
+agent is listed with the reason and can't be chosen.
+Send a message to get a reply from the agent target; while it replies, **Stop** ends
+only that reply, and the target can't be changed until the reply ends. The agent
+looks up Co-PyRIT data as you, and each reply shows what it looked up in a summary you
+can expand; a reply that is stopped or fails keeps what it looked up before it ended.
+The agent's tools are read-only. It can't start or propose scans.
+
+Above the message box, a chip names the attack, scan, or page you're viewing, which
+your next message shares with the agent; remove it to leave the page out, or select
+**Share this page** to add it back. A reply's links to an attack, scan, or operation
+open that page in this tab and keep the conversation and your draft; its other links
+open in a new tab.
+
+Select **New conversation** in the pane's header to start a new conversation, or
+**History** to return to a past one. The **Operator** filter starts on you, and clearing
+or changing it lists other operators' conversations; with the filter cleared or set to
+several operators, each conversation shows its operator. With sign-in, another
+operator's conversation opens read only: a banner replaces the message box, so only its
+owner can send or stop a reply.
+
 ## Chat
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
 workspace. Select a target and write the messages yourself. You can attach media, transform content with converters,
 and branch or edit conversations to try another approach. The Clippy helper below the composer offers
-**Need inspiration? Browse seed prompts** to open examples already loaded in memory. It stays available after each turn and
+**Need inspiration? Browse seed prompts** to open seed groups already loaded in memory. It stays available after each turn and
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
@@ -78,6 +104,14 @@ Use **New attack** to start a blank draft. The **History** tab
 (`/attack/history`) opens saved attacks in the same conversation viewer. Automated results
 are read-only; **Continue manually** creates a separate manual attack. Export
 a conversation when you need a transcript.
+
+Select the info icon below a message to see **Generation details**: the saved
+temperature evidence and, when the provider reported it, the token counts (for
+example `Tokens: 160 (input: 128, output: 32)`). Messages with no saved details
+show no icon.
+
+Long message text shows an eight-line preview with a **Show more** or **Show less**
+control. This only changes the display, not the saved conversation, copying, or exports.
 
 Drop files onto the chat or an editable conversation prompt to attach them.
 Converter file fields also accept drops, including **New converter** in the
@@ -128,21 +162,55 @@ Each scenario defines a test workflow with its techniques, data, and scoring.
 Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
 
-**Browse datasets** in the Datasets section header opens the dataset catalog in a
-new tab. **Reset datasets** returns the datasets and the per-dataset limit to the
-scenario's defaults, and appears once you change them. To open a scanner with
+Each dataset the scan draws from is a chip with how many seed groups it holds, and
+**Add dataset** offers the scenario's default datasets and any others it can use that
+are in memory. Load another one from Datasets first; a dataset you remove can be added
+again from the same picker.
+To open a scanner with
 datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
 limits and filters, stay. A scenario that can't take the linked datasets won't
-launch with them and offers a link to open it without them. A scenario that lists
-only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
-it can't use and says so in the Datasets section.
+launch with them and offers a link to open it without them. A scenario with dataset
+requirements, such as `foundry.assert_policy`, leaves out linked names it doesn't
+offer, such as a dataset that isn't stored or that stored facts rule out, and says so
+in the Datasets section. The check before launch and the launch itself read the contents of the
+rest. A selected dataset whose stored copy differs from this PyRIT build says **Differs from
+this PyRIT build**; see [scanner dataset loading](../code/datasets/0_dataset.md#scanner-dataset-loading).
+
+The Datasets section has up to three tabs, and the scan uses the one that is open.
+**Random from datasets** draws seed groups from the datasets you choose. **Exact list** runs
+every seed group you put in it, up to 1,000. **Add from datasets** searches the stored
+datasets the scenario can use, and says when a technique can't run a seed group; you can
+still add it. Seed groups that the scan can't run at all are hidden; **Show rows this scan can't run**
+lists them with their reasons. **New seed group** takes an objective, and turns with text or media files if
+you want them. It is saved with the run, not in Datasets. Each row says where its seed group
+came from, how many turns it has and what it sends besides text, and opens on those turns.
+A row some techniques leave out says which ones, and opening it gives their reasons. If the
+scan can't run a seed group at all, its row says why and the scan won't launch until you fix
+or remove it. If a stored seed group changed after you added it, use its latest version or
+remove it. You can collapse a list of more than 10. **Generate** has a target write new seed groups each time you
+launch: objectives from your instructions, or, in `foundry.assert_policy`, tests of a policy you
+describe. They are saved with the run too. **Rerun with changes** opens the objectives in
+**Exact list**, and shows the policy again on **Generate**. A technique that can't run what is
+generated, or sends only its objective, says so in the Techniques section, before you launch. A
+scenario shows only the tabs it can use, and no tabs if it only draws from datasets.
+
+**Unselect all** in the Techniques section clears every selected technique,
+including the baseline and any preset techniques shown without a checkbox, so
+you can choose techniques from scratch.
 
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.
 
-Review the run estimate, then launch the scan. Its run page shows progress,
+Review the run estimate, then launch the scan. As you edit the scan, the server
+checks whether it can launch. **Launch scan** lists anything that blocks the
+launch above the button, each with a link to its field when it has one, and the
+run preview's **Launch scan** waits for that check. When the scan loads a
+selected dataset first, the Datasets section says the selection is checked when
+the scan starts. If you fix something outside the form, such as by registering a
+target, press **Launch scan** again to check again.
+The scan's run page shows progress,
 errors, and results, with links to individual attacks and conversations.
 Expand an attack group or objective to inspect its attempts. Technique, scorer,
 dataset/seed provenance, and scenario settings use inline identity JSON.
@@ -158,7 +226,8 @@ saved result on the same page. **Cancel** stops remaining scan work and keeps sa
 results; saved messages remain available in the read-only chat. Opening these
 conversations does not add attack outcomes or change success rates.
 
-**Rerun with changes** opens the scenario launch page with saved settings filled in. It does
+**Rerun with changes** opens the scenario launch page with saved settings filled in, including
+an exact list of seed groups. It does
 not start work or change the original run. Review or edit the settings before
 launching. Recorded target/scorer identities and the scenario version are checked.
 Settings that cannot be restored, including older records without a required identity,
@@ -181,6 +250,16 @@ page; it does not start the scan.
 ![technique.execute scenario and technique selection](images/technique_execute.png)
 
 ![technique.execute objective and per-run technique settings](images/technique_execute_objective.png)
+
+### Decomposition results
+
+Open a decomposition result in scan history to see which steps were answered.
+Select a step's score badge to see the saved score and rationale for that
+step's objective, separate from the overall result.
+If a step ended in an error, its saved error message appears below its objective.
+Choose **Open conversation** beside a step to read its saved exchange. The
+judged answer is shown separately from any word-for-word join scored only for
+comparison. The steps do not count as additional trials.
 
 ### Paired outcomes
 
@@ -217,10 +296,31 @@ default. Existing chats and runs keep their settings.
 Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
-available. Converter inputs and outputs stay visible in the table. Use the small
-red X to remove a converter from the live registry; confirmation is required. A
-saved converter can't be removed there yet: delete its file
-(`converters/<name>.json`) in `registry_recipes_source`, then restart the backend.
+available. Converter inputs and outputs stay visible in the table.
+
+The delete icon at the end of each row of the Targets, Converters, Scorers, and
+Techniques tables opens one dialog for every origin, which says what deleting it
+does. A saved entry's file is deleted too, so it doesn't come back after a
+restart. An entry from configuration comes back when PyRIT is reinitialized or
+the backend restarts, and until then no saved entry can use its name. A
+temporary one doesn't come back. An entry that a
+saved entry uses isn't deleted until that one is deleted or changed. Runs and
+chats that already use a deleted entry keep using it until they finish. If the
+entry changed since the dialog read it, **Look again** shows the current one. A
+saved entry that couldn't be restored keeps PyRIT from becoming ready; an
+administrator can delete its file from the list on the **Configuration** page,
+then select **Reinitialize PyRIT** or restart the backend.
+
+The edit icon on a saved converter's row changes its settings, but not its name
+or type. On other rows it's grayed out and says why, and a temporary converter
+also has a **Temporary** badge by its name. Chats and runs that use the converter
+from then on get the new settings; work already running, and other entries that
+use it, keep the old ones until PyRIT is reinitialized or the backend restarts. A
+cleared number, list, or choice goes back to its default; cleared text stays
+empty. A list the dialog can't show as comma-separated text, such as one with a
+comma in an entry, stays as saved. If the converter changed since the dialog read
+it, **Look again** puts your changes on top of its latest settings. It names each
+setting that someone else changed too, since saving replaces their value.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -234,6 +334,10 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   keeps it saved.
 - A preset that has no scenarios, or a scenario with a problem, is listed first
   here and hidden from the Scanner until you fix it.
+- This page, the Scanner's **Presets** tab, and the scenario editor show
+  problems with a saved scenario's own configuration, such as a technique its
+  scenario requires that it leaves out. A saved scenario names no target, so
+  problems with the contents of its datasets show when you launch the preset.
 - **Not in any preset**, at the end of the page, lists saved scenarios that no
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
@@ -258,8 +362,7 @@ is reinitialized. Give it a registry name of lowercase letters, digits, and
 underscores that starts with a letter; the dialog suggests one from the target
 type and model. Saved targets are kept in `registry_recipes_source`
 (`~/.pyrit/registry_recipes` unless set in your `.pyrit_conf`). To remove a saved
-target, delete its file (`targets/<name>.json`) there, and the file of any saved
-round robin that uses it, then restart the backend. If a startup initializer later
+target, select the delete icon at the end of its row in the Targets table. If a startup initializer later
 registers a target under a saved target's name, the saved one isn't restored and
 the backend isn't ready until that file is renamed or removed and the backend
 restarted. Before that restart, update or remove the file of each saved round
@@ -278,6 +381,14 @@ Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
 
+Before a target is created, the backend checks it. If the provider rejects its
+credentials, has no such model or deployment, or can't be reached, the target
+isn't created and the dialog says why. When a target stops working later, the
+Targets table shows it: a lock when its credentials are rejected, or an error
+icon with the reason when it can't be used for another reason. A warning icon
+means that detecting its capabilities failed, so it kept the ones it had. See
+[target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
+
 Expand a target's name in the Targets table to see where it comes from: the
 first line of its identity is `saved_target`, `from_configuration` (registered
 by an initializer at startup), or `temporary_target`. A target's parameters are
@@ -290,9 +401,8 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
-converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+edit, adds a Temporary copy under a new name. To keep a converter, create it with
+**New Converter**. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
@@ -301,21 +411,24 @@ lowercase letters, digits, and underscores that starts with a letter. A techniqu
 the backend can't save, such as one that uses a Temporary converter or adversarial
 target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
 in Scanner stay with that run. The Techniques table shows where each technique
-comes from the same way, such as `saved_technique`. To
-remove a saved technique, delete its file (`techniques/<name>.json`) in
-`registry_recipes_source`, then restart the backend.
+comes from the same way, such as `saved_technique`. To remove a saved technique,
+select the delete icon at the end of its row.
 
 Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
-Use **Auto-detect capabilities** to select targets and run live checks. Results
+Use **Auto-detect capabilities** to select targets and run live checks. The backend
+checks one target at a time and continues if you leave the page; the table shows
+which targets are waiting or being checked, including those checked when the
+backend starts. Results
 apply automatically for the current backend session. Checks can incur provider
 charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
-capabilities.
-See [target capability discovery](../code/targets/0_prompt_targets.md#discovering-live-target-capabilities)
+capabilities. To detect every shared target when the backend starts, use the
+[`detect_target_capabilities` initializer](../getting_started/pyrit_conf.md#target-capability-detection).
+See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 
 ![Registry page with registered targets and component tabs](images/registry.png)
@@ -348,6 +461,10 @@ A dataset that isn't loaded yet shows what its provider declares, including its 
 and paper but not its authors, which come from stored seeds, and a **Load dataset**
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
+
+**Reload** on a loaded dataset's page gets a new copy from its provider. It replaces every
+stored row, edits included, so it asks first. If it fails, or someone changes the dataset
+meanwhile, the stored rows stay.
 
 Each row's **…** menu copies the full text of a text row, opens **Details** below the
 table, or stages the row in Chat without copying text or reattaching files. **Use in a
@@ -404,9 +521,7 @@ returns to the catalog.
 A change names the dataset version it started from. When a teammate changed other rows, or
 other fields of the same row, meanwhile, it saves with their changes kept; when you both
 changed a field, or you removed something they changed, your edits stay in the drawer with
-their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
-dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
-stored rows, edits included.
+their version above it, and **Use theirs** or **Keep mine** settles each one.
 
 ### Generate datasets
 
@@ -435,11 +550,9 @@ generate one again with other settings, choose **Edit & regenerate** and save it
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to
-**Generated**. On the launch page and in the scenario editor, a scanner that accepts
-any named dataset also has **Generate datasets** next to **Browse datasets**;
-Generate opens the ASSERT form for `foundry.assert_policy`, which needs at least
-one dataset, and the generator list for other scanners. Scanners with fixed or
-allow-listed datasets show only **Browse datasets**.
+**Generated**. A dataset is generated here, on the Datasets page, and is kept
+until you delete it. The launch page and the scenario editor write seed groups for
+one scan instead, on their **Generate** tab, and keep those with the run.
 
 ## History
 
@@ -486,6 +599,15 @@ deployment's [finding fields](../code/setup/finding_fields.md), which by default
 are severity, harm type, and description. A model score does not create a
 finding automatically.
 
+The **Operations** page lists operations by **Date**, newest first. Filter
+the list by target or operator, or search names, targets, and operators.
+**Targets** are the underlying models of the objective targets. **Activity**
+counts the operation's attacks, including those inside scenario runs, and its
+scenario runs. **Date** is the day of the latest of these, or the day the
+operation was created if it has none.
+
+![Operations page listing operations by date, with their targets, operators, findings, and activity](images/operations.png)
+
 Select an operation in the labels bar to associate new chats and scans with it.
 The operation page brings its findings, linked evidence, and execution history
 together.
@@ -525,8 +647,6 @@ includes its sub-findings, numbered under it in the order they were added (1,
 1.1, 1.2, …), with its paths, their saved descriptions, and any steps that were not
 demonstrated. Evidence appears as links to the attacks in PyRIT, without transcripts or media. Nothing
 is redacted, so store and share exported files with care.
-
-![Operations page with a test operation](images/operations.png)
 
 ## Configuration
 

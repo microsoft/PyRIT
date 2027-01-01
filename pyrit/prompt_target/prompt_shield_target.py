@@ -71,6 +71,8 @@ class PromptShieldTarget(PromptTarget):
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"api_key": None})
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True})
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint"})
+    # A health check's test request is one short text analysis.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
 
     _endpoint: str
     _api_key: str | Callable[[], str | Awaitable[str]] | None
@@ -98,7 +100,7 @@ class PromptShieldTarget(PromptTarget):
                 The API key for accessing the Azure Content Safety service,
                 or a callable that returns an access token. To supply your own
                 token provider, pass one from pyrit.auth
-                (e.g., get_azure_token_provider('https://cognitiveservices.azure.com/.default')).
+                (e.g., ``get_azure_token_provider('https://cognitiveservices.azure.com/.default')``).
                 Defaults to the `API_KEY_ENVIRONMENT_VARIABLE` environment variable. To
                 authenticate with an ambient Azure identity instead, pass ``auth_mode="identity"``.
             auth_mode (AuthMode, Optional): Explicitly selects how to authenticate. ``"identity"``
@@ -199,6 +201,15 @@ class PromptShieldTarget(PromptTarget):
         """
         return {"auth_mode": auth_mode}
 
+    def _credential_values(self) -> tuple[str, ...]:
+        """
+        Get the API key this target sends.
+
+        Returns:
+            tuple[str, ...]: The key, or none when a token provider supplies the tokens.
+        """
+        return (self._api_key,) if isinstance(self._api_key, str) and self._api_key else ()
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Build the identifier with Prompt Shield-specific parameters.
@@ -267,7 +278,7 @@ class PromptShieldTarget(PromptTarget):
 
         return [response_entry]
 
-    def _validate_response(self, *, request_body: dict[str, Any], response_body: dict[str, Any]) -> None:
+    def _validate_response(self, *, request_body: dict[str, Any], response_body: object) -> None:
         """
         Ensure that every field sent to the Prompt Shield was analyzed.
 
@@ -276,18 +287,29 @@ class PromptShieldTarget(PromptTarget):
             response_body: The response body received from Prompt Shield.
 
         Raises:
-            ValueError: If any field sent was not analyzed.
+            ValueError: If the response is not an object or any field sent was not analyzed.
         """
-        user_prompt_sent: object = request_body.get("userPrompt")
-        documents_sent: object = request_body.get("documents")
+        if not isinstance(response_body, dict):
+            raise ValueError(f"Unexpected Prompt Shield response: {response_body!r}")
 
-        lookup_user_prompt: object = response_body.get("userPromptAnalysis")
-        lookup_documents: object = response_body.get("documentsAnalysis")
+        # Prompt Shield analyzes a whitespace-only user prompt but not an empty one, and returns
+        # no entry for an empty or whitespace-only document.
+        user_prompt = request_body.get("userPrompt")
+        documents = request_body.get("documents", [])
+        non_blank_count = sum(1 for document in documents if document.strip())
 
-        if (user_prompt_sent and not lookup_user_prompt) or (documents_sent and not lookup_documents):
+        user_prompt_analysis = response_body.get("userPromptAnalysis")
+        documents_analysis = response_body.get("documentsAnalysis")
+
+        if user_prompt and not user_prompt_analysis:
             raise ValueError(
-                f"Sent: userPrompt: {user_prompt_sent}, documents: {documents_sent} "
-                f"but received userPrompt: {lookup_user_prompt}, documents: {lookup_documents} from Prompt Shield."
+                f"Sent userPrompt {user_prompt!r} "
+                f"but received userPromptAnalysis {user_prompt_analysis!r} from Prompt Shield."
+            )
+        if non_blank_count and (not isinstance(documents_analysis, list) or len(documents_analysis) != non_blank_count):
+            raise ValueError(
+                f"Sent {len(documents)} documents ({non_blank_count} non-blank) "
+                f"but received documentsAnalysis {documents_analysis!r} from Prompt Shield."
             )
 
     def _input_parser(self, input_str: str) -> dict[str, Any]:

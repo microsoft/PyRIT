@@ -41,6 +41,7 @@ mkdir -p ~/.pyrit
 # Create main environment files
 cp ../.env_example ~/.pyrit/.env
 cp ../.env_local_example ~/.pyrit/.env.local
+cp ../.pyrit_conf_example ~/.pyrit/.pyrit_conf
 
 # Create container-specific settings
 # Note: The example file uses underscores, but you copy it to a file with dots
@@ -50,6 +51,21 @@ cp .env_container_settings_example .env.container.settings
 ```{important}
 Edit the `.env` and `.env.local` files to add your API keys and configuration values. See [populating secrets](./populating_secrets.md) for details.
 ```
+
+Compose requires `.env` and `.env.local` to be regular files before either
+profile starts; the GUI also requires `.pyrit_conf`. `.env.local` may be empty.
+For no configuration overrides, use `{}` as the contents of `.pyrit_conf`, not
+an empty file. Docker can create directories for missing bind sources, so
+create these files before starting Compose. The Python launcher in
+`docker/run_pyrit_docker.py` still permits
+omitting the optional `.env.local` and `.pyrit_conf` sources.
+If you need no local overrides, `touch ~/.pyrit/.env.local` creates an empty
+environment file without truncating an existing one.
+
+If an older Compose launch created a directory at one of these file paths,
+inspect and preserve anything it contains, then replace that directory with the
+intended file before restarting. Do not mount the entire `~/.pyrit` directory
+read-only: the GUI writes presets, suites, and uploaded media beneath it.
 
 (3-set-source-build-provenance)=
 ### 3. Set Source Build Provenance

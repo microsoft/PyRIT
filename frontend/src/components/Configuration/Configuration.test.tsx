@@ -156,7 +156,9 @@ describe('Configuration', () => {
     mockedInitializersApi.register.mockResolvedValue()
     mockedInitializersApi.unregister.mockResolvedValue()
     mockedInitializersApi.getSettings.mockResolvedValue({
-      configured: [{ initializer_name: 'target', parameters: { tags: ['default'] }, order_index: 0 }],
+      configured: [
+        { initializer_name: 'target', parameters: { tags: ['default'] }, background: false, order_index: 0 },
+      ],
     })
     mockedInitializersApi.listRegistered.mockResolvedValue({
       items: [{
@@ -292,7 +294,7 @@ describe('Configuration', () => {
     await user.click(await screen.findByRole('button', { name: 'Discard and reload' }))
     expect(await screen.findByText('Recovery read failed.')).toBeInTheDocument()
     expect(editor).toHaveValue('operator: alice\n# draft')
-    expect(screen.getByRole('button', { name: 'Reload from disk' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Reload from disk' })).toBeEnabled()
     mockedConfigurationApi.updateContent.mockResolvedValueOnce({
       content: 'operator: alice\n# draft', source: 'review.yaml', version: 'saved-v2',
       live_reinitialization_enabled: false,

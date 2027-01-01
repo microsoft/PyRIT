@@ -26,14 +26,19 @@ import aiofiles
 from pyrit.cli._auth import AUTH_MODES, AuthMode
 from pyrit.cli._cli_args import (
     ARG_HELP,
+    REMOVED_DATASET_FLAGS,
+    RefuseRemovedDatasetFlag,
+    _argparse_validator,
     _parse_initializer_arg,
     add_results_arguments,
-    build_dataset_request_fields,
     build_parameters_from_api,
-    non_negative_int,
+    build_scenario_error_policy_fields,
+    build_seed_group_query_fields,
     parse_dataset_filter,
     parse_dataset_limit,
-    parse_dataset_source,
+    parse_dataset_name,
+    parse_max_retries,
+    parse_scenario_error_policy_setting,
     positive_int,
     validate_log_level_argparse,
 )
@@ -118,7 +123,7 @@ or connect to an existing server with --server-url.
 
 Global options (--server-url, --config-file, --log-level) are listed below and
 work before or after the verb. Backend commands (run, list-*, add-initializer,
-scenario-results, scenario-history, set-target-credential) also accept
+scenario-results, scenario-history, set-target-credential, check-target) also accept
 --start-server, --startup-timeout, and --request-timeout; run
 'pyrit_scan <command> --help' to see them.
 
@@ -135,10 +140,10 @@ Examples:
   # Run single-turn cyber attacks against a target
   pyrit_scan run airt.cyber --target openai_chat --techniques single_turn
 
-  # Sweep a technique across a dataset with a size limit and concurrency
+  # Sweep a technique across at most five seed groups of a dataset
   pyrit_scan run technique.sweep --target openai_chat
     --techniques role_play_movie_script --datasets airt_hate
-    --max-total 5 --max-concurrency 4
+    --max-objectives 5 --max-concurrency 4
 
   # Attach registered converters to a technique (repeatable, applied in order)
   pyrit_scan run technique.sweep --target openai_chat --datasets airt_hate
@@ -162,6 +167,9 @@ Examples:
 
   # Or set a request header instead, such as a gateway token or a cookie
   pyrit_scan set-target-credential team-model --prompt --header X-Team-Token
+
+  # Check now whether a target can be used
+  pyrit_scan check-target openai_chat
 
   # Connect to a remote server
   pyrit_scan list-scenarios --server-url http://remote:8000
@@ -197,7 +205,9 @@ _STARTUP_TIMEOUT_HELP = "Seconds to wait for a local backend to start (default: 
 _REQUEST_TIMEOUT_HELP = (
     "HTTP read timeout in seconds for non-polling server requests "
     "(catalog/results/cancel/etc). Defaults to 60. Polling a live "
-    "scenario run always waits indefinitely regardless of this value."
+    "scenario run always waits indefinitely regardless of this value, "
+    "and check-target waits for the server's check, which has its own "
+    "deadline."
 )
 _AUTH_MODE_HELP = (
     "Backend authentication mode (default: server.auth_mode or auto). "
@@ -330,31 +340,34 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
         help=ARG_HELP["scenario_techniques"],
     )
     parser.add_argument("--max-concurrency", type=positive_int, help=ARG_HELP["max_concurrency"])
-    parser.add_argument("--max-retries", type=non_negative_int, help=ARG_HELP["max_retries"])
+    parser.add_argument(
+        "--scenario-error-policy",
+        type=_argparse_validator(parse_scenario_error_policy_setting),
+        nargs="+",
+        metavar="KEY=VALUE",
+        help=ARG_HELP["scenario_error_policy"],
+    )
+    parser.add_argument("--max-retries", type=_argparse_validator(parse_max_retries), help=ARG_HELP["max_retries"])
     parser.add_argument("--memory-labels", type=str, help=ARG_HELP["memory_labels"])
     parser.add_argument("--operation-id", type=UUID, help="Saved Operation UUID (see list-operations)")
-    parser.add_argument("--dataset-names", type=str, nargs="+", help=ARG_HELP["dataset_names"])
-    parser.add_argument("--max-dataset-size", type=parse_dataset_limit, help=ARG_HELP["max_dataset_size"])
     parser.add_argument(
         "--datasets",
-        type=parse_dataset_source,
+        type=_argparse_validator(parse_dataset_name),
         nargs="+",
-        help="Ordered dataset names with optional :N or :all source caps",
+        metavar="NAME",
+        help=ARG_HELP["datasets"],
     )
     parser.add_argument(
-        "--max-per-dataset", type=parse_dataset_limit, help="Default source cap; use all for no source cap"
+        "--max-objectives",
+        type=_argparse_validator(parse_dataset_limit),
+        metavar="N|all",
+        help=ARG_HELP["max_objectives"],
     )
-    parser.add_argument("--max-total", type=parse_dataset_limit, help="Combined attack-group cap")
-    parser.add_argument(
-        "--dataset-fetch",
-        choices=["never", "if_missing", "always"],
-        help="Dataset preparation policy; omission keeps scenario settings. always replaces stored data that has "
-        "a provider and generates a dataset made by a prompt generation again, with model calls. never is "
-        "deprecated; use if_missing.",
-    )
+    for flag in REMOVED_DATASET_FLAGS:
+        parser.add_argument(flag, action=RefuseRemovedDatasetFlag, nargs="*", help=argparse.SUPPRESS)
     parser.add_argument(
         "--dataset-filters",
-        type=parse_dataset_filter,
+        type=_argparse_validator(parse_dataset_filter),
         nargs="+",
         metavar="KEY=VALUE",
         help=ARG_HELP["dataset_filters"],
@@ -454,6 +467,12 @@ def _build_parser(*, scenario_params: list[Parameter] | None = None, add_help: b
     subparsers.add_parser("stop-server", parents=[common_parent], help="Stop the backend server")
 
     _add_target_credential_parser(subparsers=subparsers, client_parents=client_parents)
+    check_parser = subparsers.add_parser(
+        "check-target",
+        parents=client_parents,
+        help="Check now whether a target can be used",
+    )
+    check_parser.add_argument("target", type=str, help="Registry name of the target")
 
     return parser
 
@@ -1024,7 +1043,7 @@ def _build_run_request(*, parsed_args: Namespace, scenario_name: str) -> RunScen
     kwargs: dict[str, Any] = {
         "scenario_name": scenario_name,
         "target_name": parsed_args.target or "",
-        # The scan polls the stored run, so the start returns before datasets load or generate again.
+        # The scan polls the stored run, so the start returns before missing datasets load.
         "prepare_in_background": True,
     }
     for role in ("scoring", "adversarial"):
@@ -1053,7 +1072,8 @@ def _build_run_request(*, parsed_args: Namespace, scenario_name: str) -> RunScen
         kwargs["max_concurrency"] = parsed_args.max_concurrency
     if parsed_args.max_retries is not None:
         kwargs["max_retries"] = parsed_args.max_retries
-    kwargs.update(build_dataset_request_fields(vars(parsed_args)))
+    kwargs.update(build_scenario_error_policy_fields(vars(parsed_args)))
+    kwargs.update(build_seed_group_query_fields(vars(parsed_args)))
     if parsed_args.memory_labels:
         kwargs["labels"] = parse_memory_labels(json_string=parsed_args.memory_labels)
     if getattr(parsed_args, "operation_id", None) is not None:
@@ -1083,8 +1103,10 @@ async def _poll_until_terminal_async(
     terminal_states = {ScenarioRunState.COMPLETED, ScenarioRunState.FAILED, ScenarioRunState.CANCELLED}
 
     seen_retry_attack_ids: set[str] = set()
+    draw_shown = False
     while True:
         run: ScenarioRunSummary = await client.get_scenario_run_async(scenario_result_id=scenario_result_id)
+        draw_shown = _output.print_seed_group_draw_once(run=run, shown=draw_shown)
         _output.print_scenario_retry_warnings(run=run, seen_attack_ids=seen_retry_attack_ids)
         _output.print_scenario_run_progress(run=run)
         if run.status in terminal_states:
@@ -1156,7 +1178,7 @@ async def _run_scenario_async(
     if run.status == ScenarioRunState.COMPLETED:
         try:
             detail = await client.get_scenario_run_results_async(scenario_result_id=scenario_result_id)
-            await _output.print_scenario_result_async(result=detail)
+            await _output.print_scenario_result_async(result=detail, show_seed_group_draw=False)
         except Exception as exc:
             print(
                 "\nERROR: The scenario completed, but its detailed results could not be "
@@ -1388,6 +1410,24 @@ async def _handle_set_target_credential_async(*, client: PyRITApiClient, parsed_
     )
 
 
+async def _handle_check_target_async(*, client: PyRITApiClient, parsed_args: Namespace) -> int:
+    """
+    Handle ``check-target``: check now whether a target can be used.
+
+    Returns:
+        int: Exit code (``1`` when the target is unhealthy or not found, ``0`` otherwise).
+    """
+    from pyrit.cli import _output
+    from pyrit.models import TargetHealthStatus
+
+    target = await client.check_target_health_async(target_registry_name=parsed_args.target)
+    if target is None:
+        print(f"Error: Target '{parsed_args.target}' not found on server.")
+        return 1
+    _output.print_target_health(target=target)
+    return 1 if target.health is not None and target.health.status is TargetHealthStatus.UNHEALTHY else 0
+
+
 #: Post-client verbs, each a uniform ``(*, client, parsed_args) -> int`` handler. Reached
 #: only after the API client is open (start-server/stop-server are handled earlier, before
 #: any client exists), so dispatch here is a pure table lookup with no branching.
@@ -1397,6 +1437,7 @@ _CLIENT_HANDLERS: dict[str, Callable[..., Any]] = {
     "scenario-results": _handle_results_async,
     "scenario-history": _handle_scenario_history_async,
     "set-target-credential": _handle_set_target_credential_async,
+    "check-target": _handle_check_target_async,
     **dict.fromkeys(_LIST_VERBS, _handle_list_commands_async),
 }
 

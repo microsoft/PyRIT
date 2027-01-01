@@ -327,7 +327,7 @@ class AnalyticsBenchmark:
 
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False),
-            base_url="http://benchmark",
+            base_url="http://localhost",
             headers={**self.headers, "X-Request-ID": f"benchmark-{analyst}"},
         )
 

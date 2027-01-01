@@ -25,7 +25,7 @@ from pyrit.common.text_helper import is_non_empty_string
 from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.models import FindingFields, class_name_to_snake_case
 from pyrit.models.catalog import ServerCredential
-from pyrit.setup.environment_loading import validate_env_akv_strict
+from pyrit.setup.environment_loading import _default_pyrit_file_exists, validate_env_akv_strict
 from pyrit.setup.initialization import AZURE_SQL, IN_MEMORY, SQLITE, initialize_pyrit_async, reinitialize_pyrit_async
 
 if TYPE_CHECKING:
@@ -51,10 +51,13 @@ class InitializerConfig:
     Attributes:
         name: The name of the initializer (must be registered in InitializerRegistry).
         args: Optional dictionary of YAML-serializable arguments to pass to the initializer constructor.
+        background: Whether startup continues without waiting for the initializer. None keeps the initializer's
+            own setting. Only an initializer that runs in the background by default can set it to True.
     """
 
     name: str
     args: dict[str, YamlValue] | None = None
+    background: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -152,6 +155,10 @@ class ConfigurationLoader(YamlLoadable):
         server_credentials: Keys in this server's environment that users can pick for targets, each with a
             name users see, the environment variable that holds it, and the only endpoint it's sent to.
         silent: Whether to suppress initialization messages.
+        target_health_checks: Whether scenarios and attacks check their targets before using them, and the
+            backend API checks a target when creating it. False turns the checks off, for example for offline
+            runs or mocked targets. Unset leaves the process's setting unchanged at a start, and turns the checks
+            back on (the default) at a live reinitialization.
         seed: Optional root seed for deterministic converter operations.
         operator: Name for the current operator, e.g. a team or username.
         operation: Name for the current operation.
@@ -197,6 +204,7 @@ class ConfigurationLoader(YamlLoadable):
     env_akv_ref: list[str] | None = None
     env_akv_strict: bool = True
     silent: bool = False
+    target_health_checks: bool | None = None
     seed: int | None = None
     operator: str | None = None
     operation: str | None = None
@@ -233,6 +241,8 @@ class ConfigurationLoader(YamlLoadable):
         validate_env_akv_strict(env_akv_strict=self.env_akv_strict)
         if not isinstance(self.enable_live_reinitialization, bool):
             raise TypeError("enable_live_reinitialization must be a bool.")
+        if self.target_health_checks is not None and not isinstance(self.target_health_checks, bool):
+            raise TypeError("target_health_checks must be a bool.")
         self._validate_allow_custom_initializers()
         self._normalize_memory_db_type()
         self._normalize_initializers()
@@ -385,6 +395,7 @@ class ConfigurationLoader(YamlLoadable):
 
         Raises:
             ValueError: If an initializer entry is missing a 'name' field or has an invalid type.
+            TypeError: If an entry's 'background' is not a boolean.
         """
         normalized: list[InitializerConfig] = []
         for entry in self.initializers:
@@ -397,10 +408,14 @@ class ConfigurationLoader(YamlLoadable):
                 if "name" not in entry:
                     raise ValueError(f"Initializer configuration must have a 'name' field. Got: {entry}")
                 name = class_name_to_snake_case(entry["name"])
+                background = entry.get("background")
+                if background is not None and not isinstance(background, bool):
+                    raise TypeError(f"Initializer '{name}': 'background' must be a bool.")
                 normalized.append(
                     InitializerConfig(
                         name=name,
                         args=entry.get("args"),
+                        background=background,
                     )
                 )
             else:
@@ -648,7 +663,7 @@ class ConfigurationLoader(YamlLoadable):
         # 1. Try loading default config file if it exists
         config_data = to_init_data(cls())
         default_config_path = DEFAULT_CONFIG_PATH
-        if default_config_path.exists():
+        if _default_pyrit_file_exists(default_config_path):
             try:
                 logger.info(f"Loading default configuration file: {default_config_path}")
                 console_messages.append(f"Loading default configuration file: {default_config_path}")
@@ -733,7 +748,8 @@ class ConfigurationLoader(YamlLoadable):
             Sequence of PyRITInitializer instances.
 
         Raises:
-            ValueError: If an initializer name is not found in the registry.
+            ValueError: If an initializer name is not found in the registry, or one that can't run in the
+                background is configured to.
         """
         import logging
 
@@ -751,6 +767,10 @@ class ConfigurationLoader(YamlLoadable):
         for config in configs:
             try:
                 instance = registry.create_and_configure(config.name, initializer_params=config.args)
+                if config.background and not instance.background:
+                    raise ValueError(f"Initializer '{config.name}' doesn't support running in the background.")
+                if config.background is not None:
+                    instance.background = config.background
             except KeyError as exc:
                 available = ", ".join(sorted(registry.get_class_names()))
                 error = ValueError(
@@ -863,6 +883,7 @@ class ConfigurationLoader(YamlLoadable):
             raise RuntimeError("Live reinitialization requires initialized memory.")
         reset_setup_registries()
         InitializerRegistry.set_registry_singleton(prepared.initializer_registry)
+        self._apply_target_health_checks(replacing=True)
         await reinitialize_pyrit_async(
             memory=memory,
             initializer_factory=lambda: self._construct_prepared_initializers(prepared=prepared),
@@ -953,6 +974,7 @@ class ConfigurationLoader(YamlLoadable):
         # Map snake_case memory_db_type to internal constant
         internal_memory_db_type = self._MEMORY_DB_TYPE_MAP[self.memory_db_type]
 
+        self._apply_target_health_checks()
         await initialize_pyrit_async(
             memory_db_type=internal_memory_db_type,
             initialization_scripts=resolved_scripts,
@@ -971,6 +993,20 @@ class ConfigurationLoader(YamlLoadable):
 
         ScenarioPresetRegistry.get_registry_singleton().configure_source(self.scenario_presets_source)
         ScenarioSuiteRegistry.get_registry_singleton().configure_source(self.scenario_suites_source)
+
+    def _apply_target_health_checks(self, *, replacing: bool = False) -> None:
+        """
+        Turn target health checks on or off for the process as the configuration sets them.
+
+        Args:
+            replacing (bool): Whether this configuration replaces a live one, in which case an unset key turns the
+                checks back on (the default); otherwise an unset key leaves the process's setting unchanged.
+        """
+        from pyrit.prompt_target import configure_target_health_checks
+
+        enabled = True if self.target_health_checks is None and replacing else self.target_health_checks
+        if enabled is not None:
+            configure_target_health_checks(enabled=enabled)
 
 
 async def initialize_from_config_async(

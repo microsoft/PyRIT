@@ -314,14 +314,15 @@ class SeedGroup(BaseModel):
         A deduplicated list of all harm categories from all seeds.
 
         Returns:
-            List of harm categories with duplicates removed.
+            List of harm categories with duplicates removed, in first-occurrence order.
 
         """
         categories: list[str] = []
         for seed in self.seeds:
             if seed.harm_categories:
                 categories.extend(seed.harm_categories)
-        return list(set(categories))
+        # dict.fromkeys keeps seed order; set() order varies across processes under hash randomization.
+        return list(dict.fromkeys(categories))
 
     # =========================================================================
     # Simulated Conversation

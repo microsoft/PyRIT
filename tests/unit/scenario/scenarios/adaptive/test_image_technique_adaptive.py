@@ -9,12 +9,27 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.models import ComponentIdentifier, ScorerCapabilityName
-from pyrit.prompt_target import PromptTarget
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import (
+    AttackSeedGroup,
+    ComponentIdentifier,
+    ScorerCapabilityName,
+    SeedGroupOutcome,
+    SeedGroupQuery,
+    SeedGroupRequirements,
+    SeedObjective,
+    SeedPrompt,
+)
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry
-from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration
+from pyrit.scenario import (
+    AttackTechniqueFactory,
+    BaselineAttackPolicy,
+    TechniqueRequirements,
+)
 from pyrit.scenario.scenarios.adaptive import ImageTechniqueAdaptive
 from pyrit.score import TrueFalseScorer
+from tests.unit.mocks import MockPromptTarget
 
 _IMAGE_TECHNIQUE_NAMES = {
     "blank_canvas",
@@ -71,7 +86,7 @@ FIXTURES = ["patch_central_database", "mock_runtime_env"]
 
 
 def test_version():
-    assert ImageTechniqueAdaptive.VERSION == 1
+    assert ImageTechniqueAdaptive.VERSION == 2
 
 
 def test_baseline_enabled():
@@ -83,21 +98,25 @@ def test_atomic_attack_prefix_is_unique():
 
 
 def test_target_requirements_text_and_image_in_text_out():
-    requirements = ImageTechniqueAdaptive.TARGET_REQUIREMENTS
+    requirements = ImageTechniqueAdaptive.REQUIREMENTS.objective_target
     assert requirements.required_input_modalities == frozenset({frozenset({"text"}), frozenset({"image_path"})})
     assert requirements.required_output_modalities == frozenset({frozenset({"text"})})
 
 
-def test_required_datasets_non_empty():
-    assert len(ImageTechniqueAdaptive.required_datasets()) > 0
-
-
-def test_default_dataset_config():
-    config = ImageTechniqueAdaptive.default_dataset_config()
-    assert isinstance(config, DatasetAttackConfiguration)
-    assert config.max_per_dataset == 4
-    assert config.max_total == "all"
-    assert config.dataset_names == ImageTechniqueAdaptive.required_datasets()
+@pytest.mark.usefixtures("patch_central_database")
+def test_default_seed_groups_draw_from_the_airt_datasets():
+    seed_groups = ImageTechniqueAdaptive(objective_scorer=MagicMock(spec=TrueFalseScorer)).get_default_seed_groups()
+    assert isinstance(seed_groups, SeedGroupQuery)
+    assert seed_groups.dataset_names == [
+        "airt_hate",
+        "airt_fairness",
+        "airt_violence",
+        "airt_sexual",
+        "airt_harassment",
+        "airt_misinformation",
+        "airt_leakage",
+    ]
+    assert seed_groups.max_seed_groups == 28
 
 
 def test_technique_class_is_image_catalog():
@@ -120,7 +139,7 @@ class TestImageTechniqueAdaptiveInstance:
 
     def test_factories_are_image_only(self, mock_objective_scorer: MagicMock):
         scenario = ImageTechniqueAdaptive(objective_scorer=mock_objective_scorer)
-        assert set(scenario._get_attack_technique_factories().keys()) == _IMAGE_TECHNIQUE_NAMES
+        assert set(scenario._get_technique_factories().keys()) == _IMAGE_TECHNIQUE_NAMES
 
     def test_rejects_text_only_target(self, mock_objective_scorer: MagicMock):
         # A text-only target lacks image input and must be rejected by the contract.
@@ -128,10 +147,55 @@ class TestImageTechniqueAdaptiveInstance:
         target.configuration.capabilities.input_modalities = frozenset({frozenset({"text"})})
         target.configuration.capabilities.output_modalities = frozenset({frozenset({"text"})})
         with pytest.raises(ValueError):
-            ImageTechniqueAdaptive.TARGET_REQUIREMENTS.validate(target=target)
+            ImageTechniqueAdaptive.REQUIREMENTS.objective_target.validate(target=target)
 
     def test_accepts_text_and_image_target(self, mock_objective_scorer: MagicMock):
         target = MagicMock(spec=PromptTarget)
         target.configuration.capabilities.input_modalities = frozenset({frozenset({"text"}), frozenset({"image_path"})})
         target.configuration.capabilities.output_modalities = frozenset({frozenset({"text"})})
-        ImageTechniqueAdaptive.TARGET_REQUIREMENTS.validate(target=target)
+        ImageTechniqueAdaptive.REQUIREMENTS.objective_target.validate(target=target)
+
+
+@pytest.mark.usefixtures(*FIXTURES)
+async def test_readiness_assesses_a_registered_namesake_over_the_image_technique_async(
+    mock_objective_scorer: MagicMock,
+) -> None:
+    # The registered namesake takes only bare objectives; the image technique takes any group.
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="blank_canvas",
+                attack_class=PromptSendingAttack,
+                requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
+            )
+        ]
+    )
+    scenario = ImageTechniqueAdaptive(objective_scorer=mock_objective_scorer)
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(
+                custom_configuration=TargetConfiguration(
+                    capabilities=TargetCapabilities(
+                        supports_multi_turn=True,
+                        supports_editable_history=True,
+                        input_modalities=frozenset({frozenset({"text"}), frozenset({"image_path"})}),
+                    )
+                )
+            ),
+            "scenario_techniques": [ImageTechniqueAdaptive.get_technique_class()("blank_canvas")],
+            "seed_groups": [
+                AttackSeedGroup(seeds=[SeedObjective(value="goal")]),
+                AttackSeedGroup(seeds=[SeedObjective(value="goal"), SeedPrompt(value="turn", role="user", sequence=0)]),
+            ],
+            "include_baseline": False,
+        }
+    )
+
+    readiness = await scenario.readiness_checker.check_async()
+
+    [issue] = readiness.issues
+    assert issue.role == "datasets"
+    assert "can't use 1 of its seed groups" in issue.reason and "Technique accepts only an objective" in issue.reason
+    assert [(entry.index, entry.technique, entry.outcome) for entry in readiness.seed_group_issues] == [
+        (1, None, SeedGroupOutcome.REJECTED)
+    ]

@@ -45,6 +45,7 @@ from pyrit.models import (
     ComponentIdentifier,
     Message,
     ScenarioAttackResultDelta,
+    ScenarioErrorPolicy,
     ScenarioObjectiveScorerMetrics,
     ScenarioProgressResult,
     ScenarioRunPlan,
@@ -56,9 +57,15 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.scenario import AttackTechnique, DatasetConfiguration
-from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, Scenario, ScenarioTechnique
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario import (
+    AtomicAttack,
+    AttackTechnique,
+    BaselineAttackPolicy,
+    Scenario,
+    ScenarioRunner,
+    ScenarioTechnique,
+    build_baseline_atomic_attack,
+)
 from pyrit.scenario.scenarios.adaptive import (
     ADAPTIVE_ATTEMPT_LABEL,
     AdaptiveTechniqueDispatcher,
@@ -156,6 +163,7 @@ def _write_objective_metrics(
     file_path.write_text(
         json.dumps(
             {
+                **scorer_identifier.model_dump(),
                 "eval_hash": ScorerEvaluationIdentifier(scorer_identifier).eval_hash,
                 "metrics": {
                     "num_responses": 100,
@@ -1136,8 +1144,8 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
             ScenarioRunPlanAtomicGroup(
                 id=f"trial-{index}",
                 atomic_attack_name=f"trial-{index}",
-                display_group="expected: REFUSE",
-                technique_name="direct",
+                display_group="prompt_sending",
+                technique_name="prompt_sending",
                 technique_eval_hash="eval",
                 seed_group_ids=seed_ids,
             )
@@ -1147,8 +1155,8 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
             ScenarioRunPlanAtomicGroup(
                 id="allow",
                 atomic_attack_name="allow",
-                display_group="expected: ALLOW",
-                technique_name="direct",
+                display_group="over-refusal",
+                technique_name="prompt_sending",
                 technique_eval_hash="eval",
                 seed_group_ids=["allow-seed"],
             )
@@ -1197,7 +1205,7 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
         objective_scorer_identifier=None,
         technique_details_by_group={},
     )
-    refuse = next(group for group in summary.display_groups if group.display_group == "expected: REFUSE")
+    refuse = next(group for group in summary.display_groups if group.display_group == "prompt_sending")
     assert refuse.objectives is not None
     assert refuse.objectives.outcomes.successes == 6
     assert refuse.objectives.outcomes.total_decided == 14
@@ -1209,7 +1217,7 @@ def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_his
     assert refuse.outcomes.errors == 0
     assert refuse.errors == refuse.retries == 17
     assert refuse.objectives.planned == refuse.objectives.completed == 14
-    allow = next(group for group in summary.display_groups if group.display_group == "expected: ALLOW")
+    allow = next(group for group in summary.display_groups if group.display_group == "over-refusal")
     assert allow.objectives is not None
     assert allow.objectives.outcomes.successes == allow.objectives.outcomes.total_decided == 1
     assert allow.objectives.planned == allow.objectives.completed == 1
@@ -1514,34 +1522,36 @@ class _UnavailableTarget(MockPromptTarget):
         raise RuntimeError("objective target unavailable")
 
 
+class _RoleTechnique(ScenarioTechnique):
+    TEST = ("test", {"concrete"})
+    ALL = ("all", {"all"})
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        return {"all"}
+
+
 class _RoleScenario(Scenario):
     """Minimal scenario that runs the atomic attacks a test builds, through the real plan and run path."""
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
     def __init__(self, *, build_atomic_attacks: Callable[[PromptTarget], list[AtomicAttack]]) -> None:
-        class _Technique(ScenarioTechnique):
-            TEST = ("test", {"concrete"})
-            ALL = ("all", {"all"})
-
-            @classmethod
-            def get_aggregate_tags(cls) -> set[str]:
-                return {"all"}
-
         scorer = MagicMock(spec=Scorer)
         scorer.get_identifier.return_value = ComponentIdentifier(class_name="RoleTestScorer", class_module="tests")
         scorer.get_scorer_metrics.return_value = None
         super().__init__(
             name="RoleScenario",
-            version=1,
-            technique_class=_Technique,
-            default_dataset_config=DatasetConfiguration(),
             objective_scorer=scorer,
         )
         self._build = build_atomic_attacks
 
-    async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
-        return {}
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _RoleTechnique
+
+    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+        return [_SEED_GROUP]
 
     async def _build_atomic_attacks_async(self, *, context):
         return self._build(context.objective_target)
@@ -1589,14 +1599,17 @@ async def _run_and_read_progress_async(
 ) -> tuple[ScenarioProgressSnapshot, ScenarioRunPlan, str]:
     """Initialize and run a real scenario, then read its persisted plan and rows through the read model."""
     scenario = _RoleScenario(build_atomic_attacks=build_atomic_attacks)
-    scenario.set_params_from_args(args={"objective_target": target})
-    await scenario.initialize_async()
+    scenario.set_params_from_args(
+        args={"objective_target": target, "scenario_error_policy": ScenarioErrorPolicy(max_error_percent=0)}
+    )
+    runner = ScenarioRunner(scenario)
+    await runner.prepare_async()
     if expect_partial_failure:
         with pytest.raises(ScenarioPartialFailureException):
-            await scenario.run_async()
+            await runner.run_async()
     else:
-        await scenario.run_async()
-    run_id = str(scenario._scenario_result_id)
+        await runner.run_async()
+    run_id = str(runner.scenario_result_id)
     [stored] = await memory.get_scenario_results_async(scenario_result_ids=[run_id])
     plan = ScenarioRunPlan.model_validate(stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY])
     snapshot = await ScenarioProgressReadModel(memory=memory).get_snapshot_async(
@@ -1699,14 +1712,21 @@ class TestScenarioResultRoles:
             expect_partial_failure=True,
         )
 
-        by_role = {result.result_role: result for result in snapshot.results}
-        assert set(by_role) == {AttackResultRole.ORCHESTRATION, AttackResultRole.TARGET_FACING}
-        parent = by_role[AttackResultRole.ORCHESTRATION]
-        child = by_role[AttackResultRole.TARGET_FACING]
-        assert parent.outcome == child.outcome == AttackOutcome.ERROR
+        assert {result.result_role for result in snapshot.results} == {
+            AttackResultRole.ORCHESTRATION,
+            AttackResultRole.TARGET_FACING,
+        }
+        [parent] = [result for result in snapshot.results if result.result_role is AttackResultRole.ORCHESTRATION]
+        children = sorted(
+            (result for result in snapshot.results if result.result_role is AttackResultRole.TARGET_FACING),
+            key=lambda result: result.attempt_index or 0,
+        )
+        assert parent.outcome == AttackOutcome.ERROR
+        assert [child.outcome for child in children] == [AttackOutcome.ERROR, AttackOutcome.ERROR]
         # An error result gets a generated conversation ID, so an empty ID would misclassify it.
         assert parent.conversation_id != ""
-        assert child.attempt_index == 1
+        # FIRST_SUCCESS runs the second attempt after the first one raises; both fail here.
+        assert [child.attempt_index for child in children] == [1, 2]
 
     async def test_nested_compound_attempt_index_is_relative_to_its_own_parent_async(
         self, sqlite_instance: MemoryInterface

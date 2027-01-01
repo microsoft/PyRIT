@@ -427,7 +427,7 @@ function ResultRows({
     label: resultLabel(result, preview, position),
   }
   const label = shown.label
-  const conversationPath = result.conversation_id
+  const conversationPath = result.conversation_id && !result.has_decomposition
     ? attackConversationRoutePath(result.attack_result_id, result.conversation_id, options.scenarioResultId)
     : null
   const error = result.outcome === 'error' ? result.error_message ?? result.error_type ?? 'Error' : null
@@ -454,7 +454,7 @@ function ResultRows({
       >
         <TableCell>
           <div className={styles.resultCell} style={indent(depth)}>
-            {hasChildren && node ? (
+            {hasChildren ? (
               <ExpandButton expanded={isExpanded} label={`children of ${label}`} onToggle={() => hierarchy.toggleNode(nodeKey, node)} />
             ) : (
               <span className={styles.expandSlot} />

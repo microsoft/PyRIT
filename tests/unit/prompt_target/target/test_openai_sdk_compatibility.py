@@ -23,7 +23,7 @@ from websockets.asyncio.client import ClientConnection
 
 from pyrit.embedding import OpenAITextEmbedding
 from pyrit.exceptions import PyritException, RateLimitException
-from pyrit.models import Message
+from pyrit.models import Message, TargetHealthProblem, TargetHealthStatus
 from pyrit.prompt_target import (
     LiteLLMChatTarget,
     OpenAIChatTarget,
@@ -211,14 +211,20 @@ async def test_custom_key_header_update_resets_rejection_async() -> None:
         with patch.object(target._client._client, "send", new_callable=AsyncMock, side_effect=respond):
             with pytest.raises(openai.AuthenticationError):
                 await target.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
-            assert target.credentials_rejected is True
+            rejected = target.health
             target.update_credentials(api_key="replacement")
-            assert target.credentials_rejected is None
+            after_update = target.health
             target.update_credentials(headers={"X-Route": "blue"})
             await target.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
-            assert target.credentials_rejected is False
+            answered = target.health
     finally:
         await target.cleanup_target_async()
+
+    assert rejected is not None
+    assert rejected.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+    assert after_update is None
+    assert answered is not None
+    assert answered.status is TargetHealthStatus.HEALTHY
 
 
 @pytest.mark.usefixtures("patch_central_database")

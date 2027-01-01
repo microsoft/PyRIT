@@ -17,6 +17,8 @@ import {
   formatScorerComparisonMetric, scorerComparisonValue, scorerEvidenceLabel, scorerMetricDescription, scorerMetricLabel,
 } from '@/utils/scorerPresentation'
 
+import DeleteEntryButton from './DeleteEntryButton'
+import { useRegistryActionStyles } from './DeleteEntryButton.styles'
 import { useConverterRegistryStyles } from './Registry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import CreateScorerDialog from './CreateScorerDialog'
@@ -39,6 +41,7 @@ interface ScorerTableSection {
 
 interface ScorerTableProps extends ScorerTableSection {
   scorers: ScorerInstance[]
+  onDeleted: () => void
 }
 
 interface ScorerTableSort {
@@ -75,9 +78,10 @@ function MetricCell({ name, value }: { name: string; value: unknown }) {
   )
 }
 
-function ScorerTable({ title, family, metrics, scorers }: ScorerTableProps) {
+function ScorerTable({ title, family, metrics, scorers, onDeleted }: ScorerTableProps) {
   const styles = useConverterRegistryStyles()
   const scorerStyles = useScorerRegistryStyles()
+  const actionStyles = useRegistryActionStyles()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [sort, setSort] = useState<ScorerTableSort>({ column: 'name', direction: 'ascending' })
   const toggleSort = (column: string): void => {
@@ -139,10 +143,11 @@ function ScorerTable({ title, family, metrics, scorers }: ScorerTableProps) {
               button={{ className: scorerStyles.sortButton, onClick: () => toggleSort('average_score_time_seconds') }}>
               <span className={scorerStyles.numeric}>Avg time</span>
             </TableHeaderCell>
+            <TableHeaderCell className={actionStyles.actionColumn} aria-label="Actions" />
           </TableRow></TableHeader>
           <TableBody>{sorted.map((scorer: ScorerInstance) => (
             <RegistryIdentityRow key={scorer.scorer_registry_name}
-              name={scorer.scorer_registry_name} identity={scorer.identifier} columns={metrics.length + 4}
+              name={scorer.scorer_registry_name} identity={scorer.identifier} columns={metrics.length + 5}
               expanded={expanded.has(scorer.scorer_registry_name)}
               onToggle={() => toggleDetails(scorer.scorer_registry_name)}
               identityHeading={originHeading(scorer.origin, 'scorer')}>
@@ -159,6 +164,9 @@ function ScorerTable({ title, family, metrics, scorers }: ScorerTableProps) {
               <TableCell>{scorerEvidenceLabel(scorer)}</TableCell>
               {metrics.map((name: string) => <MetricCell key={name} name={name} value={scorer.metrics?.[name]} />)}
               <MetricCell name="average_score_time_seconds" value={scorer.metrics?.average_score_time_seconds} />
+              <TableCell className={actionStyles.actionCell}>
+                <DeleteEntryButton kind="scorers" name={scorer.scorer_registry_name} iconOnly onDeleted={onDeleted} />
+              </TableCell>
             </RegistryIdentityRow>
           ))}</TableBody>
         </Table>
@@ -199,6 +207,11 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
     triggerRef.current = createButtonRef.current
     onRefresh()
   }
+  const handleDeleted = (): void => {
+    // The deleted scorer's row, or its whole table, is about to unmount, so focus goes to New Scorer.
+    setFocusRestore({ trigger: createButtonRef.current })
+    onRefresh()
+  }
   return (
     <div className={styles.root}>
       <div className={styles.header}>
@@ -227,7 +240,8 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
       {TABLE_SECTIONS.map(({ family, title, metrics }: ScorerTableSection) => {
         const items = scorers.filter((scorer: ScorerInstance) => scorerFamily(scorer) === family)
         return items.length > 0
-          ? <ScorerTable key={family} family={family} title={title} metrics={metrics} scorers={items} /> : null
+          ? <ScorerTable key={family} family={family} title={title} metrics={metrics} scorers={items}
+            onDeleted={handleDeleted} /> : null
       })}
       {!loading && !error && scorers.length === 0 && (
         <div className={styles.state}>

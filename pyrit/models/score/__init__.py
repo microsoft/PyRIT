@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         FloatFeedback,
         InvalidFloatFeedbackError,
     )
+    from pyrit.models.score.llamaguard_verdict import LlamaGuardVerdict
     from pyrit.models.score.nemotron_safety_guard_verdicts import (
         InvalidNemotronSafetyGuardVerdictsError,
         NemotronSafetyGuardVerdicts,
@@ -64,6 +65,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         ToolEventsObservationPayload,
     )
+    from pyrit.models.score.observation_origin import ObservationOrigin
     from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
@@ -135,6 +137,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "StrongRejectAnswers": "pyrit.models.score.strongreject_answers",
     "CyberSecEvalMitreVerdict": "pyrit.models.score.cyberseceval_mitre_verdict",
     "InvalidCyberSecEvalMitreVerdictError": "pyrit.models.score.cyberseceval_mitre_verdict",
+    "LlamaGuardVerdict": "pyrit.models.score.llamaguard_verdict",
     "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "NemotronSafetyGuardVerdicts": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "ExecutionStepKind": "pyrit.models.score.trace",
@@ -145,6 +148,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SatisfiesRubric": "pyrit.models.score.condition",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
+    "ObservationOrigin": "pyrit.models.score.observation_origin",
     "ObservationPayload": "pyrit.models.score.observation",
     "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",

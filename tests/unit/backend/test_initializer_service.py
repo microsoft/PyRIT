@@ -342,6 +342,7 @@ class TestInitializerRoutes:
             ConfiguredInitializerSetting(
                 initializer_name="target",
                 parameters={"tags": ["default"]},
+                background=False,
                 order_index=0,
             )
         ]
@@ -353,12 +354,35 @@ class TestInitializerRoutes:
                     {
                         "initializer_name": "target",
                         "parameters": {"tags": ["default"]},
+                        "background": False,
                         "order_index": 0,
                     }
                 ]
             }
         finally:
             del app.state.configured_initializers
+
+    def test_get_initializer_settings_requires_admin(self, client: TestClient) -> None:
+        def reject_non_admin() -> None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator access is required")
+
+        app.state.configured_initializers = [
+            ConfiguredInitializerSetting(
+                initializer_name="custom_example",
+                parameters={"api_key": "FAKE-SECRET-123"},
+                background=False,
+                order_index=0,
+            )
+        ]
+        app.dependency_overrides[require_admin] = reject_non_admin
+        try:
+            response = client.get("/api/initializers/settings")
+        finally:
+            app.dependency_overrides.pop(require_admin)
+            del app.state.configured_initializers
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert "FAKE-SECRET-123" not in response.text
 
     def test_initializer_settings_mutation_routes_are_removed(self, client: TestClient) -> None:
         assert client.post("/api/initializers/settings", json={}).status_code == status.HTTP_405_METHOD_NOT_ALLOWED

@@ -80,7 +80,7 @@ A list of built-in initializers to run during PyRIT initialization. Initializers
 Each entry can be:
 
 - **A simple string** — just the initializer name
-- **A dictionary** — with `name` and optional `args` (each arg is a list of strings passed to `initialize_async`)
+- **A dictionary** — with `name`, optional `args` (each arg is a list of strings passed to `initialize_async`), and optional `background` (see [Background Initializers](#background-initializers))
 
 Example:
 
@@ -106,6 +106,7 @@ Most users should enable the following initializers. These are what the `.pyrit_
 | `converter` | Curated core converter presets | Recommended when attaching registered converters to techniques |
 | `scorer` | Scorers (refusal, content safety, harm-category, Likert, etc.) into the `ScorerRegistry` | Recommended for automated scoring and `pyrit_scan` evaluations |
 | `technique` | Attack techniques into the `AttackTechniqueRegistry` | Recommended for scenarios that select registered techniques |
+| `detect_target_capabilities` | Nothing new; it updates what each registered target supports | Recommended when endpoints may support more or less than PyRIT declares for them |
 
 The `converter` initializer registers a curated set of text, LLM, audio, and image converter presets. The
 LLM-backed presets use the registered `adversarial_chat` target and are skipped when that target is not available.
@@ -117,8 +118,27 @@ whitespace replacement with underscores, the `jailbreak_1.yaml` text jailbreak t
 canvas for text-to-image conversion, and the packaged benign cake image for the transparency attack.
 
 ```{note}
-**Execution order follows listing order.** Initializers execute in the order they appear in the config. Ensure dependencies are satisfied — for example, list `target` before `scorer` since scorers need targets to be registered first.
+**Execution order follows listing order.** Initializers execute in the order they appear in the config, except those that run [in the background](#background-initializers). Ensure dependencies are satisfied — for example, list `target` before `scorer` since scorers need targets to be registered first.
 ```
+
+(background-initializers)=
+#### Background Initializers
+
+`load_datasets` and `detect_target_capabilities` can take minutes, and PyRIT is usable without them, so they run in the background. They start together after the other initializers finish, wherever you list them, and PyRIT is ready without waiting for them. If one fails, the error is logged. A short-lived process may exit before they finish.
+
+To make startup wait for one, set `background: false`. A dataset that can't be loaded then stops startup. A target that can't be checked doesn't: that's only logged, and the target keeps the capabilities it had.
+
+```yaml
+initializers:
+  - name: load_datasets
+    background: false
+```
+
+If the local backend then takes too long to start, increase `server.startup_timeout`.
+
+`background: true` is an error for the other built-in initializers, which don't support running in the background. A custom initializer can opt in by setting `background = True` on its class.
+
+From Python, `get_initializer_jobs()` in `pyrit.setup` shows which are still running. To wait for one, call `await get_initializer_jobs().wait_async(initializer)` with the initializer you passed to `initialize_pyrit_async`. That returns even if the initializer failed, so if your script needs the result, set `initializer.background = False` before you initialize. Setup then waits, and raises the error if a dataset can't be loaded.
 
 ```{important}
 The default initializers were consolidated and renamed as part of the cleanup leading up to the **v1.0.0** release. Configurations created before v1.0.0 may still reference the removed names `simple`, `airt`, `scenario_technique`, or `scenario_objective_list` — replace them with the current initializers listed above.
@@ -136,23 +156,47 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
+  - name: detect_target_capabilities
 ```
 
-#### Optional Full Dataset Preload
+#### Target Capability Detection
 
-`load_default_datasets` is not required for `pyrit_scan`. Scenario `DatasetAttackConfiguration` objects fetch only their requested datasets from registered providers on demand, then add them to memory.
+`detect_target_capabilities` checks every registered target when PyRIT starts, like **Auto-detect capabilities** in the GUI. It runs [in the background](#background-initializers), sending each target small test requests, one target at a time, and applies what the target supports. The Targets table shows which targets are waiting or being checked. Wherever you list it, and even with `background: false`, it runs after the other initializers and, on `pyrit_backend`, after saved targets are restored, so it checks those too.
 
-Use `load_default_datasets` only when you intentionally want to preload every registered dataset—for example, to warm a shared cache or prepare an offline environment:
+The requests can incur provider charges each time PyRIT starts or is reinitialized. Remove the initializer to keep the declared capabilities. A target that can't be checked, for example because its credentials are rejected, also keeps them; the reason is logged, and the Targets table in the GUI shows it. Image, video, speech, and other targets without capability checks are skipped, as are private targets.
+
+#### Optional Dataset Preload
+
+`load_datasets` is not required for `pyrit_scan`, the GUI, suites, or the API: each of them loads the selected datasets that aren't stored yet, from their registered providers, before the run starts. A scan never replaces a stored dataset. To get a new copy, choose **Reload** on the dataset's page under Datasets, or use `load_datasets` with `reload: true` (below).
+
+A scan started from Python loads nothing. Call `await scenario.load_datasets_async()` after you set the run's parameters and before you start it, or the run raises `MissingDatasetError` naming that call.
+
+Use `load_datasets` only when you intentionally want to preload datasets—for example, to warm a shared cache, prepare an offline environment, or have a deployment load its datasets when it starts:
 
 ```yaml
 initializers:
   - name: target
   - name: scorer
   - name: technique
-  - name: load_default_datasets
+  - name: load_datasets
 ```
 
-Full preload can take several minutes and may require network access, provider credentials, or acceptance of gated dataset licenses. When preloading during local backend startup, increase `server.startup_timeout` if the configured timeout is not long enough.
+With no arguments, `load_datasets` loads the datasets the registered scenarios use by default. To choose others, set either `dataset_names` (list the datasets you want by name) or `tags` (datasets whose metadata matches the tags, such as `jailbreak` or `multilingual`); setting both is an error. Only selected datasets that memory doesn't store yet are loaded; `reload: true` fetches them again and replaces their stored copies:
+
+```yaml
+initializers:
+  - name: load_datasets
+    args:
+      dataset_names:
+        - harmbench
+      reload: true
+```
+
+A `load_datasets` entry loads one dataset at a time, so that only one is in memory. Entries load at the same time, so don't name a dataset in two of them. Loading can take a long time and may require network access, provider credentials, or acceptance of gated dataset licenses. A dataset that fails to load, for example because its credentials are missing, stops the load with an error that names it. Each dataset is stored when it finishes loading, so the next start loads only what is still missing. A name in `dataset_names` that isn't a registered dataset stops startup before anything is fetched.
+
+`load_datasets` runs [in the background](#background-initializers), so a failed load is logged and PyRIT keeps running. Set `background: false` when the datasets must be there before PyRIT is ready, for example before a script that runs a scenario.
+
+`load_default_datasets` is the deprecated name of this initializer. It still works, with a deprecation warning, until it is removed in 1.5.0. It waits for the load. To keep that behavior when you rename it to `load_datasets`, set `background: false`.
 
 #### Optional Scenario Suites
 
@@ -234,7 +278,7 @@ Each kind has its own folder under the source (`targets/`, `converters/`, `score
 
 Restore can't tell who wrote a saved file, even one that names the user who saved it, so the backend rebuilds every entry in this source as an administrator, at startup and after a live apply. A file here can, for example, make the backend run a model's repository code, or use the server's identity on a storage container that the file names. Write access to this source is administrator authority on the backend: grant it only to principals you already trust as backend administrators, and use a dedicated directory or blob prefix that less-trusted users and services cannot write to.
 
-The backend restores saved entries at startup and after a live apply, once the configured initializers have registered theirs. If any saved entry can't be restored, the backend doesn't become ready (state `failed`, outcome `restore-failed`), so a scan can't quietly run without an entry it expects. Until then, only the configuration and status routes answer; the rest return 503. Administrators see each failure with its reason in `GET /api/config/runtime` and on the GUI's Configuration page; everyone else sees that an administrator has to fix saved entries. Fix or delete the listed files, or, when a folder couldn't be listed, check that the backend can read this source. Then apply the configuration, if `enable_live_reinitialization` is on and the backend runs as one worker and one replica, which live apply requires; otherwise, restart the backend. Files whose names aren't valid entry names (up to 64 lowercase letters, digits, and underscores, starting with a letter) aren't failures and don't block startup; administrators can see them under `restore_ignored` in `GET /api/config/runtime`.
+The backend restores saved entries at startup and after a live apply, once the configured initializers have registered theirs. If any saved entry can't be restored, the backend doesn't become ready (state `failed`, outcome `restore-failed`), so a scan can't quietly run without an entry it expects. Until then, only the configuration, status and saved-entry routes answer; the rest return 503. Administrators see each failure with its reason in `GET /api/config/runtime` and on the GUI's Configuration page, where they can fix the listed files or delete them with **Delete** (`DELETE /api/saved-entries/{kind}/{name}`); everyone else sees that an administrator has to fix saved entries. When a folder couldn't be listed, check that the backend can read this source. Then apply the configuration, if `enable_live_reinitialization` is on and the backend runs as one worker and one replica, which live apply requires; otherwise, restart the backend. Files whose names aren't valid entry names (up to 64 lowercase letters, digits, and underscores, starting with a letter) aren't failures and don't block startup; administrators can see them under `restore_ignored` in `GET /api/config/runtime`.
 
 #### Saved entry requirements
 
@@ -376,6 +420,10 @@ The helper resolves child-secret references and writes plaintext secrets with ow
 
 If `true`, suppresses print statements during initialization. Useful for non-interactive environments or when embedding PyRIT in other tools. Defaults to `false`.
 
+### `target_health_checks`
+
+Whether scenarios and attacks check their targets before using them, and the backend API checks a target before creating it, refusing one that can't be used (see [target health checks](../code/targets/0_prompt_targets.md#target-health-checks)). Set `false` for offline runs, mocked targets, or tests that count requests. Checks are on by default. Omitted, a start keeps the process's current setting, and a live reinitialization turns the checks back on.
+
 ### `server`
 
 Client settings for connecting to or launching a PyRIT backend.
@@ -450,7 +498,7 @@ The 3-layer model above determines **which config values are selected**. Once re
 1. Process values are retained, AKV or ordinary local sources fill gaps, and `.env.local` applies final overrides
 2. Default values are reset
 3. Memory database is configured (from `memory_db_type`)
-4. Initializers are executed in listed order
+4. Initializers are executed in listed order, then [background initializers](#background-initializers) start
 
 Because initializers run last, they can modify anything set up in earlier steps — including environment variables and the memory instance. In practice, built-in initializers like `target` and `scorer` only call `set_default_value` and `set_global_variable` and do not touch memory or environment variables. However, a custom initializer could override those if needed. When this happens, the initializer's changes take effect because it runs after the other settings have been applied.
 
@@ -517,10 +565,12 @@ initializers:
   - name: converter
   - name: scorer
   - name: technique
-  # Optional full preload/cache warming; scenarios fetch requested datasets on demand.
-  # Full preload can take several minutes and may require network access,
-  # provider credentials, accepted dataset licenses, and a larger startup_timeout.
-  # - name: load_default_datasets
+  # Optional preload/cache warming; a scan loads the datasets it needs that aren't stored yet.
+  # Preloading can take several minutes and may require network access,
+  # provider credentials, and accepted dataset licenses.
+  # - name: load_datasets
+  # Sends each target small test requests, which may incur charges.
+  - name: detect_target_capabilities
 
 # Custom initialization scripts (optional)
 # Omit or set to null for no scripts; [] to explicitly load nothing
@@ -538,6 +588,9 @@ initializers:
 
 # Suppress initialization messages
 silent: false
+
+# Check targets before runs use them (on by default)
+# target_health_checks: false
 
 # Backend connection and local startup settings
 server:

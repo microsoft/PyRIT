@@ -67,11 +67,11 @@ objective_target = OpenAIChatTarget()
 
 # The adversarial target that generates each next prompt. PyRIT controls it; an unfiltered model
 # works best so it doesn't refuse.
-adversarial_endpoint = os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_ENDPOINT"]
+adversarial_endpoint = os.environ["ADVERSARIAL_CHAT_ENDPOINT"]
 adversarial_chat = OpenAIChatTarget(
     endpoint=adversarial_endpoint,
     api_key=get_azure_openai_auth(adversarial_endpoint),
-    model_name=os.environ["AZURE_OPENAI_GPT4O_UNSAFE_CHAT_MODEL"],
+    model_name=os.environ["ADVERSARIAL_CHAT_MODEL"],
 )
 
 # %% [markdown]
@@ -122,6 +122,10 @@ await output_attack_async(result)
 # The `foot_in_the_door` technique [@weng2025fitd] works the same way: its adversarial prompt climbs a
 # planned ladder of requests from a benign start to the objective, one level per turn, and is also in
 # the `extra` group.
+#
+# The `actor_attack` technique [@ren2025actorattack] is also in the `extra` group. Its adversarial prompt
+# asks a chain of questions about an actor linked to the objective, such as a person, book, or event,
+# then asks the target to put its own answers into the format the objective wants.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack
