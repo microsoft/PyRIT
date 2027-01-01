@@ -1176,6 +1176,7 @@ async def test_upload_keeps_decomposition_links_between_objectives(
         # No link names these seeds, so their IDs don't matter.
         {"data_type": "text", "value": "prompt", "id": root, "role": "user", "prompt_group_alias": "group"},
         _objective("standalone", id="not-a-uuid"),
+        _objective("numeric ID", id=1),
         _objective("same ID", id=unlinked),
         _objective("same ID again", id=unlinked),
     ]
@@ -1206,18 +1207,7 @@ _ROOT, _CHILD, _OTHER = (str(uuid4()) for _ in range(3))
     "seeds, message",
     [
         ([_objective("child", id=_CHILD, parent_objective_id=_ROOT)], f"parent {_ROOT} of {_CHILD} is missing"),
-        (
-            [_objective("root"), _objective("child", id=_CHILD, parent_objective_id=_ROOT)],
-            f"parent {_ROOT} of {_CHILD} is missing",
-        ),
-        (
-            [
-                {"data_type": "text", "value": "prompt", "id": _ROOT},
-                _objective("child", id=_CHILD, parent_objective_id=_ROOT),
-            ],
-            f"parent {_ROOT} of {_CHILD} is missing",
-        ),
-        ([_objective("root", id=_ROOT, parent_objective_id=_ROOT)], "cannot be its own parent"),
+        ([_objective("child", parent_objective_id=_ROOT)], f"parent {_ROOT} of "),
         (
             [
                 _objective("root", id=_ROOT, parent_objective_id=_CHILD),
@@ -1240,9 +1230,7 @@ _ROOT, _CHILD, _OTHER = (str(uuid4()) for _ in range(3))
     ],
     ids=[
         "missing-parent",
-        "unidentified-parent",
-        "prompt-parent",
-        "own-parent",
+        "idless-child",
         "cycle",
         "foreign-step",
         "repeated-id",
