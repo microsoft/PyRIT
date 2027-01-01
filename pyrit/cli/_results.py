@@ -114,7 +114,27 @@ def warn_if_view_ignored_by_html(*, view: ScenarioResultView | None) -> None:
 
 #: Formats that ``--output`` can write to a file. Pretty is terminal-oriented
 #: (redirect with ``> file`` instead).
-_FILE_OUTPUT_FORMATS = frozenset({"json", "html"})
+_FILE_OUTPUT_FORMATS = frozenset({"json", "markdown", "html"})
+
+_MARKDOWN_SUPPORTED_VIEWS = frozenset({ScenarioResultView.OVERVIEW, ScenarioResultView.ATTACKS})
+
+
+def validate_format_for_view(*, output_format: str, view: ScenarioResultView) -> None:
+    """
+    Validate that *output_format* supports the requested *view*.
+
+    Args:
+        output_format (str): The resolved ``--format`` value.
+        view (ScenarioResultView): The resolved ``--view`` value.
+
+    Raises:
+        ValueError: If *output_format* is ``"markdown"`` and *view* is not
+            ``overview`` or ``attacks``.
+    """
+    if output_format == "markdown" and view not in _MARKDOWN_SUPPORTED_VIEWS:
+        raise ValueError(
+            f"--format markdown is supported only for --view overview and --view attacks, not --view {view.value}."
+        )
 
 
 def resolve_output_sink(*, output_path: str | None, output_format: str) -> Sink | None:
@@ -126,7 +146,9 @@ def resolve_output_sink(*, output_path: str | None, output_format: str) -> Sink 
         output_format (str): The resolved ``--format`` value.
 
     Returns:
-        Sink | None: A ``FileSink`` for *output_path*, or None to use the default (stdout).
+        Sink | None: A ``FileSink`` for *output_path*, ``StdoutSink`` for ``"markdown"``
+            when *output_path* is None (so CLI output never routes to IPython rich display),
+            or None to use the default (stdout).
 
     Raises:
         ValueError: If ``html`` is requested without ``--output``, a file destination is
@@ -135,10 +157,14 @@ def resolve_output_sink(*, output_path: str | None, output_format: str) -> Sink 
     if output_format == "html" and output_path is None:
         raise ValueError("--format html writes a report file and requires --output PATH.")
     if output_path is None:
+        if output_format == "markdown":
+            from pyrit.output import StdoutSink
+
+            return StdoutSink()
         return None
     if output_format not in _FILE_OUTPUT_FORMATS:
         raise ValueError(
-            f"--output writes a document file and requires --format json or html, not {output_format!r}. "
+            f"--output writes a document file and requires --format json, markdown, or html, not {output_format!r}. "
             "For pretty output, redirect with '> file' instead."
         )
     from pathlib import Path

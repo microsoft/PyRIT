@@ -626,16 +626,17 @@ def add_results_arguments(*, parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument(
         "--format",
-        choices=["pretty", "json", "html"],
+        choices=["pretty", "json", "markdown", "html"],
         default="pretty",
         help="Output format: 'pretty' (default, human-readable), 'json' (structured, one document), "
+        "'markdown' (Markdown report for overview and attacks views), "
         "or 'html' (a shareable full report; requires --output)",
     )
     group.add_argument(
         "--output",
         "-o",
         metavar="PATH",
-        help="Write the output to PATH instead of stdout (requires --format json). "
+        help="Write the output to PATH instead of stdout (requires --format json, markdown, or html). "
         "For pretty output, redirect with '> file' instead.",
     )
 

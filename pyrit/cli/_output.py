@@ -560,7 +560,7 @@ async def print_scenario_result_async(
 
     Args:
         result: Deserialized ``ScenarioResult`` from the REST API.
-        format: Output format — "pretty" or "json". Defaults to "pretty".
+        format: Output format — "pretty", "json", or "markdown". Defaults to "pretty".
         sink: Output sink. Defaults to None (the helper's default destination).
         show_seed_group_draw: Whether pretty output starts with what the draw kept and skipped. A command that already
             printed it while polling passes False.
@@ -692,7 +692,15 @@ async def print_conversations_async(
         sink (Sink | None): Destination for the json document. Defaults to stdout. Ignored for pretty.
         attack_result_ids (list[str] | None): Restrict to these attack ids. Defaults to None.
         limit (int | None): Maximum number of attacks to fetch and render. Defaults to None.
+
+    Raises:
+        ValueError: If ``format`` is ``"markdown"``, which is only supported for overview and attacks views.
     """
+    if format == "markdown":
+        raise ValueError(
+            "--format markdown is supported only for --view overview and --view attacks, not --view conversations."
+        )
+
     if format == "json":
         from pyrit.output.scenario_result.json import build_scenario_conversations_document
 
@@ -784,7 +792,13 @@ async def print_full_async(
         sink (Sink | None): Destination for the json document. Defaults to stdout. Ignored for pretty.
         attack_result_ids (list[str] | None): Restrict to these attack ids. Defaults to None.
         limit (int | None): Maximum number of attacks to fetch and render. Defaults to None.
+
+    Raises:
+        ValueError: If ``format`` is ``"markdown"``, which is only supported for overview and attacks views.
     """
+    if format == "markdown":
+        raise ValueError("--format markdown is supported only for --view overview and --view attacks, not --view full.")
+
     if format == "json":
         from pyrit.output.scenario_result.json import JsonScenarioResultMemoryPrinter, build_scenario_full_document
 
