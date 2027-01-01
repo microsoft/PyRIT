@@ -312,3 +312,7 @@ def test_identifier_identifies_wordswap_files_by_path() -> None:
         "custom_substitutions_hash"
         not in ColloquialWordswapConverter(wordswap_path="filipino.yaml").get_identifier().params
     )
+
+
+def test_identifier_records_line_break_version() -> None:
+    assert ColloquialWordswapConverter().get_identifier().params["line_break_version"] == 1

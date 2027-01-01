@@ -142,6 +142,7 @@ class ColloquialWordswapConverter(Converter):
                 "wordswap_path": self._wordswap_path,
                 "substitution_keys": sorted(self._colloquial_substitutions.keys()),
                 "custom_substitutions_hash": substitutions_hash,
+                "line_break_version": 1,
             }
         )
 
