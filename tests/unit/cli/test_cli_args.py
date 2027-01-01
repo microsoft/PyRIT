@@ -7,7 +7,6 @@ import pytest
 
 from pyrit.cli._cli_args import (
     _argparse_validator,
-    parse_list_targets_arguments,
     parse_memory_labels,
     parse_run_arguments,
 )
@@ -29,7 +28,6 @@ def test_the_shell_says_what_replaces_max_retries(capsys: pytest.CaptureFixture[
 
 def test_shell_parsers_omit_unsupplied_arguments() -> None:
     assert parse_run_arguments(args_string="test") == {"scenario_name": "test"}
-    assert parse_list_targets_arguments(args_string="") == {}
 
 
 @pytest.mark.parametrize("annotation", [list[int], list[int] | None, list[int | None] | None])

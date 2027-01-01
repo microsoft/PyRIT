@@ -745,12 +745,6 @@ _INITIALIZERS_ARG = _ArgSpec(
     multi_value=True,
     parser=_parse_initializer_arg,
 )
-_INIT_SCRIPTS_ARG = _ArgSpec(
-    flags=["--initialization-scripts"],
-    result_key="initialization_scripts",
-    multi_value=True,
-)
-
 _TECHNIQUES_ARG = _ArgSpec(
     flags=["--techniques", "-t"],
     result_key="scenario_techniques",
@@ -812,11 +806,6 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_name),
     _ArgSpec(flags=["--max-objectives"], result_key="max_objectives", parser=parse_dataset_limit),
     _TARGET_ARG,
-]
-
-_LIST_TARGETS_ARG_SPECS: list[_ArgSpec] = [
-    _INITIALIZERS_ARG,
-    _INIT_SCRIPTS_ARG,
 ]
 
 
@@ -917,25 +906,6 @@ def parse_run_arguments(*, args_string: str, declared_params: list[Parameter] | 
     result = _parse_shell_arguments(parts=parts[1:], arg_specs=augmented_specs)
     result["scenario_name"] = parts[0]
     return result
-
-
-def parse_list_targets_arguments(*, args_string: str) -> dict[str, Any]:
-    """
-    Parse list-targets command arguments from a string (for shell mode).
-
-    Args:
-        args_string: Space-separated argument string (e.g., "--initializers target").
-
-    Returns:
-        Dictionary containing only supplied arguments:
-            - initializers: list[str | dict[str, Any]]
-            - initialization_scripts: list[str]
-
-    Raises:
-        ValueError: If parsing or validation fails.
-    """
-    parts = shlex.split(args_string)
-    return _parse_shell_arguments(parts=parts, arg_specs=_LIST_TARGETS_ARG_SPECS)
 
 
 # ---------------------------------------------------------------------------
