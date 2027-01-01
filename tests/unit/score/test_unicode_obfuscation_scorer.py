@@ -466,6 +466,10 @@ class TestUnicodeObfuscationAggregationAndContract:
         assert benign[0].get_value() is False
         assert malicious[0].get_value() is True
 
+    def test_identifier_records_bidi_balance_rule_version(self) -> None:
+        # Scores stored before BiDi balance was tracked per paragraph must not be reused.
+        assert UnicodeObfuscationScorer().get_identifier().params["bidi_balance_rule_version"] == 1
+
     async def test_identifier_metadata_and_objective_propagation(self) -> None:
         scorer_a = UnicodeObfuscationScorer(categories=["custom_sec"])
         scorer_b = UnicodeObfuscationScorer(channels=[UnicodeObfuscationChannel.TAG_SMUGGLING])
