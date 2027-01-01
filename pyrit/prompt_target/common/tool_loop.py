@@ -72,16 +72,12 @@ async def dispatch_tool_call_async(
         with invoked=False, so the model can correct it.
 
     Raises:
-        ValueError: If the call has no name or malformed arguments and ``fail_on_missing_function`` is set.
+        ValueError: If the call has no name, or has malformed arguments and ``fail_on_missing_function`` is set.
         KeyError: If the function is not registered and ``fail_on_missing_function`` is set.
     """
     name = call.name
     if not name:
-        if fail_on_missing_function:
-            raise ValueError("Function call section missing 'name' field")
-        return ToolDispatchResult(
-            output={"error": "missing_function_name", "tool_call_section": call.section}, invoked=False
-        )
+        raise ValueError("Function call section missing 'name' field")
 
     args_json = call.arguments
     try:
