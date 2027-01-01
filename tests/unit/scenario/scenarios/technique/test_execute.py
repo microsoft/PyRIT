@@ -734,7 +734,7 @@ class TestExecute:
 
         with patch.object(Execute, "_get_default_objective_scorer", return_value=scorer):
             service = ScenarioService()
-            metadata = service._registry._build_metadata(name="technique.execute", cls=Execute)
+            metadata = service._registry._build_metadata("technique.execute", Execute)
             try:
                 with patch.object(service._registry, "get_registered_class_metadata", return_value=metadata):
                     catalog = await service.get_scenario_async(scenario_name="technique.execute")

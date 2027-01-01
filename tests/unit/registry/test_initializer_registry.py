@@ -53,7 +53,7 @@ def test_build_metadata_uses_docstring_description():
             pass
 
     registry = InitializerRegistry(lazy_discovery=True)
-    metadata = registry._build_metadata(name="fake", cls=FakeInitializer)
+    metadata = registry._build_metadata("fake", FakeInitializer)
 
     assert metadata.class_description == "A fake initializer for testing."
     assert metadata.class_name == "FakeInitializer"
@@ -806,7 +806,7 @@ def test_build_metadata_instantiation_failure_returns_fallback(lazy_registry):
         async def initialize_async(self) -> None:
             pass
 
-    metadata = lazy_registry._build_metadata(name="exploding", cls=ExplodingInitializer)
+    metadata = lazy_registry._build_metadata("exploding", ExplodingInitializer)
 
     assert metadata.class_description == "Error loading initializer metadata"
     assert metadata.required_env_vars == ()

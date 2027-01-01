@@ -524,7 +524,9 @@ class Registry(ABC, Generic[T, MetadataT]):
             type[MetadataT]: The metadata dataclass (e.g. ``ConverterMetadata``).
         """
 
-    def _build_metadata(self, *, name: str, cls: type[T]) -> MetadataT:
+    def _build_metadata(  # pyrit-keyword-only-exempt Registry subclass extension hook (name, cls)
+        self, name: str, cls: type[T]
+    ) -> MetadataT:
         """
         Build the metadata descriptor for a registered class.
 
@@ -784,9 +786,7 @@ class Registry(ABC, Generic[T, MetadataT]):
                     classes_snapshot = dict(self._classes)
                     version = self._catalog_version
 
-                built = {
-                    name: self._build_metadata(name=name, cls=cls) for name, cls in sorted(classes_snapshot.items())
-                }
+                built = {name: self._build_metadata(name, cls) for name, cls in sorted(classes_snapshot.items())}
 
                 with self._catalog_lock:
                     if self._metadata_cache is not None:
@@ -852,7 +852,7 @@ class Registry(ABC, Generic[T, MetadataT]):
         Returns:
             MetadataT: The metadata descriptor for the class.
         """
-        return self._build_metadata(name=self._get_registry_name(cls), cls=cls)
+        return self._build_metadata(self._get_registry_name(cls), cls)
 
     def create_instance(self, name: str, **kwargs: object) -> T:
         """

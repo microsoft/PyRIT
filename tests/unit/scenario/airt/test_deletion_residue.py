@@ -197,7 +197,7 @@ class TestDeletionResidueInitialization:
         assert options.allowed_names == list(DATASET_FILES)
 
     def test_registry_metadata_builds(self) -> None:
-        metadata = ScenarioRegistry()._build_metadata(name="airt.deletion_residue", cls=DeletionResidue)
+        metadata = ScenarioRegistry()._build_metadata("airt.deletion_residue", DeletionResidue)
         assert metadata.uses_default_adversarial_target is False
 
     async def test_rejects_seed_groups_other_than_the_bundled_datasets_async(self) -> None:

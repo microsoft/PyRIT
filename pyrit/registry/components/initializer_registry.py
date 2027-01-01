@@ -202,7 +202,9 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         """
         return class_name_to_snake_case(cls.__name__, suffix="Initializer")
 
-    def _build_metadata(self, *, name: str, cls: type[PyRITInitializer]) -> InitializerMetadata:
+    def _build_metadata(  # pyrit-keyword-only-exempt Registry subclass extension hook (name, cls)
+        self, name: str, cls: type[PyRITInitializer]
+    ) -> InitializerMetadata:
         """
         Build metadata for an initializer class.
 

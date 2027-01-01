@@ -131,7 +131,7 @@ async def test_a_run_needs_only_the_registries_of_its_languages(sqlite_instance:
 
 @pytest.mark.usefixtures("patch_central_database")
 def test_the_catalog_lists_only_the_registry_that_the_default_run_needs() -> None:
-    metadata = ScenarioRegistry()._build_metadata(name="garak.package_hallucination", cls=PackageHallucination)
+    metadata = ScenarioRegistry()._build_metadata("garak.package_hallucination", PackageHallucination)
     # load_datasets downloads these for every scenario.
     assert metadata.default_datasets == (CRATES, RUST)
     assert metadata.dataset_defaults.required_datasets == list(PackageHallucination.REQUIRED_DATASETS)

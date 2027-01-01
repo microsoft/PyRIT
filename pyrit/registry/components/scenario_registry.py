@@ -254,7 +254,9 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             description=RegistryMetadata.summary_from_docstring(package),
         )
 
-    def _build_metadata(self, *, name: str, cls: type[Scenario]) -> ScenarioMetadata:
+    def _build_metadata(  # pyrit-keyword-only-exempt Registry subclass extension hook (name, cls)
+        self, name: str, cls: type[Scenario]
+    ) -> ScenarioMetadata:
         """
         Build metadata for a Scenario class.
 

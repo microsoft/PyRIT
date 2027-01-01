@@ -131,7 +131,7 @@ async def test_scenario_that_runs_exact_lists_accepts_some_typed_seed_group(scen
 @pytest.mark.parametrize("name", _REGISTRY.get_class_names())
 async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(name: str) -> None:
     scenario_class = _REGISTRY.get_class(name)
-    metadata = _REGISTRY._build_metadata(name=name, cls=scenario_class)
+    metadata = _REGISTRY._build_metadata(name, scenario_class)
     generators = _metadata_to_registered_scenario(metadata=metadata).seed_group_generators
     if metadata.exact_selection_unsupported_reason is not None:
         assert "target_objective" not in generators
@@ -158,7 +158,7 @@ async def test_the_form_offers_to_generate_objectives_where_a_run_can_use_them(n
     ],
 )
 def test_a_scenario_offers_the_generators_it_can_use(name: str, generators: list[str]) -> None:
-    metadata = _REGISTRY._build_metadata(name=name, cls=_REGISTRY.get_class(name))
+    metadata = _REGISTRY._build_metadata(name, _REGISTRY.get_class(name))
 
     assert _metadata_to_registered_scenario(metadata=metadata).seed_group_generators == generators
 
