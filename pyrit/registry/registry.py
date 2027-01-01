@@ -1113,35 +1113,6 @@ class InstanceHoldingRegistry(Registry[InstanceT, MetadataT]):
             if parameter.name in inputs
         }
 
-    def refuse_copy_locked_changes(self, *, source: InstanceT, params: Mapping[str, object]) -> None:
-        """
-        Refuse changes a copy from external input can't make to its source's connection settings.
-
-        A copy keeps where its source sends requests and how it signs in, so a credential can't be pointed at a
-        different endpoint. Any value is refused, even the source's own. ``recreate_instance`` runs this for external
-        input; a caller can run it first, so this refusal comes before refusals that apply only to saving the copy.
-
-        Args:
-            source (InstanceT): The registered component to copy.
-            params (Mapping[str, object]): The copy's changes.
-
-        Raises:
-            ValueError: If a change sets a connection setting the source's class keeps for copies.
-        """
-        parameters = derive_parameters(
-            cls=type(source),
-            identifier_type=self._identifier_type(),
-            seam_base_type=self._seam_base_type(),
-        )
-        locked = sorted(
-            parameter.name for parameter in parameters if parameter.copy_locked and parameter.name in params
-        )
-        if locked:
-            raise ValueError(
-                f"A copy keeps its source's connection settings, so it can't set {', '.join(locked)}. "
-                "Create a new one to use different settings."
-            )
-
     def recreate_instance(
         self,
         *,
@@ -1195,7 +1166,14 @@ class InstanceHoldingRegistry(Registry[InstanceT, MetadataT]):
                 seam_base_type=self._seam_base_type(),
                 allowed_path_params=allowed_path_params,
             )
-            self.refuse_copy_locked_changes(source=source, params=params)
+            # A copy keeps where its source sends requests and how it signs in, so a credential
+            # can't be pointed at a different endpoint. Any value is refused, even the source's own.
+            locked = sorted(name for name in params if by_name[name].copy_locked)
+            if locked:
+                raise ValueError(
+                    f"A copy keeps its source's connection settings, so it can't set {', '.join(locked)}. "
+                    "Create a new one to use different settings."
+                )
             from pyrit.models import SeedPrompt
 
             for name, value in raw_params.items():
@@ -1244,7 +1222,7 @@ class ParamBagRegistry(Registry[ConfigurableT, MetadataT]):
         Build an instance and, when params are supplied, populate its parameter bag.
 
         Shared ``create → set-parameters`` prefix behind the domain registries'
-        public lifecycle methods (``ScenarioRegistry.create_and_initialize_async``
+        public lifecycle methods (``ScenarioRegistry.create_and_prepare_runner_async``
         and ``InitializerRegistry.create_and_configure``): both construct the
         instance, then route parameters through the same
         ``set_params_from_args(args=...)`` entry point. They differ only in what

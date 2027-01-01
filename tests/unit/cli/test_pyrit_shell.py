@@ -18,7 +18,7 @@ from uuid import UUID
 import pytest
 
 from pyrit.cli import _config_reader, pyrit_shell
-from pyrit.models import Parameter, SeedGroupQuery
+from pyrit.models import Parameter, ScenarioErrorPolicy, SeedGroupQuery
 from unit.mocks import make_scenario_result
 
 # A valid UTF-8 initializer whose text is not pure ASCII. Decoded with a Windows ANSI code page
@@ -876,7 +876,14 @@ class TestDoRun:
         assert "scenario-results" in out
         assert "--request-timeout" not in out
 
-    def test_run_completed_path_with_results(self, shell, capsys):
+    @pytest.mark.parametrize(
+        ("name", "parsed", "expected"),
+        [
+            ("scenario_error_policy", [("max_error_percent", 0)], ScenarioErrorPolicy(max_error_percent=0)),
+            ("max_retries", 3, 3),
+        ],
+    )
+    def test_run_completed_path_with_results(self, shell, capsys, name, parsed, expected):
         s, client = shell
         client.start_scenario_run_async = AsyncMock(return_value=self._run_payload())
         client.get_scenario_run_async = AsyncMock(return_value=self._run_payload("COMPLETED"))
@@ -890,7 +897,7 @@ class TestDoRun:
                     "initializers": ["a", {"name": "b", "args": {"x": 1}}],
                     "scenario_techniques": ["s1"],
                     "max_concurrency": 2,
-                    "max_retries": 3,
+                    name: parsed,
                     "memory_labels": {"k": "v"},
                     "datasets": ["d1"],
                     "max_objectives": 5,
@@ -908,7 +915,7 @@ class TestDoRun:
         assert sent.initializer_args == {"b": {"x": 1}}
         assert sent.techniques == ["s1"]
         assert sent.max_concurrency == 2
-        assert sent.max_retries == 3
+        assert getattr(sent, name) == expected
         assert sent.labels == {"k": "v"}
         assert sent.seed_groups == SeedGroupQuery(
             dataset_names=["d1"], max_seed_groups=5, harm_categories=["cyber"], data_types=["text"]

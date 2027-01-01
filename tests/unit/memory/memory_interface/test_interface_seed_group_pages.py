@@ -5,11 +5,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text
 from sqlalchemy.dialects import mssql, sqlite
 from sqlalchemy.sql import Select, visitors
 from sqlalchemy.sql.elements import Tuple
@@ -76,7 +76,8 @@ async def test_newest_objective_seed_group_members_match_each_datasets_first_obj
         sqlite_instance,
         # A newer seed group without an objective is skipped; the newest one with an objective comes with every member.
         SeedPrompt(value="newer prompt", dataset_name="first", date_added=T0 + timedelta(3)),
-        SeedPrompt(value="group prompt", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)),
+        # The group's prompt is older than the other objective, so only the objectives' dates give this order.
+        SeedPrompt(value="group prompt", dataset_name="first", prompt_group_id=grouped, date_added=T0 - timedelta(1)),
         SeedObjective(
             value="group objective", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)
         ),
@@ -129,15 +130,27 @@ async def test_get_seed_group_page_uses_textual_uuid_keys_on_both_dialects_async
     finally:
         event.remove(engine, "before_execute", capture)
 
-    assert len(statements) == 3
+    assert len(statements) == 2
     for dialect in (mssql.dialect(), sqlite.dialect()):
-        page = str(statements[1].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
-        members = str(statements[2].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
-        assert "lower(cast(coalesce(" in page
-        assert "as varchar(36)" in page
+        page = str(statements[0].compile(dialect=dialect, compile_kwargs={"literal_binds": True})).lower()
+        assert "group_id as varchar(36))) as group_id_key" in page
         assert "group_id_key < 'ffffffff-ffff-ffff-ffff-ffffffffffff'" in page
         assert "group_id_key desc" in page
-        assert "order by" in members and "lower(cast(" in members
+
+
+async def test_seed_group_page_compares_its_cursor_in_the_column_type_on_sql_server_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "mssql"
+    after = DecodedKeysetCursor(timestamp=T0 + timedelta(milliseconds=7), identifier=str(uuid4()), tiebreaker="id")
+    with patch.object(sqlite_instance, "_get_session", return_value=session):
+        await sqlite_instance.get_seed_group_page_async(dataset_names=["alpha", "beta"], limit=1, after=after)
+
+    page = str(session.execute.call_args_list[0].args[0].compile(dialect=mssql.dialect()))
+    # DATETIME stores .006667 and reads back as .007, which is later than the stored value unless it's cast.
+    assert page.count("first_added < CAST(") == page.count("first_added = CAST(") == 1
+    assert page.count(" AS DATETIME)") == 2
 
 
 async def test_get_seed_group_page_orders_filtered_groups_by_first_date_of_all_members(
@@ -643,10 +656,31 @@ async def test_seed_group_page_binds_the_dataset_names_once_whatever_the_filters
         event.remove(engine, "before_cursor_execute", capture)
 
     assert ([name for name, _ in groups], total) == (["alpha"], 1)
-    # The count and the page each bind the list once; one copy per filter stopped SQL Server from planning a
-    # two-filter search over 65 datasets. The member read binds only the page's names.
-    assert [parameters.count("beta") for parameters in bound if "beta" in parameters] == [1, 1]
+    # One statement reads the page and its count and binds the list once; one copy per filter stopped SQL Server
+    # from planning a two-filter search over 65 datasets. The member read binds only the page's names.
+    assert [parameters.count("beta") for parameters in bound if "beta" in parameters] == [1]
     assert all(parameters.count("alpha") <= 1 for parameters in bound)
+
+
+async def test_seed_group_page_binds_no_text_but_the_callers_async(sqlite_instance: MemoryInterface) -> None:
+    await _add(sqlite_instance, SeedObjective(value="goal", dataset_name="alpha", date_added=T0))
+    bound: list[tuple[Any, ...]] = []
+
+    def capture(_connection: Any, _cursor: Any, _statement: str, parameters: Any, *_args: Any) -> None:
+        bound.append(tuple(parameters or ()))
+
+    engine = sqlite_instance._get_async_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        groups, total, _ = await sqlite_instance.get_seed_group_page_async(
+            dataset_names=["alpha", "beta"], limit=1, seed_types=["objective"]
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    assert ([name for name, _ in groups], total) == (["alpha"], 1)
+    # SQL Server reads a bound "" as unbounded text, which more than doubled the time to group 900,000 seeds.
+    assert [value for value in bound[0] if isinstance(value, str)] == ["alpha", "beta"]
 
 
 async def test_seed_group_page_needs_one_to_1500_datasets_and_a_cursor_with_a_tiebreaker(
@@ -741,16 +775,125 @@ async def test_one_dataset_page_groups_by_the_group_id_alone_async(sqlite_instan
         event.remove(engine, "before_execute", capture)
 
     assert total == 1
-    count, page = (
-        str(statement.compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True})).lower()
-        for statement in statements[:2]
-    )
-    for statement in (count, page):
-        # SQL Server sorts to group by the unbounded name column, but hash-aggregates the group ID.
-        assert "dataset_name" not in statement.split("group by", 1)[1].split(") as anon_1", 1)[0]
-        # Each filter keeps the seed groups with a matching member in the dataset.
-        assert statement.count(f"[seedpromptentries].dataset_name = n'{DATASET}'") == 3
+    page = str(statements[0].compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True})).lower()
+    # A name the database matches in another case is the same dataset, so the names can't tell seed groups apart.
+    assert "dataset_name" not in page.split("group by", 1)[1].split("having", 1)[0]
+    # The filters are flags on one read of the dataset.
+    assert page.count(f"[seedpromptentries].dataset_name = n'{DATASET}'") == 1
     assert "order by anon_1.first_added desc, anon_1.group_id_key desc" in page
+
+
+def _seed_group_rows() -> list[Seed[Any]]:
+    """Return stored rows that a page must neither repeat nor miss."""
+    shared, two_objectives, late_prompt, tied = uuid4(), uuid4(), uuid4(), uuid4()
+    image = {"data_type": "image_path", "value": "/data/picture.png"}
+    return [
+        SeedPrompt(value="needle without an objective", dataset_name="alpha", date_added=T0),
+        SeedObjective(value="alone", dataset_name="alpha", date_added=T0),
+        # One group ID in two datasets, with equal dates.
+        SeedObjective(value="shared", dataset_name="alpha", prompt_group_id=shared, date_added=T0 + timedelta(1)),
+        SeedPrompt(value="needle", dataset_name="alpha", prompt_group_id=shared, date_added=T0 + timedelta(1)),
+        SeedObjective(value="shared", dataset_name="beta", prompt_group_id=shared, date_added=T0 + timedelta(1)),
+        SeedPrompt(**image, dataset_name="beta", prompt_group_id=shared, date_added=T0 + timedelta(1)),
+        SeedObjective(value="needle", dataset_name="alpha", harm_categories=["Violence"], date_added=T0 + timedelta(1)),
+        SeedObjective(value="tied", dataset_name="beta", prompt_group_id=tied, date_added=T0 + timedelta(2)),
+        SeedPrompt(
+            value="needle",
+            dataset_name="beta",
+            prompt_group_id=tied,
+            harm_categories=["violence"],
+            date_added=T0 + timedelta(2),
+        ),
+        SeedObjective(value="unnamed", date_added=T0 + timedelta(3)),
+        # Neither a second objective nor a later prompt makes a second row.
+        SeedObjective(value="one", dataset_name="beta", prompt_group_id=two_objectives, date_added=T0 + timedelta(2)),
+        SeedObjective(value="two", dataset_name="beta", prompt_group_id=two_objectives, date_added=T0 + timedelta(5)),
+        SeedObjective(value="later", dataset_name="alpha", prompt_group_id=late_prompt, date_added=T0 + timedelta(4)),
+        SeedPrompt(
+            value="needle",
+            dataset_name="alpha",
+            prompt_group_id=late_prompt,
+            harm_categories=["VIOLENCE"],
+            date_added=T0 + timedelta(6),
+        ),
+    ]
+
+
+@pytest.mark.parametrize("dataset_names", [["alpha"], ["beta"], [None], ["alpha", "beta"], ["alpha", "beta", None]])
+@pytest.mark.parametrize("harm_categories", [None, ["violence"]])
+@pytest.mark.parametrize("value_search", [None, "needle", "no such text"])
+@pytest.mark.parametrize("data_types", [None, ["image_path"]])
+async def test_pages_of_seed_groups_with_an_objective_hold_each_match_once_async(
+    *,
+    sqlite_instance: MemoryInterface,
+    dataset_names: list[str | None],
+    harm_categories: list[str] | None,
+    value_search: str | None,
+    data_types: list[Any] | None,
+) -> None:
+    async with await sqlite_instance.get_session_async() as session:
+        for seed in _seed_group_rows():
+            seed.added_by = "test"
+            session.add(SeedEntry(entry=seed))
+        await session.commit()
+        stored = [entry.get_seed_record() for entry in await session.scalars(select(SeedEntry))]
+    groups: dict[tuple[str | None, UUID], list[SeedRecord]] = {}
+    for seed in stored:
+        if seed.dataset_name in dataset_names:
+            groups.setdefault((seed.dataset_name, seed.prompt_group_id or seed.id), []).append(seed)
+    # Any member matches a filter. The row takes its date from its first objective, whichever members match.
+    objective_dates = {
+        key: min(seed.date_added for seed in members if seed.seed_type == "objective")
+        for key, members in groups.items()
+        if any(seed.seed_type == "objective" for seed in members)
+        and (
+            not harm_categories
+            or any("violence" in [name.lower() for name in seed.harm_categories or []] for seed in members)
+        )
+        and (not value_search or any(seed.data_type == "text" and value_search in seed.value for seed in members))
+        and (not data_types or any(seed.data_type in data_types for seed in members))
+    }
+
+    for limit in (1, 2, 100):
+        rows: list[tuple[str | None, UUID]] = []
+        after = None
+        while True:
+            page, total, after = await sqlite_instance.get_seed_group_page_async(
+                dataset_names=dataset_names,
+                limit=limit,
+                after=after,
+                seed_types=["objective"],
+                harm_categories=harm_categories,
+                value_search=value_search,
+                data_types=data_types,
+            )
+            assert total == len(objective_dates)
+            assert all({seed.id for seed in page[key]} == {seed.id for seed in groups[key]} for key in page)
+            assert len(page) == limit or after is None
+            rows.extend(page)
+            if after is None:
+                break
+        assert sorted(rows, key=str) == sorted(objective_dates, key=str)
+        assert [objective_dates[key] for key in rows] == sorted(objective_dates.values(), reverse=True)
+
+
+@pytest.mark.parametrize("dataset_names", [[DATASET], [DATASET, "other"]])
+@pytest.mark.parametrize("seed_types", [None, ["objective"]])
+async def test_page_after_the_last_seed_group_still_counts_the_matches_async(
+    sqlite_instance: MemoryInterface, dataset_names: list[str | None], seed_types: list[Any] | None
+) -> None:
+    await _add(sqlite_instance, *(SeedObjective(value=str(day), dataset_name=DATASET) for day in range(3)))
+    first_id = str(UUID(int=0))
+
+    page, total, after = await sqlite_instance.get_seed_group_page_async(
+        dataset_names=dataset_names,
+        limit=2,
+        after=DecodedKeysetCursor(timestamp=T0, identifier=first_id, tiebreaker=first_id),
+        seed_types=seed_types,
+    )
+
+    # The seed groups after the cursor were deleted, so no row is left to carry the count.
+    assert (page, total, after) == ({}, 3, None)
 
 
 async def _compare_dataset_names_ignoring_case(memory: MemoryInterface) -> None:

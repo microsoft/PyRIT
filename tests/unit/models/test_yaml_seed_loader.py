@@ -5,9 +5,9 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
 
 from pyrit.common.path import DATASETS_PATH
+from pyrit.common.yaml_helper import load_yaml_file, safe_load_yaml
 from pyrit.models import (
     DatasetLicense,
     DatasetPaper,
@@ -355,7 +355,7 @@ def test_dataset_header_license_and_paper_are_read_and_left_out_of_the_dataset(t
     )
 
     dataset = SeedDataset.from_yaml_file(yaml_file)
-    header = yaml.safe_load(yaml_file.read_text(encoding="utf-8"))
+    header = safe_load_yaml(yaml_file.read_text(encoding="utf-8"))
 
     assert [seed.value for seed in dataset.seeds] == ["a"]
     assert read_yaml_dataset_license(header) == DatasetLicense.from_spdx("Apache-2.0")
@@ -402,7 +402,7 @@ def _packaged_seed_dataset_files() -> list[Path]:
     """Every packaged .prompt and .yaml file whose top-level mapping holds a list of seeds."""
     files = sorted([*DATASETS_PATH.glob("**/*.prompt"), *DATASETS_PATH.glob("**/*.yaml")])
     candidates = [path for path in files if re.search(r"^seeds:", path.read_text(encoding="utf-8"), re.MULTILINE)]
-    return [path for path in candidates if isinstance(yaml.safe_load(path.read_text(encoding="utf-8"))["seeds"], list)]
+    return [path for path in candidates if isinstance(load_yaml_file(path=path)["seeds"], list)]
 
 
 @pytest.mark.parametrize(
@@ -410,7 +410,7 @@ def _packaged_seed_dataset_files() -> list[Path]:
 )
 def test_every_packaged_seed_dataset_loads_through_from_yaml_file(path: Path) -> None:
     """Header declarations stay out of every reader's way, including scorers and converters that load these files."""
-    header = yaml.safe_load(path.read_text(encoding="utf-8"))
+    header = safe_load_yaml(path.read_text(encoding="utf-8"))
 
     dataset = SeedDataset.from_yaml_file(path)
 

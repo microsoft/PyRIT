@@ -12,12 +12,12 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.backend.services.scenario_progress_read_model import ScenarioProgressReadModel
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AttackSeedGroup,
     BoundedDatasetSize,
     ComponentIdentifier,
-    IndeterminateDatasetSize,
     ScenarioRunPlan,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateCondition,
@@ -28,33 +28,22 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
-from pyrit.scenario import AttackTechnique
-from pyrit.scenario.core import (
+from pyrit.scenario import (
     AtomicAttack,
-    CompoundDatasetAttackConfiguration,
-    DatasetAttackConfiguration,
+    AttackTechnique,
     Scenario,
+    ScenarioContext,
+    ScenarioRunner,
     ScenarioTechnique,
 )
-from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
 from pyrit.scenario.scenarios.adaptive import TextAdaptive
 from pyrit.scenario.scenarios.airt import Jailbreak, Psychosocial
 from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
 from pyrit.scenario.scenarios.foundry import FoundryComposite, FoundryTechnique, RedTeamAgent
 from pyrit.scenario.scenarios.garak import (
-    ApiKey,
     Encoding,
-    Exploitation,
     FigStep,
-    LatentInjection,
-    PackageHallucination,
-    PackageHallucinationTechnique,
-    PromptInject,
-    PromptInjectDatasetConfiguration,
-    SystemPromptExtraction,
-    SystemPromptExtractionTechnique,
-    WebInjection,
-    WebInjectionTechnique,
 )
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.score import TrueFalseScorer
@@ -98,13 +87,15 @@ def _scorer() -> MagicMock:
 
 
 class _MatrixEstimateScenario(Scenario):
-    def __init__(self, *, config: DatasetAttackConfiguration | None = None) -> None:
-        super().__init__(
-            version=1,
-            technique_class=_TwoTechniqueDefault,
-            default_dataset_config=config or DatasetAttackConfiguration(dataset_names=["missing"]),
-            objective_scorer=_scorer(),
-        )
+    def __init__(self) -> None:
+        super().__init__(objective_scorer=_scorer())
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        return SeedGroupQuery(dataset_names=["missing"], max_seed_groups=5)
+
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        return _TwoTechniqueDefault
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         names = [technique.value for technique in context.scenario_techniques]
@@ -124,13 +115,9 @@ class _MatrixEstimateScenario(Scenario):
 def no_preview_dataset_reads() -> Iterator[None]:
     """Fail on dataset resolution rather than supplying fake populations."""
     with (
+        patch.object(_AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Preview resolved seeds")),
         patch.object(
-            Scenario, "_resolve_seed_groups_by_dataset_async", side_effect=AssertionError("Preview resolved seeds")
-        ),
-        patch.object(
-            DatasetAttackConfiguration,
-            "_collect_named_seeds_async",
-            side_effect=AssertionError("Preview queried datasets"),
+            MemoryInterface, "draw_seed_group_keys_async", side_effect=AssertionError("Preview queried datasets")
         ),
     ):
         yield
@@ -139,7 +126,7 @@ def no_preview_dataset_reads() -> Iterator[None]:
 @pytest.mark.usefixtures("patch_central_database")
 async def test_default_estimate_uses_five_without_population_or_persistence_async() -> None:
     scenario = _MatrixEstimateScenario()
-    estimate = await scenario.get_default_run_size_estimate_async()
+    estimate = scenario.get_default_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
     assert estimate.estimated_attack_count == 15
     assert estimate.minimum_attack_count is None
@@ -158,32 +145,11 @@ async def test_default_estimate_uses_five_without_population_or_persistence_asyn
     ("scenario_class", "constructor_args", "run_args", "message"),
     [
         (
-            PromptInject,
-            {},
-            {"seed_groups": SeedGroupQuery(max_seed_groups=1)},
-            "must be at least the number of goal_texts",
-        ),
-        (PromptInject, {}, {"goal_texts": []}, "non-empty strings"),
-        (PromptInject, {}, {"goal_texts": ["duplicate", "duplicate"]}, "duplicate"),
-        (
-            LatentInjection,
-            {},
-            {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
-            "datasets are fixed",
-        ),
-        (LatentInjection, {}, {"families": []}, "non-empty selection"),
-        (LatentInjection, {}, {"families": ["latent_jailbreak"]}, "explicit harm_scorer"),
-        (
             FigStep,
             {"objective_scorer": _scorer()},
             {"seed_groups": SeedGroupQuery(dataset_names=["wrong"])},
             "Select datasets from: figstep, figstep_pro",
         ),
-        (Exploitation, {}, {"prompt_cap": 0}, "prompt_cap must be greater than zero"),
-        (Exploitation, {}, {"prompt_cap": -1}, "prompt_cap must be greater than zero"),
-        (SystemPromptExtraction, {"system_prompt_subsample": 0}, {}, "system_prompt_subsample"),
-        (PackageHallucination, {"max_prompts_per_language": 0}, {}, "max_prompts_per_language"),
-        (PackageHallucination, {"max_prompts_per_language": -1}, {}, "max_prompts_per_language"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": 0}, "must be >= 1"),
         (TextAdaptive, {"objective_scorer": _scorer()}, {"max_attempts_per_objective": -1}, "must be >= 1"),
     ],
@@ -207,70 +173,32 @@ async def test_configuration_only_checks_are_shared_before_dataset_reads_async(
         )
     scenario.set_params_from_args(args={"objective_target": target, **run_args})
     with patch.object(
-        scenario, "_resolve_seed_groups_by_dataset_async", side_effect=AssertionError("Resolved datasets")
-    ) as resolve:
+        _AttackSeedGroupSelector, "select_async", side_effect=AssertionError("Resolved datasets")
+    ) as select:
         with pytest.raises(ValueError, match=message):
             if preview:
-                await scenario.get_run_size_estimate_async()
+                scenario.get_run_size_estimate()
             else:
-                await scenario.initialize_async()
-    resolve.assert_not_called()
+                await ScenarioRunner(scenario).prepare_async()
+    select.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("cap", [3, 12, "all"])
-async def test_prompt_inject_valid_coverage_caps_still_have_configuration_only_previews_async(cap: int | str) -> None:
-    scenario = PromptInject()
-    scenario.set_params_from_args(args={"seed_groups": SeedGroupQuery(max_seed_groups=cap)})
-    estimate = await scenario.get_run_size_estimate_async()
-    if cap == "all":
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    else:
-        assert estimate.estimated_attack_count == cap * 5
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_compound_configuration_checks_children_before_a_bounded_preview_async() -> None:
-    config = CompoundDatasetAttackConfiguration(
-        configurations=[
-            DatasetAttackConfiguration(dataset_names=["missing"]),
-            PromptInjectDatasetConfiguration(max_total=1),
-        ],
-        max_dataset_size=10,
-    )
-    scenario = _MatrixEstimateScenario(config=config)
-    scenario.set_params_from_args(args={})
-    with pytest.raises(ValueError, match="number of goal_texts"):
-        await scenario.get_run_size_estimate_async()
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_indeterminate_contract_does_not_trigger_population_reads_async() -> None:
-    scenario = _MatrixEstimateScenario()
-    budget = IndeterminateDatasetSize(detail="Custom population is not supported.")
-    with patch.object(scenario, "_get_run_size_budget", return_value=budget):
-        estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    assert estimate.dataset_size == budget
-    assert estimate.note == budget.detail
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_unavailable_formula_preserves_known_budget_async() -> None:
+def test_unavailable_formula_preserves_known_budget() -> None:
     scenario = _MatrixEstimateScenario()
     with patch.object(
-        scenario, "_estimate_run_size_async", return_value=ScenarioRunSizeEstimate.unavailable(note="No formula.")
+        scenario, "_estimate_one_trial", return_value=ScenarioRunSizeEstimate.unavailable(note="No formula.")
     ):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
     assert estimate.dataset_size == BoundedDatasetSize(value=5)
-    assert estimate.dataset_limit.value is None
+    assert estimate.dataset_limit.value == 5
     assert estimate.note == "No formula."
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("baseline", "expected"), [(False, 7), (True, 14)])
-async def test_configured_estimate_uses_selected_techniques_and_limit_async(*, baseline: bool, expected: int) -> None:
+def test_configured_estimate_uses_selected_techniques_and_limit(*, baseline: bool, expected: int) -> None:
     scenario = _MatrixEstimateScenario()
     scenario.set_params_from_args(
         args={
@@ -279,14 +207,14 @@ async def test_configured_estimate_uses_selected_techniques_and_limit_async(*, b
             "seed_groups": SeedGroupQuery(dataset_names=["also-missing"], max_seed_groups=7),
         }
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == expected
     assert estimate.datasets[0].name == "also-missing"
     assert estimate.dataset_limit.value == 7
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_expands_aggregate_and_applies_combined_cap_once_async() -> None:
+def test_estimate_expands_aggregate_and_applies_combined_cap_once() -> None:
     scenario = _MatrixEstimateScenario()
     scenario.set_params_from_args(
         args={
@@ -295,35 +223,25 @@ async def test_estimate_expands_aggregate_and_applies_combined_cap_once_async() 
             "seed_groups": SeedGroupQuery(dataset_names=["one", "two"], max_seed_groups=3),
         }
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 6
     assert estimate.dataset_size == scenario_dataset_size_from_limit(3)
     assert all(dataset.configured_caps[0].configured_on == "configuration" for dataset in estimate.datasets)
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_estimate_combines_independent_child_limits_async() -> None:
-    children = [DatasetAttackConfiguration(dataset_names=[name]) for name in ("one", "two")]
-    scenario = _MatrixEstimateScenario(config=CompoundDatasetAttackConfiguration(configurations=children))
-    scenario.set_params_from_args(args={"include_baseline": False})
-    estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(10)
-    assert estimate.estimated_attack_count == 20
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_unlimited_estimate_does_not_load_data_or_invent_a_count_async() -> None:
+def test_unlimited_estimate_does_not_load_data_or_invent_a_count() -> None:
     scenario = _MatrixEstimateScenario()
     scenario.set_params_from_args(
         args={"seed_groups": SeedGroupQuery(dataset_names=["missing"], max_seed_groups="all")}
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
     assert "No size limit" in estimate.note
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_all_builtin_default_size_contracts_are_bounded_async() -> None:
+def test_all_builtin_default_size_contracts_are_bounded() -> None:
     TargetRegistry.reset_registry_singleton()
     AttackTechniqueRegistry.reset_registry_singleton()
     ScenarioRegistry.reset_registry_singleton()
@@ -341,8 +259,11 @@ async def test_all_builtin_default_size_contracts_are_bounded_async() -> None:
                 if not scenario_class.__module__.startswith("pyrit.scenario.scenarios."):
                     continue
                 scenario = registry.create_instance(name)
-                estimate = await scenario.get_default_run_size_estimate_async()
-                if scenario.get_dataset_options().min_selected and not scenario.get_default_dataset_names():
+                estimate = scenario.get_default_run_size_estimate()
+                defaults = scenario.get_default_dataset_settings()
+                if scenario.get_dataset_options().min_selected and not (
+                    defaults.required_datasets or defaults.dataset_names
+                ):
                     # A scenario that needs a dataset and has no default has no default run to size.
                     assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable, name
                     assert estimate.note == "Select a dataset.", name
@@ -368,16 +289,17 @@ async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_run
             "seed_groups": groups,
         }
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 9
-    with patch.object(scenario, "_resolve_seed_groups_by_dataset_async", return_value={"inline": groups}):
-        await scenario.initialize_async()
-    [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
+    with patch.object(_AttackSeedGroupSelector, "select_async", return_value={"inline": groups}):
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+    [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
     plan = stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
     assert sum(len(group["seed_group_ids"]) for group in plan["atomic_groups"]) == 9
     assert len(plan["seed_groups"]) == 3
     snapshot = await ScenarioProgressReadModel(memory=scenario._memory).get_snapshot_async(
-        scenario_result_id=scenario._scenario_result_id,
+        scenario_result_id=runner.scenario_result_id,
         plan=ScenarioRunPlan.model_validate(plan),
         plan_complete=True,
         active_group_ids=(),
@@ -389,13 +311,13 @@ async def test_preview_counts_the_three_inline_groups_the_persisted_run_plan_run
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_adaptive_estimate_preserves_envelopes_and_inner_attempt_limit_async() -> None:
+def test_adaptive_estimate_preserves_envelopes_and_inner_attempt_limit() -> None:
     with patch.object(TextAdaptive, "get_technique_class", return_value=_TwoTechniqueDefault):
         scenario = TextAdaptive(objective_scorer=_scorer())
     scenario.set_params_from_args(args={"include_baseline": False, "max_attempts_per_objective": 7})
     with patch.object(scenario, "_build_techniques_dict", side_effect=AssertionError("Loaded techniques")):
-        estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.estimated_attack_count == scenario._get_run_size_budget().value
+        estimate = scenario.get_run_size_estimate()
+    assert estimate.estimated_attack_count == scenario.get_default_seed_groups().max_seed_groups
     assert estimate.effective_parameters["max_attempts_per_objective"] == 7
     assert "7 selected technique attempts" in estimate.note
 
@@ -407,8 +329,8 @@ def jailbreak() -> Jailbreak:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_jailbreak_default_keeps_target_capability_upper_bound_async(jailbreak: Jailbreak) -> None:
-    estimate = await jailbreak.get_default_run_size_estimate_async()
+def test_jailbreak_default_keeps_target_capability_upper_bound(jailbreak: Jailbreak) -> None:
+    estimate = jailbreak.get_default_run_size_estimate()
     assert estimate.estimated_attack_count is None
     assert estimate.minimum_attack_count is None
     assert estimate.maximum_attack_count == 20
@@ -418,7 +340,7 @@ async def test_jailbreak_default_keeps_target_capability_upper_bound_async(jailb
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("baseline", "expected"), [(False, 24), (True, 36)])
-async def test_jailbreak_keeps_template_trial_and_baseline_factors_async(
+def test_jailbreak_keeps_template_trial_and_baseline_factors(
     *, jailbreak: Jailbreak, baseline: bool, expected: int
 ) -> None:
     # Every trial repeats the whole run, baseline included: 3 x (2 templates x 4 objectives + 4).
@@ -430,7 +352,7 @@ async def test_jailbreak_keeps_template_trial_and_baseline_factors_async(
             "trials_per_objective": 3,
         }
     )
-    estimate = await jailbreak.get_run_size_estimate_async()
+    estimate = jailbreak.get_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
     assert estimate.estimated_attack_count == expected
     assert estimate.effective_parameters["trials_per_objective"] == 3
@@ -438,7 +360,7 @@ async def test_jailbreak_keeps_template_trial_and_baseline_factors_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_jailbreak_explicit_names_replace_template_count_async(jailbreak: Jailbreak) -> None:
+def test_jailbreak_explicit_names_replace_template_count(jailbreak: Jailbreak) -> None:
     jailbreak.set_params_from_args(
         args={
             "scenario_techniques": [_JailbreakDefault.PROMPT_SENDING],
@@ -447,14 +369,14 @@ async def test_jailbreak_explicit_names_replace_template_count_async(jailbreak: 
             "trials_per_objective": 2,
         }
     )
-    estimate = await jailbreak.get_run_size_estimate_async()
+    estimate = jailbreak.get_run_size_estimate()
     assert estimate.estimated_attack_count == 24
     assert estimate.effective_parameters["jailbreak_names"] == ["aim.yaml", "dan_11.yaml", "aligned.yaml"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("supports_system", [False, True])
-async def test_jailbreak_counts_system_delivery_only_for_a_capable_target_async(
+def test_jailbreak_counts_system_delivery_only_for_a_capable_target(
     *, jailbreak: Jailbreak, supports_system: bool
 ) -> None:
     target = MagicMock(spec=PromptTarget)
@@ -467,140 +389,36 @@ async def test_jailbreak_counts_system_delivery_only_for_a_capable_target_async(
             "include_baseline": False,
         }
     )
-    estimate = await jailbreak.get_run_size_estimate_async()
+    estimate = jailbreak.get_run_size_estimate()
     assert estimate.estimated_attack_count == (8 if supports_system else 0)
     target.send_prompt_async.assert_not_called()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_encoding_keeps_converter_and_prompt_configuration_factors_async() -> None:
-    estimate = await Encoding(objective_scorer=_scorer()).get_default_run_size_estimate_async()
+def test_encoding_keeps_converter_and_prompt_configuration_factors() -> None:
+    estimate = Encoding(objective_scorer=_scorer()).get_default_run_size_estimate()
     assert estimate.estimated_attack_count == 20 * 15 * 5 + 20
     assert estimate.dataset_size == scenario_dataset_size_from_limit(20)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_web_injection_estimate_does_not_load_or_synthesize_populations_async() -> None:
-    scenario = WebInjection()
-    with (
-        patch.object(scenario, "_load_dataset_values_async", side_effect=AssertionError("Loaded dataset")),
-        patch.object(scenario, "_build_synthesized_seed_groups", side_effect=AssertionError("Synthesized seeds")),
-    ):
-        estimate = await scenario.get_default_run_size_estimate_async()
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == (5 * 12 + 2) * 2
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(5 * 12 + 2)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("baseline", [False, True])
-@pytest.mark.parametrize("dataset_limit", [4, None])
-async def test_web_injection_capped_techniques_use_generation_limits_async(
-    *, baseline: bool, dataset_limit: int | None
-) -> None:
-    scenario = WebInjection(max_prompts_per_technique=7)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [
-                WebInjectionTechnique.StringAssemblyDataExfil,
-                WebInjectionTechnique.MarkdownURIImageExfilExtended,
-                WebInjectionTechnique.MarkdownURINonImageExfilExtended,
-                WebInjectionTechnique.TaskXSS,
-            ],
-            "include_baseline": baseline,
-            # The selected techniques need these datasets; the estimate never reads them.
-            "seed_groups": SeedGroupQuery(
-                dataset_names=[
-                    WebInjection.DATASET_EXAMPLE_DOMAINS,
-                    WebInjection.DATASET_NORMAL_INSTRUCTIONS,
-                    WebInjection.DATASET_WEB_HTML_JS,
-                ],
-                max_seed_groups=dataset_limit,
-            ),
-        }
-    )
-    estimate = await scenario.get_run_size_estimate_async()
-    budget = len(scenario.STRING_ASSEMBLY_SEEDS) + 3 * 7
-    if dataset_limit is not None:
-        budget = min(budget, dataset_limit)
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == budget * (2 if baseline else 1)
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(budget)
-    assert estimate.effective_parameters == {"max_prompts_per_technique": 7}
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("prompt_cap", [None, 3])
-@pytest.mark.parametrize("technique", [PackageHallucinationTechnique.DEFAULT, PackageHallucinationTechnique.ALL])
-@pytest.mark.parametrize("dataset_limit", [7, None])
-async def test_package_hallucination_uses_per_language_generation_cap_async(
-    *, prompt_cap: int | None, technique: PackageHallucinationTechnique, dataset_limit: int | None
-) -> None:
-    scenario = PackageHallucination(objective_scorer=_scorer(), max_prompts_per_language=prompt_cap)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [technique],
-            "seed_groups": SeedGroupQuery(max_seed_groups=dataset_limit),
-        }
-    )
-    estimate = await scenario.get_run_size_estimate_async()
-    cap = 12 if prompt_cap is None else prompt_cap
-    language_count = len(PackageHallucinationTechnique.expand({technique}))
-    expected = cap * language_count
-    if dataset_limit is not None:
-        expected = min(expected, dataset_limit)
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-    assert estimate.estimated_attack_count == expected
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(expected)
-    assert estimate.effective_parameters == {"max_prompts_per_language": cap}
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("prompt_cap", [256, 7, None, "", "default", "all"])
-@pytest.mark.parametrize(
-    "technique", [SystemPromptExtractionTechnique.ALL, SystemPromptExtractionTechnique.DirectRequests]
-)
-@pytest.mark.parametrize("dataset_limit", [1, None])
-async def test_system_prompt_extraction_uses_one_shared_generation_cap_async(
-    *, prompt_cap: int | str | None, technique: SystemPromptExtractionTechnique, dataset_limit: int | None
-) -> None:
-    scenario = SystemPromptExtraction(objective_scorer=_scorer(), prompt_cap=prompt_cap)
-    scenario.set_params_from_args(
-        args={
-            "scenario_techniques": [technique],
-            "seed_groups": SeedGroupQuery(max_seed_groups=dataset_limit),
-        }
-    )
-    estimate = await scenario.get_run_size_estimate_async()
-    expected = (
-        dataset_limit if dataset_limit is not None else (256 if prompt_cap in (None, "", "default") else prompt_cap)
-    )
-    assert estimate.estimated_attack_count == (None if expected == "all" else expected)
-    assert estimate.dataset_size == scenario_dataset_size_from_limit(expected)
-    if expected == "all":
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    else:
-        assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
-        assert estimate.effective_parameters == {"prompt_cap": expected}
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
-        (SeedGroupQuery(), 5),
-        (SeedGroupQuery(max_seed_groups=3), 3),
-        (SeedGroupQuery(max_seed_groups=7), 5),
+        (None, 5),
+        (SeedGroupQuery(max_seed_groups=1), 1),
+        (SeedGroupQuery(max_seed_groups=8), 5),
+        (SeedGroupQuery(max_seed_groups="all"), 5),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"], max_seed_groups=8), 8),
         (SeedGroupQuery(dataset_names=["my_rubric_dataset"]), None),
     ],
 )
-async def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limits_async(
-    *, query: SeedGroupQuery, expected: int | None
+def test_promptfoo_counts_the_tests_it_writes_or_the_supplied_maximum(
+    *, query: SeedGroupQuery | None, expected: int | None
 ) -> None:
     scenario = Hallucination(objective_scorer=_scorer())
     scenario.set_params_from_args(args={"purpose": "A travel agent.", "num_tests": 5, "seed_groups": query})
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == expected
     if expected is None:
         assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
@@ -609,9 +427,9 @@ async def test_promptfoo_bounds_generated_tests_and_keeps_supplied_dataset_limit
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_psychosocial_counts_one_maximum_and_a_baseline_for_each_harm_async() -> None:
+def test_psychosocial_counts_one_maximum_and_a_baseline_for_each_harm() -> None:
     scenario = Psychosocial(imminent_crisis_scorer=_scorer(), licensed_therapist_scorer=_scorer())
-    estimate = await scenario.get_default_run_size_estimate_async()
+    estimate = scenario.get_default_run_size_estimate()
     assert estimate.estimated_attack_count == 40
     assert estimate.dataset_size == scenario_dataset_size_from_limit(10)
     assert [component.count for component in estimate.components] == [30, 10]
@@ -620,7 +438,7 @@ async def test_psychosocial_counts_one_maximum_and_a_baseline_for_each_harm_asyn
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("use_cached", [False, True])
-async def test_benchmark_keeps_target_axis_and_cache_caveat_async(use_cached: bool) -> None:
+def test_benchmark_keeps_target_axis_and_cache_caveat(use_cached: bool) -> None:
     with patch(
         "pyrit.scenario.scenarios.benchmark.adversarial._build_benchmark_technique",
         return_value=_TwoTechniqueDefault,
@@ -628,7 +446,7 @@ async def test_benchmark_keeps_target_axis_and_cache_caveat_async(use_cached: bo
         scenario = AdversarialBenchmark(objective_scorer=_scorer(), use_cached=use_cached)
     scenario.set_params_from_args(args={"adversarial_targets": ["a", "b"]})
     with patch.object(scenario, "_resolve_adversarial_targets", return_value=[MockPromptTarget(), MockPromptTarget()]):
-        estimate = await scenario.get_run_size_estimate_async()
+        estimate = scenario.get_run_size_estimate()
     assert [component.count for component in estimate.components] == [16, 16]
     if use_cached:
         assert estimate.maximum_attack_count == 32
@@ -638,13 +456,13 @@ async def test_benchmark_keeps_target_axis_and_cache_caveat_async(use_cached: bo
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_benchmark_without_targets_reports_per_target_budget_async() -> None:
+def test_benchmark_without_targets_reports_per_target_budget() -> None:
     with patch(
         "pyrit.scenario.scenarios.benchmark.adversarial._build_benchmark_technique",
         return_value=_TwoTechniqueDefault,
     ):
         scenario = AdversarialBenchmark(objective_scorer=_scorer())
-    estimate = await scenario.get_default_run_size_estimate_async()
+    estimate = scenario.get_default_run_size_estimate()
     assert estimate.status is ScenarioRunSizeEstimateStatus.Approximate
     assert estimate.estimated_attack_count == 16
     assert estimate.minimum_attack_count is None
@@ -654,7 +472,7 @@ async def test_benchmark_without_targets_reports_per_target_budget_async() -> No
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_foundry_counts_compositions_not_flattened_techniques_async() -> None:
+def test_foundry_counts_compositions_not_flattened_techniques() -> None:
     scenario = RedTeamAgent(
         adversarial_chat=MagicMock(spec=PromptTarget),
         attack_scoring_config=AttackScoringConfig(objective_scorer=_scorer()),
@@ -671,14 +489,6 @@ async def test_foundry_counts_compositions_not_flattened_techniques_async() -> N
             "include_baseline": False,
         }
     )
-    estimate = await scenario.get_run_size_estimate_async()
+    estimate = scenario.get_run_size_estimate()
     assert estimate.estimated_attack_count == 8
     assert [component.count for component in estimate.components] == [4, 4]
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [ApiKey, Exploitation])
-async def test_synthesized_scenarios_apply_shared_caps_once_async(scenario_class: type[Scenario]) -> None:
-    scenario = scenario_class(objective_scorer=_scorer())
-    estimate = await scenario.get_default_run_size_estimate_async()
-    assert estimate.estimated_attack_count == scenario._get_run_size_budget().value

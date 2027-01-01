@@ -12,6 +12,7 @@ from pyrit.common.azure_storage import has_sas_signature, is_azure_blob_uri, red
     "uri",
     [
         "https://account.blob.core.windows.net/container",
+        "https://ACCOUNT.Blob.Core.Windows.Net/container/blob?sig=example",
         "https://account.blob.core.chinacloudapi.cn/container/blob",
         "https://account.blob.core.usgovcloudapi.net/container",
         "https://account.blob.core.cloudapi.de/container",
@@ -26,8 +27,15 @@ def test_is_azure_blob_uri_accepts_known_azure_authorities(uri: str) -> None:
     [
         "https://attacker.blob.example.com/container",
         "https://blob.core.windows.net/container",
+        "https://.blob.core.windows.net/container",
+        "https://account..blob.core.windows.net/container",
+        "https://account name.blob.core.windows.net/container",
         "https://user@account.blob.core.windows.net/container",
+        "https://account.blob.core.windows.net:443/container",
         "https://account.blob.core.windows.net:8443/container",
+        "https://account.blob.core.windows.net:/container",
+        "https://account.blob.core.windows.net:bad/container",
+        "https://[account.blob.core.windows.net/container",
         "http://account.blob.core.windows.net/container",
         "https://account.blob.core.windows.net",
     ],
