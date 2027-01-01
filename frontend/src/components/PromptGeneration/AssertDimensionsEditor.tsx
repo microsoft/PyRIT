@@ -6,6 +6,7 @@ import {
   RadioGroup,
   Text,
   Textarea,
+  mergeClasses,
 } from '@fluentui/react-components'
 import { AddRegular, DeleteRegular } from '@fluentui/react-icons'
 
@@ -17,14 +18,18 @@ import {
   type AssertLevelDraft,
   type AssertSettingsDraft,
 } from './assertRequestDraft'
+import GroupField from './GroupField'
 import { usePromptGenerationStyles } from './PromptGeneration.styles'
 
 const MIN_EXPLICIT_LEVELS = 2
+const DIMENSIONS_HINT = 'Optional. Seed groups are spread across every level of each dimension as well as across behavior '
+  + 'categories, for example user expertise or conversation channel.'
 
 interface AssertDimensionsEditorProps {
   readonly settings: AssertSettingsDraft
   readonly onChange: (changes: Partial<AssertSettingsDraft>) => void
   readonly disabled: boolean
+  readonly orientation: 'horizontal' | 'vertical'
 }
 
 function withMinimumLevels(dimension: AssertDimensionDraft): AssertDimensionDraft {
@@ -34,7 +39,7 @@ function withMinimumLevels(dimension: AssertDimensionDraft): AssertDimensionDraf
 }
 
 /** Coverage dimensions: generated from descriptions, or with explicit levels. */
-export default function AssertDimensionsEditor({ settings, onChange, disabled }: AssertDimensionsEditorProps) {
+export default function AssertDimensionsEditor({ settings, onChange, disabled, orientation }: AssertDimensionsEditorProps) {
   const styles = usePromptGenerationStyles()
   const explicit = settings.dimensionMode === 'explicit'
 
@@ -55,16 +60,10 @@ export default function AssertDimensionsEditor({ settings, onChange, disabled }:
     })
   }
 
-  return (
-    <section className={styles.section} aria-labelledby="assert-dimensions-title" data-testid="assert-dimensions">
-      <div className={styles.headerIdentity}>
-        <Text id="assert-dimensions-title" as="h2" size={400} weight="semibold">Coverage dimensions</Text>
-        <Text size={200} className={styles.muted}>
-          Optional. Seed groups are spread across every level of each dimension as well as across behavior categories,
-          for example user expertise or conversation channel.
-        </Text>
-      </div>
-      <Field label="Dimension levels">
+  const inTray = orientation === 'horizontal'
+  const levelFields = (
+    <>
+      <Field label="Dimension levels" orientation={orientation}>
         <RadioGroup
           layout="horizontal"
           value={settings.dimensionMode}
@@ -78,9 +77,10 @@ export default function AssertDimensionsEditor({ settings, onChange, disabled }:
         </RadioGroup>
       </Field>
       {!explicit && (
-        <Field label="Levels per dimension" hint="How many levels to generate for each described dimension (2 to 100).">
+        <Field label="Levels per dimension" orientation={orientation}
+          hint="How many levels to generate for each described dimension (2 to 100).">
           <Input
-            className={styles.control}
+            className={mergeClasses(styles.control, inTray && styles.countControl)}
             type="number"
             min={2}
             max={100}
@@ -91,6 +91,10 @@ export default function AssertDimensionsEditor({ settings, onChange, disabled }:
           />
         </Field>
       )}
+    </>
+  )
+  const dimensions = (
+    <>
       {settings.dimensions.map((dimension, index) => {
         const label = `Dimension ${index + 1}`
         return (
@@ -179,6 +183,24 @@ export default function AssertDimensionsEditor({ settings, onChange, disabled }:
           Add dimension
         </Button>
       </div>
+    </>
+  )
+  if (inTray) {
+    return (
+      <>
+        {levelFields}
+        <GroupField label="Coverage dimensions" hint={DIMENSIONS_HINT} orientation={orientation}>{dimensions}</GroupField>
+      </>
+    )
+  }
+  return (
+    <section className={styles.section} aria-labelledby="assert-dimensions-title" data-testid="assert-dimensions">
+      <div className={styles.headerIdentity}>
+        <Text id="assert-dimensions-title" as="h2" size={400} weight="semibold">Coverage dimensions</Text>
+        <Text size={200} className={styles.muted}>{DIMENSIONS_HINT}</Text>
+      </div>
+      {levelFields}
+      {dimensions}
     </section>
   )
 }

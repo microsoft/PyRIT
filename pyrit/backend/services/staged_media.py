@@ -22,6 +22,10 @@ class StagingQuotaExceededError(ValueError):
     """The shared staging directory has no capacity for another upload."""
 
 
+class StagedUploadExpiredError(ValueError):
+    """The upload a reference names is past its retention, or was never staged."""
+
+
 class StagedMediaStore:
     """Keep uploaded bytes for one day, including across backend restarts."""
 
@@ -98,10 +102,14 @@ class StagedMediaStore:
         try:
             with FileLock(self._directory / ".staging.lock"):
                 if path.is_symlink() or path.stat().st_mtime + self.RETENTION_SECONDS <= time.time():
-                    raise ValueError("Attachment upload expired. Retry the upload before saving or sending.")
+                    raise StagedUploadExpiredError(
+                        "Attachment upload expired. Retry the upload before saving or sending."
+                    )
                 return path.read_bytes()
         except FileNotFoundError as exc:
-            raise ValueError("Attachment upload expired. Retry the upload before saving or sending.") from exc
+            raise StagedUploadExpiredError(
+                "Attachment upload expired. Retry the upload before saving or sending."
+            ) from exc
 
     def _cleanup_expired(self) -> None:
         if not self._directory.exists():

@@ -87,10 +87,11 @@ await output_attack_async(result)
 
 # Captured tokens remain in memory. Supply a different `profile_path` for each persona.
 #
-# Token capture accepts WebSocket URLs under
-# `wss://substrate.svc.cloud.microsoft/m365Copilot/`, including `ChatHub` and `StreamHub`,
-# with case-insensitive path matching. Use `websocket_base_url` to override this capture
-# prefix; it does not change the target's connection endpoint.
+# Copilot differs between accounts, so the authenticator tries a list of `connections` in order
+# and keeps the first one whose page sends a token. By default, it tries `CopilotConnection.M365`,
+# the current page, and then `CopilotConnection.M365_LEGACY`, the older page. To use other addresses,
+# pass your own list, such as `connections=[CopilotConnection(name="mine", copilot_url="https://...")]`.
+# The target sends prompts and images to the addresses of the connection that was chosen.
 #
 # Install the optional dependency before using this authenticator:
 #
@@ -127,10 +128,9 @@ async with BrowserSessionCopilotAuthenticator() as auth:
 # 1. Open the Copilot webapp (e.g., https://m365.cloud.microsoft/chat) in a browser.
 # 2. Open DevTools (F12 or Ctrl+Shift+I).
 # 3. Go to the Network tab.
-# 4. Filter by "Socket" connections or search for "m365Copilot".
-# 5. Start typing in the chat to initiate a WebSocket connection.
-# 6. Look for the latest WebSocket connection under `substrate.svc.cloud.microsoft/m365Copilot/` (`ChatHub` or `StreamHub`; casing may vary).
-# 7. You may find the `access_token` in the request URL or in the request payload.
+# 4. Reload the page and search for "m365Copilot".
+# 5. Open a request to `substrate.office.com/m365Copilot/` and copy its `Authorization` request header, without the leading `Bearer`.
+# 6. On the older Copilot page, start typing in the chat instead, and copy the `access_token` parameter of the WebSocket connection to `substrate.svc.cloud.microsoft/m365Copilot/`.
 #
 # You can either pass the token directly or set the `COPILOT_ACCESS_TOKEN` environment variable.
 

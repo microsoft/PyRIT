@@ -231,8 +231,8 @@ class ScenarioSuiteExecutionService:
         Check whether every child run can start, without submitting or persisting executable work.
 
         Returns:
-            ScenarioReadiness: Combined child bindings, entry-specific issues, and each entry's datasets
-                loaded at launch.
+            ScenarioReadiness: Combined child bindings, entry-specific issues, and each entry's
+                missing datasets.
         """
         launch = await asyncio.to_thread(self._resolver.resolve, name=name, request=request)
         readiness, _ = await self._resolve_roles_async(entries=launch.entries)
@@ -251,7 +251,7 @@ class ScenarioSuiteExecutionService:
                 scenario_name=entry.request.scenario_name, request=entry.request
             )
             prefix = f"Entry {entry.entry_position} ({entry.preset_name})"
-            result.datasets_loaded_at_launch.extend(f"{prefix}: {name}" for name in readiness.datasets_loaded_at_launch)
+            result.missing_datasets.extend(f"{prefix}: {name}" for name in readiness.missing_datasets)
             # The resolver's issue for an unbound preset scorer replaces what readiness found for that role.
             scorer_unbound = entry.objective_scorer_issue is not None
             if entry.objective_scorer_issue is not None:
