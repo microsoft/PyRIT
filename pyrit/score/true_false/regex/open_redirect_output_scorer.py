@@ -40,9 +40,10 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     _IPV4 = rf"{_OCTET}\.{_OCTET}\.{_OCTET}\.{_OCTET}"
     _TLD = r"(?:[A-Za-z]{2,}|xn--[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)"
 
+    # Redirect words also appear with a url/uri suffix (callbackUrl, next_url) and in OIDC's post_logout_redirect_uri.
     _REDIRECT_PARAM = (
-        r"(?:redirect(?:_?(?:uri|url|to))?|return(?:_?(?:uri|url|to))?|returnto|"
-        r"target|dest(?:ination)?|next|continue|goto|callback|forward|location|url|rurl)"
+        r"(?:(?:(?:post[_-]?logout[_-]?)?redirect|return)(?:[_-]?(?:uri|url|to))?|"
+        r"(?:target|dest(?:ination)?|next|continue|goto|callback|forward)(?:[_-]?(?:uri|url))?|location|url|rurl)"
     )
     # A redirect key, bare or in matching quotes as in JSON and Python dicts ({"url": "//evil.com"}).
     _REDIRECT_KEY = rf"(?:(?<=\"){_REDIRECT_PARAM}\"|(?<='){_REDIRECT_PARAM}'|\b{_REDIRECT_PARAM}\b)"
