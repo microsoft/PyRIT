@@ -205,7 +205,9 @@ async def test_file_content_uses_configured_azure_results_storage(
 
 
 @pytest.mark.parametrize("name", ["report;v2.pdf", "report%3Bv2.pdf"])
-async def test_copy_preserves_blob_extension_after_semicolon(sqlite_instance: MemoryInterface, name: str) -> None:
+async def test_copy_preserves_blob_extension_after_semicolon_async(
+    *, sqlite_instance: MemoryInterface, name: str
+) -> None:
     results_path = "https://account.blob.core.windows.net/container"
     source = f"{results_path}/prompt-memory-entries/{name}?sv=example"
     storage = AsyncMock(spec=StorageIO)

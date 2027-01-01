@@ -1126,7 +1126,7 @@ class TestSignBlobUrlAsync:
         assert result == "https://acct.blob.core.windows.net/c/prompt-memory-entries/b.png?sv=2024&sig=fresh"
 
     @pytest.mark.parametrize("name", ["plot;v2.png", "plot%3Bv2.png"])
-    async def test_signs_the_complete_blob_name(self, name: str) -> None:
+    async def test_signs_the_complete_blob_name_async(self, name: str) -> None:
         url = f"{self.RESULTS_CONTAINER}/prompt-memory-entries/{name}"
         with patch(
             "pyrit.backend.mappers.attack_mappers._get_sas_for_blob_async",
