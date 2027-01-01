@@ -21,7 +21,7 @@ from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
 import uvicorn
 from uvicorn.supervisors import ChangeReload
 
-from pyrit.common.cli_helpers import CONFIG_FILE_HELP, validate_log_level_argparse
+from pyrit.common.cli_helpers import CONFIG_FILE_HELP, replace_unencodable_stdout, validate_log_level_argparse
 
 _BACKEND_CONFIG_FILE_HELP = CONFIG_FILE_HELP.replace(
     "Path to a YAML configuration file.",
@@ -148,7 +148,7 @@ def main(*, args: list[str] | None = None) -> int:
     Returns:
         int: Exit code (0 for success, 1 for error).
     """
-    sys.stdout.reconfigure(errors="replace")  # type: ignore[ty:missing-union-attribute]
+    replace_unencodable_stdout()
     sys.stderr.reconfigure(errors="replace")  # type: ignore[ty:missing-union-attribute]
 
     try:

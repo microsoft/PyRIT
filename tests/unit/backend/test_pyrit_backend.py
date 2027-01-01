@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import io
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -90,6 +91,13 @@ class TestMain:
         call_kwargs = mock_run_server.call_args.kwargs
         assert call_kwargs["host"] == "0.0.0.0"
         assert call_kwargs["port"] == 9000
+
+    @patch("pyrit.backend.pyrit_backend._run_server")
+    def test_main_keeps_stdout_error_handler_the_user_chose(self, mock_run_server: MagicMock) -> None:
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="backslashreplace")
+        with patch("sys.stdout", stdout):
+            pyrit_backend.main(args=[])
+        assert stdout.errors == "backslashreplace"
 
     def test_main_invalid_args(self) -> None:
         result = pyrit_backend.main(args=["--invalid-flag"])
