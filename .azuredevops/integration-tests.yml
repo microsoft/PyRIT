@@ -1,7 +1,12 @@
 
 # Builds the pyrit environment and runs integration tests
 
-trigger: none
+# A push to a release branch also runs these tests, so a reviewer can look at the results.
+trigger:
+  batch: true
+  branches:
+    include:
+      - releases/v*
 
 schedules:
 - cron: "0 */3 * * *"  # Every 3 hours

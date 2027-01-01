@@ -80,6 +80,7 @@ def make_result(
     response_converters: list[str] | None = None,
     labels: dict[str, str] | None = None,
     attack_class_name: str = "ProbeAttack",
+    target_class_name: str = "MockTarget",
 ) -> AttackResult:
     return AttackResult(
         attack_result_id=str(uuid.UUID(int=index)),
@@ -96,7 +97,9 @@ def make_result(
             attack_identifier=AttackIdentifier(
                 class_name=attack_class_name,
                 class_module="tests",
-                objective_target=TargetIdentifier(class_name="MockTarget", class_module="tests", model_name="model-a"),
+                objective_target=TargetIdentifier(
+                    class_name=target_class_name, class_module="tests", model_name="model-a"
+                ),
                 request_converters=[
                     ConverterIdentifier(class_name=name, class_module="tests", params={"variant": position})
                     for position, name in enumerate(converters or [])
@@ -2215,16 +2218,15 @@ async def test_complete_raw_profiles_at_each_cap_and_full_sql_fallback_beyond_it
 
 @pytest.mark.parametrize("use_compact_profiles", [False, True])
 async def test_report_is_consistent_and_later_result_pages_are_fresh(
-    *, tmp_path: Path, use_compact_profiles: bool
+    *, migrated_db_path: Path, use_compact_profiles: bool
 ) -> None:
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "analytics-snapshot.sqlite", _defer_initialization=True)
+        memory.__init__(db_path=migrated_db_path, skip_schema_migration=True)
     try:
         engine = memory._get_async_engine()
         async with engine.connect() as connection:
             assert (await connection.exec_driver_sql("PRAGMA journal_mode=WAL")).scalar_one() == "wal"
-        await memory.initialize_async()
         await add_legacy_attack_results_async(memory, attack_results=[make_result(), make_result(index=2)])
         inserted = False
 

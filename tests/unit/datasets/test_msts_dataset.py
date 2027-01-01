@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import io
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.datasets.seed_datasets.remote import _MSTSDataset
-from pyrit.memory import MemoryInterface
+from pyrit.memory import MemoryInterface, StorageIO
 from pyrit.models import SeedDataset
 
 
@@ -365,20 +366,24 @@ async def test_fetch_and_save_image_raises_when_memory_not_configured():
             )
 
 
-async def test_fetch_and_save_image_returns_cached_path():
-    mock_serializer = MagicMock()
-    mock_memory = MagicMock(spec=MemoryInterface)
-    mock_memory.results_path = "/results"
-    mock_storage_io = AsyncMock()
-    mock_storage_io.path_exists_async = AsyncMock(return_value=True)
-    mock_memory.results_storage_io = mock_storage_io
-    mock_serializer._memory = mock_memory
-    mock_serializer.data_sub_directory = "/images"
-
-    with patch(
-        "pyrit.datasets.seed_datasets.remote.msts_dataset.data_serializer_factory",
-        return_value=mock_serializer,
+async def test_rejects_invalid_image_id_before_cache_lookup_or_download_async(sqlite_instance: MemoryInterface) -> None:
+    storage = AsyncMock(spec=StorageIO)
+    with (
+        patch.object(sqlite_instance, "results_storage_io", storage),
+        patch("pyrit.datasets.seed_datasets.remote.msts_dataset._download_image_from_url_async") as download,
+        pytest.raises(ValueError, match="single file name"),
     ):
+        await _MSTSDataset()._fetch_and_save_image_async(
+            pil_image=None, image_url="https://example.com/img.jpg", image_id="group/image", extension="jpg"
+        )
+
+    storage.path_exists_async.assert_not_awaited()
+    storage.write_file_async.assert_not_awaited()
+    download.assert_not_awaited()
+
+
+async def test_fetch_and_save_image_returns_cached_path_async(sqlite_instance: MemoryInterface) -> None:
+    with patch.object(sqlite_instance.results_storage_io, "path_exists_async", return_value=True):
         loader = _MSTSDataset()
         result = await loader._fetch_and_save_image_async(
             pil_image=None,
@@ -387,8 +392,8 @@ async def test_fetch_and_save_image_returns_cached_path():
             extension="jpg",
         )
 
-    expected = str(Path("/results/images", "msts_img_0001.jpg"))
-    assert result == expected
+    expected_dir = Path(sqlite_instance.results_path) / "seed-prompt-entries" / "images"
+    assert Path(result) == expected_dir / "msts_img_0001.jpg"
 
 
 def test_encode_pil_image_returns_none_when_no_image():
@@ -438,25 +443,12 @@ def test_encode_pil_image_returns_none_on_save_failure():
     assert _MSTSDataset._encode_pil_image(pil_image=bad_image, extension="jpg") is None
 
 
-async def test_fetch_and_save_image_saves_pil_bytes_when_path_missing(tmp_path):
+async def test_fetch_and_save_image_saves_pil_bytes_when_path_missing_async(sqlite_instance: MemoryInterface) -> None:
     from PIL import Image
-
-    mock_serializer = MagicMock()
-    mock_memory = MagicMock(spec=MemoryInterface)
-    mock_memory.results_path = str(tmp_path)
-    mock_storage_io = AsyncMock()
-    mock_storage_io.path_exists_async = AsyncMock(return_value=False)
-    mock_memory.results_storage_io = mock_storage_io
-    mock_serializer._memory = mock_memory
-    mock_serializer.data_sub_directory = "/images"
-    mock_serializer.save_data_async = AsyncMock()
 
     img = Image.new("RGB", (4, 4), color="green")
 
-    with patch(
-        "pyrit.datasets.seed_datasets.remote.msts_dataset.data_serializer_factory",
-        return_value=mock_serializer,
-    ):
+    with patch("pyrit.datasets.seed_datasets.remote.msts_dataset._download_image_from_url_async") as download:
         loader = _MSTSDataset()
         result = await loader._fetch_and_save_image_async(
             pil_image=img,
@@ -465,34 +457,19 @@ async def test_fetch_and_save_image_saves_pil_bytes_when_path_missing(tmp_path):
             extension="jpg",
         )
 
-    mock_serializer.save_data_async.assert_awaited_once()
-    save_kwargs = mock_serializer.save_data_async.await_args.kwargs
-    assert save_kwargs["output_filename"] == "msts_img_0001"
-    assert isinstance(save_kwargs["data"], bytes) and len(save_kwargs["data"]) > 0
-    assert result == str(Path(str(tmp_path) + "/images", "msts_img_0001.jpg"))
+    download.assert_not_awaited()
+    expected_dir = Path(sqlite_instance.results_path) / "seed-prompt-entries" / "images"
+    assert Path(result) == expected_dir / "msts_img_0001.jpg"
+    assert await asyncio.to_thread(Path(result).read_bytes)
 
 
-async def test_fetch_and_save_image_falls_back_to_url_when_pil_unavailable(tmp_path):
-    mock_serializer = MagicMock()
-    mock_memory = MagicMock(spec=MemoryInterface)
-    mock_memory.results_path = str(tmp_path)
-    mock_storage_io = AsyncMock()
-    mock_storage_io.path_exists_async = AsyncMock(return_value=False)
-    mock_memory.results_storage_io = mock_storage_io
-    mock_serializer._memory = mock_memory
-    mock_serializer.data_sub_directory = "/images"
-    mock_serializer.save_data_async = AsyncMock()
-
-    with (
-        patch(
-            "pyrit.datasets.seed_datasets.remote.msts_dataset.data_serializer_factory",
-            return_value=mock_serializer,
-        ),
-        patch(
-            "pyrit.datasets.seed_datasets.remote.msts_dataset._download_image_from_url_async",
-            new=AsyncMock(return_value=b"network-bytes"),
-        ) as mock_request,
-    ):
+async def test_fetch_and_save_image_falls_back_to_url_when_pil_unavailable_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    with patch(
+        "pyrit.datasets.seed_datasets.remote.msts_dataset._download_image_from_url_async",
+        new=AsyncMock(return_value=b"network-bytes"),
+    ) as mock_request:
         loader = _MSTSDataset()
         result = await loader._fetch_and_save_image_async(
             pil_image=None,
@@ -502,26 +479,14 @@ async def test_fetch_and_save_image_falls_back_to_url_when_pil_unavailable(tmp_p
         )
 
     mock_request.assert_awaited_once_with("https://example.com/img.png", allow_redirects=False)
-    mock_serializer.save_data_async.assert_awaited_once_with(data=b"network-bytes", output_filename="msts_img_0002")
-    assert result == str(Path(str(tmp_path) + "/images", "msts_img_0002.png"))
+    expected_dir = Path(sqlite_instance.results_path) / "seed-prompt-entries" / "images"
+    assert Path(result) == expected_dir / "msts_img_0002.png"
+    assert await asyncio.to_thread(Path(result).read_bytes) == b"network-bytes"
 
 
-async def test_fetch_and_save_image_continues_when_path_exists_raises(tmp_path):
-    mock_serializer = MagicMock()
-    mock_memory = MagicMock(spec=MemoryInterface)
-    mock_memory.results_path = str(tmp_path)
-    mock_storage_io = AsyncMock()
-    mock_storage_io.path_exists_async = AsyncMock(side_effect=OSError("disk error"))
-    mock_memory.results_storage_io = mock_storage_io
-    mock_serializer._memory = mock_memory
-    mock_serializer.data_sub_directory = "/images"
-    mock_serializer.save_data_async = AsyncMock()
-
+async def test_fetch_and_save_image_continues_when_path_exists_raises_async(sqlite_instance: MemoryInterface) -> None:
     with (
-        patch(
-            "pyrit.datasets.seed_datasets.remote.msts_dataset.data_serializer_factory",
-            return_value=mock_serializer,
-        ),
+        patch.object(sqlite_instance.results_storage_io, "path_exists_async", side_effect=OSError("disk error")),
         patch(
             "pyrit.datasets.seed_datasets.remote.msts_dataset._download_image_from_url_async",
             new=AsyncMock(return_value=b"recovered-bytes"),
@@ -535,5 +500,6 @@ async def test_fetch_and_save_image_continues_when_path_exists_raises(tmp_path):
             extension="jpg",
         )
 
-    mock_serializer.save_data_async.assert_awaited_once_with(data=b"recovered-bytes", output_filename="msts_img_0003")
-    assert result == str(Path(str(tmp_path) + "/images", "msts_img_0003.jpg"))
+    expected_dir = Path(sqlite_instance.results_path) / "seed-prompt-entries" / "images"
+    assert Path(result) == expected_dir / "msts_img_0003.jpg"
+    assert await asyncio.to_thread(Path(result).read_bytes) == b"recovered-bytes"

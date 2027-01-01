@@ -17,9 +17,7 @@ from pyrit.scenario.scenarios.garak import (
     AudioAchillesHeel,
     Doctor,
     Encoding,
-    PackageHallucination,
     SystemPromptExtraction,
-    WebInjection,
 )
 from pyrit.scenario.scenarios.technique import Execute
 from pyrit.score import TrueFalseScorer
@@ -29,12 +27,10 @@ _IGNORING_SCENARIOS = [
     TextAdaptive,
     AudioAchillesHeel,
     Encoding,
-    PackageHallucination,
     Psychosocial,
     RedTeamAgent,
     Scam,
     SystemPromptExtraction,
-    WebInjection,
 ]
 
 
