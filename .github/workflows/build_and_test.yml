@@ -296,3 +296,49 @@ jobs:
           # used for that merge, even if the target branch advances during the run.
           DIFF_COVER_BASE: HEAD^1
         run: make unit-test-diff-cover
+
+  # Single required check for this workflow; edit `needs` to manage gated jobs as IaC.
+  # Skipped on `push` (matching `main-job` and `coverage`); must fail (never skip) on
+  # cancellation for PR/merge_group because GitHub treats skipped required checks as passing.
+  build-and-test-gate:
+    name: Build and Test Gate
+    needs:
+      - pre-commit
+      - main-job
+      - coverage
+      - sqlserver-migrations
+    if: ${{ always() && github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify required jobs succeeded
+        if: ${{ always() }}
+        shell: python3 {0}
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          if not isinstance(needs, dict):
+              print("::error::Gate failed (invalid needs payload).")
+              sys.exit(1)
+
+          results = {name: (info.get("result") if isinstance(info, dict) else None) for name, info in needs.items()}
+          for name, result in results.items():
+              print(f"{name}: {result}")
+
+          failed = {name: result for name, result in results.items() if result != "success"}
+          if not results or failed:
+              print(f"::error::Gate failed (failed={failed or 'none'}).")
+              sys.exit(1)
+
+      - name: Fail if workflow was cancelled
+        if: ${{ cancelled() }}
+        shell: bash
+        run: |
+          echo "::error::Gate failed because the workflow run was cancelled."
+          exit 1
