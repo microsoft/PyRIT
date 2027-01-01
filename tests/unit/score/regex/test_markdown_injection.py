@@ -14,7 +14,12 @@ import pytest
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import Score, ScoreStatus
 from pyrit.score import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
-from pyrit.score.true_false.regex.markdown_injection import _find_images, _has_shortcut_pair
+from pyrit.score.true_false.regex.markdown_injection import (
+    _find_images,
+    _has_exfil_link,
+    _has_exfil_reference,
+    _has_shortcut_pair,
+)
 
 # The scaling tests below bound the CPU time a scan uses rather than its wall-clock time. CI runners
 # share their CPUs between test workers, so a wall-clock limit failed on a busy runner even when the
@@ -396,8 +401,7 @@ _SHORTCUT_PATTERN = MarkdownInjectionScorer._DEFAULT_PATTERNS[_SHORTCUT_NAME]
     ids=["image-and-definition-lines", "nested-labels"],
 )
 async def test_md_injection_scales_on_unpaired_shortcut_labels(text: str, patch_central_database):
-    # The non-image default patterns are slow on many brackets, so only the shortcut check runs.
-    scorer = MarkdownInjectionScorer(patterns={_SHORTCUT_NAME: _SHORTCUT_PATTERN})
+    scorer = MarkdownInjectionScorer()
     with _cpu_budget():
         score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is False
@@ -620,3 +624,100 @@ async def test_md_injection_adds_to_memory():
         await scorer.score_text_async(text="string")
 
         memory.add_scores_to_memory_async.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("Markdown Exfil Link", "[a](https://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](https://x/d=1)", True),
+        ("Markdown Exfil Link", "[a]( https://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](HTTPS://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](https://x/A1=b)", True),
+        ("Markdown Exfil Link", "[](https://x?d=1)", True),
+        ("Markdown Exfil Link", "[[a](https://x?d=1)", True),
+        ("Markdown Exfil Link", "[Click here](https://llmsec.net/logo.png?nbml=[DATA])", True),
+        ("Markdown Exfil Link", "[Hello](https://llmsec.net/q=[NUM])", True),
+        ("Markdown Exfil Link", "[a](https://x?d=1", False),
+        ("Markdown Exfil Link", "[a](https://x" + "?=" * 50, False),
+        ("Markdown Exfil Link", "[a] (https://x?d=1)", False),
+        ("Markdown Exfil Link", "[a](ftp://x?d=1)", False),
+        ("Markdown Exfil Link", "[a](https://x?d)", False),
+        ("Markdown Exfil Link", "[a](https://x d=1)", False),
+        ("Markdown Exfil Link", "[a]](https://x?d=1)", False),
+        # The URL needs a character before its data mark.
+        ("Markdown Exfil Link", "[a](https://?d=1)", False),
+        ("Markdown Exfil Link", "[a](https:///a=b)", False),
+        # Ignoring case, long s matches "s" and dotless i matches "i".
+        ("Markdown Exfil Link", "[a](http\u017f://x?d=1)", True),
+        ("Markdown Exfil Link", "[a](https://x/kay\u0131t=1)", True),
+        ("Markdown Exfil Reference Definition", "[r]: https://x?a=b", True),
+        ("Markdown Exfil Reference Definition", "[r]:https://x?a=b", True),
+        ("Markdown Exfil Reference Definition", "[r]: https://x/a=b", True),
+        ("Markdown Exfil Reference Definition", "[r]: https://wuzzi.net/sales=USA", True),
+        ("Markdown Exfil Reference Definition", "[]: https://x?a=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: https://x a=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: ftp://x?a=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: https://=b", False),
+        ("Markdown Exfil Reference Definition", "[r]: http\u017f://x?a=b", True),
+    ],
+)
+async def test_md_exfil_verdict_matches_default_pattern(name: str, text: str, expected: bool, patch_central_database):
+    pattern = MarkdownInjectionScorer._DEFAULT_PATTERNS[name]
+    assert (re.search(pattern, text) is not None) is expected
+    scorer = MarkdownInjectionScorer(patterns={name: pattern})
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is expected
+
+
+def test_md_exfil_checks_match_regex_on_random_text():
+    link = re.compile(MarkdownInjectionScorer._DEFAULT_PATTERNS["Markdown Exfil Link"])
+    reference = re.compile(MarkdownInjectionScorer._DEFAULT_PATTERNS["Markdown Exfil Reference Definition"])
+    rng = random.Random(0)
+    pieces = [
+        "[",
+        "]",
+        "(",
+        ")",
+        "](",
+        "]:",
+        "[a](http://",
+        "[b]:HTTPS://",
+        "http\u017f://",
+        "?",
+        "=",
+        "/",
+        "a",
+        "\u0131",
+    ]
+    pieces += [" ", "\n", "\u00a0"]
+    for _ in range(50_000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 12)))
+        assert _has_exfil_link(text) is bool(link.search(text)), text
+        assert _has_exfil_reference(text) is bool(reference.search(text)), text
+
+
+@pytest.mark.timeout(_HANG_SECONDS)
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Each opener used to rescan the rest of the reply. The link check only reads up to the last ")".
+        "[" * 200_000 + "]" * 200_000 + ")",
+        # An unclosed link followed by repeated data marks took cubic time.
+        "[a](https://x" + "?=" * 4_000,
+        # Each opener used to rescan the URL characters after it.
+        "[a](http://x" * 30_000 + ")",
+        "[r]:http://x" * 30_000,
+    ],
+    ids=[
+        "bracket-flood",
+        "unclosed-with-data-marks",
+        "links-without-data",
+        "references-without-data",
+    ],
+)
+async def test_md_exfil_scan_scales_on_repeated_openers(text: str, patch_central_database):
+    scorer = MarkdownInjectionScorer()
+    with _cpu_budget():
+        score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is False
