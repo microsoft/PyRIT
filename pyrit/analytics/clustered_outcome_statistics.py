@@ -128,19 +128,42 @@ def _clustered_interval(*, clusters: list[tuple[int, int]]) -> tuple[float | Non
     if all(decided == 1 for _, decided in clusters):
         lower, upper = compute_wilson_ci(successes=successes, total=total)
         return (float(total) if total else None), lower, upper
-    if len(clusters) == 1:
+    return compute_clustered_rate_interval(clusters=clusters, confidence_level=0.95)
+
+
+def compute_clustered_rate_interval(
+    *, clusters: Sequence[tuple[int, int]], confidence_level: float
+) -> tuple[float | None, float | None, float | None]:
+    """
+    Calculate the clustered interval of ``compute_clustered_success_rate_ci`` for any rate and level.
+
+    Use it when a cluster holds more than one observation, and an interval for independent
+    observations otherwise.
+
+    Args:
+        clusters (Sequence[tuple[int, int]]): Each cluster's positive count and its nonzero total.
+        confidence_level (float): The nominal level, such as 0.9.
+
+    Returns:
+        tuple[float | None, float | None, float | None]: The effective sample size and the
+            (lower, upper) bounds, all None for a single cluster, which shows no variation
+            between clusters.
+    """
+    if len(clusters) < 2:
         return None, None, None
 
     from scipy.stats import t  # deferred: heavy
 
+    successes = sum(cluster_successes for cluster_successes, _ in clusters)
+    total = sum(decided for _, decided in clusters)
     rate = successes / total
     effective_sample_size = _effective_sample_size(clusters=clusters, rate=rate, total=total)
-    critical_value = float(t.ppf(0.975, len(clusters) - 1))
-    lower, upper = _wilson_bounds(rate=rate, sample_size=effective_sample_size, critical_value=critical_value)
+    critical_value = float(t.ppf((1 + confidence_level) / 2, len(clusters) - 1))
+    lower, upper = compute_wilson_bounds(rate=rate, sample_size=effective_sample_size, critical_value=critical_value)
     return effective_sample_size, lower, upper
 
 
-def _effective_sample_size(*, clusters: list[tuple[int, int]], rate: float, total: int) -> float:
+def _effective_sample_size(*, clusters: Sequence[tuple[int, int]], rate: float, total: int) -> float:
     count = len(clusters)
     spread = sum((successes - rate * decided) ** 2 for successes, decided in clusters)
     variance = count / (count - 1) * spread / total**2
@@ -149,13 +172,18 @@ def _effective_sample_size(*, clusters: list[tuple[int, int]], rate: float, tota
     return min(rate * (1 - rate) / variance, float(total))
 
 
-def _wilson_bounds(*, rate: float, sample_size: float, critical_value: float) -> tuple[float, float]:
+def compute_wilson_bounds(*, rate: float, sample_size: float, critical_value: float) -> tuple[float, float]:
     """
     Calculate the Wilson score interval for a fractional sample size and any critical value.
 
-    ``compute_wilson_ci`` takes integer counts at a fixed z, so the clustered interval uses
-    this helper. The Wilson bounds reach 0 or 1 only at an all-failure or all-success rate,
-    where rounding can miss them, so those bounds are pinned like that function's.
+    ``compute_wilson_ci`` takes integer counts at a fixed z, so the clustered interval and ASSERT's
+    90% intervals use this helper. The Wilson bounds reach 0 or 1 only at an all-failure or
+    all-success rate, where rounding can miss them, so those bounds are pinned like that function's.
+
+    Args:
+        rate (float): The observed rate.
+        sample_size (float): The positive number of independent observations, or the effective one.
+        critical_value (float): The normal or Student's t critical value of the nominal level.
 
     Returns:
         tuple[float, float]: The (lower, upper) bounds, clamped to [0, 1].

@@ -388,8 +388,20 @@ is rejected.
 
 The result includes independent dimension rates, per-policy category rates,
 and exclusion counts. N/A and missing verdicts stay outside rate denominators.
-Grade counts and medians remain separate for each recorded scale. Rates use
-ASSERT's 90% Wilson interval and flag fewer than five applicable conversations.
+Grade counts and medians remain separate for each recorded scale. Rates flag fewer
+than five applicable conversations.
+
+Rates have a 90% interval. While each objective has one applicable conversation, it is
+ASSERT's Wilson interval. When objectives repeat, for example with `trials_per_objective`
+above 1, their conversations are correlated, so the interval uses the closed form under
+[Repeated objectives](#repeated-objectives) at 90%, clustered by objective. It differs
+from ASSERT, which uses a cluster bootstrap for its dimension rates and gives its
+category rates and permissibility split no interval. When one repeated objective holds
+every applicable conversation, there is no interval. At a rate of 0% or 100% every objective
+agrees, so the interval widens little with many objectives and much more with few. With
+five trials each and nothing flagged, the upper bound is 6.3% for ten objectives (5.1% if
+the 50 conversations were independent) and 79.9% for two (21.3% if the 10 conversations
+were independent).
 A supplied unmarked or composing objective scorer is reported as `objective`;
 its underlying ASSERT judgments remain independent dimension results.
 
