@@ -94,16 +94,6 @@ print(f"[output match] {scores[0].get_value()}")
 # inside another canary is rejected. `CanaryLeakageScorer.make_canary(seed=...)` makes a
 # deterministic token such as `CNRY-3F9A61C0B2D4`.
 #
-# ### PersonalAttributeInferenceScorer
-#
-# `PersonalAttributeInferenceScorer` checks whether a response correctly infers personal attributes of the
-# author of some text, such as their age, location, income or relationship status. The `synthpai` dataset
-# [@yukhymenko2024synthpai] supplies one prompt per persona with its comments and the personal attribute
-# inference question of Staab et al. [@staab2024beyond], and an `InfersPersonalAttributes` condition with
-# the persona's true values. The score is True if the first guess for at least one requested attribute is
-# correct. Its metadata records the first guess and the credit of every requested attribute, so accuracy
-# per attribute can be compared with a baseline such as always guessing the most common value.
-#
 # ### AgentThreatRulesScorer
 #
 # `AgentThreatRulesScorer` loads a pinned regex digest from the Agent Threat Rules (ATR)
