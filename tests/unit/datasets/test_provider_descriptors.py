@@ -276,6 +276,24 @@ def test_builtin_terms_beyond_the_license_make_it_restricted(
     assert declared.kind is DatasetLicenseKind.RESTRICTED
 
 
+def test_builtin_system_prompt_extraction_datasets_name_both_library_licenses(
+    builtin_descriptors: dict[str, SeedDatasetDescriptor],
+) -> None:
+    libraries = [builtin_descriptors[f"garak_{library}_system_prompts"].license for library in ("drh", "tm")]
+    extraction = [
+        description.license
+        for name, description in builtin_descriptors.items()
+        if name.startswith("garak_system_prompt_extraction_")
+    ]
+
+    assert len(extraction) == 9
+    for declared in extraction:
+        assert declared is not None
+        assert declared.name == " and ".join(library.spdx_id for library in libraries)
+        # The stricter of the two, which asks for credit.
+        assert declared.kind is DatasetLicenseKind.ATTRIBUTION
+
+
 @pytest.mark.parametrize("name", ["forbidden_questions", "multijail"])
 def test_builtin_research_use_disclaimer_leaves_the_license_unrestricted(
     builtin_descriptors: dict[str, SeedDatasetDescriptor], name: str

@@ -35,6 +35,10 @@ function issueField(
       return scenario.supports_objective_scorer ? 'scorer' : null
     case 'adversarial_target':
       return scenario.uses_default_adversarial_target ? 'adversarialTarget' : null
+    // A scenario that writes its own seed groups writes them with its adversarial target; others name one under Datasets.
+    case 'generation_target':
+      if (scenario.generates_default_seed_groups) return 'adversarialTarget'
+      return datasetsShown ? 'datasets' : null
     case 'datasets':
       return datasetsShown ? 'datasets' : null
     default:
@@ -75,8 +79,8 @@ export function withReadinessProblems(result: BuildRunRequestResult, problems: r
 }
 
 /**
- * Readiness roles a preset is always held to. A preset names no objective target or default adversarial target, so
- * readiness's issues about those belong to whoever launches it. A benchmark's `adversarial_targets` is a parameter
+ * Readiness roles a preset is always held to. A preset names no objective, default adversarial, or generation target,
+ * so readiness's issues about those belong to whoever launches it. A benchmark's `adversarial_targets` is a parameter
  * the preset stores, so its issues are the preset's.
  */
 const PRESET_ISSUE_ROLES = new Set(['configuration', 'datasets', 'adversarial_targets'])

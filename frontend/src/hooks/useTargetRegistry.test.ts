@@ -166,6 +166,17 @@ describe('useTargetRegistry', () => {
     expect(result.current.targets).toEqual([])
   })
 
+  it('keeps the place of a target that is updated', async () => {
+    listTargets.mockResolvedValue({ items: [first, second], pagination: { limit: 200, has_more: false } })
+    const { result } = renderHook(useTargetRegistry)
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    const updatedFirst = makeTarget({ target_registry_name: 'first', identifier_hash: 'new-hash' })
+
+    act(() => result.current.rememberTarget(updatedFirst))
+
+    expect(result.current.targets).toEqual([updatedFirst, second])
+  })
+
   it.each([false, true])('ignores an older request after a full reload (failed: %s)', async (failed: boolean) => {
     let finish: (() => void) | undefined
     listTargets.mockReturnValueOnce(new Promise((resolve, reject) => {

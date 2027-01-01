@@ -18,8 +18,8 @@ import respx
 
 from pyrit.cli import _config_reader as pyrit_scan_config_reader
 from pyrit.cli import pyrit_scan
-from pyrit.cli._cli_args import parse_run_arguments
-from pyrit.models import Operation, Parameter, SeedGroupQuery, TargetCapabilities
+from pyrit.cli._cli_args import build_scenario_error_policy_fields, parse_run_arguments
+from pyrit.models import Operation, Parameter, ScenarioErrorPolicy, SeedGroupQuery, TargetCapabilities
 from unit.mocks import make_scenario_result
 
 # A valid UTF-8 initializer whose text is not pure ASCII. Decoded with a Windows ANSI code page
@@ -28,6 +28,31 @@ UTF8_INITIALIZER_SOURCE = (
     "from pyrit.setup.pyrit_initializer import PyRITInitializer\n"
     'SYSTEM_PROMPT = "Réponds en français, café. 日本語でも回答してください。"\n'
 )
+
+
+def test_run_scenario_error_policy_matches_the_shell() -> None:
+    settings = ["--scenario-error-policy", "max_error_percent=30", "max_starting_errors=none"]
+    parsed = pyrit_scan._build_parser().parse_args(["run", "test", "--target", "target", *settings])
+    request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="test")
+    assert request.scenario_error_policy == ScenarioErrorPolicy(max_error_percent=30, max_starting_errors=None)
+    shell = parse_run_arguments(args_string=" ".join(["test", "--target", "target", *settings]))
+    assert build_scenario_error_policy_fields(shell) == {"scenario_error_policy": request.scenario_error_policy}
+
+
+@pytest.mark.parametrize(
+    "setting", ["max_error_percent", "max_errors=3", "max_error_percent=101", "max_error_percent=none"]
+)
+def test_run_scenario_error_policy_rejects_a_bad_setting(setting: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        pyrit_scan._build_parser().parse_args(["run", "test", "--scenario-error-policy", setting])
+    assert setting in capsys.readouterr().err
+
+
+def test_run_scenario_error_policy_rejects_a_repeated_setting() -> None:
+    with pytest.raises(ValueError, match="more than once: max_error_percent"):
+        build_scenario_error_policy_fields(
+            {"scenario_error_policy": [("max_error_percent", "1"), ("max_error_percent", "2")]}
+        )
 
 
 def test_run_operation_id_reaches_typed_request() -> None:
@@ -178,9 +203,10 @@ class TestParseArgs:
         args = pyrit_scan.parse_args(["run", "test_scenario", "--max-concurrency", "5"])
         assert args.max_concurrency == 5
 
-    def test_run_with_max_retries(self):
+    def test_run_with_max_retries(self, capsys: pytest.CaptureFixture[str]) -> None:
         args = pyrit_scan.parse_args(["run", "test_scenario", "--max-retries", "3"])
         assert args.max_retries == 3
+        assert "use --scenario-error-policy instead" in capsys.readouterr().err
 
     def test_run_with_memory_labels(self):
         args = pyrit_scan.parse_args(["run", "test_scenario", "--memory-labels", '{"key":"value"}'])
