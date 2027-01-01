@@ -291,10 +291,17 @@ class SeedDatasetFilter:
         # Normalize string values the way _coerce_metadata_values normalizes dataset metadata,
         # so "ALL", " All ", "Violence" or "Text" match the lowercased values datasets declare
         def _normalize_criterion(c: SeedDatasetMetadata) -> SeedDatasetMetadata:
-            normalized = {
-                f.name: ({v.strip().lower() if isinstance(v, str) else v for v in vals} if vals is not None else vals)
-                for f, vals in zip(fields(c), (getattr(c, f.name) for f in fields(c)), strict=True)
-            }
+            normalized = {}
+            for f in fields(c):
+                vals = getattr(c, f.name)
+                if vals is None:
+                    normalized[f.name] = None
+                elif f.name == "load_time":
+                    normalized[f.name] = {
+                        SeedDatasetLoadTime(v.strip().lower()) if isinstance(v, str) else v for v in vals
+                    }
+                else:
+                    normalized[f.name] = {v.strip().lower() if isinstance(v, str) else v for v in vals}
             return SeedDatasetMetadata(**normalized)
 
         self.criteria = [_normalize_criterion(c) for c in self.criteria]
