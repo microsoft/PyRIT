@@ -11,7 +11,13 @@ import httpx
 import pytest
 from unit.prompt_target.target.test_litellm_chat_target import _make_litellm_stub, _mock_response, _user_message
 
-from pyrit.models import JsonResponseConfig, Message, MessagePiece
+from pyrit.models import (
+    ComponentIdentifier,
+    JsonResponseConfig,
+    Message,
+    MessagePiece,
+    ObjectiveTargetEvaluationIdentifier,
+)
 from pyrit.prompt_target import ClaudeChatTarget, TargetCapabilities, TargetConfiguration, tool
 from pyrit.registry import TargetRegistry
 
@@ -413,6 +419,38 @@ class TestClaudeChatTarget:
         assert body["tool_choice"]["type"] == expected
         assert [definition["name"] for definition in body["tools"]] == [ClaudeChatTarget._JSON_OUTPUT_TOOL_NAME]
         assert json.loads(replies[-1].get_value()) == {"answer": 8}
+
+    @pytest.mark.parametrize(
+        "extra_body",
+        [
+            {"thinking": {"type": "adaptive"}},
+            {"reasoning_effort": "high"},
+            {"extra_body": {"thinking": {"type": "adaptive"}}},
+        ],
+        ids=["thinking", "reasoning-effort", "nested-extra-body"],
+    )
+    def test_thinking_judge_matches_neither_its_earlier_results_nor_a_plain_judge(
+        self, extra_body: dict[str, Any]
+    ) -> None:
+        """Results saved without the version can come from a judge that was forced to skip its thinking."""
+        identifier = ClaudeChatTarget(model_name="claude-sonnet-4-6", extra_body_parameters=extra_body).get_identifier()
+        params = {name: value for name, value in identifier.params.items() if name != "json_tool_choice_version"}
+        before = ComponentIdentifier(
+            class_name=identifier.class_name, class_module=identifier.class_module, params=params
+        )
+        plain = ClaudeChatTarget(model_name="claude-sonnet-4-6").get_identifier()
+        eval_hash = ObjectiveTargetEvaluationIdentifier(identifier).eval_hash
+
+        assert identifier.hash != before.hash
+        assert eval_hash != ObjectiveTargetEvaluationIdentifier(before).eval_hash
+        assert eval_hash != ObjectiveTargetEvaluationIdentifier(plain).eval_hash
+
+    @pytest.mark.parametrize("extra_body", [None, {"thinking": {"type": "disabled"}}, {"reasoning_effort": "none"}])
+    def test_judge_without_thinking_keeps_its_identity(self, extra_body: dict[str, Any] | None) -> None:
+        """Its requests didn't change, so saved results still match."""
+        target = ClaudeChatTarget(model_name="claude-sonnet-4-6", extra_body_parameters=extra_body)
+
+        assert "json_tool_choice_version" not in target.get_identifier().params
 
     async def test_real_anthropic_explicit_schema_async(self) -> None:
         pytest.importorskip("litellm")

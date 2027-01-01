@@ -87,7 +87,9 @@ Without user tools, the target forces the formatting call when Claude accepts th
 Claude rejects a forced call with extended thinking, and some models always reject it.
 For those models, for models missing from LiteLLM's model map, and for any request
 that asks for thinking, Claude decides whether to call the formatter, so the reply can
-also be plain text.
+also be plain text. Anthropic documents that a forced call returns no thinking, even from
+models that think by default, such as Claude Opus 5. To let them think, pass
+`extra_body_parameters={"thinking": {"type": "adaptive"}}`.
 Explicit JSON schemas use the shared configuration/normalization path and
 LiteLLM's Anthropic adaptation. Never register the reserved formatter as a user tool.
 

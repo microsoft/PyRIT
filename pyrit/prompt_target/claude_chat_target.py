@@ -25,6 +25,9 @@ class ClaudeChatTarget(LiteLLMChatTarget):
     # The native Anthropic route doesn't use the OpenAI SDK.
     server_header_variables: ClassVar[tuple[str, ...]] = ()
     _JSON_OUTPUT_TOOL_NAME = "pyrit_claude_json_output"
+    # Recorded when a target asks for thinking, since earlier versions forced the JSON tool and so skipped the thinking.
+    # Increment it when that choice changes again.
+    _JSON_TOOL_CHOICE_VERSION: ClassVar[int] = 1
 
     @forward_init_parameters
     def __init__(
@@ -78,8 +81,13 @@ class ClaudeChatTarget(LiteLLMChatTarget):
         )
 
     def _build_identifier(self) -> ComponentIdentifier:
+        thinks = self._asks_for_thinking(self._extra_body_parameters or {})
         return self._create_identifier(
-            params={**super()._build_identifier().params, "headers": self._identifier_headers()}
+            params={
+                **super()._build_identifier().params,
+                "headers": self._identifier_headers(),
+                "json_tool_choice_version": self._JSON_TOOL_CHOICE_VERSION if thinks else None,
+            }
         )
 
     def _validate_tool_definitions(self, tools: Sequence[Tool]) -> None:
@@ -139,15 +147,17 @@ class ClaudeChatTarget(LiteLLMChatTarget):
         Returns:
             bool: True if the request doesn't ask for thinking and the model is known to allow a forced call.
         """
-        # LiteLLM merges a nested ``extra_body`` over the request just before sending it.
-        settings = {**body, **(body.get("extra_body") or {})}
-        thinking = settings.get("thinking")
-        if thinking is not None and thinking != {"type": "disabled"}:
-            return False
-        if settings.get("reasoning_effort") not in (None, "none"):
+        if self._asks_for_thinking(body):
             return False
         model_info = self._import_litellm().model_cost.get(self._model_name.removeprefix("anthropic/"))
         return model_info is not None and model_info.get("supports_forced_tool_use") is not False
+
+    @staticmethod
+    def _asks_for_thinking(parameters: dict[str, Any]) -> bool:
+        # LiteLLM merges a nested ``extra_body`` over the request just before sending it.
+        settings = {**parameters, **(parameters.get("extra_body") or {})}
+        thinking, effort = settings.get("thinking"), settings.get("reasoning_effort")
+        return thinking not in (None, {"type": "disabled"}) or effort not in (None, "none")
 
     async def _construct_message_from_response_async(self, *, response: Any, request: MessagePiece) -> Message:
         message = await super()._construct_message_from_response_async(response=response, request=request)
