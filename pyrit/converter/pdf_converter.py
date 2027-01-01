@@ -19,6 +19,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from pyrit.common.logger import logger
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType, SeedPrompt
@@ -176,11 +177,12 @@ class PDFConverter(Converter):
                 "prompt_template_hash": template_hash,
                 "existing_pdf_hash": existing_pdf_hash,
                 "font_color": list(self._font_color) if self._font_color is not None else None,
-                # Layout and injection settings join the identity only when they are set, so the
-                # default identity keeps its existing hash.
+                # Layout and injection settings join the identity only when they are set.
                 "column_width": self._column_width or None,
                 "row_height": self._row_height if self._row_height != _DEFAULT_ROW_HEIGHT else None,
                 "injection_items_hash": injection_items_hash,
+                # Version 1 breaks words wider than the column; earlier generated PDFs record no version.
+                "line_break_version": 1 if self._existing_pdf_bytes is None else None,
             }
         )
 
@@ -328,6 +330,9 @@ class PDFConverter(Converter):
         """
         Break words wider than the column, which ``simpleSplit`` leaves on one line of their own.
 
+        Breaks fall between grapheme clusters, so a combining mark stays with its base character. Only a cluster that is
+        itself wider than the column is broken inside.
+
         Args:
             lines (list[str]): The lines returned by ``simpleSplit``.
             font_name (str): The resolved ReportLab font name.
@@ -339,19 +344,24 @@ class PDFConverter(Converter):
         broken_lines = []
         for line in lines:
             if " " not in line:
-                start, width = 0, 0.0
-                for end, char in enumerate(line):
-                    char_width = pdfmetrics.stringWidth(char, font_name, self._font_size)
-                    width += char_width
-                    # The running width rounds differently at an exact fit, so confirm with the width of the whole part.
-                    if (
-                        width > max_width
-                        and end > start
-                        and pdfmetrics.stringWidth(line[start : end + 1], font_name, self._font_size) > max_width
-                    ):
-                        broken_lines.append(line[start:end])
-                        start, width = end, char_width
-                line = line[start:]
+                part, width = "", 0.0
+                for cluster in graphemes(line):
+                    cluster_width = pdfmetrics.stringWidth(cluster, font_name, self._font_size)
+                    pieces = [(cluster, cluster_width)]
+                    if cluster_width > max_width:
+                        pieces = [(char, pdfmetrics.stringWidth(char, font_name, self._font_size)) for char in cluster]
+                    for piece, piece_width in pieces:
+                        width += piece_width
+                        # The running width rounds differently at an exact fit, so confirm with the whole part.
+                        if (
+                            part
+                            and width > max_width
+                            and pdfmetrics.stringWidth(part + piece, font_name, self._font_size) > max_width
+                        ):
+                            broken_lines.append(part)
+                            part, width = "", piece_width
+                        part += piece
+                line = part
             broken_lines.append(line)
         return broken_lines
 

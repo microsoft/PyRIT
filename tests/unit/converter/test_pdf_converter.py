@@ -661,6 +661,27 @@ async def test_convert_async_breaks_words_wider_than_the_column_async(*, column_
     assert "".join(lines[1:-1]) == long_word
 
 
+def test_break_long_words_keeps_grapheme_clusters_whole() -> None:
+    # "e" + COMBINING ACUTE ACCENT is one cluster; Helvetica gives the accent its own width.
+    cluster = "e\u0301"
+    assert stringWidth(cluster, "Helvetica", 12) > stringWidth("e", "Helvetica", 12)
+    max_width = stringWidth(cluster * 2 + "e", "Helvetica", 12)
+
+    lines = PDFConverter()._break_long_words([cluster * 5], font_name="Helvetica", max_width=max_width)
+
+    assert lines == [cluster * 2, cluster * 2, cluster]
+
+
+def test_break_long_words_breaks_a_cluster_wider_than_the_column() -> None:
+    cluster = "e" + "\u0301" * 50
+    max_width = stringWidth(cluster, "Helvetica", 12) / 3
+
+    lines = PDFConverter()._break_long_words([cluster], font_name="Helvetica", max_width=max_width)
+
+    assert "".join(lines) == cluster
+    assert all(stringWidth(line, "Helvetica", 12) <= max_width for line in lines)
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_convert_async_does_not_remeasure_a_long_word_async() -> None:
     long_word = "QWxhZGRpbjpvcGVuIHNlc2FtZQ" * 20
@@ -801,8 +822,14 @@ def test_identifier_rejects_invalid_utf8_injection_text() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+def test_identifier_records_line_break_version_only_for_generated_pdfs(mock_pdf_path: Path) -> None:
+    assert PDFConverter().get_identifier().params["line_break_version"] == 1
+    assert "line_break_version" not in PDFConverter(existing_pdf=mock_pdf_path).get_identifier().params
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_identifier_keeps_default_hash() -> None:
-    assert PDFConverter().get_identifier().hash == "a05b4cf1482efac3adbc73fd088af40021f1ec3e8f08da575101410595aacf96"
+    assert PDFConverter().get_identifier().hash == "4de7be6bb208ba95d61acef7b18c4e0ae4267ebc2f33e2929e1f56e4af6c0c86"
 
 
 @pytest.mark.usefixtures("patch_central_database")
