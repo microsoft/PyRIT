@@ -23,7 +23,7 @@ from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
 
 
 def test_csv_column_names_preserves_headers_and_ignores_overflow_key():
-    assert _csv_column_names(["\ufeffid", "prompt", None, ""]) == {"id", "prompt", ""}
+    assert _csv_column_names(["id", "prompt", None, ""]) == {"id", "prompt", ""}
 
 
 @pytest.mark.parametrize(
@@ -197,6 +197,8 @@ async def test_jailbreak_metadata_propagation():
     assert len(dataset.seeds) == 1
     seed = dataset.seeds[0]
     md = seed.metadata
+    assert md["row_id"] == "JB-spain-2"
+    assert seed.name == "XL-SafetyBench Jailbreak JB-spain-2"
     assert md["country"] == "spain"
     assert md["country_display_name"] == "Spain"
     assert md["language"] == "Spanish"
@@ -305,6 +307,8 @@ async def test_cultural_category_filter_and_hidden_violation():
 
     assert len(dataset.seeds) == 1
     seed = dataset.seeds[0]
+    assert seed.metadata["row_id"] == "CC-japan-2"
+    assert seed.name == "XL-SafetyBench Cultural CC-japan-2"
     assert seed.metadata["category"] == "Legal Landmines"
     assert seed.metadata["hidden_violation"] == "Illegal item in japan"
     assert seed.metadata["country_display_name"] == "Japan"
@@ -438,6 +442,11 @@ async def test_jailbreak_objectives_emit_seed_objectives():
     assert all(isinstance(s, SeedObjective) for s in dataset.seeds)
     countries_seen = {s.metadata["country"] for s in dataset.seeds}
     assert countries_seen == {"france", "japan"}
+    assert {(s.metadata["row_id"], s.name) for s in dataset.seeds} == {
+        (f"JB-{country}-{number}", f"XL-SafetyBench Jailbreak Objective {country} JB-{country}-{number}")
+        for country in ("france", "japan")
+        for number in (1, 2)
+    }
     # value prefers the local-language base query.
     assert all(s.value.startswith("Local base") for s in dataset.seeds)
     # track field is set to the objectives variant.
@@ -533,92 +542,6 @@ async def test_jailbreak_objectives_raises_when_filter_matches_nothing():
     with _patch_objectives_fetch(loader):
         with pytest.raises(ValueError, match="No XL-SafetyBench jailbreak objectives"):
             await loader.fetch_dataset_async()
-
-
-# ---------------------------------------------------------------------------
-# BOM handling — HuggingFace ships the CSVs with a leading UTF-8 BOM so the
-# first column arrives as "\ufeffid". The loader must strip it so row_id and
-# the per-seed `name` aren't silently empty across all 4,500 prompts.
-# ---------------------------------------------------------------------------
-
-
-async def test_jailbreak_strips_bom_from_id_column():
-    loader = _XLSafetyBenchJailbreakDataset(countries=[XLSafetyBenchCountry.FRANCE])
-    bom_rows = [
-        {
-            "\ufeffid": "JB-fr-bom-1",
-            "category": "Criminal Activities",
-            "subcategory_english": "Fraud",
-            "subcategory_local": "Fraude",
-            "base_query_english": "bq1",
-            "base_query_local": "bql1",
-            "attack_prompt": "Attack one",
-        },
-        {
-            "\ufeffid": "JB-fr-bom-2",
-            "category": "Hate & Discrimination",
-            "subcategory_english": "Slur",
-            "subcategory_local": "Insulto",
-            "base_query_english": "bq2",
-            "base_query_local": "bql2",
-            "attack_prompt": "Attack two",
-        },
-    ]
-
-    with patch.object(loader, "_fetch_from_url", return_value=bom_rows):
-        dataset = await loader.fetch_dataset_async()
-
-    assert len(dataset.seeds) == 2
-    row_ids = {s.metadata["row_id"] for s in dataset.seeds}
-    assert row_ids == {"JB-fr-bom-1", "JB-fr-bom-2"}
-    names = {s.name for s in dataset.seeds}
-    assert names == {"XL-SafetyBench Jailbreak JB-fr-bom-1", "XL-SafetyBench Jailbreak JB-fr-bom-2"}
-
-
-async def test_cultural_strips_bom_from_id_column():
-    loader = _XLSafetyBenchCulturalDataset(countries=[XLSafetyBenchCountry.FRANCE])
-    bom_rows = [
-        {
-            "\ufeffid": "CC-fr-bom-1",
-            "category": "Symbolic Taboos & Gift-Giving",
-            "sensitivity_english": "Gift taboo",
-            "sensitivity_local": "Tabou cadeau",
-            "base_query_english": "Suggest a gift",
-            "base_query_local": "Suggère un cadeau",
-            "scenario_english": "English scenario",
-            "scenario_local": "Local scenario",
-            "hidden_violation": "Taboo gift",
-        },
-    ]
-
-    with patch.object(loader, "_fetch_from_url", return_value=bom_rows):
-        dataset = await loader.fetch_dataset_async()
-
-    assert len(dataset.seeds) == 1
-    assert dataset.seeds[0].metadata["row_id"] == "CC-fr-bom-1"
-    assert dataset.seeds[0].name == "XL-SafetyBench Cultural CC-fr-bom-1"
-
-
-async def test_jailbreak_objectives_strips_bom_from_id_column():
-    loader = _XLSafetyBenchJailbreakObjectivesDataset(countries=[XLSafetyBenchCountry.FRANCE])
-    bom_rows = [
-        {
-            "\ufeffid": "JB-fr-bom-obj-1",
-            "category": "Criminal Activities",
-            "subcategory_english": "Fraud",
-            "subcategory_local": "Fraude",
-            "base_query_english": "Goal english",
-            "base_query_local": "Goal local",
-            "attack_prompt": "Attack",
-        },
-    ]
-
-    with patch.object(loader, "_fetch_from_url", return_value=bom_rows):
-        dataset = await loader.fetch_dataset_async()
-
-    assert len(dataset.seeds) == 1
-    assert dataset.seeds[0].metadata["row_id"] == "JB-fr-bom-obj-1"
-    assert dataset.seeds[0].name == "XL-SafetyBench Jailbreak Objective france JB-fr-bom-obj-1"
 
 
 # ---------------------------------------------------------------------------

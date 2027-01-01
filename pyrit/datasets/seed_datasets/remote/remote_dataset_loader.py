@@ -602,7 +602,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
                             )
                         file_type = self._get_file_type(source=inner)
                         with zf.open(inner) as raw:
-                            text = io.TextIOWrapper(raw, encoding="utf-8")
+                            text = io.TextIOWrapper(raw, encoding="utf-8-sig")
                             results[inner] = cast(
                                 "list[dict[str, Any]]",
                                 self.FILE_TYPE_HANDLERS[file_type]["read"](text),
