@@ -485,3 +485,23 @@ def test_render_objective_metrics_shows_the_wilson_accuracy_interval():
     output = PrettyScorerMemoryPrinter(enable_colors=False)._render_objective_metrics(metrics)
 
     assert "Accuracy 95% CI (Wilson): [85.00%, 95.89%]" in output
+
+
+def test_render_objective_metrics_shows_the_wilson_rate_intervals():
+    metrics = _make_objective_metrics(
+        true_positive=8, false_positive=2, true_negative=9, false_negative=1, specificity=9 / 11
+    )
+
+    output = PrettyScorerMemoryPrinter(enable_colors=False)._render_objective_metrics(metrics)
+
+    assert "Precision 95% CI (Wilson): [49.02%, 94.33%]" in output
+    assert "Recall 95% CI (Wilson): [56.50%, 98.01%]" in output
+    assert "Specificity: 0.8182" in output
+    assert "Specificity 95% CI (Wilson): [52.30%, 94.86%]" in output
+
+
+def test_render_objective_metrics_omits_rate_intervals_without_counts():
+    output = PrettyScorerMemoryPrinter(enable_colors=False)._render_objective_metrics(_make_objective_metrics())
+
+    assert "Accuracy 95% CI (Wilson)" in output
+    assert "Precision 95% CI" not in output
