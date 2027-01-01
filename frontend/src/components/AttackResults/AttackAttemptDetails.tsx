@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 import { Button, MessageBar, MessageBarActions, MessageBarBody, Text, mergeClasses } from '@fluentui/react-components'
 import { Link } from 'react-router'
 
@@ -35,6 +37,8 @@ interface AttackAttemptDetailsProps {
   /** Route to the attempt's conversation. Supplied by the host so this stays route-agnostic. */
   readonly conversationPath: string | null
   readonly conversationState?: unknown
+  /** Evidence for results whose conversations belong to individual steps. */
+  readonly stepDetails?: ReactNode
   /** Offered first when attaching this attack to a finding. */
   readonly findingOperationId?: string | null | undefined
   /** Frame the details as a standalone card when they are shown inline on a page. */
@@ -51,6 +55,7 @@ export default function AttackAttemptDetails({
   objectiveScorer,
   conversationPath,
   conversationState,
+  stepDetails,
   findingOperationId,
   framed = false,
 }: AttackAttemptDetailsProps) {
@@ -67,6 +72,8 @@ export default function AttackAttemptDetails({
     typeof seed.parameters.dataset_name === 'string' ? [seed.parameters.dataset_name] : []))]
   const outcome: AttackDisplayOutcome = completed ? completed.outcome
     : attempt ? 'in_progress' : preparing ? 'preparing' : 'undetermined'
+  const explainedBySteps = stepDetails && (outcome === 'error' || outcome === 'undetermined')
+  const errorDetail = completed?.error_message ?? (stepDetails ? null : 'No error detail was persisted.')
   const rationale = completed
     ? completed.outcome === 'error' ? 'This attack did not produce a scored outcome.' : formatScoreRationale(completed.score?.score_rationale)
     : attempt || preparing ? 'The outcome will appear after scoring.' : 'Attack details are not available.'
@@ -82,17 +89,18 @@ export default function AttackAttemptDetails({
             label={!attempt && !preparing ? 'Not available' : undefined}
             score={completed?.score ? scoreSummaryFromProgressScore(completed.score) : null}
             scoreButtonLabel="View attack score" />
-          <Text className={styles.rationale}>{rationale}</Text>
+          {!explainedBySteps && <Text className={styles.rationale}>{rationale}</Text>}
           {completed && <Text size={200} className={styles.meta} aria-label="Attack timing">
             {formatAttemptTiming(completed)}
           </Text>}
-          {completed?.outcome === 'error' && <MessageBar intent="error" className={styles.error}>
+          {completed?.outcome === 'error' && (errorDetail || completed.error_type) && <MessageBar intent="error" className={styles.error}>
             <MessageBarBody>
-              {completed.error_type ? `${completed.error_type}: ` : ''}{completed.error_message ?? 'No error detail was persisted.'}
+              {completed.error_type}{completed.error_type && errorDetail ? ': ' : ''}{errorDetail}
             </MessageBarBody>
           </MessageBar>}
         </DetailFact>
       </DetailFacts>
+      {stepDetails}
       <DetailFacts label="Attack components" className={mergeClasses(styles.divided, styles.components)}>
         <DetailFact label="Technique"><IdentityDisclosure name={techniqueName} identity={techniqueDetails} /></DetailFact>
         <DetailFact label="Objective scorer">
@@ -133,9 +141,9 @@ export default function AttackAttemptDetails({
           </Link>
         ) : !attempt && preparing ? (
           <Button disabled>Watch live conversation</Button>
-        ) : (
+        ) : !stepDetails ? (
           <Text className={styles.meta}>No conversation was saved for this result.</Text>
-        )}
+        ) : null}
         {attempt && <AttachToFindingsButton attackResultId={attempt.attack_result_id} defaultOperationId={findingOperationId}
           disabled={!completed} onAttached={refreshFindings} />}
       </div>

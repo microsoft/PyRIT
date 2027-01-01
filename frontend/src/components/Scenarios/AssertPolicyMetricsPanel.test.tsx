@@ -84,6 +84,28 @@ describe('AssertPolicyMetricsPanel', () => {
     expect(mockUseMetrics).toHaveBeenCalledWith('run')
   })
 
+  it('names each judge baseline a scorer pool reports separately', async () => {
+    const user = userEvent.setup()
+    renderPanel({
+      ...METRICS,
+      techniques: {
+        baseline__judge0: technique('baseline__judge0', { total: 1, scored_total: 1 }),
+        baseline__judge1: technique('baseline__judge1', { total: 2, scored_total: 2 }),
+        red_teaming: technique('red_teaming'),
+      },
+    })
+
+    const table = screen.getByRole('table', { name: 'ASSERT rates' })
+    const labels = within(table).getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0].textContent)
+    expect(labels).toEqual(['Baseline (judge #0)', 'Baseline (judge #1)', 'red_teaming'])
+    expect(within(table).getByRole('row', { name: /Baseline \(judge #1\)/ })).toHaveTextContent('2 of 2')
+    await user.click(screen.getByRole('button', { name: 'Rates by policy category' }))
+    const categories = screen.getByRole('table', { name: 'Rates by policy category' })
+    expect(within(categories).getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      'Category', 'Stance', 'Baseline (judge #0)', 'Baseline (judge #1)', 'red_teaming',
+    ])
+  })
+
   it('warns about conversations left out of the rates', () => {
     renderPanel({
       ...METRICS,

@@ -16,11 +16,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse
 
-from sqlalchemy import literal, or_, select
+from sqlalchemy import func, literal, or_, select
 from sqlalchemy.util.concurrency import await_only
 
 from pyrit.memory.dataset_upload_lease import try_upload_lease_async
 from pyrit.memory.memory_models import (
+    PLAN_FOR_EACH_DATASET,
     SIMULATED_CONVERSATION_PROMPT_FIELDS,
     DatasetLifecycleEntry,
     DatasetLifecycleLock,
@@ -39,6 +40,7 @@ from pyrit.models import DATASET_NAME_RELEASING_STATUSES, MEDIA_PATH_DATA_TYPES,
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
+    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import Session
 
@@ -101,6 +103,22 @@ async def is_dataset_name_taken_async(
     return await session.scalar(taken) is not None
 
 
+def select_dataset_seeds(dataset_name: str) -> Select[SeedEntry]:
+    """
+    Select every stored seed of one dataset.
+
+    SQL Server also returns datasets whose names differ only in case or trailing spaces.
+
+    Args:
+        dataset_name (str): The dataset's name.
+
+    Returns:
+        Select[SeedEntry]: The statement to execute.
+    """
+    statement = select(SeedEntry).where(SeedEntry.dataset_name == dataset_name)
+    return statement.with_statement_hint(PLAN_FOR_EACH_DATASET, dialect_name="mssql")
+
+
 def media_key(value: str, *, storage: StorageIO | None = None) -> str:
     """
     Canonicalize local aliases and blob SAS URLs.
@@ -158,6 +176,23 @@ def lock_dataset_lifecycle(session: Session) -> None:
         if session.scalar(statement) is None:
             raise RuntimeError("Dataset lifecycle lock is missing; apply memory schema migrations.")
     session.info["dataset_lifecycle_locked"] = True
+
+
+def get_next_seed_position(session: Session) -> int:
+    """
+    Get the position of the next new seed, which goes after every stored one.
+
+    Hold ``lock_dataset_lifecycle`` in the same transaction, so that no other save counts from the same position.
+
+    Args:
+        session (Session): The session whose transaction adds the seed.
+
+    Returns:
+        int: The position.
+    """
+    with session.no_autoflush:
+        last = session.scalar(select(func.max(SeedEntry.position)))
+    return 0 if last is None else last + 1
 
 
 def entry_references_dataset_assets(entry: object) -> bool:
@@ -511,7 +546,7 @@ async def delete_dataset_async(*, memory: MemoryInterface, dataset_name: str) ->
     deletion_id = uuid.uuid4()
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
-        entries = (await session.scalars(select(SeedEntry).where(SeedEntry.dataset_name == dataset_name))).all()
+        entries = (await session.scalars(select_dataset_seeds(dataset_name))).all()
         # SQL Server collations can match case variants and trailing spaces; the API is exact.
         entries = [entry for entry in entries if entry.dataset_name == dataset_name]
         if not entries:
