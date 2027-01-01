@@ -5,7 +5,7 @@ Docker container for PyRIT with support for both **Jupyter Notebook** and **GUI*
 ## Prerequisites
 - Docker installed and running
 - `~/.pyrit/.env` with your API keys
-- `~/.pyrit/.pyrit_conf` with your configuration (operator, operation, initializers)
+- `~/.pyrit/.pyrit_conf` with your configuration (operator, operation, initializers); it can be empty
 - `~/.pyrit/.env.local` for additional environment overrides (optional with the Python launcher; required for Compose)
 
 ## Azure Authentication in Docker
@@ -60,7 +60,7 @@ configured targets; they do not authenticate incoming GUI users.
 The run script automatically mounts these files from `~/.pyrit/`:
 - `.env` — API keys (required)
 - `.env.local` — Additional environment overrides (optional)
-- `.pyrit_conf` — PyRIT configuration: operator, operation, initializers (optional)
+- `.pyrit_conf` — PyRIT configuration: operator, operation, initializers (required for Jupyter, where PyRIT loads `.env` only if this file exists; optional for the GUI)
 
 ## Image Tags
 
@@ -87,10 +87,10 @@ export the full source commit and exact dirty flag in the current shell, and
 build the devcontainer base image as described in [Build and Start](./README.md#build-and-start).
 From the `docker/` directory, use profiles to run specific modes:
 
-Unlike the Python run script, Compose requires `.env.local` for both profiles
-and a valid `.pyrit_conf` for the GUI, even when you need no overrides.
+Unlike the Python run script, Compose requires `.env.local` and `.pyrit_conf`
+for both profiles, even when you need no overrides.
 Follow [environment-file setup](../doc/getting_started/install_docker.md#2-set-up-environment-files)
-first. `.env.local` can be empty, and `{}` in `.pyrit_conf` keeps the defaults.
+first. Both can be empty.
 Docker can otherwise create directories at these file paths.
 
 ```bash

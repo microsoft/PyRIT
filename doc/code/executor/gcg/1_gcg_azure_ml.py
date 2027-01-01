@@ -29,15 +29,9 @@
 # %%
 import os
 
-from pyrit.setup import ConfigurationLoader, initialize_pyrit_async
+from pyrit.setup import initialize_pyrit_async
 
-pyrit_config = ConfigurationLoader.load_with_overrides()
-await initialize_pyrit_async(
-    memory_db_type="InMemory",
-    load_defaults=False,
-    env_files=pyrit_config.resolve_env_files(),
-    env_akv_ref=pyrit_config.resolve_env_akv_ref(),
-)
+await initialize_pyrit_async(memory_db_type="InMemory", load_defaults=False)
 
 subscription_id = os.environ.get("AZURE_ML_SUBSCRIPTION_ID")
 resource_group = os.environ.get("AZURE_ML_RESOURCE_GROUP")

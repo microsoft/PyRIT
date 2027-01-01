@@ -1,0 +1,3 @@
+# The partner integration tests read this file instead of ~/.pyrit/.pyrit_conf, so a developer's own settings can't change them.
+# It keeps every default, including loading ~/.pyrit/.env and ~/.pyrit/.env.local.
+{}

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from pyrit.cli._config_reader import DEFAULT_SERVER_STARTUP_TIMEOUT
+from pyrit.cli._config_reader import DEFAULT_SERVER_STARTUP_TIMEOUT, default_config_exists
 from pyrit.common.authentication import should_default_to_local_authentication
 
 if TYPE_CHECKING:
@@ -827,6 +827,13 @@ class ServerLauncher:
         _logger.info("Launching pyrit_backend: %s", " ".join(plan.command))
 
         print(f"Starting server at {plan.base_url}...")
+        # Imported here because the module creates PyRIT's data folder, which other client commands don't need
+        from pyrit.common.path import describe_unread_environment_files
+
+        has_config = config_file is not None or bool(os.getenv("PYRIT_CONFIG_FILE")) or default_config_exists()
+        if not has_config and (notice := describe_unread_environment_files()):
+            # The backend's own output goes to a log file, so say this here too
+            print(f"WARNING: {notice}")
         sys.stdout.flush()
 
         # The backend is detached and outlives this process, so it must not inherit

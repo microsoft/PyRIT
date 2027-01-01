@@ -14,8 +14,8 @@ from pyrit.common.random_context import configure_random_seed
 from pyrit.memory import AzureSQLMemory, CentralMemory, MemoryInterface, SQLiteMemory
 from pyrit.setup.environment_loading import (
     load_environment_async,
-    load_environment_files,
     validate_env_akv_strict,
+    warn_about_unread_environment_files,
 )
 from pyrit.setup.finding_fields import reset_active_finding_fields
 
@@ -28,8 +28,6 @@ IN_MEMORY = "InMemory"
 SQLITE = "SQLite"
 AZURE_SQL = "AzureSQL"
 MemoryDatabaseType = Literal["InMemory", "SQLite", "AzureSQL"]
-
-_load_environment_files = load_environment_files
 
 
 def validate_reinitialization_memory(*, memory_db_type: str, environment: dict[str, str]) -> MemoryInterface | None:
@@ -181,50 +179,64 @@ async def _execute_initializers_async(
 async def initialize_pyrit_async(
     memory_db_type: MemoryDatabaseType | str,
     *,
+    config_file: str | pathlib.Path | None = None,
     initialization_scripts: Sequence[str | pathlib.Path] | None = None,
     initializers: Sequence["PyRITInitializer"] | None = None,
     load_defaults: bool = True,
     env_files: Sequence[pathlib.Path] | None = None,
     env_akv_ref: Sequence[str] | None = None,
-    env_akv_strict: bool = True,
-    silent: bool = False,
+    env_akv_strict: bool | None = None,
+    silent: bool | None = None,
     seed: int | None = None,
     raise_on_initializer_error: bool = True,
     **memory_instance_kwargs: Any,
 ) -> None:
     """
-    Initialize PyRIT with the provided memory instance and loads environment files.
+    Initialize PyRIT from its configuration file and the arguments passed here.
+
+    PyRIT reads ``~/.pyrit/.pyrit_conf`` if it exists, or the file named by ``config_file``. That file says where
+    environment variables come from: ``~/.pyrit/.env`` and ``~/.pyrit/.env.local``, unless it says otherwise.
+    Without a configuration file, nothing in ``~/.pyrit`` is read, and PyRIT uses the process environment.
+    An argument passed here always wins over the same setting in the file.
 
     Args:
         memory_db_type (MemoryDatabaseType): The MemoryDatabaseType string literal which indicates the memory
             instance to use for central memory. Options include "InMemory", "SQLite", and "AzureSQL".
+            The configuration file's own ``memory_db_type`` is not used.
+        config_file (str | pathlib.Path | None): The configuration file to use instead of
+            ``~/.pyrit/.pyrit_conf``. It must exist.
         initialization_scripts (Sequence[str | pathlib.Path] | None): Optional sequence of local Python script paths
             that define PyRITInitializer subclasses. Every initializer subclass defined in each file is loaded and
             executed. Loading is handled by the InitializerRegistry.
         initializers (Sequence[PyRITInitializer] | None): Optional sequence of PyRITInitializer instances
             to execute directly. These provide type-safe, validated configuration with clear documentation.
-        load_defaults (bool): If True (default) AND the caller supplies neither ``initializers`` nor
-            ``initialization_scripts``, a default initializer set is run so a bare
+            Passing this or ``initialization_scripts`` replaces the configuration file's initializers and scripts.
+            Pass ``[]`` to run the default initializer set below instead of the file's.
+        load_defaults (bool): If True (default) AND neither the caller nor the configuration file supplies
+            initializers or scripts, a default initializer set is run so a bare
             ``initialize_pyrit_async(...)`` yields a usable environment: the core attack-technique catalog
             (``TechniqueInitializer``, populating the AttackTechniqueRegistry) plus the available default
             targets (``TargetInitializer``, registering whatever endpoints are configured via env vars).
-            Supplying any initializer or script means the caller owns setup, so the defaults are skipped;
-            set this to False to also skip them on a bare call (e.g. to start from an empty state). Only the
+            Supplying any initializer or script, here or in the file, skips these defaults. Set this to False to
+            skip both them and the file's initializers (e.g. to start from an empty state). Only the
             ``core`` techniques and ``default`` targets are loaded — ``extra`` / per-source technique groups
             and ``scorer`` target variants remain opt-in.
         env_files (Sequence[pathlib.Path] | None): Optional sequence of environment file paths to load
             in order. Ordinary files fill missing process values; files named ``.env.local`` override.
-            If omitted, PyRIT auto-discovers supported ``.env`` and ``.env.local`` files.
+            Passing this or ``env_akv_ref`` replaces both settings of the configuration file; ``[]`` loads none.
         env_akv_ref (Sequence[str] | None): Optional zero-or-one-item sequence containing an Azure Key Vault
             URL whose secret value is a bootstrap dotenv document. The document fills missing process values
             and supports complete-value references to scalar secrets. Requires ``azure-keyvault-secrets``.
-        env_akv_strict (bool): If True, reject malformed bootstrap entries and Key Vault reference
+            ``~/.pyrit/.env.local`` still overrides it when there is a configuration file.
+        env_akv_strict (bool | None): If True, reject malformed bootstrap entries and Key Vault reference
             syntax. If False, warn and skip those entries. Operational Key Vault failures always raise.
-        silent (bool): If True, suppresses print statements about environment file loading and
-            schema migration. Defaults to False.
+            Defaults to None: the configuration file's value, or True.
+        silent (bool | None): If True, suppresses print statements about configuration and environment file
+            loading and schema migration. Defaults to None: the configuration file's value, or False.
         seed (int | None): Optional root seed for deterministic converter operations. Converters derive
             independent named child streams automatically. Initialize PyRIT before constructing components
             whose defaults are selected randomly. This does not control remote model output.
+            Defaults to None: the configuration file's value, or no seed.
         raise_on_initializer_error (bool): If True, raise when loading or executing an initializer fails.
             If False, log each failure and continue with the remaining initializers. Defaults to True.
         **memory_instance_kwargs (Any | None): Additional keyword arguments to pass to the memory instance.
@@ -233,9 +245,75 @@ async def initialize_pyrit_async(
 
     Raises:
         TypeError: If ``env_akv_strict`` is not a bool or seed is not an int or None.
-        ValueError: If an unsupported memory_db_type is provided or env_files contains non-existent files.
+        FileNotFoundError: If ``config_file`` does not exist.
+        ValueError: If an unsupported memory_db_type is provided, the configuration file is invalid, or
+            env_files contains non-existent files.
     """
-    validate_env_akv_strict(env_akv_strict=env_akv_strict)
+    # Imported here because the loader imports this module
+    from pyrit.setup.configuration_loader import ConfigurationLoader
+
+    if env_akv_strict is not None:
+        validate_env_akv_strict(env_akv_strict=env_akv_strict)
+    config = await asyncio.to_thread(
+        ConfigurationLoader._load_for_caller,
+        config_file=config_file,
+        env_files=env_files,
+        env_akv_ref=env_akv_ref,
+        env_akv_strict=env_akv_strict,
+        silent=silent,
+        seed=seed,
+    )
+    if config is not None:
+        await config._initialize_for_caller_async(
+            memory_db_type=memory_db_type,
+            initializers=initializers,
+            initialization_scripts=initialization_scripts,
+            load_defaults=load_defaults,
+            raise_on_initializer_error=raise_on_initializer_error,
+            memory_instance_kwargs=memory_instance_kwargs,
+        )
+        return
+
+    if env_files is None:
+        warn_about_unread_environment_files(uses_key_vault=bool(env_akv_ref), silent=bool(silent))
+    await _initialize_async(
+        memory_db_type=memory_db_type,
+        initialization_scripts=initialization_scripts,
+        initializers=initializers,
+        load_defaults=load_defaults,
+        env_files=env_files or [],
+        env_akv_ref=env_akv_ref,
+        env_akv_strict=True if env_akv_strict is None else env_akv_strict,
+        silent=bool(silent),
+        seed=seed,
+        raise_on_initializer_error=raise_on_initializer_error,
+        memory_instance_kwargs=memory_instance_kwargs,
+    )
+
+
+async def _initialize_async(
+    *,
+    memory_db_type: MemoryDatabaseType | str,
+    initialization_scripts: Sequence[str | pathlib.Path] | None,
+    initializers: Sequence["PyRITInitializer"] | None,
+    load_defaults: bool,
+    env_files: Sequence[pathlib.Path] | None,
+    env_akv_ref: Sequence[str] | None,
+    env_akv_strict: bool,
+    silent: bool,
+    seed: int | None,
+    raise_on_initializer_error: bool,
+    memory_instance_kwargs: dict[str, Any],
+) -> None:
+    """
+    Initialize PyRIT with settings that are already resolved, without looking for a configuration file.
+
+    The arguments mean what they do for ``initialize_pyrit_async``, except that ``env_files=None`` loads the
+    default environment files.
+
+    Raises:
+        ValueError: If a setting is invalid.
+    """
     await load_environment_async(
         env_akv_ref=env_akv_ref, env_files=env_files, env_akv_strict=env_akv_strict, silent=silent
     )

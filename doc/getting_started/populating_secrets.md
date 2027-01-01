@@ -1,6 +1,6 @@
 # Populating Secrets
 
-PyRIT loads API credentials from environment variables or `.env` files. This page shows how to set up your `.env` file with credentials for your AI provider.
+PyRIT loads API credentials from environment variables or `.env` files. This page shows how to set up your `.env` file with credentials for your AI provider, and the `.pyrit_conf` file that tells PyRIT to load it.
 
 ```{tip}
 For the full configuration story — including `.env.local` overrides, custom env file paths, and environment variable precedence — see the [Configuration File](./pyrit_conf.md) guide.
@@ -9,15 +9,18 @@ For the full configuration story — including `.env.local` overrides, custom en
 ## Creating Your .env File
 
 ```{tip}
-**Using Docker?** Create and edit `~/.pyrit/.env` on your **host** machine — the Docker Compose setup automatically mounts it into the container. You don't need to run these commands inside the container.
+**Using Docker?** Create and edit these files on your **host** machine — the Docker Compose setup automatically mounts them into the container. You don't need to run these commands inside the container.
 ```
 
-1. Create the PyRIT config directory and copy the example file:
+1. Create the PyRIT config directory, copy the example file, and create a configuration file:
 
 ```bash
 mkdir -p ~/.pyrit
 cp .env_example ~/.pyrit/.env
+touch ~/.pyrit/.pyrit_conf
 ```
+
+PyRIT loads `~/.pyrit/.env` only when `~/.pyrit/.pyrit_conf` exists. That file can be empty. In PowerShell, create it with `New-Item ~/.pyrit/.pyrit_conf`.
 
 2. Edit `~/.pyrit/.env` and fill in the credentials for your provider:
 

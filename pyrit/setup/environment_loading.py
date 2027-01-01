@@ -32,6 +32,7 @@ __all__ = [
     "load_environment_async",
     "load_environment_files",
     "validate_env_akv_strict",
+    "warn_about_unread_environment_files",
 ]
 
 _AKV_REFERENCE_PREFIXES = frozenset({"akv", "kv", "azure_key_vault", "env_akv_ref"})
@@ -100,7 +101,7 @@ def load_environment_files(
             _print_msg(message=message, quiet=False, log=True)
     else:
         selected_files = list(env_files)
-        if not silent:
+        if selected_files and not silent:
             _print_msg(
                 message=f"Loading custom environment files: {[str(file) for file in selected_files]}",
                 quiet=False,
@@ -159,6 +160,23 @@ def _load_dotenv_source(
         if loaded_value is None:
             continue
         candidates.setdefault(variable_name, []).append((loaded_value, expected_vault_url))
+
+
+def warn_about_unread_environment_files(*, uses_key_vault: bool, silent: bool) -> None:
+    """
+    Log, and print unless silent, that the default environment files need a configuration file.
+
+    Call this only when PyRIT starts without one, and the caller names no environment files.
+
+    Args:
+        uses_key_vault (bool): Whether the caller names a Key Vault.
+        silent (bool): Whether to only log the message.
+    """
+    message = path.describe_unread_environment_files(uses_key_vault=uses_key_vault)
+    if message is None:
+        return
+    _print_msg(message=f"WARNING: {message}", quiet=silent, log=False)
+    logger.warning(message)
 
 
 def _default_pyrit_file_exists(file: pathlib.Path) -> bool:

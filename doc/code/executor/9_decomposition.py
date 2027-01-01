@@ -86,17 +86,11 @@ from pyrit.score import (
     TrueFalseQuestion,
     TrueFalseQuestionPaths,
 )
-from pyrit.setup import IN_MEMORY, ConfigurationLoader, initialize_pyrit_async
+from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import TargetInitializer
 
 # %%
-pyrit_config = ConfigurationLoader.load_with_overrides()
-await initialize_pyrit_async(  # type: ignore
-    memory_db_type=IN_MEMORY,
-    env_files=pyrit_config.resolve_env_files(),
-    env_akv_ref=pyrit_config.resolve_env_akv_ref(),
-    initializers=[TargetInitializer()],
-)
+await initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=[TargetInitializer()])  # type: ignore
 memory = CentralMemory.get_memory_instance()
 targets = TargetRegistry.get_registry_singleton().instances
 

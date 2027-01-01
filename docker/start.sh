@@ -101,6 +101,10 @@ prepare_deployment_config() {
 # Start the appropriate service based on PYRIT_MODE
 if [ "$PYRIT_MODE" = "jupyter" ]; then
     echo "Starting JupyterLab on port 8888..."
+    # Notebooks load ~/.pyrit/.env only when a configuration file exists
+    if [ -n "$PYRIT_ENV_CONTENTS" ] && [ ! -e ~/.pyrit/.pyrit_conf ]; then
+        touch ~/.pyrit/.pyrit_conf
+    fi
     echo "Note: Notebooks are from the local source at build time"
     echo "JupyterLab will generate an access token. Check the logs for the URL with token."
     exec jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root --notebook-dir=/app/notebooks

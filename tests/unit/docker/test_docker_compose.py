@@ -32,3 +32,13 @@ def test_gui_compose_explicitly_selects_local_authentication() -> None:
     compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
 
     assert "PYRIT_AUTH_MODE=local" in compose["services"]["pyrit-gui"]["environment"]
+
+
+@pytest.mark.parametrize("service", ["pyrit-gui", "pyrit-jupyter"])
+def test_compose_mounts_the_configuration_file_with_the_environment_files(service: str) -> None:
+    """PyRIT loads the environment files only when a configuration file exists."""
+    compose_path = Path(__file__).resolve().parents[3] / "docker" / "docker-compose.yaml"
+    compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+
+    mounts = {volume.split(":")[0] for volume in compose["services"][service]["volumes"]}
+    assert {"~/.pyrit/.env", "~/.pyrit/.env.local", "~/.pyrit/.pyrit_conf"} <= mounts

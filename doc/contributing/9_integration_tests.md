@@ -2,7 +2,7 @@
 
 Integration testing is often optional, but is important for us to test interaction with other systems (and in our terminology this is also lumped with end-to-end tests). These tests are found in the `tests/integration` directory.
 
-Unlike unit tests, these tests can use real secrets. To test locally, these secrets should be configured as usual and it will make use of your `.env`.
+Unlike unit tests, these tests can use real secrets. To test locally, these secrets should be configured as usual and it will make use of your `~/.pyrit/.env` and `~/.pyrit/.env.local`. The tests and the notebooks they run read `tests/integration/pyrit_conf.yaml` instead of your `~/.pyrit/.pyrit_conf`, so your own settings don't change them.
 
 These are tested regularly by the PyRIT team but not necessarily run every pull request. Here are some general guidelines.
 

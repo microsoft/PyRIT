@@ -104,8 +104,10 @@ def _validate_configuration_content(content: str) -> None:
         yaml_data = safe_load_yaml(content)
     except yaml.YAMLError as exc:
         raise ValueError(f"Invalid YAML configuration: {exc}") from exc
+    if yaml_data is None:
+        return
     if not isinstance(yaml_data, dict):
-        raise ValueError("Configuration content must be a non-empty YAML mapping.")
+        raise ValueError("Configuration content must be a YAML mapping.")
     try:
         ConfigurationLoader.from_dict(yaml_data)
     except (TypeError, ValueError) as exc:

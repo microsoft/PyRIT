@@ -48,6 +48,11 @@ class ConfigError(Exception):
     """
 
 
+def default_config_exists() -> bool:
+    """Return whether ``~/.pyrit/.pyrit_conf`` exists."""
+    return _DEFAULT_CONFIG_FILE.exists()
+
+
 def _resolve_config_paths(*, config_file: Path | None) -> list[Path]:
     """
     Return the config files to load, in layering order.
@@ -62,7 +67,7 @@ def _resolve_config_paths(*, config_file: Path | None) -> list[Path]:
         ConfigError: If *config_file* is provided but does not exist.
     """
     paths: list[Path] = []
-    if _DEFAULT_CONFIG_FILE.exists():
+    if default_config_exists():
         paths.append(_DEFAULT_CONFIG_FILE)
     if config_file is not None:
         if not config_file.exists():

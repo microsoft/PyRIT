@@ -13,6 +13,7 @@ import os
 import tempfile
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -31,7 +32,8 @@ os.environ["RETRY_WAIT_MAX_SECONDS"] = "1"
 @pytest.fixture(scope="session", autouse=True)
 def _initialize_pyrit():
     """Initialize PyRIT with in-memory database once per test session."""
-    asyncio.run(initialize_pyrit_async(memory_db_type=IN_MEMORY))
+    config_file = Path(__file__).parent / "pyrit_conf.yaml"
+    asyncio.run(initialize_pyrit_async(memory_db_type=IN_MEMORY, config_file=config_file))
 
 
 @pytest.fixture(autouse=True)

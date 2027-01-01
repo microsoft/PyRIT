@@ -23,12 +23,15 @@ from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import ExceptionContext, ExecutionContext
 from sqlalchemy.pool import ConnectionPoolEntry, Pool
 
+from pyrit.cli import _config_reader
+from pyrit.common import path
 from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, SQLiteMemory, migration
 from pyrit.models import SeedDataset
 from pyrit.prompt_target import configure_target_health_checks
 from pyrit.prompt_target.common import target_health
+from pyrit.setup import configuration_loader
 from pyrit.setup.finding_fields import reset_active_finding_fields
 from test_support.async_fixture_errors import pytest_fixture_setup  # noqa: F401
 from test_support.fixtures import use_sqlite_memory
@@ -123,6 +126,20 @@ def _note_sqlite_busy_wait(context: ExceptionContext) -> None:
             f"SQLite returned SQLITE_BUSY after {time.monotonic() - started:.2f} s. A wait near the busy "
             "timeout means that another connection kept the lock. A wait near 0 s means that SQLite did not wait."
         )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _configuration_directory(tmp_path_factory: pytest.TempPathFactory) -> Generator[None, None, None]:
+    """Point PyRIT at an empty configuration directory, so that no test reads the developer's own files."""
+    directory = tmp_path_factory.mktemp("pyrit_configuration")
+    config_path = directory / path.DEFAULT_CONFIG_FILENAME
+    with (
+        patch.object(path, "CONFIGURATION_DIRECTORY_PATH", directory),
+        patch.object(path, "DEFAULT_CONFIG_PATH", config_path),
+        patch.object(configuration_loader, "DEFAULT_CONFIG_PATH", config_path),
+        patch.object(_config_reader, "_DEFAULT_CONFIG_FILE", config_path),
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)

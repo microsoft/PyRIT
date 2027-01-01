@@ -13,7 +13,7 @@ import pytest
 from azure.storage.blob import ContainerClient
 from pydantic import ValidationError
 
-from pyrit.common.path import CONFIGURATION_DIRECTORY_PATH
+from pyrit.common import path
 from pyrit.models.catalog import (
     ComponentRecipe,
     RegistryRecipeKind,
@@ -55,7 +55,7 @@ class TestRegistryRecipeStorageSource:
     def test_default_source_is_under_the_pyrit_configuration_directory(self) -> None:
         storage = RegistryRecipeStorage(kind=RegistryRecipeKind.SCORERS)
 
-        assert storage.display_source == str(CONFIGURATION_DIRECTORY_PATH / "registry_recipes" / "scorers")
+        assert storage.display_source == str(path.CONFIGURATION_DIRECTORY_PATH / "registry_recipes" / "scorers")
 
     def test_blob_source_adds_the_folder_and_keeps_the_sas_token(self) -> None:
         source = "https://account.blob.core.windows.net/recipes/team?sp=rl&sig=secret"

@@ -10,23 +10,29 @@ from YAML files and initializes PyRIT accordingly.
 
 import asyncio
 import copy
+import logging
 import math
 import os
 import pathlib
 from collections.abc import Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import yaml
 
-from pyrit.common import YamlLoadable, verify_and_resolve_path
+from pyrit.common import YamlLoadable, print_deprecation_message, verify_and_resolve_path
 from pyrit.common.path import DEFAULT_CONFIG_PATH
 from pyrit.common.text_helper import is_non_empty_string
 from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.models import FindingFields, class_name_to_snake_case
 from pyrit.models.catalog import ServerCredential
-from pyrit.setup.environment_loading import _default_pyrit_file_exists, validate_env_akv_strict
-from pyrit.setup.initialization import AZURE_SQL, IN_MEMORY, SQLITE, initialize_pyrit_async, reinitialize_pyrit_async
+from pyrit.setup.environment_loading import (
+    _default_pyrit_file_exists,
+    _print_msg,
+    validate_env_akv_strict,
+    warn_about_unread_environment_files,
+)
+from pyrit.setup.initialization import AZURE_SQL, IN_MEMORY, SQLITE, _initialize_async, reinitialize_pyrit_async
 
 if TYPE_CHECKING:
     from pyrit.registry import InitializerRegistry
@@ -38,9 +44,7 @@ if TYPE_CHECKING:
 YamlPrimitive = str | int | float | bool | None
 YamlValue = YamlPrimitive | list["YamlValue"] | dict[str, "YamlValue"]
 
-
-class _RemovedConfigurationOptionError(ValueError):
-    """Raised when a configuration contains an option removed at the v1 boundary."""
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -226,7 +230,7 @@ class ConfigurationLoader(YamlLoadable):
 
         Raises:
             ValueError: If concurrency or source paths are invalid.
-            TypeError: If a boolean option, operator, or operation has the wrong type.
+            TypeError: If a setting has the wrong type.
         """
         if type(self.max_concurrent_scenario_runs) is not int or self.max_concurrent_scenario_runs < 1:
             raise ValueError("max_concurrent_scenario_runs must be a positive integer.")
@@ -238,6 +242,14 @@ class ConfigurationLoader(YamlLoadable):
         for name, value in (("operator", self.operator), ("operation", self.operation)):
             if value is not None and not isinstance(value, str):
                 raise TypeError(f"{name} must be a string or None.")
+        if not isinstance(self.memory_db_type, str):
+            raise TypeError("memory_db_type must be a string.")
+        if not isinstance(self.initializers, list):
+            raise TypeError("initializers must be a list.")
+        if not isinstance(self.silent, bool):
+            raise TypeError("silent must be a bool.")
+        if self.seed is not None and type(self.seed) is not int:
+            raise TypeError("seed must be an int or None.")
         validate_env_akv_strict(env_akv_strict=self.env_akv_strict)
         if not isinstance(self.enable_live_reinitialization, bool):
             raise TypeError("enable_live_reinitialization must be a bool.")
@@ -380,9 +392,7 @@ class ConfigurationLoader(YamlLoadable):
 
         if normalized not in self._MEMORY_DB_TYPE_MAP:
             valid_types = list(self._MEMORY_DB_TYPE_MAP.keys())
-            raise ValueError(
-                f"Invalid memory_db_type '{self.memory_db_type}'. Must be one of: {', '.join(valid_types)}"
-            )
+            raise ValueError(f"Invalid memory_db_type. Must be one of: {', '.join(valid_types)}")
 
         # Store normalized snake_case value
         self.memory_db_type = normalized
@@ -395,7 +405,7 @@ class ConfigurationLoader(YamlLoadable):
 
         Raises:
             ValueError: If an initializer entry is missing a 'name' field or has an invalid type.
-            TypeError: If an entry's 'background' is not a boolean.
+            TypeError: If an entry's 'background' or 'args' has the wrong type.
         """
         normalized: list[InitializerConfig] = []
         for entry in self.initializers:
@@ -405,12 +415,18 @@ class ConfigurationLoader(YamlLoadable):
                 normalized.append(InitializerConfig(name=name))
             elif isinstance(entry, dict):
                 # Dict entry: name and optional args
-                if "name" not in entry:
-                    raise ValueError(f"Initializer configuration must have a 'name' field. Got: {entry}")
+                if not isinstance(entry.get("name"), str):
+                    # Name only the fields: an argument's value can be a secret
+                    fields_found = ", ".join(str(key) for key in entry) or "none"
+                    raise ValueError(
+                        f"Initializer configuration must have a 'name' field that is a string. Fields: {fields_found}"
+                    )
                 name = class_name_to_snake_case(entry["name"])
                 background = entry.get("background")
                 if background is not None and not isinstance(background, bool):
                     raise TypeError(f"Initializer '{name}': 'background' must be a bool.")
+                if not isinstance(entry.get("args"), dict | None):
+                    raise TypeError(f"Initializer '{name}': 'args' must be a mapping.")
                 normalized.append(
                     InitializerConfig(
                         name=name,
@@ -478,8 +494,7 @@ class ConfigurationLoader(YamlLoadable):
             A new ConfigurationLoader instance.
 
         Raises:
-            _RemovedConfigurationOptionError: If the removed ``scenario`` block is present.
-            ValueError: If ``extensions`` is present but not a dict.
+            ValueError: If the removed ``scenario`` block is present, or ``extensions`` is not a dict.
         """
         return cls._parse_layer(data=data).configuration
 
@@ -495,13 +510,12 @@ class ConfigurationLoader(YamlLoadable):
             _ConfigurationLayer: The validated value and its merge provenance.
 
         Raises:
-            _RemovedConfigurationOptionError: If the removed ``scenario`` block is present.
-            ValueError: If ``extensions`` is present but invalid.
+            ValueError: If the removed ``scenario`` block is present, or ``extensions`` is invalid.
         """
         if not isinstance(data, dict):
             raise ValueError("Configuration must be a YAML mapping.")
         if "scenario" in data:
-            raise _RemovedConfigurationOptionError(
+            raise ValueError(
                 "The 'scenario' configuration block is no longer supported. "
                 "Pass the scenario name positionally and its parameters as CLI flags."
             )
@@ -536,6 +550,23 @@ class ConfigurationLoader(YamlLoadable):
         )
 
     @classmethod
+    def from_yaml_file(cls, file: pathlib.Path | str) -> "ConfigurationLoader":
+        """
+        Load a configuration file. An empty file is valid and changes nothing.
+
+        Args:
+            file (pathlib.Path | str): The configuration file.
+
+        Returns:
+            ConfigurationLoader: The configuration.
+
+        Raises:
+            FileNotFoundError: If the file does not exist.
+            ValueError: If the file is invalid. The error names the file.
+        """
+        return cls._load_layer_from_yaml_file(file=file).configuration
+
+    @classmethod
     def _load_layer_from_yaml_file(cls, *, file: pathlib.Path | str) -> _ConfigurationLayer:
         """
         Load a configuration layer from YAML without attaching merge state to its value.
@@ -547,16 +578,26 @@ class ConfigurationLoader(YamlLoadable):
             _ConfigurationLayer: The validated value and its merge provenance.
 
         Raises:
-            ValueError: If the YAML is invalid or empty.
+            FileNotFoundError: If the file does not exist.
+            ValueError: If the YAML or a value in it is invalid.
         """
         file_path = verify_and_resolve_path(file)
+        content = file_path.read_bytes()
         try:
-            yaml_data = safe_load_yaml(file_path.read_text("utf-8"))
-        except yaml.YAMLError as exc:
-            raise ValueError(f"Invalid YAML file '{file_path}': {exc}") from exc
-        if yaml_data is None:
-            raise ValueError(f"YAML file '{file_path}' is empty.")
-        return cls._parse_layer(data=yaml_data)
+            yaml_data = safe_load_yaml(content.decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ValueError(f"Invalid configuration file '{file_path}': it is not UTF-8 text.") from None
+        except Exception as exc:
+            # A YAML error can quote the file, which can hold secrets, so give only the position and drop the cause.
+            mark = exc.problem_mark or exc.context_mark if isinstance(exc, yaml.MarkedYAMLError) else None
+            position = f" near line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+            raise ValueError(
+                f"Invalid configuration file '{file_path}': it repeats a key or is not valid YAML{position}."
+            ) from None
+        try:
+            return cls._parse_layer(data={} if yaml_data is None else yaml_data)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid configuration file '{file_path}': {exc}") from exc
 
     @staticmethod
     def _merge_server_blocks(
@@ -619,7 +660,7 @@ class ConfigurationLoader(YamlLoadable):
         env_files: Sequence[str] | None = None,
         env_akv_ref: Sequence[str] | None = None,
         env_akv_strict: bool | None = None,
-        strict: bool = False,
+        strict: bool | None = None,
     ) -> "ConfigurationLoader":
         """
         Load configuration with optional overrides.
@@ -629,6 +670,9 @@ class ConfigurationLoader(YamlLoadable):
         2. Explicit config_file argument if provided
         3. Individual override arguments (non-None values take precedence)
 
+        ``~/.pyrit/.env`` and ``.env.local`` load because a configuration file points to them, which it does
+        unless it sets ``env_files``. With neither a default nor an explicit file, they aren't read.
+
         Args:
             config_file: Optional path to a YAML-formatted configuration file.
             memory_db_type: Override for database type (in_memory, sqlite, azure_sql).
@@ -637,19 +681,21 @@ class ConfigurationLoader(YamlLoadable):
             env_files: Override for environment file paths.
             env_akv_ref: Override containing at most one Azure Key Vault bootstrap secret URL.
             env_akv_strict: Override for strict Key Vault bootstrap validation.
-            strict: Reject malformed default layers instead of ignoring them.
+            strict: Deprecated, and has no effect: an invalid configuration file always raises.
 
         Returns:
             A merged ConfigurationLoader instance.
 
         Raises:
             FileNotFoundError: If an explicitly specified config_file does not exist.
-            _RemovedConfigurationOptionError: If the removed ``scenario`` block is present.
             ValueError: If the configuration is invalid.
         """
-        import logging
-
-        logger = logging.getLogger(__name__)
+        if strict is not None:
+            print_deprecation_message(
+                old_item="The 'strict' argument of ConfigurationLoader.load_with_overrides",
+                new_item="ConfigurationLoader.load_with_overrides without 'strict'",
+                removed_in="1.6.0",
+            )
 
         init_fields = {config_field.name for config_field in fields(cls) if config_field.init}
 
@@ -663,17 +709,11 @@ class ConfigurationLoader(YamlLoadable):
         # 1. Try loading default config file if it exists
         config_data = to_init_data(cls())
         default_config_path = DEFAULT_CONFIG_PATH
-        if _default_pyrit_file_exists(default_config_path):
-            try:
-                logger.info(f"Loading default configuration file: {default_config_path}")
-                console_messages.append(f"Loading default configuration file: {default_config_path}")
-                config_data = to_init_data(cls.from_yaml_file(default_config_path))
-            except _RemovedConfigurationOptionError:
-                raise
-            except Exception as e:
-                if strict:
-                    raise ValueError("Invalid default configuration layer.") from e
-                logger.warning(f"Failed to load default config file {default_config_path}: {e}")
+        has_default_file = _default_pyrit_file_exists(default_config_path)
+        if has_default_file:
+            logger.info(f"Loading default configuration file: {default_config_path}")
+            console_messages.append(f"Loading default configuration file: {default_config_path}")
+            config_data = to_init_data(cls.from_yaml_file(default_config_path))
 
         # 2. Load explicit config file if provided (overrides default)
         if config_file is not None:
@@ -683,6 +723,8 @@ class ConfigurationLoader(YamlLoadable):
             console_messages.append(f"Loading configuration file: {config_file}")
             explicit_layer = cls._load_layer_from_yaml_file(file=config_file)
             cls._apply_layer(config_data=config_data, layer=explicit_layer, init_fields=init_fields)
+        elif not has_default_file and env_files is None:
+            warn_about_unread_environment_files(uses_key_vault=bool(env_akv_ref), silent=False)
         # 3. Apply overrides (non-None values take precedence)
         # Convert Sequence to list to match dataclass field types
         if memory_db_type is not None:
@@ -694,19 +736,17 @@ class ConfigurationLoader(YamlLoadable):
                 normalized_db = "azure_sql"
             config_data["memory_db_type"] = normalized_db
 
-        if initializers is not None:
-            config_data["initializers"] = list(initializers)
+        # Initializers and scripts are one setting: passing either one replaces both
+        if initializers is not None or initialization_scripts is not None:
+            config_data["initializers"] = list(initializers or [])
+            config_data["initialization_scripts"] = (
+                None if initialization_scripts is None else list(initialization_scripts)
+            )
 
-        if initialization_scripts is not None:
-            config_data["initialization_scripts"] = list(initialization_scripts)
-
-        if env_files is not None:
-            config_data["env_files"] = list(env_files)
-
-        if env_akv_ref is not None:
-            if isinstance(env_akv_ref, str):
-                raise ValueError("env_akv_ref must be a sequence of Azure Key Vault secret URLs.")
-            config_data["env_akv_ref"] = list(env_akv_ref)
+        config_data |= cls._environment_overrides(env_files=env_files, env_akv_ref=env_akv_ref)
+        if config_data["env_files"] is None and config_file is None and not has_default_file:
+            # No configuration file points to the default environment files
+            config_data["env_files"] = []
 
         if env_akv_strict is not None:
             config_data["env_akv_strict"] = env_akv_strict
@@ -751,8 +791,6 @@ class ConfigurationLoader(YamlLoadable):
             ValueError: If an initializer name is not found in the registry, or one that can't run in the
                 background is configured to.
         """
-        import logging
-
         from pyrit.registry import InitializerRegistry
 
         configs = self._initializer_configs
@@ -762,7 +800,7 @@ class ConfigurationLoader(YamlLoadable):
 
         registry = registry or InitializerRegistry.get_registry_singleton()
 
-        logging.getLogger(__name__).info("Running %d initializer(s)...", len(configs))
+        logger.info("Running %d initializer(s)...", len(configs))
 
         for config in configs:
             try:
@@ -778,12 +816,12 @@ class ConfigurationLoader(YamlLoadable):
                 )
                 if raise_on_initializer_error:
                     raise error from exc
-                logging.getLogger(__name__).exception("Skipping initializer '%s': resolution failed.", config.name)
+                logger.exception("Skipping initializer '%s': resolution failed.", config.name)
                 continue
             except Exception:
                 if raise_on_initializer_error:
                     raise
-                logging.getLogger(__name__).exception("Skipping initializer '%s': resolution failed.", config.name)
+                logger.exception("Skipping initializer '%s': resolution failed.", config.name)
                 continue
 
             resolved.append(instance)
@@ -964,28 +1002,136 @@ class ConfigurationLoader(YamlLoadable):
         Raises:
             ValueError: If configuration is invalid or initializers cannot be resolved.
         """
-        await asyncio.to_thread(self._configure_scenario_sources)
-        resolved_initializers = self.resolve_initializers(
+        await self._initialize_for_caller_async(
+            memory_db_type=self._MEMORY_DB_TYPE_MAP[self.memory_db_type],
+            initializers=None,
+            initialization_scripts=None,
+            load_defaults=True,
             raise_on_initializer_error=raise_on_initializer_error,
+            memory_instance_kwargs={},
         )
-        resolved_scripts = self.resolve_initialization_scripts()
-        resolved_env_files = self.resolve_env_files()
 
-        # Map snake_case memory_db_type to internal constant
-        internal_memory_db_type = self._MEMORY_DB_TYPE_MAP[self.memory_db_type]
+    async def _initialize_for_caller_async(
+        self,
+        *,
+        memory_db_type: str,
+        initializers: Sequence["PyRITInitializer"] | None,
+        initialization_scripts: Sequence[str | pathlib.Path] | None,
+        load_defaults: bool,
+        raise_on_initializer_error: bool,
+        memory_instance_kwargs: dict[str, Any],
+    ) -> None:
+        """
+        Initialize PyRIT with this configuration, and the caller's initializers instead of its own if there are any.
 
+        Args:
+            memory_db_type (str): The memory type constant to use, whatever the configuration says.
+            initializers (Sequence[PyRITInitializer] | None): The caller's initializers.
+            initialization_scripts (Sequence[str | pathlib.Path] | None): The caller's scripts.
+            load_defaults (bool): Whether to run the configuration's initializers, or the built-in ones if it
+                has none, when the caller passes none.
+            raise_on_initializer_error (bool): Whether an initializer failure aborts initialization.
+            memory_instance_kwargs (dict[str, Any]): Arguments for the memory instance.
+        """
+        await asyncio.to_thread(self._configure_scenario_sources)
+        if initializers is None and initialization_scripts is None and load_defaults:
+            await asyncio.to_thread(self._register_missing_initializers)
+            initializers = self.resolve_initializers(raise_on_initializer_error=raise_on_initializer_error)
+            initialization_scripts = self.resolve_initialization_scripts()
+            names = [config.name for config in self._initializer_configs] + [
+                str(script) for script in initialization_scripts or []
+            ]
+            if names:
+                _print_msg(
+                    message=f"Running the configuration file's initializers: {', '.join(names)}",
+                    quiet=self.silent,
+                    log=False,
+                )
         self._apply_target_health_checks()
-        await initialize_pyrit_async(
-            memory_db_type=internal_memory_db_type,
-            initialization_scripts=resolved_scripts,
-            initializers=resolved_initializers if resolved_initializers else None,
-            env_files=resolved_env_files,
+        await _initialize_async(
+            memory_db_type=memory_db_type,
+            initialization_scripts=initialization_scripts,
+            initializers=initializers,
+            load_defaults=load_defaults,
+            env_files=self.resolve_env_files(),
             env_akv_ref=self.env_akv_ref,
             env_akv_strict=self.env_akv_strict,
             silent=self.silent,
             seed=self.seed,
             raise_on_initializer_error=raise_on_initializer_error,
+            memory_instance_kwargs=memory_instance_kwargs,
         )
+
+    def _register_missing_initializers(self) -> None:
+        """
+        Register the stored custom initializers if the configuration allows them and names one.
+
+        The backend registers them all before it initializes. A script or notebook that uses the same file gets
+        them here, and running a cell again finds them registered.
+        """
+        from pyrit.registry import InitializerRegistry
+
+        registry = InitializerRegistry.get_registry_singleton()
+        if not self.allow_custom_initializers or {config.name for config in self._initializer_configs} <= set(
+            registry.get_class_names()
+        ):
+            return
+        registry.configure_custom_scripts_source(self.custom_initializers_source)
+        registry.register_stored_initializers()
+
+    @classmethod
+    def _load_for_caller(
+        cls,
+        *,
+        config_file: str | pathlib.Path | None,
+        env_files: Sequence[str | pathlib.Path] | None,
+        env_akv_ref: Sequence[str] | None,
+        env_akv_strict: bool | None,
+        silent: bool | None,
+        seed: int | None,
+    ) -> "ConfigurationLoader | None":
+        """
+        Load the configuration file ``initialize_pyrit_async`` uses, with the caller's settings in place of its own.
+
+        Returns:
+            ConfigurationLoader | None: The configuration, or None if none is named and there is no default file.
+        """
+        if config_file is None and not _default_pyrit_file_exists(DEFAULT_CONFIG_PATH):
+            return None
+        file = DEFAULT_CONFIG_PATH if config_file is None else pathlib.Path(config_file)
+        config = cls.from_yaml_file(file)
+        overrides: dict[str, Any] = {
+            name: value
+            for name, value in (("env_akv_strict", env_akv_strict), ("silent", silent), ("seed", seed))
+            if value is not None
+        }
+        config = replace(
+            config, **overrides, **cls._environment_overrides(env_files=env_files, env_akv_ref=env_akv_ref)
+        )
+        _print_msg(message=f"Loaded configuration file: {file}", quiet=config.silent, log=True)
+        return config
+
+    @staticmethod
+    def _environment_overrides(
+        *, env_files: Sequence[str | pathlib.Path] | None, env_akv_ref: Sequence[str] | None
+    ) -> dict[str, Any]:
+        """
+        Return the caller's environment sources. Passing either one replaces both of the file's.
+
+        Returns:
+            dict[str, Any]: The two settings, or nothing if the caller passed neither.
+
+        Raises:
+            ValueError: If ``env_akv_ref`` is a single string.
+        """
+        if isinstance(env_akv_ref, str):
+            raise ValueError("env_akv_ref must be a sequence of Azure Key Vault secret URLs.")
+        if env_files is None and env_akv_ref is None:
+            return {}
+        return {
+            "env_files": None if env_files is None else [str(env_file) for env_file in env_files],
+            "env_akv_ref": None if env_akv_ref is None else list(env_akv_ref),
+        }
 
     def _configure_scenario_sources(self) -> None:
         """Bind preset and suite storage before initializers register their definitions."""

@@ -20,10 +20,10 @@
 # 2. Pick a database (required)
 # 3. Set initialization scripts and defaults (recommended)
 #
-# Alternatively, you can write a config file (`~/.pyrit/.pyrit_conf`) to parameterize this for you.
+# It first reads your config file, `~/.pyrit/.pyrit_conf`, if you have one. That file can set the environment variables, initializers, and defaults, and what you pass to `initialize_pyrit_async` wins over it.
 # %% [markdown]
 # ## From a Config File
-# If you don't want to explicitly set up PyRIT, but do have a configuration you would like to persist, use `~/.pyrit/.pyrit_conf`. See the [PyRIT Configuration Guide](../../getting_started/pyrit_conf.md) for more details. Note that changes to the config file do not auto-update at runtime, so you will need to run `initialize_from_config_async` after each change to the file.
+# To keep your setup in one place, use `~/.pyrit/.pyrit_conf`. See the [PyRIT Configuration Guide](../../getting_started/pyrit_conf.md) for more details. `initialize_from_config_async` takes everything from the file, including the database. Note that changes to the config file do not auto-update at runtime, so you will need to initialize again after each change to the file.
 # %%
 # Omit config_path to use ~/.pyrit/.pyrit_conf. This example uses the repository's sample config.
 from pathlib import Path
@@ -39,7 +39,7 @@ await initialize_from_config_async(config_path=Path("../../scanner/pyrit_conf.ya
 
 # %%
 # Set OPENAI_CHAT_ENDPOINT, OPENAI_CHAT_MODEL, and OPENAI_CHAT_KEY environment variables before running this code
-# E.g. you can put it in .env
+# E.g. you can put them in ~/.pyrit/.env, which PyRIT loads when ~/.pyrit/.pyrit_conf exists (it can be empty)
 
 from pyrit.setup import initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer
@@ -51,7 +51,7 @@ await initialize_pyrit_async(memory_db_type="InMemory", initializers=[TargetInit
 # %% [markdown]
 # ## Setting up Environment Variables
 #
-# The recommended step to setup PyRIT is that it needs access to secrets and endpoints. These can be loaded in environment variables or put in a `.env` file. See `.env_example` for how this file is formatted.
+# The recommended step to setup PyRIT is that it needs access to secrets and endpoints. These can be loaded in environment variables or put in `~/.pyrit/.env`. See `.env_example` for how this file is formatted. PyRIT loads it only when `~/.pyrit/.pyrit_conf` exists. That file can be empty, and it can also name other files or a Key Vault.
 #
 # Each target has default environment variables to look for. For example, `OpenAIChatTarget` looks for the `OPENAI_CHAT_ENDPOINT` for its endpoint, `OPENAI_CHAT_MODEL` for its model name, and `OPENAI_CHAT_KEY` for its key. However, with every target, you can also pass these values in directly and that will take precedence. For Azure endpoints with Entra ID authentication, pass a token provider from `pyrit.auth` as the `api_key`.
 #

@@ -399,8 +399,8 @@ def test_malformed_default_layer_is_not_silently_ignored(tmp_path: Path) -> None
     broken = tmp_path / "default.yaml"
     broken.write_text("broken: [", encoding="utf-8")
     with patch("pyrit.setup.configuration_loader.DEFAULT_CONFIG_PATH", broken):
-        with pytest.raises(ValueError, match="default configuration"):
-            ConfigurationLoader.load_with_overrides(strict=True)
+        with pytest.raises(ValueError, match="Invalid configuration file .*default.yaml"):
+            ConfigurationLoader.load_with_overrides()
 
 
 @pytest.mark.parametrize(
