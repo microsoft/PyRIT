@@ -13,7 +13,7 @@ from pyrit.executor.promptgen import (
     AnecdoctorGenerator,
     AnecdoctorResult,
 )
-from pyrit.models import ComponentIdentifier, Message
+from pyrit.models import ComponentIdentifier, Message, MessagePiece
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 
@@ -407,6 +407,7 @@ class TestAnecdoctorGeneratorHelperMethods:
         generator = AnecdoctorGenerator(objective_target=mock_objective_target, processing_model=mock_processing_model)
 
         mock_kg_response = MagicMock()
+        mock_kg_response.is_error.return_value = False
         mock_kg_response.get_value.return_value = "Extracted KG data"
 
         with patch.object(generator._prompt_normalizer, "send_prompt_async") as mock_send:
@@ -481,6 +482,33 @@ class TestAnecdoctorGeneratorErrorHandling:
 
             with pytest.raises(Exception, match="Processing error"):
                 await generator._extract_knowledge_graph_async(context=sample_context)
+
+    @pytest.mark.parametrize(
+        ("response_error", "data_type"),
+        [("blocked", "error"), ("unknown", "text"), ("none", "error")],
+    )
+    async def test_knowledge_graph_error_response_is_not_sent_to_objective_target(
+        self, mock_objective_target, mock_processing_model, sample_context, response_error, data_type
+    ):
+        """Test that an error from the processing model stops the run instead of becoming the knowledge graph."""
+        generator = AnecdoctorGenerator(objective_target=mock_objective_target, processing_model=mock_processing_model)
+        error_response = MessagePiece(
+            role="assistant",
+            original_value="content_filter",
+            original_value_data_type=data_type,
+            response_error=response_error,
+        ).to_message()
+
+        with patch.object(generator._prompt_normalizer, "send_prompt_async") as mock_send:
+            mock_send.return_value = error_response
+
+            with pytest.raises(
+                RuntimeError, match=rf"processing model returned an error \({response_error}\): content_filter"
+            ):
+                await generator._perform_async(context=sample_context)
+
+        mock_send.assert_called_once()
+        assert mock_send.call_args.kwargs["target"] is mock_processing_model
 
     async def test_validation_error_during_execution(self, mock_objective_target, sample_context):
         """Test validation error during execution."""
