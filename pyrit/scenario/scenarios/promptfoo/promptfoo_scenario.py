@@ -8,7 +8,7 @@ from __future__ import annotations
 from abc import abstractmethod
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
+from pyrit.common import REQUIRED_VALUE
 from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import Parameter, SatisfiesRubric, SeedGroupCheck, SeedGroupRequirements
@@ -89,7 +89,6 @@ class PromptfooScenario(Scenario):
         objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({SatisfiesRubric})})),
     )
 
-    @apply_defaults
     def __init__(
         self,
         *,

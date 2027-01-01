@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
-from pyrit.common import apply_defaults, print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.datasets import SeedGroupGenerator
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -211,7 +211,6 @@ class Scenario(ABC):
         refuse_missing_methods(cls)
         return super().__new__(cls)
 
-    @apply_defaults
     def __init__(
         self,
         *,
@@ -930,7 +929,7 @@ class Scenario(ABC):
             stop_on_success=params.get("stop_on_success", False),
             trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
-            scenario_error_policy=_resolve_scenario_error_policy(params, scenario_class=type(self)),
+            scenario_error_policy=_resolve_scenario_error_policy(params),
         )
         # The scenario's default and its options may depend on the settings above.
         requested = params.get("seed_groups")

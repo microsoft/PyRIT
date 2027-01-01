@@ -91,8 +91,8 @@
 #    - `REQUIRED_DATASETS`: Datasets that every run reads in full, such as a list of suffixes. Read one with
 #      `await self._read_required_seeds_async(name)`
 #    - `_prepare_seed_groups_async`: Changes the seed groups a run chose
-#    - A constructor, only for inputs besides `objective_scorer` and `adversarial_chat`. Use the `@apply_defaults`
-#      decorator, take keyword arguments only, and make them optional
+#    - A constructor, only for inputs besides `objective_scorer` and `adversarial_chat`. Take keyword arguments only,
+#      and make them optional
 #
 # 5. **Running**: Set run inputs with `scenario.set_params_from_args(args={...})`, then call
 #    `await ScenarioRunner(scenario).run_async()`. `await runner.prepare_async()` builds the atomic

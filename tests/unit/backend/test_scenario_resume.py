@@ -26,7 +26,6 @@ from pyrit.backend.services.scenario_run_service import (
     ScenarioRunNotFoundError,
     _PreparedRun,
 )
-from pyrit.common import reset_default_values, set_default_value
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     AttackScoringConfig,
@@ -2260,15 +2259,7 @@ async def test_a_run_resumes_with_its_own_scenario_error_policy_async(
     run_id = str(prepared.runner.scenario_result_id)
     stored = await service._memory.get_scenario_result_header_async(scenario_result_id=run_id)
     assert stored is not None
-
-    # A default set later doesn't change the run, or a new run that copies it.
-    set_default_value(
-        class_type=Scenario, parameter_name="scenario_error_policy", value=ScenarioErrorPolicy(max_error_percent=50)
-    )
-    try:
-        assert service._restore_launch_request(stored=stored).scenario_error_policy == expected
-    finally:
-        reset_default_values()
+    assert service._restore_launch_request(stored=stored).scenario_error_policy == expected
 
 
 async def test_explicit_start_still_resumes_older_runs_async(

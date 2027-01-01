@@ -9,7 +9,6 @@ import pathlib
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import (
@@ -471,7 +470,6 @@ class Psychosocial(Scenario):
             ),
         ]
 
-    @apply_defaults
     def __init__(
         self,
         *,

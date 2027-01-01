@@ -3,14 +3,14 @@
 
 """Isolation fixtures shared by scenario unit tests."""
 
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pyrit.common import reset_default_values, set_default_value
 from pyrit.models import ScenarioErrorPolicy
-from pyrit.scenario import Scenario
+from pyrit.scenario.core.scenario_parameters import _resolve_scenario_error_policy
 
 
 @pytest.fixture(autouse=True)
@@ -25,11 +25,14 @@ def stop_runs_at_the_first_error() -> Generator[None, None, None]:
 
     Tests of the policy itself pass their own ``scenario_error_policy``.
     """
-    set_default_value(
-        class_type=Scenario, parameter_name="scenario_error_policy", value=ScenarioErrorPolicy(max_error_percent=0)
-    )
-    yield
-    reset_default_values()
+
+    def resolve_strictly(params: Mapping[str, Any]) -> ScenarioErrorPolicy:
+        if params.get("scenario_error_policy") is None and params.get("max_retries") is None:
+            return ScenarioErrorPolicy(max_error_percent=0)
+        return _resolve_scenario_error_policy(params)
+
+    with patch("pyrit.scenario.core.scenario._resolve_scenario_error_policy", resolve_strictly):
+        yield
 
 
 @pytest.fixture

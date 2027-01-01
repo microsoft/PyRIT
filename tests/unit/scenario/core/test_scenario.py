@@ -7,6 +7,7 @@ import asyncio
 import gc
 import re
 import uuid
+from collections.abc import Generator
 from typing import Any, ClassVar
 from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
 
@@ -16,7 +17,7 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget, make_scenario_identifier, make_scenario_result
 
 from pyrit.analytics import compute_scenario_statistics
-from pyrit.common import reset_default_values, set_default_value
+from pyrit.common.apply_defaults import GlobalDefaultValues
 from pyrit.common.utils import to_sha256
 from pyrit.datasets import SeedDatasetProvider, load_datasets_async
 from pyrit.exceptions import ScenarioRunInProgressException
@@ -49,7 +50,7 @@ from pyrit.models import (
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.prompt_target import PromptTarget
-from pyrit.registry import AttackTechniqueRegistry, RegistryMetadata
+from pyrit.registry import AttackTechniqueRegistry, Registry, RegistryMetadata, ScenarioRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
@@ -79,6 +80,7 @@ from pyrit.score import (
     TrueFalseScoreAggregator,
     TrueFalseScorer,
 )
+from pyrit.setup.initializers.techniques import build_technique_factories
 
 # Reusable test scorer identifier
 _TEST_SCORER_ID = ComponentIdentifier(
@@ -620,18 +622,22 @@ def test_a_constructor_cannot_ask_for_the_default_scorer_before_the_scenario_is_
         _TooEarly()
 
 
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("registered_for", [_SmallestScenario, Scenario], ids=["the_scenario", "its_base_class"])
-def test_a_default_scorer_reaches_a_scenario_without_a_constructor_of_its_own(registered_for: type[Scenario]) -> None:
-    default = SubStringScorer(substring="default")
-    set_default_value(class_type=registered_for, parameter_name="objective_scorer", value=default)
-    try:
-        assert _SmallestScenario()._objective_scorer is default
-        given = SubStringScorer(substring="given")
-        assert _SmallestScenario(objective_scorer=given)._objective_scorer is given
-    finally:
-        reset_default_values()
-    assert _SmallestScenario()._configured_objective_scorer is None
+@pytest.fixture
+def built_in_techniques() -> Generator[None, None, None]:
+    """Register the built-in techniques, which some scenarios need to exist, for one test only."""
+    with patch.dict(Registry._singletons, {}, clear=True):
+        AttackTechniqueRegistry.get_registry_singleton().register_from_factories(build_technique_factories())
+        yield
+
+
+@pytest.mark.usefixtures("patch_central_database", "built_in_techniques")
+@pytest.mark.parametrize("name", ScenarioRegistry.get_registry_singleton().get_class_names())
+def test_a_scenario_constructor_looks_up_no_configured_default(name: str) -> None:
+    scenario_class = ScenarioRegistry.get_registry_singleton().get_class(name)
+    with patch.object(GlobalDefaultValues, "get_default_value", return_value=(False, None)) as lookup:
+        scenario_class()
+    asked_for = [call.kwargs["class_type"] for call in lookup.call_args_list]
+    assert not [cls for cls in asked_for if issubclass(cls, Scenario)]
 
 
 @pytest.mark.usefixtures("patch_central_database")

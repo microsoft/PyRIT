@@ -12,7 +12,6 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.analytics import get_cached_results_for_technique_async
-from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH, SCORER_SEED_PROMPT_PATH
 from pyrit.common.utils import to_sha256
@@ -228,7 +227,6 @@ class AdversarialBenchmark(Scenario):
             ),
         ]
 
-    @apply_defaults
     def __init__(
         self,
         *,

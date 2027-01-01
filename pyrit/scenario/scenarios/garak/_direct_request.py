@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.converter import SearchReplaceConverter
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import (
@@ -114,7 +113,6 @@ class _OwnRequestsOnlyScenario(Scenario):
         "scorer, use technique.sweep."
     )
 
-    @apply_defaults
     def __init__(self, *, scenario_result_id: str | None = None) -> None:
         """
         Set up the scenario.

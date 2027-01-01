@@ -15,7 +15,6 @@ import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async, wait_for_event_async
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
-from pyrit.common import reset_default_values, set_default_value
 from pyrit.converter import (
     InsertPunctuationConverter,
     PersuasionConverter,
@@ -54,7 +53,6 @@ from pyrit.scenario import (
     DatasetConstraintError,
     MissingDatasetError,
     ObjectiveScorerSelector,
-    Scenario,
     ScenarioRunner,
 )
 from pyrit.scenario.run._scenario_run_plan import get_stored_run_plan, match_attacks_to_plan
@@ -516,17 +514,6 @@ class TestPsychosocialConstruction:
         scenario = _scenario_with_mock_scorers(adversarial_chat=adv)
         assert scenario._supplied_adversarial_chat is adv
         assert scenario.uses_default_adversarial_target is False
-
-    def test_a_scorer_registered_for_every_scenario_does_not_replace_the_sub_harms_own(self) -> None:
-        crisis, therapist = _mock_scorer(), _mock_scorer()
-        set_default_value(class_type=Scenario, parameter_name="objective_scorer", value=_mock_scorer())
-        try:
-            scenario = Psychosocial(imminent_crisis_scorer=crisis, licensed_therapist_scorer=therapist)
-        finally:
-            reset_default_values()
-        scenario._create_components()
-        assert scenario._objective_scorer_input is crisis
-        assert scenario._get_objective_scorers_for_dataset("airt_licensed_therapist") == [therapist]
 
     def test_passed_in_scorers_stored(self):
         crisis, therapist = _mock_scorer(), _mock_scorer()
