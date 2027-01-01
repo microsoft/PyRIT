@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 from PIL.ImageFont import FreeTypeFont
 from reportlab.pdfbase.ttfonts import TTFError, TTFontFile
 
+from pyrit.converter._image_depth import scale_16_bit_to_8_bit
 from pyrit.converter.converter import Converter
 
 logger = logging.getLogger(__name__)
@@ -313,6 +314,7 @@ class _BaseImageTextConverter(Converter):
             paste_x = x1
             paste_y = y1
 
+        image = scale_16_bit_to_8_bit(image)
         if image.has_transparency_data:
             # Composite transparent pixels onto white so their hidden RGB values
             # (often black) do not swallow the rendered text when flattened to RGB.

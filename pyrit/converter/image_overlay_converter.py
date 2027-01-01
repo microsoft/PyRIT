@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from pyrit.common import get_mime_type
+from pyrit.converter._image_depth import scale_16_bit_to_8_bit
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -104,6 +105,9 @@ class ImageOverlayConverter(Converter):
         Returns:
             Image.Image: The composited result image.
         """
+        base = scale_16_bit_to_8_bit(base)
+        overlay = scale_16_bit_to_8_bit(overlay)
+
         if self._overlay_size is not None:
             overlay = overlay.resize(self._overlay_size, Image.Resampling.LANCZOS)
 
