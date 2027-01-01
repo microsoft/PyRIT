@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from typing import Any, Literal
 
-from pyrit.common import forward_init_parameters, get_mime_type
+from pyrit.common import apply_defaults, forward_init_parameters, get_mime_type
 from pyrit.exceptions import (
     EmptyResponseException,
     pyrit_target_retry,
@@ -43,6 +43,7 @@ class OpenAIImageTarget(OpenAITarget):
         )
     )
 
+    @apply_defaults
     @forward_init_parameters
     def __init__(
         self,
@@ -115,6 +116,7 @@ class OpenAIImageTarget(OpenAITarget):
         self.model_name_environment_variable = "OPENAI_IMAGE_MODEL"
         self.endpoint_environment_variable = "OPENAI_IMAGE_ENDPOINT"
         self.api_key_environment_variable = "OPENAI_IMAGE_API_KEY"
+        self.auth_mode_environment_variable = "OPENAI_IMAGE_AUTH_MODE"
 
     def _get_target_api_paths(self) -> list[str]:
         """Return API paths that should not be in the URL."""

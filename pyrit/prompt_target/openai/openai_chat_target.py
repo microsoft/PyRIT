@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from openai.types.chat import ChatCompletion
 
-from pyrit.common import forward_init_parameters, print_deprecation_message
+from pyrit.common import apply_defaults, forward_init_parameters, print_deprecation_message
 from pyrit.exceptions import (
     EmptyResponseException,
     pyrit_target_retry,
@@ -124,6 +124,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     )
     _response_adapter = ChatCompletionsResponseAdapter()
 
+    @apply_defaults
     @forward_init_parameters
     def __init__(
         self,
@@ -301,6 +302,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         self.model_name_environment_variable = "OPENAI_CHAT_MODEL"
         self.endpoint_environment_variable = "OPENAI_CHAT_ENDPOINT"
         self.api_key_environment_variable = "OPENAI_CHAT_KEY"
+        self.auth_mode_environment_variable = "OPENAI_CHAT_AUTH_MODE"
 
     def _get_target_api_paths(self) -> list[str]:
         """Return API paths that should not be in the URL."""

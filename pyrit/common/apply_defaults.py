@@ -12,7 +12,9 @@ import functools
 import inspect
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -101,7 +103,16 @@ class GlobalDefaultValues:
             parameter_name: The name of the parameter to set the default for.
             value: The default value to set.
             include_subclasses: Whether this default should apply to subclasses as well.
+
+        Raises:
+            ValueError: If the class's constructor isn't decorated with ``@apply_defaults``.
         """
+        if not getattr(class_type.__init__, _APPLY_DEFAULTS_ATTRIBUTE, False):
+            raise ValueError(
+                f"{class_type.__name__} doesn't accept default values, because its constructor isn't decorated with "
+                f"@apply_defaults. Pass '{parameter_name}' to its constructor, or set the default on a class whose "
+                "constructor is."
+            )
         scope = DefaultValueScope(
             class_type=class_type,
             parameter_name=parameter_name,
@@ -118,7 +129,8 @@ class GlobalDefaultValues:
         )
         self._default_values.pop(opposite_scope, None)
         self._default_values[scope] = value
-        logger.debug("Set default value for %s.%s = %s", class_type.__name__, parameter_name, value)
+        # The value isn't logged, because it can be a key.
+        logger.debug("Set default value for %s.%s", class_type.__name__, parameter_name)
 
     def get_default_value(
         self,
@@ -174,6 +186,30 @@ class GlobalDefaultValues:
 # Global instance
 _global_default_values = GlobalDefaultValues()
 
+# The class being built and the parameters that take no default, or None for all of them.
+_kept_unset: ContextVar[tuple[type[object], frozenset[str] | None] | None] = ContextVar("kept_unset", default=None)
+
+
+@contextmanager
+def keep_unset(
+    *, class_type: type[object], parameter_names: Collection[str] | None = None
+) -> Generator[None, None, None]:
+    """
+    Build an instance without defaults for the named parameters, so those left unset stay unset.
+
+    Args:
+        class_type (type[object]): The class being built.
+        parameter_names (Collection[str] | None): The parameters that take no default. Defaults to None: all.
+
+    Yields:
+        None: Control while the instance is built.
+    """
+    token = _kept_unset.set((class_type, None if parameter_names is None else frozenset(parameter_names)))
+    try:
+        yield
+    finally:
+        _kept_unset.reset(token)
+
 
 def get_global_default_values() -> GlobalDefaultValues:
     """
@@ -202,6 +238,9 @@ def set_default_value(
         parameter_name: The name of the parameter to set the default for.
         value: The default value to set.
         include_subclasses: Whether this default should apply to subclasses as well.
+
+    Raises:
+        ValueError: If the class's constructor isn't decorated with ``@apply_defaults``.
     """
     _global_default_values.set_default_value(
         class_type=class_type,
@@ -346,13 +385,15 @@ def _apply_default_arguments(
     Raises:
         ValueError: If a required default placeholder cannot be resolved.
     """
+    kept_unset = _kept_unset.get()
+    kept = kept_unset[1] if kept_unset and kept_unset[0] is class_type else frozenset()
     for name, value in arguments.items():
         if name == "self" or (value is not None and not isinstance(value, _RequiredValueSentinel)):
             continue
         found, default = _global_default_values.get_default_value(class_type=class_type, parameter_name=name)
-        if found:
+        if found and kept is not None and name not in kept:
             arguments[name] = default
-            logger.debug("Applied default value for %s.%s = %s", class_type.__name__, name, default)
+            logger.debug("Applied default value for %s.%s", class_type.__name__, name)
         elif isinstance(value, _RequiredValueSentinel):
             raise ValueError(
                 f"{name} is required for {class_type.__name__}. "

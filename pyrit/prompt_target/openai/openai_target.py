@@ -33,7 +33,7 @@ from pydantic import TypeAdapter
 from pyrit.auth import clean_credential_value, clean_request_headers, parse_request_headers, resolve_openai_auth
 from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
 from pyrit.auth.openai_auth import OPENAI_KEY_PLACEHOLDER
-from pyrit.common import default_values
+from pyrit.common import apply_defaults, default_values, resolve_auth_mode
 from pyrit.exceptions import (
     RateLimitException,
     handle_bad_request_exception,
@@ -288,6 +288,7 @@ class OpenAITarget(PromptTarget):
     model_name_environment_variable: str
     endpoint_environment_variable: str
     api_key_environment_variable: str
+    auth_mode_environment_variable: str | None = None
 
     _async_client: AsyncOpenAI | None = None
     _reconstruction_parameters: dict[str, object] = {}
@@ -312,6 +313,7 @@ class OpenAITarget(PromptTarget):
             raise RuntimeError("AsyncOpenAI client is not initialized")
         return self._async_client
 
+    @apply_defaults
     def __init__(
         self,
         *,
@@ -319,7 +321,7 @@ class OpenAITarget(PromptTarget):
         endpoint: str | None = None,
         api_key: str | Callable[[], str | Awaitable[str]] | None = None,
         api_key_header: str | None = None,
-        auth_mode: AuthMode = "api_key",
+        auth_mode: AuthMode | None = None,
         headers: str | None = None,
         max_requests_per_minute: int | None = None,
         httpx_client_kwargs: dict[str, Any] | None = None,
@@ -342,14 +344,17 @@ class OpenAITarget(PromptTarget):
                 Defaults to the target-specific API key environment variable.
             api_key_header (str | None): Header name only (e.g. ``api-key``). Sends the raw API key in this
                 header instead of Authorization: Bearer. Leave unset for Bearer authentication.
-            auth_mode (AuthMode, Optional): Explicitly selects how to authenticate. ``"identity"``
+            auth_mode (AuthMode | None): Selects how to authenticate. ``"identity"``
                 authenticates with a Microsoft Entra ID token minted for the endpoint; it ignores the
                 API key environment variable, rejects an explicit ``api_key``, and requires a
                 recognized Azure OpenAI / AI Foundry endpoint. ``"none"`` is for OpenAI-compatible
                 endpoints that need no key: it reads neither the API key nor the
                 ``OPENAI_ADDITIONAL_REQUEST_HEADERS`` environment variable, rejects an explicit
                 ``api_key``, and sends the non-secret placeholder ``not-needed`` because the OpenAI
-                SDK requires a key. Defaults to ``"api_key"``, which resolves the key as described above.
+                SDK requires a key. ``"api_key"`` resolves the key as described above. Defaults to None:
+                the configured default, or ``"api_key"`` if there is none. That default comes from an
+                initializer or, when no ``api_key`` is passed, from the target-specific auth mode
+                environment variable (e.g. ``OPENAI_CHAT_AUTH_MODE``).
             headers (str, Optional): Extra headers of the endpoint (JSON). Defaults to the
                 ``OPENAI_ADDITIONAL_REQUEST_HEADERS`` environment variable unless ``auth_mode`` is ``"none"``.
             max_requests_per_minute (int, Optional): Number of requests the target can handle per
@@ -370,16 +375,25 @@ class OpenAITarget(PromptTarget):
                 Does not enable unsupported options or model modes, or change configured defaults.
 
         Raises:
-            ValueError: If identity auth is requested for an endpoint that is not a recognized
-                Azure OpenAI / AI Foundry endpoint, if identity or no-key auth is requested with an
-                explicit ``api_key``, or if ``"api_key"`` auth is requested and no key is available
-                via parameter or environment variable. A custom key header must be valid and
-                compatible with the chosen authentication mode and request headers.
+            ValueError: If the auth mode isn't one of ``supported_auth_modes``, if identity auth is
+                requested for an endpoint that is not a recognized Azure OpenAI / AI Foundry endpoint,
+                if identity or no-key auth is requested with an explicit ``api_key``, or if
+                ``"api_key"`` auth is requested and no key is available via parameter or environment
+                variable. A custom key header must be valid and compatible with the chosen
+                authentication mode and request headers.
         """
         self._headers: dict[str, str] = {}
         self._httpx_client_kwargs = dict(httpx_client_kwargs or {})
         if (default_headers := self._httpx_client_kwargs.get("default_headers")) is not None:
             self._httpx_client_kwargs["default_headers"] = clean_request_headers(default_headers)
+        self._set_openai_env_configuration_vars()
+        auth_mode = resolve_auth_mode(
+            component_type=type(self),
+            auth_mode=auth_mode,
+            credential=api_key,
+            environment_variable=self.auth_mode_environment_variable,
+            supported_auth_modes=self.supported_auth_modes,
+        )
         self._auth_mode = auth_mode
         self._api_key_header = api_key_header
 
@@ -392,8 +406,6 @@ class OpenAITarget(PromptTarget):
         )
 
         self._headers = self._parse_request_headers(request_headers)
-
-        self._set_openai_env_configuration_vars()
 
         self._model_name: str = default_values.get_required_value(
             env_var_name=self.model_name_environment_variable, passed_value=model_name
@@ -440,6 +452,7 @@ class OpenAITarget(PromptTarget):
             api_key_environment_variable=self.api_key_environment_variable,
             auth_mode=auth_mode,
             api_key_header=api_key_header,
+            auth_mode_environment_variable=self.auth_mode_environment_variable,
         )
         if auth_mode == "api_key" and isinstance(self._api_key, str):
             self._api_key = clean_credential_value(self._api_key, name="api_key")
@@ -1354,7 +1367,8 @@ class OpenAITarget(PromptTarget):
     def _set_openai_env_configuration_vars(self) -> None:
         """
         Set deployment_environment_variable, endpoint_environment_variable,
-        and api_key_environment_variable which are read from .env file.
+        and api_key_environment_variable which are read from .env file. Also set
+        auth_mode_environment_variable to let the environment choose how the target authenticates.
         """
         raise NotImplementedError
 

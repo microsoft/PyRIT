@@ -31,8 +31,9 @@ import logging
 import threading
 import traceback
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, TypeVar, runtime_checkable
 
+from pyrit.common.apply_defaults import keep_unset
 from pyrit.models.catalog import RegistryEntryOrigin
 from pyrit.registry.instance_registry import (
     DefaultInstanceRegistry,
@@ -284,6 +285,9 @@ class Registry(ABC, Generic[T, MetadataT]):
         T: The type of classes being registered (e.g. ``Converter``).
         MetadataT: The metadata dataclass type (e.g. ``ConverterMetadata``).
     """
+
+    # Whether components built or copied from external input ignore defaults registered with ``set_default_value``
+    _external_input_skips_defaults: ClassVar[bool] = False
 
     # Class-level singleton instances, keyed by registry class.
     _singletons: dict[type, Registry[Any, Any]] = {}
@@ -922,7 +926,8 @@ class Registry(ABC, Generic[T, MetadataT]):
             allowed_path_params=allowed_path_params,
         )
         try:
-            return cls(**resolved)
+            with keep_unset(class_type=cls, parameter_names=None if self._external_input_skips_defaults else ()):
+                return cls(**resolved)
         except TypeError as error:
             # A missing parameter fails here with a TypeError, which callers report as an internal error.
             missing = _missing_constructor_arguments(cls, error=error, supplied=resolved)
@@ -1191,7 +1196,15 @@ class InstanceHoldingRegistry(Registry[InstanceT, MetadataT]):
             names = sorted(name for name, cls in self._classes.items() if cls is type(source))
         if not names:
             raise ValueError("The source component's class is no longer registered")
-        instance = self.create_instance(names[0], **{**inputs, **raw_params})
+        # A default registered after the source was built must not change what the source left unset, or
+        # fill in what code clears with None. External input clears a value to get the current default, unless
+        # this registry gives external input none.
+        unset = {name for name, value in inputs.items() if value is None} - set(raw_params)
+        if not external_input:
+            unset |= {name for name, value in raw_params.items() if value is None}
+        skips_defaults = external_input and self._external_input_skips_defaults
+        with keep_unset(class_type=type(source), parameter_names=None if skips_defaults else unset):
+            instance = self.create_instance(names[0], **{**inputs, **raw_params})
         if isinstance(instance, ReconstructionContext):
             instance.attach_reconstruction_source(source)
         return instance

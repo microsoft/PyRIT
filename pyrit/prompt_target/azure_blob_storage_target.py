@@ -13,7 +13,7 @@ from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob import ContentSettings
 from azure.storage.blob.aio import ContainerClient as AsyncContainerClient
 
-from pyrit.common import default_values, print_deprecation_message
+from pyrit.common import apply_defaults, default_values, resolve_auth_mode
 from pyrit.memory import SupportedContentType
 from pyrit.models import ComponentIdentifier, Message, construct_response_from_request
 from pyrit.prompt_target.common.prompt_target import AuthMode, PromptTarget
@@ -31,10 +31,9 @@ class AzureBlobStorageTarget(PromptTarget):
 
     Args:
         container_url (str): URL to the Azure Blob Storage Container.
-        sas_token (optional[str]): Optional Blob SAS token needed to authenticate blob operations. If not provided,
-            ``DefaultAzureCredential`` is used directly, which requires the caller to hold a data-plane role such
-            as Storage Blob Data Contributor on the storage account. That implicit fallback is deprecated and
-            is removed in 1.4.0; pass ``auth_mode="identity"`` to select credential-based auth explicitly.
+        sas_token (optional[str]): Blob SAS token used to authenticate blob operations. With
+            ``auth_mode="identity"``, ``DefaultAzureCredential`` is used instead, which requires the caller to
+            hold a data-plane role such as Storage Blob Data Contributor on the storage account.
         blob_content_type (SupportedContentType): Expected Content Type of the blob, chosen from the
             SupportedContentType enum. Set to PLAIN_TEXT by default.
         max_requests_per_minute (int, Optional): Number of requests the target can handle per
@@ -44,16 +43,13 @@ class AzureBlobStorageTarget(PromptTarget):
 
     AZURE_STORAGE_CONTAINER_ENVIRONMENT_VARIABLE: str = "AZURE_STORAGE_ACCOUNT_CONTAINER_URL"
     SAS_TOKEN_ENVIRONMENT_VARIABLE: str = "AZURE_STORAGE_ACCOUNT_SAS_TOKEN"
+    AUTH_MODE_ENVIRONMENT_VARIABLE: str = "AZURE_STORAGE_ACCOUNT_AUTH_MODE"
 
     # A SAS token is the "api_key"; ``identity`` authenticates with ``DefaultAzureCredential``.
-    # With no token and no explicit mode the target still falls back to that credential, but the
-    # fallback is deprecated (removed in 1.4.0) so both modes end up disjoint, as they already are
-    # for the OpenAI, Azure ML and Prompt Shield targets.
     supported_auth_modes: ClassVar[tuple[AuthMode, ...]] = ("api_key", "identity")
 
-    # Without a caller-supplied ``sas_token`` (identity mode, or ``api_key`` mode with no token),
-    # the target authenticates with the server's own credentials, so the create-target API gates
-    # it on administrator access.
+    # Without a caller-supplied ``sas_token``, the target authenticates with the server's own
+    # identity or its environment's token, so the create-target API gates it on administrator access.
     server_credential_parameter: ClassVar[str | None] = "sas_token"
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"sas_token": None})
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"container_url": True})
@@ -78,6 +74,7 @@ class AzureBlobStorageTarget(PromptTarget):
         )
     )
 
+    @apply_defaults
     def __init__(
         self,
         *,
@@ -96,11 +93,11 @@ class AzureBlobStorageTarget(PromptTarget):
                 Defaults to the AZURE_STORAGE_ACCOUNT_CONTAINER_URL environment variable.
             sas_token (str, Optional): The SAS token for authentication.
                 Defaults to the AZURE_STORAGE_ACCOUNT_SAS_TOKEN environment variable.
-            auth_mode (AuthMode | None): Explicit authentication mode. ``"identity"`` bypasses all
+            auth_mode (AuthMode | None): Selects how to authenticate. ``"identity"`` bypasses all
                 SAS token sources and authenticates with ``DefaultAzureCredential``. ``"api_key"``
-                and None both resolve the SAS token, falling back to ``DefaultAzureCredential``
-                when none is configured; that fallback is deprecated and is removed in 1.4.0, after
-                which a SAS token is required unless ``"identity"`` is passed. Defaults to None.
+                resolves the SAS token as described above. Defaults to None: the configured default,
+                or ``"api_key"`` if there is none. That default comes from an initializer or, when no
+                ``sas_token`` is passed, from the AZURE_STORAGE_ACCOUNT_AUTH_MODE environment variable.
             blob_content_type (SupportedContentType): The content type for blobs.
                 Defaults to PLAIN_TEXT.
             max_requests_per_minute (int, Optional): Maximum number of requests per minute.
@@ -108,9 +105,17 @@ class AzureBlobStorageTarget(PromptTarget):
                 this target instance. Defaults to None.
 
         Raises:
-            ValueError: If ``auth_mode`` is set and is not one of ``supported_auth_modes``.
+            ValueError: If the auth mode is not one of ``supported_auth_modes``, or if it is
+                ``"api_key"`` and no SAS token is available.
+            TypeError: If the SAS token is not a string.
         """
-        self._validate_auth_mode(auth_mode)
+        self._auth_mode = resolve_auth_mode(
+            component_type=type(self),
+            auth_mode=auth_mode,
+            credential=sas_token,
+            environment_variable=self.AUTH_MODE_ENVIRONMENT_VARIABLE,
+            supported_auth_modes=self.supported_auth_modes,
+        )
         # Coerce so direct callers may pass a raw MIME string; invalid values raise ValueError.
         self._blob_content_type: str = SupportedContentType(blob_content_type)
 
@@ -118,8 +123,7 @@ class AzureBlobStorageTarget(PromptTarget):
             env_var_name=self.AZURE_STORAGE_CONTAINER_ENVIRONMENT_VARIABLE, passed_value=container_url
         )
 
-        self._sas_token: str | None = sas_token
-        self._auth_mode = auth_mode
+        self._sas_token = self._resolve_sas_token(sas_token) if self._auth_mode == "api_key" else None
         self._client_async: AsyncContainerClient | None = None
         self._credential: DefaultAzureCredential | None = None
 
@@ -156,49 +160,46 @@ class AzureBlobStorageTarget(PromptTarget):
         """
         return {"auth_mode": auth_mode}
 
+    def _resolve_sas_token(self, sas_token: str | None) -> str:
+        """
+        Read the SAS token from the parameter or the environment.
+
+        Returns:
+            str: The SAS token.
+
+        Raises:
+            ValueError: If neither has one.
+            TypeError: If the SAS token is not a string.
+        """
+        resolved = default_values.get_non_required_value(
+            env_var_name=self.SAS_TOKEN_ENVIRONMENT_VARIABLE, passed_value=sas_token
+        )
+        if not resolved:
+            raise ValueError(
+                f"No SAS token available for AzureBlobStorageTarget. Set the {self.SAS_TOKEN_ENVIRONMENT_VARIABLE} "
+                "environment variable or pass sas_token. To authenticate with Microsoft Entra ID instead, set "
+                f'{self.AUTH_MODE_ENVIRONMENT_VARIABLE}="identity" or pass auth_mode="identity".'
+            )
+        if not isinstance(resolved, str):
+            raise TypeError("Azure Storage SAS token must be a string")
+        return resolved
+
     async def _create_container_client_async(self) -> None:
         """
         Create an asynchronous ContainerClient for Azure Storage.
 
         ``auth_mode="identity"`` authenticates with ``DefaultAzureCredential`` and ignores every SAS
-        token source. Otherwise the SAS token is read from the ``sas_token`` parameter or the
-        AZURE_STORAGE_ACCOUNT_SAS_TOKEN environment variable. When neither is set the target still
-        falls back to ``DefaultAzureCredential``, which requires the caller to hold a data-plane role
-        such as Storage Blob Data Contributor. That fallback is deprecated and is removed in 1.4.0,
-        after which a SAS token is required unless ``auth_mode="identity"`` is passed.
-
-        Raises:
-            TypeError: If the resolved SAS token is not a string.
+        token source. Otherwise the target uses the SAS token it resolved when it was created.
         """
         container_url, _ = self._parse_url()
         if self._auth_mode == "identity":
             self._create_identity_container_client(container_url=container_url)
             return
 
-        try:
-            sas_token_value = default_values.get_required_value(
-                env_var_name=self.SAS_TOKEN_ENVIRONMENT_VARIABLE,
-                passed_value=self._sas_token,
-            )
-            if not isinstance(sas_token_value, str):
-                raise TypeError("Azure Storage SAS token must be a string")
-            sas_token = sas_token_value
-        except ValueError:
-            print_deprecation_message(
-                old_item=(
-                    "Falling back to DefaultAzureCredential in AzureBlobStorageTarget when no SAS token is configured"
-                ),
-                new_item='AzureBlobStorageTarget(auth_mode="identity")',
-                removed_in="1.4.0",
-            )
-            logger.info("SAS token not provided. Using DefaultAzureCredential for direct Entra ID authentication.")
-            self._create_identity_container_client(container_url=container_url)
-            return
-
         logger.info("Using SAS token from environment variable or passed parameter.")
         self._client_async = AsyncContainerClient.from_container_url(
             container_url=container_url,
-            credential=sas_token,
+            credential=self._sas_token,
         )
 
     def _create_identity_container_client(self, *, container_url: str) -> None:

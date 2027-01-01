@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 import pytest
 
-from pyrit.prompt_target import LiteLLMDecisionTarget, OpenAIChatTarget
+from pyrit.common import reset_default_values, set_default_value
+from pyrit.prompt_target import LiteLLMDecisionTarget, OpenAIChatTarget, OpenAITarget
 from pyrit.registry import TargetRegistry
 from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY, SavedEntryReplacementError
 from pyrit.setup.initializers import TargetInitializer
@@ -17,7 +18,13 @@ from pyrit.setup.initializers.targets import TARGET_CONFIGS, generate_rr_name, g
 TARGET_ENV_VARS: frozenset[str] = frozenset(
     var
     for config in TARGET_CONFIGS
-    for var in (config.endpoint_var, config.key_var, config.model_var, config.underlying_model_var)
+    for var in (
+        config.endpoint_var,
+        config.key_var,
+        config.model_var,
+        config.underlying_model_var,
+        config.auth_mode_var,
+    )
     if var
 )
 
@@ -259,6 +266,44 @@ class TestTargetInitializerInitialize:
         assert target is not None
         # The token provider gets wrapped by _ensure_async_token_provider, so just verify it's callable
         assert callable(target._api_key)  # type: ignore[ty:missing-attribute]
+
+    @pytest.mark.parametrize(
+        ("endpoint", "auth_mode"),
+        [("https://test.openai.azure.com/openai/v1", "identity"), ("http://localhost:11434/v1", "none")],
+    )
+    async def test_default_target_uses_its_auth_mode_variable_instead_of_the_key(
+        self, endpoint: str, auth_mode: str
+    ) -> None:
+        os.environ.update(
+            OPENAI_CHAT_ENDPOINT=endpoint,
+            OPENAI_CHAT_MODEL="gpt-4o",
+            OPENAI_CHAT_KEY="stale-key",
+            OPENAI_CHAT_AUTH_MODE=auth_mode,
+        )
+
+        with patch("pyrit.auth.openai_auth.get_azure_openai_auth", return_value=lambda: "mock-token"):
+            await TargetInitializer().initialize_async()
+
+        target = TargetRegistry.get_registry_singleton().instances.get("openai_chat")
+        assert target is not None
+        assert target._auth_mode == auth_mode  # type: ignore[ty:missing-attribute]
+        assert target._api_key != "stale-key"  # type: ignore[ty:missing-attribute]
+
+    async def test_an_identity_default_does_not_conflict_with_configured_keys(self) -> None:
+        os.environ.update(
+            PLATFORM_OPENAI_CHAT_ENDPOINT="https://api.openai.com/v1",
+            PLATFORM_OPENAI_CHAT_KEY="test_key",
+            PLATFORM_OPENAI_CHAT_MODEL="gpt-4o",
+        )
+        set_default_value(class_type=OpenAITarget, parameter_name="auth_mode", value="identity")
+        try:
+            await TargetInitializer().initialize_async()
+        finally:
+            reset_default_values()
+
+        target = TargetRegistry.get_registry_singleton().instances.get("platform_openai_chat")
+        assert target is not None
+        assert target._api_key == "test_key"  # type: ignore[ty:missing-attribute]
 
 
 @pytest.mark.usefixtures("patch_central_database")

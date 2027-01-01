@@ -77,11 +77,12 @@ def default_memory_embedding_factory(embedding_model: EmbeddingSupport | None = 
         return MemoryEmbedding(embedding_model=embedding_model)
 
     # Try to create OpenAI embedding model from environment variables
-    # The constructor will check for OPENAI_EMBEDDING_KEY, OPENAI_EMBEDDING_ENDPOINT, and OPENAI_EMBEDDING_MODEL
+    # The constructor reads OPENAI_EMBEDDING_ENDPOINT, OPENAI_EMBEDDING_MODEL, and either OPENAI_EMBEDDING_KEY or
+    # OPENAI_EMBEDDING_AUTH_MODE
     try:
         model = OpenAITextEmbedding()
         return MemoryEmbedding(embedding_model=model)
     except ValueError as e:
         raise ValueError(
-            "No embedding model was provided and no OpenAI embedding model was found in the environment."
+            f"No embedding model was provided and none could be created from the OPENAI_EMBEDDING_* settings. {e}"
         ) from e

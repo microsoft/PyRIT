@@ -13,7 +13,7 @@ from pyrit.auth import (
     is_azure_openai_endpoint,
     resolve_token_async,
 )
-from pyrit.common import default_values, net_utility, print_deprecation_message
+from pyrit.common import apply_defaults, default_values, net_utility, resolve_auth_mode
 from pyrit.models import (
     ComponentIdentifier,
     Message,
@@ -64,6 +64,7 @@ class PromptShieldTarget(PromptTarget):
 
     ENDPOINT_URI_ENVIRONMENT_VARIABLE: str = "AZURE_CONTENT_SAFETY_API_ENDPOINT"
     API_KEY_ENVIRONMENT_VARIABLE: str = "AZURE_CONTENT_SAFETY_API_KEY"
+    AUTH_MODE_ENVIRONMENT_VARIABLE: str = "AZURE_CONTENT_SAFETY_AUTH_MODE"
 
     # A subscription key is the "api_key"; auth_mode="identity" mints an Entra ID token
     # provider for a recognized Azure Content Safety endpoint instead.
@@ -79,12 +80,13 @@ class PromptShieldTarget(PromptTarget):
     _api_version: str
     _force_entry_field: PromptShieldEntryField
 
+    @apply_defaults
     def __init__(
         self,
         *,
         endpoint: str | None = None,
         api_key: str | Callable[[], str | Awaitable[str]] | None = None,
-        auth_mode: AuthMode = "api_key",
+        auth_mode: AuthMode | None = None,
         api_version: str | None = "2024-09-01",
         field: PromptShieldEntryField | None = None,
         max_requests_per_minute: int | None = None,
@@ -103,11 +105,13 @@ class PromptShieldTarget(PromptTarget):
                 (e.g., ``get_azure_token_provider('https://cognitiveservices.azure.com/.default')``).
                 Defaults to the `API_KEY_ENVIRONMENT_VARIABLE` environment variable. To
                 authenticate with an ambient Azure identity instead, pass ``auth_mode="identity"``.
-            auth_mode (AuthMode, Optional): Explicitly selects how to authenticate. ``"identity"``
+            auth_mode (AuthMode | None): Selects how to authenticate. ``"identity"``
                 mints a Microsoft Entra ID token for the endpoint; it ignores the
                 `API_KEY_ENVIRONMENT_VARIABLE` environment variable, rejects an explicit ``api_key``,
-                and requires a recognized Azure Content Safety endpoint. Defaults to ``"api_key"``,
-                which resolves the key as described above.
+                and requires a recognized Azure Content Safety endpoint. ``"api_key"`` resolves the key
+                as described above. Defaults to None: the configured default, or ``"api_key"`` if there
+                is none. That default comes from an initializer or, when no ``api_key`` is passed, from
+                the `AUTH_MODE_ENVIRONMENT_VARIABLE` environment variable.
             api_version (str, Optional): The version of the Azure Content Safety API. Defaults to "2024-09-01".
             field (PromptShieldEntryField, Optional): If "userPrompt", all input is sent to the userPrompt field.
                 If "documents", all input is sent to the documents field. If None, the input is parsed to separate
@@ -122,10 +126,16 @@ class PromptShieldTarget(PromptTarget):
             ValueError: If ``auth_mode`` is not one of ``supported_auth_modes``, if the endpoint
                 value is not provided, if identity auth is requested
                 alongside an explicit ``api_key``, if identity auth is requested for an endpoint
-                that is not a recognized Azure Content Safety endpoint, or if no API key is
-                available for an endpoint that is not a recognized Azure Content Safety endpoint.
+                that is not a recognized Azure Content Safety endpoint, or if ``"api_key"`` auth is
+                requested and no key is available.
         """
-        self._validate_auth_mode(auth_mode)
+        auth_mode = resolve_auth_mode(
+            component_type=type(self),
+            auth_mode=auth_mode,
+            credential=api_key,
+            environment_variable=self.AUTH_MODE_ENVIRONMENT_VARIABLE,
+            supported_auth_modes=self.supported_auth_modes,
+        )
         endpoint_value = default_values.get_required_value(
             env_var_name=self.ENDPOINT_URI_ENVIRONMENT_VARIABLE, passed_value=endpoint
         )
@@ -139,9 +149,8 @@ class PromptShieldTarget(PromptTarget):
 
         self._api_version = api_version or "2024-09-01"
 
-        # Resolve authentication: an explicit key or token-provider callable, the env var, or the
-        # deprecated Entra fallback for a recognized endpoint. Identity is an explicit caller choice,
-        # so it must never be silently downgraded to a key that merely happens to be in the environment.
+        # Identity is an explicit choice, so it must never be silently downgraded to a key that merely
+        # happens to be in the environment.
         if auth_mode == "identity":
             if api_key is not None:
                 raise ValueError(
@@ -163,28 +172,15 @@ class PromptShieldTarget(PromptTarget):
             api_key_value = default_values.get_non_required_value(
                 env_var_name=self.API_KEY_ENVIRONMENT_VARIABLE, passed_value=api_key
             )
-            if api_key_value:
-                self._api_key = api_key_value
-            elif is_azure_openai_endpoint(endpoint_value):
-                # Keyless configurations against a recognized Content Safety endpoint predate explicit
-                # auth modes, so the implicit Entra fallback stays until 1.4.0 rather than breaking them
-                # at the next minor release.
-                print_deprecation_message(
-                    old_item=(
-                        "Falling back to Microsoft Entra ID authentication in PromptShieldTarget when no API "
-                        "key is configured"
-                    ),
-                    new_item='PromptShieldTarget(auth_mode="identity")',
-                    removed_in="1.4.0",
-                )
-                self._api_key = get_azure_token_provider(get_default_azure_scope(endpoint_value))
-            else:
+            if not api_key_value:
                 raise ValueError(
                     f"No API key available for endpoint '{endpoint_value}'. Set the "
-                    f"{self.API_KEY_ENVIRONMENT_VARIABLE} environment variable, pass api_key (a key or a "
-                    'token provider callable), or pass auth_mode="identity" to authenticate with Microsoft '
-                    "Entra ID on a recognized Azure Content Safety endpoint (*.cognitiveservices.azure.com)."
+                    f"{self.API_KEY_ENVIRONMENT_VARIABLE} environment variable or pass api_key (a key or a token "
+                    "provider callable). To authenticate with Microsoft Entra ID on a recognized Azure Content Safety "
+                    "endpoint (*.cognitiveservices.azure.com) instead, set "
+                    f'{self.AUTH_MODE_ENVIRONMENT_VARIABLE}="identity" or pass auth_mode="identity".'
                 )
+            self._api_key = api_key_value
 
         self._force_entry_field: PromptShieldEntryField = field
 

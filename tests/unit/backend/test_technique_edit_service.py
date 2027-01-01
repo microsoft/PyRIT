@@ -1054,7 +1054,9 @@ def test_converter_edits_preserve_effective_unedited_chain(
     source = AttackTechniqueFactory(name="converter_defaults", attack_class=PromptSendingAttack, attack_kwargs=kwargs)
     edit_catalog.register_from_factories([source])
     defaults = GlobalDefaultValues()
-    defaults.set_default_value(class_type=AttackStrategy, parameter_name="attack_converter_config", value=inherited)
+    defaults.set_default_value(
+        class_type=PromptSendingAttack, parameter_name="attack_converter_config", value=inherited
+    )
     with patch("pyrit.common.apply_defaults._global_default_values", defaults):
         expected = kwargs.get("attack_converter_config") or inherited
         before = source.get_configuration_identity()
@@ -1107,7 +1109,9 @@ def test_inherited_conditional_converter_chain_is_read_only(edit_catalog: Attack
         request_converters=[ConverterConfiguration(converters=[converter], indexes_to_apply=[1])]
     )
     defaults = GlobalDefaultValues()
-    defaults.set_default_value(class_type=AttackStrategy, parameter_name="attack_converter_config", value=inherited)
+    defaults.set_default_value(
+        class_type=PromptSendingAttack, parameter_name="attack_converter_config", value=inherited
+    )
     with patch("pyrit.common.apply_defaults._global_default_values", defaults):
         configuration = TechniqueEditService.configuration("plain")
         assert "request_converters" in configuration.read_only
@@ -1243,7 +1247,9 @@ def test_gui_request_converters_keep_history_formatting_and_existing_role_opt_in
         edit_catalog.instances.unregister(source.name)
         edit_catalog.register_from_factories([source])
     defaults = GlobalDefaultValues()
-    defaults.set_default_value(class_type=AttackStrategy, parameter_name="prepended_conversation_config", value=config)
+    defaults.set_default_value(
+        class_type=PromptSendingAttack, parameter_name="prepended_conversation_config", value=config
+    )
     with patch("pyrit.common.apply_defaults._global_default_values", defaults):
         identity = source.get_configuration_identity()
         admitted = TechniqueEditService.validate(

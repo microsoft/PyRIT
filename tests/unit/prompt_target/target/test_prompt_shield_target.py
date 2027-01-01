@@ -349,27 +349,16 @@ def test_init_raises_when_endpoint_none():
             PromptShieldTarget(endpoint=None, api_key="test_key")
 
 
-def test_init_raises_when_no_api_key_and_non_azure_endpoint(sqlite_instance):
-    """No key + a non-Azure endpoint raises (identity auth only works for Azure endpoints)."""
+@pytest.mark.parametrize("endpoint", ["https://test.endpoint.com", "https://myresource.cognitiveservices.azure.com"])
+def test_init_raises_when_no_api_key(sqlite_instance, endpoint):
+    """Without a key, the target raises. It never signs in with Entra ID on its own."""
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("AZURE_CONTENT_SAFETY_API_KEY", None)
-        with pytest.raises(ValueError, match="No API key available"):
-            PromptShieldTarget(endpoint="https://test.endpoint.com", api_key=None)
+        with patch("pyrit.prompt_target.prompt_shield_target.get_azure_token_provider") as mock_provider:
+            with pytest.raises(ValueError, match='No API key available .* auth_mode="identity"'):
+                PromptShieldTarget(endpoint=endpoint, api_key=None)
 
-
-def test_init_falls_back_to_entra_on_azure_endpoint_with_deprecation_warning(sqlite_instance):
-    """Keyless Content Safety configurations keep working until 1.4.0, but now announce it."""
-    with patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("AZURE_CONTENT_SAFETY_API_KEY", None)
-        with patch(
-            "pyrit.prompt_target.prompt_shield_target.get_azure_token_provider",
-            return_value="minted-token",
-        ) as mock_provider:
-            with pytest.warns(DeprecationWarning, match="1.4.0"):
-                target = PromptShieldTarget(endpoint="https://myresource.cognitiveservices.azure.com", api_key=None)
-
-    mock_provider.assert_called_once()
-    assert target._api_key == "minted-token"
+    mock_provider.assert_not_called()
 
 
 def test_supported_auth_modes_includes_identity():

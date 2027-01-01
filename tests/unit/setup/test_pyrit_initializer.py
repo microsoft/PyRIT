@@ -9,6 +9,7 @@ import pytest
 
 from pyrit.common import (
     REQUIRED_VALUE,
+    apply_defaults,
     reset_default_values,
     set_default_value,
 )
@@ -305,6 +306,7 @@ class TestInitializeWithTracking:
         """Test that tracking captures default values."""
 
         class DummyClass:
+            @apply_defaults
             def __init__(self, *, value: str = "default") -> None:
                 self.value = value
 
@@ -462,10 +464,12 @@ class TestGetInfoTracking:
         """Test that get_info correctly tracks both default values and global variables."""
 
         class DummyTarget:
+            @apply_defaults
             def __init__(self, *, endpoint: str = "default") -> None:
                 self.endpoint = endpoint
 
         class DummyConverter:
+            @apply_defaults
             def __init__(self, *, target: str = "default") -> None:
                 self.target = target
 
@@ -556,6 +560,7 @@ class TestGetDynamicDefaultValuesInfo:
         """Test that method captures default values set during init."""
 
         class DummyClass:
+            @apply_defaults
             def __init__(self, *, value: str = "default") -> None:
                 self.value = value
 
@@ -589,6 +594,7 @@ class TestGetDynamicDefaultValuesInfo:
         """Test that method restores original state after sandbox run."""
 
         class DummyClass:
+            @apply_defaults
             def __init__(self, *, value: str = "default") -> None:
                 self.value = value
 
@@ -671,6 +677,7 @@ class TestInitializerInfoContracts:
         """An initializer with parameters, env vars, defaults and globals fills every key."""
 
         class DummyTarget:
+            @apply_defaults
             def __init__(self, *, endpoint: str = "default") -> None:
                 self.endpoint = endpoint
 

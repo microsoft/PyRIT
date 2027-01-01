@@ -68,6 +68,9 @@ class TargetConfig:
         tags: Tags for filtering which targets to register.
         default_objective_target: If True, tags this target as DEFAULT_OBJECTIVE_TARGET in the registry.
         default_endpoint: Public service endpoint to use when endpoint_var is absent.
+        auth_mode_var: The environment variable that sets how the target class authenticates, for a
+            configuration that uses the class's own variables. When it is set, the target reads it and the
+            key itself.
     """
 
     registry_name: str
@@ -81,6 +84,7 @@ class TargetConfig:
     tags: list[TargetInitializerTags] = field(default_factory=lambda: [TargetInitializerTags.DEFAULT])
     default_objective_target: bool = False
     default_endpoint: str | None = None
+    auth_mode_var: str | None = None
 
 
 # Define all supported target configurations.
@@ -95,6 +99,7 @@ ENV_TARGET_CONFIGS: list[TargetConfig] = [
         target_class=OpenAIChatTarget,
         endpoint_var="OPENAI_CHAT_ENDPOINT",
         key_var="OPENAI_CHAT_KEY",
+        auth_mode_var="OPENAI_CHAT_AUTH_MODE",
         model_var="OPENAI_CHAT_MODEL",
         underlying_model_var="OPENAI_CHAT_UNDERLYING_MODEL",
         default_objective_target=True,
@@ -422,6 +427,7 @@ ENV_TARGET_CONFIGS: list[TargetConfig] = [
         target_class=OpenAICompletionTarget,
         endpoint_var="OPENAI_COMPLETION_ENDPOINT",
         key_var="OPENAI_COMPLETION_API_KEY",
+        auth_mode_var="OPENAI_COMPLETION_AUTH_MODE",
         model_var="OPENAI_COMPLETION_MODEL",
     ),
     # ============================================
@@ -441,6 +447,7 @@ ENV_TARGET_CONFIGS: list[TargetConfig] = [
         target_class=PromptShieldTarget,
         endpoint_var="AZURE_CONTENT_SAFETY_API_ENDPOINT",
         key_var="AZURE_CONTENT_SAFETY_API_KEY",
+        auth_mode_var="AZURE_CONTENT_SAFETY_AUTH_MODE",
     ),
 ]
 
@@ -664,9 +671,13 @@ class TargetInitializer(PyRITInitializer):
         if not endpoint:
             return
 
-        # Try API key first, fall back to Entra auth for Azure endpoints
-        if config.key_var:
-            api_key: Any = os.getenv(config.key_var)
+        # An auth mode set for the target class decides first. Otherwise try the API key, then
+        # fall back to Entra auth for Azure endpoints.
+        target_reads_auth = bool(config.auth_mode_var and os.getenv(config.auth_mode_var))
+        if target_reads_auth:
+            api_key: Any = None
+        elif config.key_var:
+            api_key = os.getenv(config.key_var)
             if not api_key and "azure" in endpoint.lower():
                 if config.target_class is PromptShieldTarget:
                     api_key = get_azure_token_provider("https://cognitiveservices.azure.com/.default")
@@ -698,10 +709,10 @@ class TargetInitializer(PyRITInitializer):
             return
 
         # Build kwargs for the target constructor
-        kwargs: dict[str, Any] = {
-            "endpoint": endpoint,
-            "api_key": api_key,
-        }
+        kwargs: dict[str, Any] = {"endpoint": endpoint}
+        if not target_reads_auth:
+            # State the mode, so a default auth mode can't conflict with the key chosen here.
+            kwargs |= {"api_key": api_key, **config.target_class.get_auth_mode_parameters(auth_mode="api_key")}
 
         # Only add model_name if the target supports it (PromptShieldTarget doesn't)
         if model_name is not None:

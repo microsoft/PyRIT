@@ -5,7 +5,7 @@ import logging
 import math
 from typing import Any, Literal
 
-from pyrit.common import forward_init_parameters, print_deprecation_message
+from pyrit.common import apply_defaults, forward_init_parameters, print_deprecation_message
 from pyrit.exceptions import (
     pyrit_target_retry,
 )
@@ -42,6 +42,7 @@ class OpenAITTSTarget(OpenAITarget):
         )
     )
 
+    @apply_defaults
     @forward_init_parameters
     def __init__(
         self,
@@ -107,6 +108,7 @@ class OpenAITTSTarget(OpenAITarget):
         self.model_name_environment_variable = "OPENAI_TTS_MODEL"
         self.endpoint_environment_variable = "OPENAI_TTS_ENDPOINT"
         self.api_key_environment_variable = "OPENAI_TTS_KEY"
+        self.auth_mode_environment_variable = "OPENAI_TTS_AUTH_MODE"
 
     def _get_target_api_paths(self) -> list[str]:
         """Return API paths that should not be in the URL."""

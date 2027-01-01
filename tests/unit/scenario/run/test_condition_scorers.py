@@ -13,7 +13,7 @@ from unit.assert_mocks import make_assert_config, make_assert_result
 from unit.mocks import MockPromptTarget
 
 from pyrit.common.apply_defaults import GlobalDefaultValues
-from pyrit.executor.attack import AttackScoringConfig, AttackStrategy, DecompositionAttack
+from pyrit.executor.attack import AttackScoringConfig, DecompositionAttack, PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
@@ -132,10 +132,10 @@ async def _store_assert_case_async(memory: SQLiteMemory, *, has_tester_prompts: 
 
 @pytest.fixture
 def default_scorer() -> Iterator[None]:
-    """A scorer that needs a condition, registered as the default for every attack that is given none."""
+    """A scorer that needs a condition, registered as the default for attacks that are given none."""
     defaults = GlobalDefaultValues()
     defaults.set_default_value(
-        class_type=AttackStrategy,
+        class_type=PromptSendingAttack,
         parameter_name="attack_scoring_config",
         value=AttackScoringConfig(objective_scorer=OutputMatchesScorer()),
     )

@@ -777,9 +777,9 @@ class TestTemporaryComponents:
         target = source_target()
         replacement = source_target()
         try:
-            set_default_value(class_type=_ForwardedConverter, parameter_name="converter_target", value=target)
+            set_default_value(class_type=LLMGenericTextConverter, parameter_name="converter_target", value=target)
             source = _ForwardedConverter()
-            set_default_value(class_type=_ForwardedConverter, parameter_name="converter_target", value=replacement)
+            set_default_value(class_type=LLMGenericTextConverter, parameter_name="converter_target", value=replacement)
             registry = ConverterRegistry.get_registry_singleton()
             registry.register_class(_ForwardedConverter, name="forwarded")
             rebuilt = registry.recreate_instance(source=source, params={"max_retry_attempts": "5"})

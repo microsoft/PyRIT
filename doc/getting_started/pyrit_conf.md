@@ -55,7 +55,7 @@ Only put the values you need to patch in this file. Because it contains plaintex
 
 **API keys:** Store shared API keys as Key Vault scalar secrets and reference them from the bootstrap document with `kv:`. For local-only work, place them in `.env.local`.
 
-**Azure Entra Authentication (Optional):** For Azure resources, you can use Entra auth instead of API keys. This requires the [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) and `az login`. When using Entra auth, you don't need to set API keys for Azure resources.
+**Azure Entra Authentication (Optional):** For Azure resources, you can use Entra auth instead of API keys. This requires the [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) and `az login`. Then leave out the target's key and set its auth mode in the `.env` your configuration loads, for example `OPENAI_CHAT_AUTH_MODE="identity"` for `OpenAIChatTarget`. Without a key or an auth mode, creating the target fails. [Choosing between key and Entra auth](../code/setup/1_configuration.ipynb#choosing-between-key-and-entra-auth) lists each target's variable.
 
 ## Configuration Fields
 

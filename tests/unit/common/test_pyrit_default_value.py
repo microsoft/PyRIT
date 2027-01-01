@@ -331,7 +331,9 @@ class TestPyRITDefaultValues:
         """Test that get_default_value returns configured values."""
 
         class TestClass:
-            pass
+            @apply_defaults
+            def __init__(self, *, test: str | None = None) -> None:
+                self.test = test
 
         defaults = get_global_default_values()
         defaults.set_default_value(class_type=TestClass, parameter_name="test", value="test_value")
@@ -356,7 +358,9 @@ class TestPyRITDefaultValues:
         """Test that provided values are returned regardless of defaults."""
 
         class TestClass:
-            pass
+            @apply_defaults
+            def __init__(self, *, test: str | None = None) -> None:
+                self.test = test
 
         set_default_value(class_type=TestClass, parameter_name="test", value="default")
         defaults = get_global_default_values()
@@ -374,7 +378,9 @@ class TestPyRITDefaultValues:
         """Test that default value is returned when provided value is None."""
 
         class TestClass:
-            pass
+            @apply_defaults
+            def __init__(self, *, test: str | None = None) -> None:
+                self.test = test
 
         set_default_value(class_type=TestClass, parameter_name="test", value="default")
         defaults = get_global_default_values()

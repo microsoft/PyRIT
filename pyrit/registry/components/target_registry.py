@@ -28,8 +28,9 @@ import logging
 import traceback
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, ClassVar, cast
 
+from pyrit.common.apply_defaults import keep_unset
 from pyrit.common.background_jobs import BackgroundJobs, JobEnding
 from pyrit.models import TargetIdentifier
 from pyrit.registry.instance_registry import is_private_entry
@@ -105,6 +106,10 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
     name targets already held under ``instances``.
     """
 
+    # A default can hold a secret of this server, and external input can choose where the target sends requests.
+    # A default would also change what a saved target is when it is restored.
+    _external_input_skips_defaults: ClassVar[bool] = True
+
     def __init__(self, *, lazy_discovery: bool = True) -> None:
         """
         Initialize the registry and its typed ``instances`` container.
@@ -173,6 +178,8 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
         The arguments are resolved as ``create_instance`` resolves them or, with ``external_input``, as
         ``create_instance_from_external_input`` does, so the target gets the values its constructor will.
 
+        A target built from external input takes no defaults registered with ``set_default_value``.
+
         Args:
             name (str): The catalog name to build.
             params (Mapping[str, object]): The constructor arguments.
@@ -197,7 +204,10 @@ class TargetRegistry(InstanceHoldingRegistry["PromptTarget", TargetMetadata]):
             seam_base_type=self._seam_base_type(),
             allowed_path_params=allowed_path_params,
         )
-        return await cls.create_async(**resolved)
+        if not external_input:
+            return await cls.create_async(**resolved)
+        with keep_unset(class_type=cls):
+            return await cls.create_async(**resolved)
 
     def start_capability_detection(self, *, name: str) -> RegistryEntry[PromptTarget]:
         """

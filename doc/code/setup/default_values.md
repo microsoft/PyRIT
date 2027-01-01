@@ -42,4 +42,6 @@ converter2 = MyConverter(converter_target=my_target)
 converter3 = MyConverter(converter_target=my_target, temperature=0.8)
 ```
 
-Defaults can be set on parent classes and will apply to subclasses (unless `include_subclasses=False` is specified).
+Defaults can be set on parent classes and will apply to subclasses (unless `include_subclasses=False` is specified). The class you set a default on needs the decorator on its own or inherited `__init__`. Otherwise `set_default_value` raises a `ValueError`, even if a subclass has it. For example, set a default on `PromptSendingAttack`, not on its base class `AttackStrategy`.
+
+Targets created in the GUI or through the API, and saved targets, don't take defaults. They are built only from the settings they were given.
