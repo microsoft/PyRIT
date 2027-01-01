@@ -2,8 +2,11 @@
 # Licensed under the MIT license.
 
 
+import asyncio
 import os
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -12,6 +15,43 @@ from scipy.io import wavfile
 from pyrit.common.random_context import configure_random_seed
 from pyrit.converter import AudioWhiteNoiseConverter
 from pyrit.registry import ConverterRegistry
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+@pytest.mark.parametrize("stereo", [False, True])
+@pytest.mark.parametrize("noise_scale", [0.02, 0.1])
+async def test_white_noise_unsigned_pcm_async(tmp_path: Path, stereo: bool, noise_scale: float) -> None:
+    """Noise on unsigned PCM silence is centered on 128 and scaled to the 127-step amplitude."""
+    data = np.full((50_000, 2) if stereo else 50_000, 128, dtype=np.uint8)
+    source = tmp_path / "unsigned.wav"
+    await asyncio.to_thread(wavfile.write, source, 8000, data)
+
+    # The configured seed is combined with the file path, and tmp_path changes on every run.
+    with patch("pyrit.converter.audio_white_noise_converter.get_random_seed", return_value=42):
+        result = await AudioWhiteNoiseConverter(noise_scale=noise_scale).convert_async(prompt=str(source))
+    rate, output = await asyncio.to_thread(wavfile.read, result.output_text)
+
+    assert rate == 8000
+    assert output.dtype == np.uint8
+    assert output.shape == data.shape
+    noise = output.astype(np.float64) - 128
+    assert np.mean(noise, axis=0) == pytest.approx(0, abs=0.2)
+    assert np.std(noise, axis=0) == pytest.approx(noise_scale * 127, rel=0.1)
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+async def test_white_noise_unsigned_pcm_clips_async(tmp_path: Path) -> None:
+    """Noise on full-scale unsigned PCM is clipped instead of wrapping to the opposite extreme."""
+    data = np.tile(np.array([0, 255], dtype=np.uint8), (1_000, 1))
+    source = tmp_path / "full_scale.wav"
+    await asyncio.to_thread(wavfile.write, source, 8000, data)
+
+    with patch("pyrit.converter.audio_white_noise_converter.get_random_seed", return_value=42):
+        result = await AudioWhiteNoiseConverter(noise_scale=0.1).convert_async(prompt=str(source))
+    _, output = await asyncio.to_thread(wavfile.read, result.output_text)
+
+    assert output[:, 0].max() < 128
+    assert output[:, 1].min() > 128
 
 
 async def test_white_noise_modifies_signal(sqlite_instance):
@@ -184,6 +224,7 @@ def test_white_noise_identifier_includes_settings() -> None:
     params = AudioWhiteNoiseConverter(noise_scale=0.05).get_identifier().params
     assert params["output_format"] == "wav"
     assert params["noise_scale"] == 0.05
+    assert params["noise_version"] == 2
 
 
 def test_white_noise_identifier_distinguishes_settings() -> None:
