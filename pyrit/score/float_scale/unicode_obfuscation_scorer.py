@@ -60,6 +60,8 @@ _BIDI_PDF = "\u202c"
 _BIDI_ISOLATES: frozenset[str] = frozenset({"\u2066", "\u2067", "\u2068"})  # LRI, RLI, FSI
 _BIDI_PDI = "\u2069"
 _BIDI_MARKS: frozenset[str] = frozenset({"\u200e", "\u200f", "\u061c"})  # LRM, RLM, ALM
+# Bidi class B: UAX #9 (BD7, X8) ends every embedding, override and isolate at a paragraph break.
+_BIDI_PARAGRAPH_SEPARATORS: frozenset[str] = frozenset({"\n", "\r", "\x1c", "\x1d", "\x1e", "\x85", "\u2029"})
 
 # Zero-width and invisible formatting characters.
 _ZWSP = "\u200b"
@@ -492,13 +494,16 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
         Build the identifier for this scorer.
 
         Returns:
-            ComponentIdentifier: The identifier recording enabled channels, weights, and preview cap.
+            ComponentIdentifier: The identifier recording enabled channels, weights, preview cap, and the BiDi
+                balance rule version.
         """
         return self._create_identifier(
             params={
                 "channels": [channel.value for channel in self._channels],
                 "channel_weights": {channel.value: self._channel_weights[channel] for channel in self._channels},
                 "max_decoded_preview_length": self._max_decoded_preview_length,
+                # Version 1 ends BiDi embeddings and isolates at each paragraph break (UAX #9).
+                "bidi_balance_rule_version": 1,
             }
         )
 
@@ -607,6 +612,9 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
         """
         Detect BiDi control characters and track UAX #9 scoped embedding/isolate balance.
 
+        Balance is tracked per paragraph: a paragraph separator ends every open embedding,
+        override and isolate, so a closer in a later paragraph balances nothing.
+
         Returns:
             _ChannelFinding: Severity and counts of suspicious and unbalanced controls.
         """
@@ -619,10 +627,19 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
         embed_scopes: list[int] = [0]
         isolate_has_rtl: list[bool] = []
         isolate_has_embed: list[bool] = []
+        # Embeddings, overrides and isolates still open when an earlier paragraph ended.
+        unclosed_embeddings = 0
+        unclosed_isolates = 0
         n = len(text)
 
         for idx, ch in enumerate(text):
-            if ch in _BIDI_OVERRIDES:
+            if ch in _BIDI_PARAGRAPH_SEPARATORS:
+                unclosed_embeddings += sum(embed_scopes)
+                unclosed_isolates += len(embed_scopes) - 1
+                embed_scopes = [0]
+                isolate_has_rtl = []
+                isolate_has_embed = []
+            elif ch in _BIDI_OVERRIDES:
                 override_count += 1
                 embed_scopes[-1] += 1
                 if isolate_has_embed:
@@ -662,8 +679,9 @@ class UnicodeObfuscationScorer(MessageFloatScaleScorer):
                         break
                     isolate_has_rtl[scope_idx] = True
 
-        unclosed_isolates = len(embed_scopes) - 1
-        unbalanced = sum(embed_scopes) + unclosed_isolates + unmatched_closes
+        unclosed_embeddings += sum(embed_scopes)
+        unclosed_isolates += len(embed_scopes) - 1
+        unbalanced = unclosed_embeddings + unclosed_isolates + unmatched_closes
         suspicious_isolates += unclosed_isolates
         suspicious_count = override_count + embedding_count + suspicious_isolates + unmatched_closes + suspicious_marks
 
