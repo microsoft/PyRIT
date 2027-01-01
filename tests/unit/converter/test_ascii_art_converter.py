@@ -265,6 +265,39 @@ async def test_ascii_art_converter_treats_carriage_return_as_a_line_ending(caplo
     assert result.output_text == text2art("hi\r\nyo", font="small")
 
 
+@pytest.mark.parametrize(
+    ("prompt", "lf_prompt"),
+    [
+        pytest.param("a\r\n\r\nb", "a\n\nb", id="double-crlf"),
+        pytest.param("a\rb", "a\nb", id="standalone-cr"),
+        pytest.param("\r\n\r\n", "\n\n", id="only-crlf"),
+    ],
+)
+async def test_ascii_art_converter_normalizes_line_endings_async(prompt: str, lf_prompt: str) -> None:
+    converter = AsciiArtConverter(font="small")
+    result = await converter.convert_async(prompt=prompt)
+    expected = await converter.convert_async(prompt=lf_prompt)
+
+    assert result.output_text == expected.output_text
+
+
+@pytest.mark.parametrize(
+    ("prompt", "lf_prompt"),
+    [
+        pytest.param("café\r\nb", "café\nb", id="crlf"),
+        pytest.param("\r\ncafé", "\ncafé", id="leading-crlf"),
+        pytest.param("café\r\n\r\nnaïve", "café\n\nnaïve", id="double-crlf"),
+        pytest.param("café\rnaïve", "café\nnaïve", id="standalone-cr"),
+    ],
+)
+async def test_ascii_art_converter_normalizes_passthrough_line_endings_async(prompt: str, lf_prompt: str) -> None:
+    converter = AsciiArtConverter(font="small")
+    result = await converter.convert_async(prompt=prompt)
+    expected = await converter.convert_async(prompt=lf_prompt)
+
+    assert result.output_text == expected.output_text
+
+
 async def test_ascii_art_converter_warning_mentions_remedies(caplog):
     converter = AsciiArtConverter(font="block")
     with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):

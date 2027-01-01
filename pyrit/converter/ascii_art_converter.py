@@ -303,6 +303,7 @@ class AsciiArtConverter(Converter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
+        prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
         font = self._resolve_font(prompt=prompt)
         if font == "mix":
             return self._convert_mix(prompt=prompt)
