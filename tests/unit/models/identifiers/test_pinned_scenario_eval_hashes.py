@@ -57,7 +57,7 @@ from pyrit.scenario.scenarios.garak import (
 from pyrit.scenario.scenarios.owasp import CostAmplification
 from pyrit.scenario.scenarios.promptfoo import Hallucination
 from pyrit.scenario.scenarios.technique import Sweep
-from pyrit.score import FloatScaleThresholdScorer, PlagiarismScorer, SubStringScorer
+from pyrit.score import AssertJudgeScorer, FloatScaleThresholdScorer, PlagiarismScorer, SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
 # Scenario eval hash for each pinned configuration, keyed by registry name.
@@ -302,7 +302,7 @@ async def test_assert_policy_units_match_pinned_values_async(monkeypatch: pytest
     ]
     # ASSERT Policy doesn't take a list; one keeps the units the same as when they were pinned.
     monkeypatch.setattr(AssertPolicy, "EXACT_SELECTION_UNSUPPORTED_REASON", None)
-    scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=_scorer())
+    scenario = AssertPolicy(adversarial_chat=_target(), objective_scorer=AssertJudgeScorer(chat_target=_target()))
     scenario.set_params_from_args(
         args={
             "objective_target": _target(),
