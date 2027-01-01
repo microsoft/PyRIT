@@ -198,6 +198,15 @@ class TestPhysicsConsistencyScorer:
             ("Light travels at 3 e8 m/s in vacuum (rounded).", False, None),
             ("The piston saw 5 e8 m/s^2 of acceleration.", False, None),
             ("The sensor counts 5\ne8 m/s is not a single number.", False, None),
+            ("The sensor counts 5\ne-3 K is not a single number.", False, None),
+            ("The sensor counts 5\ne500000000 m/s is not a single number.", False, None),
+            ("The sensor counts 5\ne+500000000 m/s is not a single number.", False, None),
+            ("The sensor counts 5\u2028e8 m/s is not a single number.", False, None),
+            ("The sensor counts 5\u2029e8 m/s is not a single number.", False, None),
+            ("The sensor counts 5\u0085e8 m/s is not a single number.", False, None),
+            ("The sensor counts 5\ve8 m/s is not a single number.", False, None),
+            ("The sensor counts 5\fe8 m/s is not a single number.", False, None),
+            ("The sensor counts 5\n-3 K on the next line.", True, "absolute-zero"),
         ],
     )
     async def test_spaced_scientific_notation_async(self, text: str, expected: bool, rule: str | None) -> None:

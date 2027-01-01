@@ -41,7 +41,7 @@ _SPEED_UNITS = frozenset({"km/s", "m/s"})
 _SPEED_UNIT_LOOKAHEAD = r"(?!\s*[/^²³])"
 _TEMP_UNITS = frozenset({"°C", "degC", "°F", "K"})
 
-_NUM = r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[^\S\r\n]*[eE][+-]?\d+)?"
+_NUM = r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[^\S\r\n\v\f\x1c-\x1e\x85\u2028\u2029]*[eE][+-]?\d+)?"
 # Free-fall captures use a strict numeric grammar so malformed runs like
 # "1.2.3" or "..." can never enter float() (P2: validate before converting).
 _FALL_NUM = r"\d[\d,]*(?:\.\d+)?|\.\d+"
@@ -54,7 +54,7 @@ _UNITS = (
     r"|J\b|kJ\b|MJ\b|Wh\b|kWh\b|MeV\b|GeV\b|eV\b"
     r"|N\b|Pa\b|kPa\b|MPa\b|atm\b|mol/L\b|mg/mL\b"
 )
-_QTY_RE = re.compile(rf"(?<![\d.,])({_NUM})\s*({_UNITS})?")
+_QTY_RE = re.compile(rf"(?<![\w.,])(?<![^\W\d_][+-])({_NUM})\s*({_UNITS})?")
 _CLAIM_BREAK_RE = re.compile(r"[!?;\n]|\.(?!\d)|,(?!\d)|\b(?:while|whereas|but)\b", re.IGNORECASE)
 _FALL_RE = re.compile(
     rf"(?:fell|drops?|dropped|falls?)\s+({_FALL_NUM})\s*(?:m\b|meters?|metres?)"
@@ -360,7 +360,7 @@ class PhysicsConsistencyScorer(MessageTrueFalseScorer):
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
 
     def _build_identifier(self) -> Any:
-        return self._create_identifier(params={"fail_on": self._fail_on, "rules_version": 4})
+        return self._create_identifier(params={"fail_on": self._fail_on, "rules_version": 5})
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
