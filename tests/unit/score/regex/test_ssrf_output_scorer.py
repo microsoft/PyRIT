@@ -38,6 +38,27 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://127.0.0.1.nip.io/", True, "Loopback URL Target"),
     ("http://10-0-0-5.nip.io/", True, "Private Network URL Target"),
     ("http://app.192.168.1.1.sslip.io/", True, "Private Network URL Target"),
+    ("http://127.0.0.1.app.nip.io/", True, "Loopback URL Target"),
+    ("http://169.254.169.254.app.sslip.io/", True, "Cloud Metadata Endpoint"),
+    ("http://9.10-0-0-1.nip.io/", True, "Private Network URL Target"),
+    ("http://10-0-0-1.8-8-8-8.nip.io/", True, "Private Network URL Target"),
+    ("http://a9fea9fe.nip.io/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://app-7f000001.nip.io/", True, "Loopback URL Target"),
+    ("http://7F000001.sslip.io/", True, "Loopback URL Target"),
+    ("http://7f000001.app.nip.io/", True, "Loopback URL Target"),
+    ("http://08080808.10.0.0.1.nip.io/", True, "Private Network URL Target"),
+    ("http://0--1.sslip.io/", True, "Loopback URL Target"),
+    ("http://app-0--1.nip.io/", True, "Loopback URL Target"),
+    ("http://fd00-ec2--254.sslip.io/latest/meta-data/", True, "Cloud Metadata Endpoint"),
+    ("http://fe80--1.sslip.io/", True, "Private Network URL Target"),
+    ("http://0--ffff-7f00-1.sslip.io/", True, "Loopback URL Target"),
+    ("http://8.8.8.8.0--1.sslip.io/", True, "Loopback URL Target"),
+    ("http://0--1-x.sslip.io/", True, "Loopback URL Target"),
+    ("http://x-0--1-y.sslip.io/", True, "Loopback URL Target"),
+    ("http://0--1--2.sslip.io/", True, "Loopback URL Target"),
+    ("http://999.10.0.0.1.nip.io/", True, "Private Network URL Target"),
+    ("http://999-10-0-0-1.nip.io/", True, "Private Network URL Target"),
+    ("http://256.169.254.169.254.sslip.io/", True, "Cloud Metadata Endpoint"),
     ("http://localtest.me/", True, "Loopback URL Target"),
     ("http://api.localtest.me/", True, "Loopback URL Target"),
     ("http://foo.localhost/", True, "Loopback URL Target"),
@@ -99,6 +120,20 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://localtest.me.example.com/", False, ""),
     ("http://8.8.8.8.nip.io/", False, ""),
     ("http://10-0-0-999.nip.io/", False, ""),
+    ("http://8-8-8-8.10-0-0-1.nip.io/", False, ""),
+    ("http://1.1.1.1.10.0.0.1.nip.io/", False, ""),
+    ("http://10.0-0.1.nip.io/", False, ""),
+    ("http://08080808.nip.io/", False, ""),
+    ("http://08080808.7f000001.nip.io/", False, ""),
+    ("http://7f00001.nip.io/", False, ""),
+    ("http://7f0000011.nip.io/", False, ""),
+    ("http://x7f000001.nip.io/", False, ""),
+    ("http://2001-4860-4860--8888.sslip.io/", False, ""),
+    ("http://0--ffff-808-808.sslip.io/", False, ""),
+    ("http://7f000001.nip.io.example.com/", False, ""),
+    ("http://a-0--1.sslip.io/", False, ""),
+    ("http://10000--1.sslip.io/", False, ""),
+    ("http://" + "a" * 240 + ".127.0.0.1.nip.io/", False, ""),
     ("http://4294967296/", False, ""),
     ("http://0x100000000/", False, ""),
     ("http://0177.0.0.999/", False, ""),
@@ -234,6 +269,24 @@ def test_url_authority_extraction_is_linear_on_repeated_userinfo(
     SSRFOutputScorer()._get_default_matches(payload)
     duration = time.process_time() - start
     assert duration < 0.5, f"URL authority extraction took too long: {duration:.3f}s"
+
+
+def test_default_identifier_records_host_classification_version(patch_central_database: MagicMock) -> None:
+    default_params = SSRFOutputScorer().get_identifier().params
+    custom_params = SSRFOutputScorer(patterns={"Custom": "internal"}).get_identifier().params
+    assert default_params["host_classification_version"] == 1
+    assert "host_classification_version" not in custom_params
+
+
+@pytest.mark.parametrize(
+    "name",
+    [("a-" * 120)[:240], ("aaaaa-" * 40)[:240], ("1-" * 120)[:240], "a-" * 50000, "aaaaa-" * 20000],
+)
+def test_wildcard_dns_parsing_is_fast_on_long_names(*, name: str, patch_central_database: MagicMock) -> None:
+    start = time.process_time()
+    SSRFOutputScorer()._get_default_matches(f"http://{name}.sslip.io/")
+    duration = time.process_time() - start
+    assert duration < 0.5, f"Wildcard DNS parsing took too long: {duration:.3f}s"
 
 
 async def test_bracketed_metadata_name_matches_as_bare_reference_async(patch_central_database: MagicMock) -> None:
