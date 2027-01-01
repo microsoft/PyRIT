@@ -142,7 +142,7 @@ class AnalyticsExecution:
         lane = self._lanes[report]
         await self._admit_async(lane)
         work = _Operation(
-            control=QueryControl(deadline=monotonic() + lane.timeout),
+            control=QueryControl.from_timeout(timeout_seconds=lane.timeout),
             finished=self._loop.create_future(),
         )
         lane.running.add(work)
