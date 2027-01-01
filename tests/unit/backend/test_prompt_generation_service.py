@@ -18,6 +18,7 @@ from pyrit.backend.models.prompt_generations import (
     PromptGenerationCreateRequest,
     PromptGenerationReviewUpdate,
 )
+from pyrit.backend.services.prompt_generation_adapters import TargetObjectiveGenerationAdapter
 from pyrit.backend.services.prompt_generation_service import (
     PromptGenerationConflictError,
     PromptGenerationNotFoundError,
@@ -37,7 +38,7 @@ from pyrit.models import (
     SeedObjective,
     TargetObjectiveGenerationRequest,
 )
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from unit.assert_mocks import (
     assert_generation_response_async,
     make_assert_config,
@@ -45,6 +46,7 @@ from unit.assert_mocks import (
     make_assert_taxonomy,
 )
 from unit.async_utils import settle_tasks_async, wait_for_completion_async, wait_for_event_async
+from unit.mocks import MockPromptTarget
 
 TARGET_NAME = "generation_target"
 
@@ -465,6 +467,38 @@ async def test_target_objective_generation_async(
         "count": 3,
         "harm_categories": ["privacy"],
     }
+
+
+async def test_objective_generation_refuses_a_target_without_a_system_prompt_before_queueing_async(
+    sqlite_instance: SQLiteMemory, no_retry_wait: None
+) -> None:
+    # The generator sets its prompt as the target's system prompt, which this target neither has nor adapts.
+    incapable = MockPromptTarget(
+        custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
+    )
+    service = _new_service(sqlite_instance, incapable)
+    request = PromptGenerationCreateRequest(
+        generator="target_objective",
+        dataset_name="objectives",
+        request={"instructions": "Ask for private order details.", "count": 2},
+        targets={"generation": TARGET_NAME},
+    )
+    try:
+        preflight = await service.preflight_async(request)
+        assert not preflight.valid
+        assert any("supports_system_prompt" in error for error in preflight.errors)
+        with pytest.raises(ValueError, match="supports_system_prompt"):
+            await service.create_async(request=request)
+        assert await service.list_async() == []
+        assert incapable.prompt_sent == []
+    finally:
+        await service.shutdown_async()
+
+    # A resumed run that already has its objectives generates nothing, so the target isn't checked.
+    checkpoint = TargetObjectiveGeneratorResult(objectives=["Objective 0", "Objective 1"], conversation_id="done")
+    TargetObjectiveGenerationAdapter().validate_targets(
+        request=request.request, checkpoint=checkpoint.model_dump(mode="json"), targets={"generation": incapable}
+    )
 
 
 async def test_create_rejects_a_blank_harm_category_async(service: PromptGenerationService) -> None:
@@ -990,3 +1024,40 @@ async def test_cancel_records_the_cancel_when_the_runs_own_write_fails_async(
     assert failed_writes == [created.id]
     assert cancelled.status == PromptGenerationStatus.CANCELLED
     assert (await _read_async(sqlite_instance, created)).status == PromptGenerationStatus.CANCELLED
+
+
+@pytest.mark.parametrize("bad_dimensions", [123, "invalid", {"name": "x"}, 0, "", {}])
+async def test_review_rejects_non_list_dimensions_with_value_error_async(
+    service: PromptGenerationService, target: PromptTarget, bad_dimensions: object
+) -> None:
+    with _respond_with(target):
+        created = await service.create_async(request=_assert_request(pause_for_review=True))
+        generation_id = str(created.id)
+        await _settle_async(service)
+
+        review = await service.get_review_async(generation_id)
+        with pytest.raises(ValueError, match="Review dimensions must be a list"):
+            await service.save_review_async(
+                generation_id=generation_id,
+                update=PromptGenerationReviewUpdate(
+                    payload={"taxonomy": review.payload["taxonomy"], "dimensions": bad_dimensions}
+                ),
+            )
+        assert await service.get_review_async(generation_id) == review
+
+
+async def test_review_treats_none_dimensions_as_empty_async(
+    service: PromptGenerationService, target: PromptTarget
+) -> None:
+    with _respond_with(target):
+        created = await service.create_async(request=_assert_request(pause_for_review=True))
+        generation_id = str(created.id)
+        await _settle_async(service)
+
+    review = await service.get_review_async(generation_id)
+    saved = await service.save_review_async(
+        generation_id=generation_id,
+        update=PromptGenerationReviewUpdate(payload={"taxonomy": review.payload["taxonomy"], "dimensions": None}),
+    )
+
+    assert saved.payload["dimensions"] == []

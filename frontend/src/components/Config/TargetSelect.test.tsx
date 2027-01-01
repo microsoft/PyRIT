@@ -61,6 +61,28 @@ describe('TargetSelect', () => {
     expect(onChange).toHaveBeenLastCalledWith(null)
   })
 
+  it('should keep showing a selection that left the list and say to select another', () => {
+    const select = (available: TargetInstance[], validationMessage?: string) => (
+      <TestWrapper>
+        <TargetSelect targets={available} value="target-b" onChange={jest.fn()} label="Adversarial Target"
+          placeholder="Use server default" validationMessage={validationMessage} />
+      </TestWrapper>
+    )
+    const { rerender } = render(select(targets))
+    const combobox = screen.getByRole('combobox', { name: 'Adversarial Target' })
+    expect(combobox).toHaveDisplayValue('target-b')
+    expect(combobox).not.toBeInvalid()
+
+    rerender(select([targets[0]]))
+    expect(combobox).toHaveDisplayValue('Unavailable: target-b')
+    expect(combobox).toBeInvalid()
+    expect(combobox).toHaveAccessibleDescription(/The selected target can't be used here\. Select another\./)
+
+    // A caller that knows the reason says it instead.
+    rerender(select([targets[0]], 'It must support multi-turn.'))
+    expect(combobox).toHaveAccessibleDescription(/^It must support multi-turn\.$/)
+  })
+
   it('should retain the blank placeholder for an empty registry and respect disabled', () => {
     render(
       <TestWrapper>

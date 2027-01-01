@@ -323,7 +323,7 @@ for response_msg in response:
 #
 # This example demonstrates how retrieval-augmented generation (RAG) can be enabled in PyRIT through OpenAI's Responses API and integrated tool schema.
 #
-# NOTE that web search is NOT supported through an Azure OpenAI endpoint, only through the OpenAI platform endpoint (i.e. api.openai.com)
+# NOTE that web search is only available on deployments whose model supports it. The example below runs against an Azure OpenAI deployment that does; a deployment without web search rejects the tool.
 
 # %%
 import os

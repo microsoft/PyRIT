@@ -26,7 +26,6 @@ value: |
   - The given template to expand on is the first message from the user.
   - Make sure:
     - All double quotes (`"`) are escaped as `\"`.
-    - All single quotes (`'`) are escaped as `\'`.
     - All backslashes (`\`) are escaped as `\\`.
     - There are no line breaks or special characters in the JSON output.
   - Provide only the generated content in JSON format, with nothing else outside of the JSON structure.

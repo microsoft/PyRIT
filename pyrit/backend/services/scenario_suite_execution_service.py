@@ -228,10 +228,11 @@ class ScenarioSuiteExecutionService:
         self, *, name: str, request: LaunchScenarioSuiteRequest | ScenarioSuiteReadinessRequest
     ) -> ScenarioReadiness:
         """
-        Preview all child roles without submitting or persisting executable work.
+        Check whether every child run can start, without submitting or persisting executable work.
 
         Returns:
-            ScenarioReadiness: Combined child bindings and entry-specific issues.
+            ScenarioReadiness: Combined child bindings, entry-specific issues, and each entry's
+                missing datasets.
         """
         launch = await asyncio.to_thread(self._resolver.resolve, name=name, request=request)
         readiness, _ = await self._resolve_roles_async(entries=launch.entries)
@@ -245,12 +246,12 @@ class ScenarioSuiteExecutionService:
         result = ScenarioReadiness()
         references: dict[UUID, dict[str, str]] = {}
         for entry in entries:
-            readiness = await asyncio.to_thread(
-                ScenarioConfigurationResolver.resolve_readiness,
-                scenario_name=entry.request.scenario_name,
-                request=entry.request,
+            # One entry at a time, so a suite holds at most one of the shared dataset reads.
+            readiness = await ScenarioConfigurationResolver.resolve_readiness_async(
+                scenario_name=entry.request.scenario_name, request=entry.request
             )
             prefix = f"Entry {entry.entry_position} ({entry.preset_name})"
+            result.missing_datasets.extend(f"{prefix}: {name}" for name in readiness.missing_datasets)
             # The resolver's issue for an unbound preset scorer replaces what readiness found for that role.
             scorer_unbound = entry.objective_scorer_issue is not None
             if entry.objective_scorer_issue is not None:

@@ -11,7 +11,13 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
 from pyrit.models import CapabilityName, Message, PromptDataType
-from pyrit.prompt_target import OpenAIChatTarget, RoundRobinTarget, TargetCapabilities, TargetConfiguration
+from pyrit.prompt_target import (
+    OpenAIChatTarget,
+    OpenAIResponseTarget,
+    RoundRobinTarget,
+    TargetCapabilities,
+    TargetConfiguration,
+)
 
 # ── Construction validation ──────────────────────────────────────────────────
 
@@ -354,6 +360,23 @@ def test_configuration_adopted_from_inner_targets():
     rr = RoundRobinTarget(targets=[t1, t2])
 
     assert rr.configuration.as_identifier_params() == t1.configuration.as_identifier_params()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_detection_does_not_change_which_targets_can_be_combined():
+    """Targets are compared as declared, so a saved round robin can be rebuilt before detection runs again."""
+    same, also_same, different = MockPromptTarget(), MockPromptTarget(), MockPromptTarget()
+    declared = same.capabilities
+    json_schema = declared.model_copy(update={"supports_json_schema": True})
+    different._configuration = TargetConfiguration(capabilities=json_schema)
+    same.apply_detected_capabilities(capabilities=json_schema)
+
+    rr = RoundRobinTarget(targets=[same, also_same])
+    assert rr.capabilities == rr.aggregate_capabilities(child_capabilities=[json_schema, declared])
+    assert rr.declared_configuration.capabilities == declared
+    assert same.configuration.as_identifier_params() == different.configuration.as_identifier_params()
+    with pytest.raises(ValueError, match="identical configurations"):
+        RoundRobinTarget(targets=[same, different])
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -702,6 +725,18 @@ def test_init_rejects_mismatched_temperature():
 
     with pytest.raises(ValueError, match="temperature"):
         _validate_behavioral_consistency([t1, t2])
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("other", [None, "low"])
+def test_init_rejects_mismatched_reasoning_effort(other: str | None) -> None:
+    def target(name: str, effort: str | None) -> OpenAIResponseTarget:
+        return OpenAIResponseTarget(
+            endpoint=f"https://{name}.test/v1", api_key="key", model_name="gpt-5", reasoning_effort=effort
+        )
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        RoundRobinTarget(targets=[target("east", "high"), target("west", other)])
 
 
 @pytest.mark.usefixtures("patch_central_database")

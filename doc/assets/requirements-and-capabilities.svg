@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="690" viewBox="0 0 1200 690" role="img" aria-labelledby="title description">
+  <title id="title">Requirements and capabilities</title>
+  <desc id="description">Scenarios, techniques, attacks, and scorers or converters that call a model have requirements. Targets, scorers, and converters have capabilities, and a seed group&#x27;s own seeds are read. A shared check compares the two. If they fit, the run goes ahead. If not, PyRIT adapts, skips, or refuses.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#0065ad"/>
+    </marker>
+    <style>
+      text { font-family: Arial, "Segoe UI", sans-serif; }
+      .heading { font-size: 24px; font-weight: 700; fill: #142f49; }
+      .title { font-size: 20px; font-weight: 700; fill: #142f49; }
+      .body { font-size: 17px; fill: #142f49; }
+      .note { font-size: 16px; fill: #4d6074; }
+      .code { font-family: Consolas, "Courier New", monospace; font-size: 16px; fill: #0065ad; }
+      .label { font-size: 17px; font-weight: 700; fill: #0065ad; }
+      .card { fill: #ffffff; stroke: #91b9d3; stroke-width: 2; }
+      .group { fill: #f2f7fb; stroke: #91b9d3; stroke-width: 2; }
+      .check { fill: #d5e8f4; stroke: #0065ad; stroke-width: 2.5; }
+      .good { fill: #e6f4ea; stroke: #1e8a4c; stroke-width: 2; }
+      .warn { fill: #fdf6e3; stroke: #b8862a; stroke-width: 2; }
+      .stop { fill: #fbeceb; stroke: #b3403a; stroke-width: 2; }
+      .link { fill: none; stroke: #0065ad; stroke-width: 3; marker-end: url(#arrow); }
+      .plain { fill: none; stroke: #0065ad; stroke-width: 3; }
+    </style>
+  </defs>
+  <rect width="1200" height="690" fill="#ffffff"/>
+  <rect x="20" y="20" width="420" height="440" rx="6" class="group"/>
+  <text x="42" y="58" class="heading">Requirements</text>
+  <text x="216" y="58" class="note">what it needs</text>
+  <rect x="42" y="78" width="376" height="80" rx="6" class="card"/>
+  <text x="60" y="111" class="title">Scenario</text>
+  <text x="160" y="111" class="note">for the whole run</text>
+  <text x="60" y="140" class="code">ScenarioRequirements</text>
+  <rect x="42" y="172" width="376" height="80" rx="6" class="card"/>
+  <text x="60" y="205" class="title">Technique</text>
+  <text x="172" y="205" class="note">for one setup of an attack</text>
+  <text x="60" y="234" class="code">TechniqueRequirements</text>
+  <rect x="42" y="266" width="376" height="80" rx="6" class="card"/>
+  <text x="60" y="299" class="title">Attack</text>
+  <text x="138" y="299" class="note">for its algorithm to work</text>
+  <text x="60" y="328" class="code">TARGET_REQUIREMENTS, ...</text>
+  <rect x="42" y="360" width="376" height="80" rx="6" class="card"/>
+  <text x="60" y="393" class="title">Scorer or converter</text>
+  <text x="260" y="393" class="note">for a model it calls</text>
+  <text x="60" y="422" class="code">TARGET_REQUIREMENTS</text>
+  <rect x="760" y="20" width="420" height="440" rx="6" class="group"/>
+  <text x="782" y="58" class="heading">Capabilities</text>
+  <text x="936" y="58" class="note">what it can do</text>
+  <rect x="782" y="78" width="376" height="80" rx="6" class="card"/>
+  <text x="800" y="111" class="title">Target</text>
+  <text x="882" y="111" class="note">what it supports</text>
+  <text x="800" y="140" class="code">TargetCapabilities</text>
+  <rect x="782" y="172" width="376" height="80" rx="6" class="card"/>
+  <text x="800" y="205" class="title">Scorer</text>
+  <text x="882" y="205" class="note">what it returns and can judge</text>
+  <text x="800" y="234" class="code">Scorer.capabilities</text>
+  <rect x="782" y="266" width="376" height="80" rx="6" class="card"/>
+  <text x="800" y="299" class="title">Converter</text>
+  <text x="912" y="299" class="note">which data types it takes</text>
+  <text x="800" y="328" class="code">SUPPORTED_INPUT_TYPES, ...</text>
+  <rect x="782" y="360" width="376" height="80" rx="6" class="card"/>
+  <text x="800" y="393" class="title">Seed group</text>
+  <text x="924" y="393" class="note">has nothing to declare</text>
+  <text x="800" y="422" class="body">PyRIT reads its objective and prompts</text>
+  <rect x="500" y="170" width="200" height="140" rx="6" class="check"/>
+  <text x="600" y="212" class="title" text-anchor="middle">Shared check</text>
+  <text x="600" y="246" class="body" text-anchor="middle">Compares the two</text>
+  <text x="600" y="272" class="body" text-anchor="middle">and says what</text>
+  <text x="600" y="298" class="body" text-anchor="middle">doesn't fit</text>
+  <path d="M440 240H497" class="link"/>
+  <path d="M760 240H703" class="link"/>
+  <path d="M600 310V500" class="plain"/>
+  <path d="M150 500H1050" class="plain"/>
+  <path d="M150 500V543" class="link"/>
+  <rect x="20" y="546" width="260" height="118" rx="6" class="good"/>
+  <text x="40" y="582" class="title">Fits: run</text>
+  <text x="40" y="614" class="body">Everything needed</text>
+  <text x="40" y="640" class="body">is there</text>
+  <path d="M450 500V543" class="link"/>
+  <rect x="320" y="546" width="260" height="118" rx="6" class="warn"/>
+  <text x="340" y="582" class="title">Adapt</text>
+  <text x="340" y="614" class="body">Work around the gap,</text>
+  <text x="340" y="640" class="body">if a setting allows it</text>
+  <path d="M750 500V543" class="link"/>
+  <rect x="620" y="546" width="260" height="118" rx="6" class="warn"/>
+  <text x="640" y="582" class="title">Skip</text>
+  <text x="640" y="614" class="body">Leave out the technique</text>
+  <text x="640" y="640" class="body">or seed group</text>
+  <path d="M1050 500V543" class="link"/>
+  <rect x="920" y="546" width="260" height="118" rx="6" class="stop"/>
+  <text x="940" y="582" class="title">Refuse</text>
+  <text x="940" y="614" class="body">Stop before the run</text>
+  <text x="940" y="640" class="body">and say why</text>
+</svg>

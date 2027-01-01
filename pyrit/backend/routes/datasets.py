@@ -23,11 +23,13 @@ from pyrit.backend.models.common import (
     MAX_ITEMS,
     MAX_LABEL_VALUE_LENGTH,
     CursorStr,
+    IdentifierStr,
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
     DatasetLoadRequest,
     DatasetMutationResponse,
+    DatasetsDifferingFromPackagedResponse,
     DatasetUploadResponse,
     SeedGroupDetailResponse,
     SeedGroupListResponse,
@@ -197,6 +199,7 @@ async def list_datasets(  # pyrit-async-suffix-exempt
                 "An empty dataset_name, no registered provider for it, or fetched data that fails PyRIT's checks"
             ),
         },
+        409: {"model": ProblemDetail, "description": "The stored dataset changed while it was reloading"},
         502: {
             "model": ProblemDetail,
             "description": (
@@ -208,12 +211,27 @@ async def list_datasets(  # pyrit-async-suffix-exempt
 )
 async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
     """
-    Load one dataset from its registered provider unless memory already stores it.
+    Load one dataset from its registered provider unless memory already stores it, or reload it.
 
     Returns:
         DatasetInfo: The dataset with its stored facts.
     """
-    return await get_dataset_service().load_dataset_async(dataset_name=request.dataset_name)
+    return await get_dataset_service().load_dataset_async(dataset_name=request.dataset_name, reload=request.reload)
+
+
+@router.get("/differing-from-packaged", response_model=DatasetsDifferingFromPackagedResponse)
+async def get_dataset_names_differing_from_packaged_async(
+    name: list[IdentifierStr] = Query(..., max_length=MAX_ITEMS, description="Dataset names to check"),
+) -> DatasetsDifferingFromPackagedResponse:
+    """
+    Check which of the named stored datasets differ from the version this PyRIT build installs.
+
+    Reloading a dataset (``POST /api/datasets/load`` with ``reload``) replaces its stored copy with that version.
+
+    Returns:
+        DatasetsDifferingFromPackagedResponse: The named datasets whose stored copy differs.
+    """
+    return await get_dataset_service().get_dataset_names_differing_from_packaged_async(dataset_names=name)
 
 
 @router.get(

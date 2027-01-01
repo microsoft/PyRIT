@@ -29,13 +29,6 @@ function stateEstimate(state: ScenarioRunEstimateState): ScenarioRunEstimate | u
   }
 }
 
-function scopeLabel(state: ScenarioRunEstimateState): string {
-  const scope = state.status === 'loading' || state.status === 'unavailable'
-    ? state.scope
-    : state.estimate.scope
-  return scope === 'default' ? 'Default configuration' : 'Current configuration'
-}
-
 function statusLabel(state: ScenarioRunEstimateState): string {
   switch (state.status) {
     case 'loading':
@@ -122,7 +115,7 @@ export function ScenarioRunEstimateSummary({ state, compact = false }: ScenarioR
         )}
         {compact && !estimate && <Text className={styles.total}>{statusLabel(state)}</Text>}
       </div>
-      {!compact && <Text size={200} className={styles.muted}>{scopeLabel(state)}</Text>}
+      {!compact && <Text size={200} className={styles.muted}>Current configuration</Text>}
     </div>
   )
 }
