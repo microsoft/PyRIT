@@ -4,9 +4,9 @@ import type { AttackAnalyticsFilter, AttackAnalyticsViewState } from '@/types'
 import {
   DEFAULT_ANALYTICS_VIEW, analyticsDateRangeError, analyticsDimensionKey, analyticsFiltersKey, analyticsLegacyOperationLabel,
   analyticsOptionLabel, analyticsOptionLabelKey,
-  analyticsQuery, analyticsQueryKey, analyticsSuccessCountsLabel, analyticsValueKey, analyticsValueLabel, analyticsViewError,
+  analyticsQuery, analyticsQueryKey, analyticsStatisticsLabel, analyticsSuccessCountsLabel, analyticsValueKey, analyticsValueLabel, analyticsViewError,
   analyticsViewFromLocation, analyticsViewFromSearchParams, analyticsViewToHash, analyticsViewToSearchParams,
-  appendAnalyticsDrilldown, formatAnalyticsPercent, withoutAnalyticsOperationIdLabels,
+  appendAnalyticsDrilldown, formatAnalyticsCount, formatAnalyticsPercent, withoutAnalyticsOperationIdLabels,
 } from './attackAnalytics'
 
 describe('attack analytics view state', () => {
@@ -158,6 +158,20 @@ describe('attack analytics view state', () => {
     expect(analyticsSuccessCountsLabel({ successes: 3, total_decided: 3, total_results: 5 })).toBe('3 success / 3 decided')
     expect(analyticsSuccessCountsLabel({ successes: 0, total_decided: 0, total_results: 5 })).toBe('0 success / 0 decided')
     expect(analyticsSuccessCountsLabel({ successes: 3, total_decided: 3, total_results: 5 }, 'all')).toBe('3 success / 5 all results')
+  })
+
+  it('should format every count in the statistics label the same way', () => {
+    const statistics = {
+      success_rate: 0.5, success_rate_decided: 0.5, success_rate_all: 0.2,
+      total_decided: 2468, successes: 1234, failures: 1234, undetermined: 2345, errors: 3456,
+      total_results: 8269, decided_share: 0.3,
+      outcome_shares: { success: 0.15, failure: 0.15, error: 0.42, undetermined: 0.28 },
+    }
+    const label = analyticsStatisticsLabel(statistics, false)
+    expect(label).toContain(`${formatAnalyticsCount(8269)} results`)
+    expect(label).toContain(`${formatAnalyticsCount(1234)} failures`)
+    expect(label).toContain(`${formatAnalyticsCount(3456)} errors`)
+    expect(label).toContain(`${formatAnalyticsCount(2345)} undetermined`)
   })
 
   it.each([

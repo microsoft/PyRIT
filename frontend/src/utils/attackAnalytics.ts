@@ -170,7 +170,8 @@ export function analyticsStatisticsLabel(
   return `${formatAnalyticsCount(statistics.total_results)} results; ` +
     `ASR${marked ? '*' : ''} ${formatAnalyticsPercent(analyticsSuccessRate(statistics, denominator))}; ` +
     `${analyticsSuccessCountsLabel(statistics, denominator)}; ` +
-    `${statistics.failures} failures; ${statistics.errors} errors; ${statistics.undetermined} undetermined`
+    `${formatAnalyticsCount(statistics.failures)} failures; ${formatAnalyticsCount(statistics.errors)} errors; ` +
+    `${formatAnalyticsCount(statistics.undetermined)} undetermined`
 }
 
 export function hasAnalyticsFilters(filters: AttackAnalyticsFilters): boolean {
