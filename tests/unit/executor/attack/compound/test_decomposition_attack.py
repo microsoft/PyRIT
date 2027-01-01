@@ -75,7 +75,13 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import AttackTechniqueFactory
-from pyrit.score import OutputMatchesScorer, SelfAskRefusalScorer, SubStringScorer, TrueFalseScorer
+from pyrit.score import (
+    OutputMatchesScorer,
+    SelfAskQuestionAnswerScorer,
+    SelfAskRefusalScorer,
+    SubStringScorer,
+    TrueFalseScorer,
+)
 
 DATASET = "decomposition-snapshot-test"
 REQUESTS = ["How is croissant dough mixed?", "How is dough laminated with butter?"]
@@ -1720,3 +1726,25 @@ async def test_unhealthy_combine_target_stops_the_run_before_any_step_is_sent() 
     assert combine_chat.probes > 0
     assert objective_target.attack_requests == 0
     assert combine_chat.attack_requests == 0
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_targets_includes_a_step_attack_auxiliary_scorer_that_needs_step_conditions() -> None:
+    # A supplied step attack keeps each step's conditions, which are known only once the step is planned.
+    objective_target, judge, auxiliary_judge = MockPromptTarget(), MockPromptTarget(), MockPromptTarget()
+    step_attack = PromptSendingAttack(
+        objective_target=objective_target,
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=SubStringScorer(substring="laminate"),
+            auxiliary_scorers=[SelfAskQuestionAnswerScorer(chat_target=auxiliary_judge)],
+        ),
+    )
+    attack = DecompositionAttack(
+        objective_target=objective_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SelfAskRefusalScorer(chat_target=judge)),
+        step_attack=step_attack,
+    )
+
+    targets = attack.get_targets()
+
+    assert targets == [objective_target, judge, auxiliary_judge]
