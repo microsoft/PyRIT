@@ -30,7 +30,7 @@ from pyrit.models import (
     ScoringExpectation,
     scoring_expectation_fingerprint,
 )
-from pyrit.models.score.observation import _response_piece_digest
+from pyrit.models.score.observation import _joined_evidence_digest, _response_piece_digest
 from pyrit.models.score.scorable import SCORABLE_TYPES
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
 from pyrit.score.observation.execution import (
@@ -190,16 +190,23 @@ async def _run_llm_scoring_async(
     observation_scorable = cast("ScorableUnion | None", active_scorable)
     resolved_normalizer = normalizer or PromptNormalizer()
     scored_piece_id = uuid.UUID(str(request.scored_prompt_id)) if observation_scorable is not None else None
-    scored_evidence_digest = (
-        await _scored_evidence_digest_async(
+    joined_piece_ids: tuple[uuid.UUID, ...] = ()
+    scored_evidence_digest = None
+    if (
+        request.joined_pieces
+        and isinstance(observation_scorable, MessageScorable)
+        and len(observation_scorable.message_piece_ids) > 1
+    ):
+        # Capture before the target call. The first piece alone represents the score, not all its inputs.
+        joined_piece_ids = tuple(piece.id for piece in request.joined_pieces)
+        scored_evidence_digest = _joined_evidence_digest(request.joined_pieces)
+    elif observation_scorable is not None:
+        scored_evidence_digest = await _scored_evidence_digest_async(
             scorable=observation_scorable,
             scored_piece_id=cast("uuid.UUID", scored_piece_id),
             memory=resolved_normalizer.memory,
             scored_message_piece=request.scored_message_piece,
         )
-        if observation_scorable is not None
-        else None
-    )
     has_required_evidence = not request.requires_message_piece_evidence or isinstance(
         observation_scorable, MessageScorable
     )
@@ -361,6 +368,7 @@ async def _run_llm_scoring_async(
                 scorable=observation_scorable,
                 scorer_identifier=request.scorer_identifier,
                 scored_piece_id=cast("uuid.UUID", scored_piece_id),
+                joined_piece_ids=joined_piece_ids,
                 scored_evidence_digest=scored_evidence_digest,
                 expectation_fingerprint=expectation_fingerprint,
                 replay_contract_fingerprint=replay_contract_fingerprint,
@@ -390,6 +398,7 @@ async def _run_llm_scoring_async(
             scorable=observation_scorable,
             scorer_identifier=request.scorer_identifier,
             scored_piece_id=cast("uuid.UUID", scored_piece_id),
+            joined_piece_ids=joined_piece_ids,
             scored_evidence_digest=scored_evidence_digest,
             expectation_fingerprint=expectation_fingerprint,
             replay_contract_fingerprint=replay_contract_fingerprint,
@@ -497,6 +506,7 @@ def _build_judgment_observation(
     scorable: ScorableUnion,
     scorer_identifier: ComponentIdentifier,
     scored_piece_id: uuid.UUID,
+    joined_piece_ids: tuple[uuid.UUID, ...],
     scored_evidence_digest: str,
     expectation_fingerprint: str,
     replay_contract_fingerprint: str | None,
@@ -518,6 +528,7 @@ def _build_judgment_observation(
             message_piece_digests=tuple(
                 _response_piece_digest(piece, include_id=True) for piece in response.message_pieces
             ),
+            joined_piece_ids=joined_piece_ids,
             scored_evidence_digest=scored_evidence_digest,
             expectation_fingerprint=expectation_fingerprint,
             replay_contract_fingerprint=replay_contract_fingerprint,

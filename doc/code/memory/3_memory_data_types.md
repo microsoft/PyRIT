@@ -134,6 +134,8 @@ memory = CentralMemory.get_memory_instance()
 
 Saving identical evidence under the same ID is idempotent and also retains an observation originally saved with a score. A different observation under that ID raises `ValueError`; memory never merges or overwrites evidence. Changes to JSON value types are conflicting evidence; dictionary key order and equivalent timestamp offsets are not. Equal content with different IDs stays distinct. The save does not read original files, copy external artifacts, or rewrite scorable anchors. Managed message/content references must still exist and match their captured evidence.
 
+When `NemotronSafetyGuardScorer`, `ShieldGemmaScorer`, or `LlamaGuardScorer` judges a multi-piece message, the first supported piece anchors the score. The observation records the supported pieces in the order sent to the judge. Replay checks each of those inputs and ignores excluded pieces. Older observations of multi-piece messages from these scorers lack that record. You can still load them, but you must score the message again before replaying it. Single-piece judgments are unchanged.
+
 Scores may reference retained observations normally. After removing every score link, explicitly delete evidence that is no longer needed:
 
 ```python

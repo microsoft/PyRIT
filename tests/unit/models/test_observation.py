@@ -67,6 +67,19 @@ def test_observation_rejects_incompatible_anchor(
         Observation.model_validate({**observation.model_dump(), "scorable": anchor})
 
 
+def test_joined_inputs_must_belong_to_the_message_and_start_at_the_anchor(
+    response_observation: tuple[Observation, MessagePiece, MessagePiece],
+) -> None:
+    observation, scored, _ = response_observation
+    other = uuid.uuid4()
+    data = observation.model_dump()
+    data["scorable"]["message_piece_ids"] = (scored.id, other)
+    for invalid in ((other, scored.id), (scored.id, scored.id), (scored.id, uuid.uuid4())):
+        data["payload"]["joined_piece_ids"] = invalid
+        with pytest.raises(ValidationError, match="Joined inputs"):
+            Observation.model_validate(data)
+
+
 def test_observation_validates_supplied_evidence(
     response_observation: tuple[Observation, MessagePiece, MessagePiece],
 ) -> None:

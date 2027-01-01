@@ -402,6 +402,8 @@ class MessageScorer(Scorer):
         ContentEntryScorable,
     )
     _REQUIRES_CONVERSATION_HISTORY: ClassVar[bool] = False
+    # One judgment anchored on the first supported piece, with evidence from all supported pieces.
+    _JOINS_SUPPORTED_PIECES: ClassVar[bool] = False
     #: An undeclared leaf requires ``MatchesObjective`` when its validator requires an objective.
     CONFIGURABLE_CONDITION_TYPES: ClassVar[tuple[type[Condition], ...]] = (MatchesObjective,)
 
@@ -1384,6 +1386,15 @@ class MessageScorer(Scorer):
             expectation=expectation,
             scorer_identifier=self.get_identifier(),
         )
+        if (
+            self._JOINS_SUPPORTED_PIECES
+            and isinstance(observation.scorable, MessageScorable)
+            and len(observation.scorable.message_piece_ids) > 1
+            and not observation.payload.joined_piece_ids
+        ):
+            # Older observations kept only the first digest. We cannot tell which other pieces
+            # were used at acquisition, so re-reading today's message cannot establish coverage.
+            raise NonReplayableObservationError("Missing joined input evidence. Score the message again.")
         if observation.payload.replay_contract_fingerprint is None:
             raise NonReplayableObservationError(
                 "The scorer or response handler did not declare a stable replay contract at acquisition."
@@ -1700,8 +1711,9 @@ class MessageScorer(Scorer):
         """
         Identify the pieces judged independently without calling the judge.
 
-        By default, each supported piece gets a separate judgment. Scorers that combine
-        pieces must return only the IDs they use to anchor their judgments.
+        By default, each supported piece gets a separate judgment. Scorers that set
+        ``_JOINS_SUPPORTED_PIECES`` use the first supported ID for their single judgment.
+        The observation separately records all pieces that contributed to that judgment.
 
         Args:
             scorable (MessageScorable): The stored message to resolve and filter as in live scoring.
@@ -1713,7 +1725,8 @@ class MessageScorer(Scorer):
         scoring_message = self._build_scoring_message(message=message)
         if scoring_message is None:
             return []
-        return [piece.id for piece in self._get_supported_pieces(scoring_message)]
+        supported_ids = [piece.id for piece in self._get_supported_pieces(scoring_message)]
+        return supported_ids[:1] if self._JOINS_SUPPORTED_PIECES else supported_ids
 
     def _get_supported_pieces(self, message: Message) -> list[MessagePiece]:
         """

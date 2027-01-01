@@ -34,9 +34,8 @@ from pyrit.score.system_prompt import _render_system_prompt_template
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from uuid import UUID
 
-    from pyrit.models import MessageScorable, UnvalidatedScore
+    from pyrit.models import UnvalidatedScore
     from pyrit.score.observation.execution import _ObservationEvidence
 
 _SHIELDGEMMA_DATA_PATH = SCORER_SEED_PROMPT_PATH / "shieldgemma"
@@ -154,6 +153,7 @@ class ShieldGemmaScorer(MessageFloatScaleScorer):
     RESPONSE_PARSER_FINGERPRINT: ClassVar[str] = "shieldgemma-response-v1"
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
 
+    _JOINS_SUPPORTED_PIECES = True
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(supported_data_types=["text"])
 
     def __init__(
@@ -249,15 +249,16 @@ class ShieldGemmaScorer(MessageFloatScaleScorer):
                 response_error=pieces[0].response_error,
             )
         )
-        return await self._score_piece_with_expectation_async(piece, expectation=expectation)
-
-    async def _get_judged_piece_ids_async(self, *, scorable: MessageScorable) -> list[UUID]:
-        """Return only the first supported piece ID, where ``_score_async`` anchors the joined message."""
-        supported_ids = await super()._get_judged_piece_ids_async(scorable=scorable)
-        return supported_ids[:1]
+        return await self._score_piece_with_expectation_async(
+            piece, expectation=expectation, joined_pieces=tuple(pieces)
+        )
 
     async def _score_piece_with_expectation_async(
-        self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
+        self,
+        message_piece: MessagePiece,
+        *,
+        expectation: ScoringExpectation | None,
+        joined_pieces: tuple[MessagePiece, ...] = (),
     ) -> list[Score]:
         """
         Render the judge request and convert the result.
@@ -280,6 +281,7 @@ class ShieldGemmaScorer(MessageFloatScaleScorer):
                     value=request_prompt.value,
                     data_type="text",
                     scored_prompt_id=message_piece.id,
+                    joined_pieces=joined_pieces,
                     scorer_identifier=self.get_identifier(),
                     judgment_replay_identifier=self._get_judgment_replay_identifier(),
                     category=self._guideline.harm_category,
