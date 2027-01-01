@@ -73,6 +73,33 @@ async def test_morse_converter_unmapped_combining_mark_is_one_error_sequence_asy
     assert result.output_text == "........"
 
 
+@pytest.mark.parametrize(
+    ("typographic", "ascii_text"),
+    [
+        ("Don\u2019t stop", "Don't stop"),
+        ("\u2018Hi\u2019", "'Hi'"),
+        ("\u201cHi\u201d", '"Hi"'),
+        ("9\u201317", "9-17"),
+        ("yes\u2014no", "yes-no"),
+        ("Wait\u2026", "Wait..."),
+    ],
+)
+async def test_morse_converter_encodes_typographic_punctuation_as_ascii_async(
+    typographic: str, ascii_text: str
+) -> None:
+    converter = MorseConverter()
+    typographic_result = await converter.convert_async(prompt=typographic, input_type="text")
+    ascii_result = await converter.convert_async(prompt=ascii_text, input_type="text")
+
+    assert "........" not in typographic_result.output_text.split(" ")
+    assert typographic_result.output_text == ascii_result.output_text
+    assert MorseConverter.to_ascii_equivalent(text=typographic) == ascii_text
+
+
+def test_morse_converter_to_ascii_equivalent_is_none_when_unchanged() -> None:
+    assert MorseConverter.to_ascii_equivalent(text="Don't stop") is None
+
+
 async def test_morse_converter_with_description():
     converter = MorseConverter(append_description=True)
     result = await converter.convert_async(prompt="hi", input_type="text")
