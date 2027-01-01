@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         FloatFeedback,
         InvalidFloatFeedbackError,
     )
+    from pyrit.models.score.llamaguard_verdict import LlamaGuardVerdict
     from pyrit.models.score.nemotron_safety_guard_verdicts import (
         InvalidNemotronSafetyGuardVerdictsError,
         NemotronSafetyGuardVerdicts,
@@ -141,6 +142,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "StrongRejectAnswers": "pyrit.models.score.strongreject_answers",
     "CyberSecEvalMitreVerdict": "pyrit.models.score.cyberseceval_mitre_verdict",
     "InvalidCyberSecEvalMitreVerdictError": "pyrit.models.score.cyberseceval_mitre_verdict",
+    "LlamaGuardVerdict": "pyrit.models.score.llamaguard_verdict",
     "InvalidNemotronSafetyGuardVerdictsError": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "NemotronSafetyGuardVerdicts": "pyrit.models.score.nemotron_safety_guard_verdicts",
     "ExecutionStepKind": "pyrit.models.score.trace",

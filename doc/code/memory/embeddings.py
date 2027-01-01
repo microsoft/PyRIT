@@ -55,7 +55,10 @@ print(saved_embedding_path)
 # To load an embedding from disk
 
 # %%
-from pyrit.common.path import DB_DATA_PATH
+from pathlib import Path
 
-saved_embedding_path = embedding_response.save_to_file(directory_path=DB_DATA_PATH)
-print(saved_embedding_path)
+from pyrit.models import EmbeddingResponse
+
+loaded_embedding = EmbeddingResponse.load_from_file(Path(saved_embedding_path))
+assert loaded_embedding == embedding_response
+print(f"Loaded a {len(loaded_embedding.data[0].embedding)}-dimensional embedding from {loaded_embedding.model}")

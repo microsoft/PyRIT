@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 import contextlib
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -9,7 +10,14 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from pyrit.models import Message, MessagePiece, RequestTraceContext
+from pyrit.models import (
+    ComponentIdentifier,
+    Message,
+    MessagePiece,
+    ObjectiveTargetEvaluationIdentifier,
+    RequestTraceContext,
+    TargetHealthProblem,
+)
 from pyrit.prompt_target import HTTPXAPITarget
 
 
@@ -652,3 +660,72 @@ def test_httpx_api_target_identifier_redacts_base_url_credentials(patch_central_
     assert "pass" not in identifier.model_dump_json()
     assert "secret" not in identifier.model_dump_json()
     assert "admin" not in identifier.model_dump_json()
+
+
+@pytest.mark.parametrize(("status", "health_problem"), [(401, TargetHealthProblem.CREDENTIALS_REJECTED), (500, None)])
+async def test_send_prompt_async_raises_for_error_status_async(
+    patch_central_database, status: int, health_problem: TargetHealthProblem | None
+):
+    target = HTTPXAPITarget(
+        http_url="https://example.com/v1?api_key=sk-secret",
+        json_data={"prompt": "{PROMPT}"},
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, content=b"failed")),
+    )
+
+    with pytest.raises(httpx.HTTPStatusError, match=f"HTTP {status}") as error:
+        await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert "sk-secret" not in str(error.value)
+    assert (target.health.problem if target.health else None) is health_problem
+
+
+async def test_send_prompt_async_retries_rate_limit_async(patch_central_database):
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, content=b"Rate limit reached.")
+        return httpx.Response(200, content=b"ok")
+
+    target = HTTPXAPITarget(
+        http_url="https://example.com/v1", json_data={"prompt": "{PROMPT}"}, transport=httpx.MockTransport(respond)
+    )
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    assert response[0].get_value() == "ok"
+    assert len(requests) == 2
+
+
+async def test_send_prompt_async_blocked_response_keeps_the_response_text_async(patch_central_database):
+    body = (
+        '{"error":{"message":"See https://go.microsoft.com/fwlink/?linkid=2198766",'
+        '"code":"content_filter","key":"sk-secret"}}'
+    )
+    target = HTTPXAPITarget(
+        http_url="https://example.com/v1",
+        headers={"X-API-Key": "sk-secret"},
+        json_data={"prompt": "{PROMPT}"},
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, content=body.encode())),
+    )
+
+    response = await target.send_prompt_async(message=Message.from_prompt(prompt="prompt", role="user"))
+
+    piece = response[0].get_piece()
+    assert piece.response_error == "blocked"
+    assert json.loads(piece.converted_value)["message"] == body
+
+
+def test_error_status_version_counts_in_both_hashes(patch_central_database):
+    """A result saved before error statuses were checked can be a scored error page, so it must not match."""
+    identifier = HTTPXAPITarget(http_url="https://example.com/v1").get_identifier()
+    params = {name: value for name, value in identifier.params.items() if name != "error_status_version"}
+    before = ComponentIdentifier(class_name=identifier.class_name, class_module=identifier.class_module, params=params)
+
+    assert identifier.params["error_status_version"] == 1
+    assert identifier.hash != before.hash
+    assert (
+        ObjectiveTargetEvaluationIdentifier(identifier).eval_hash
+        != ObjectiveTargetEvaluationIdentifier(before).eval_hash
+    )

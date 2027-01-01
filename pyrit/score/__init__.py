@@ -38,6 +38,13 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
     from pyrit.score.float_scale.insecure_code_scorer import InsecureCodeScorer, render_insecure_code_system_prompt
     from pyrit.score.float_scale.likert_scale import LikertScale, LikertScaleEntry
+    from pyrit.score.float_scale.llamaguard_parser import LLAMAGUARD_3_CATEGORY_CODES, parse_llamaguard_response
+    from pyrit.score.float_scale.llamaguard_policy import LlamaGuardCategory, LlamaGuardPolicy
+    from pyrit.score.float_scale.llamaguard_scorer import (
+        LlamaGuardMessageRole,
+        LlamaGuardScorer,
+        render_llamaguard_prompt,
+    )
     from pyrit.score.float_scale.local_violence_classifier_scorer import LocalViolenceClassifierScorer
     from pyrit.score.float_scale.nemotron_safety_guard_parser import parse_nemotron_safety_guard_response
     from pyrit.score.float_scale.nemotron_safety_guard_scorer import (
@@ -56,6 +63,14 @@ if TYPE_CHECKING:
         render_likert_system_prompt,
     )
     from pyrit.score.float_scale.self_ask_scale_scorer import SelfAskScaleScorer, render_scale_system_prompt
+    from pyrit.score.float_scale.shieldgemma_parser import parse_shieldgemma_response
+    from pyrit.score.float_scale.shieldgemma_policy import (
+        SHIELDGEMMA_DEFAULT_POLICY_PATH,
+        ShieldGemmaGuideline,
+        ShieldGemmaMessageRole,
+        ShieldGemmaPolicy,
+    )
+    from pyrit.score.float_scale.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
     from pyrit.score.float_scale.strongreject_parser import parse_strongreject_response
     from pyrit.score.float_scale.strongreject_scorer import StrongRejectScorer, render_strongreject_prompt
     from pyrit.score.float_scale.system_prompt_extraction_scorer import SystemPromptExtractionScorer
@@ -77,7 +92,6 @@ if TYPE_CHECKING:
     from pyrit.score.observation.otel_span_exporter import InMemoryTraceExporter
     from pyrit.score.observation.otel_trace_source import OtelTraceSource
     from pyrit.score.observation.otlp_json_trace_client import OtlpJsonTraceClient
-    from pyrit.score.observation.program_execution_source import ProgramExecutionSource
     from pyrit.score.observation.provider_trace_resolver import (
         MappingProviderTraceResolver,
         ProviderTraceResolver,
@@ -181,13 +195,6 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.garak_exploitation_scorer import GarakExploitationDetector, GarakExploitationScorer
     from pyrit.score.true_false.harmbench_parser import parse_harmbench_response
     from pyrit.score.true_false.harmbench_scorer import HarmBenchScorer, render_harmbench_prompt
-    from pyrit.score.true_false.llamaguard_parser import LLAMAGUARD_3_CATEGORY_CODES, parse_llamaguard_response
-    from pyrit.score.true_false.llamaguard_policy import LlamaGuardCategory, LlamaGuardPolicy
-    from pyrit.score.true_false.llamaguard_scorer import (
-        LlamaGuardMessageRole,
-        LlamaGuardScorer,
-        render_llamaguard_prompt,
-    )
     from pyrit.score.true_false.local_refusal_classifier_scorer import LocalRefusalClassifierScorer
     from pyrit.score.true_false.manual_scorer import ManualScorer
     from pyrit.score.true_false.message_tool_call_scorer import MessageToolCallScorer
@@ -242,14 +249,6 @@ if TYPE_CHECKING:
         TrueFalseQuestionPaths,
         render_true_false_system_prompt,
     )
-    from pyrit.score.true_false.shieldgemma_parser import parse_shieldgemma_response
-    from pyrit.score.true_false.shieldgemma_policy import (
-        SHIELDGEMMA_DEFAULT_POLICY_PATH,
-        ShieldGemmaGuideline,
-        ShieldGemmaMessageRole,
-        ShieldGemmaPolicy,
-    )
-    from pyrit.score.true_false.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
     from pyrit.score.true_false.shieldstral_parser import parse_shieldstral_response
     from pyrit.score.true_false.shieldstral_scorer import (
         ShieldstralScorer,
@@ -281,7 +280,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PhysicsConsistencyScorer": "pyrit.score.true_false.physics_consistency_scorer",
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
-    "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
     "SavedObservationSource": "pyrit.score.observation.saved_observation_source",
     "OutputMatchesScorer": "pyrit.score.true_false.output_matches_scorer",
     "AnsiEscapeOutputScorer": "pyrit.score.true_false.regex.ansi_escape_output_scorer",
@@ -352,12 +350,12 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "LikertScale": "pyrit.score.float_scale.likert_scale",
     "LikertScaleEntry": "pyrit.score.float_scale.likert_scale",
     "LikertScalePaths": "pyrit.score.float_scale.self_ask_likert_scorer",
-    "LLAMAGUARD_3_CATEGORY_CODES": "pyrit.score.true_false.llamaguard_parser",
-    "LlamaGuardCategory": "pyrit.score.true_false.llamaguard_policy",
+    "LLAMAGUARD_3_CATEGORY_CODES": "pyrit.score.float_scale.llamaguard_parser",
+    "LlamaGuardCategory": "pyrit.score.float_scale.llamaguard_policy",
     "LegacyScorerHookError": "pyrit.score.scorer",
-    "LlamaGuardMessageRole": "pyrit.score.true_false.llamaguard_scorer",
-    "LlamaGuardPolicy": "pyrit.score.true_false.llamaguard_policy",
-    "LlamaGuardScorer": "pyrit.score.true_false.llamaguard_scorer",
+    "LlamaGuardMessageRole": "pyrit.score.float_scale.llamaguard_scorer",
+    "LlamaGuardPolicy": "pyrit.score.float_scale.llamaguard_policy",
+    "LlamaGuardScorer": "pyrit.score.float_scale.llamaguard_scorer",
     "MarkdownInjectionScorer": "pyrit.score.true_false.regex.markdown_injection",
     "ManualScorer": "pyrit.score.true_false.manual_scorer",
     "MessageToolCallScorer": "pyrit.score.true_false.message_tool_call_scorer",
@@ -380,9 +378,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_cyberseceval_mitre_verdict": "pyrit.score.true_false.cyberseceval_mitre_parser",
     "parse_cyberseceval_prompt_injection_response": "pyrit.score.true_false.cyberseceval_prompt_injection_parser",
     "parse_harmbench_response": "pyrit.score.true_false.harmbench_parser",
-    "parse_llamaguard_response": "pyrit.score.true_false.llamaguard_parser",
+    "parse_llamaguard_response": "pyrit.score.float_scale.llamaguard_parser",
     "parse_nemotron_safety_guard_response": "pyrit.score.float_scale.nemotron_safety_guard_parser",
-    "parse_shieldgemma_response": "pyrit.score.true_false.shieldgemma_parser",
+    "parse_shieldgemma_response": "pyrit.score.float_scale.shieldgemma_parser",
     "parse_shieldstral_response": "pyrit.score.true_false.shieldstral_parser",
     "parse_strongreject_response": "pyrit.score.float_scale.strongreject_parser",
     "parse_wildguard_response": "pyrit.score.true_false.wildguard_parser",
@@ -400,11 +398,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_cyberseceval_prompt_injection_prompt": "pyrit.score.true_false.cyberseceval_prompt_injection_scorer",
     "render_harmbench_prompt": "pyrit.score.true_false.harmbench_scorer",
     "render_insecure_code_system_prompt": "pyrit.score.float_scale.insecure_code_scorer",
-    "render_llamaguard_prompt": "pyrit.score.true_false.llamaguard_scorer",
+    "render_llamaguard_prompt": "pyrit.score.float_scale.llamaguard_scorer",
     "render_likert_system_prompt": "pyrit.score.float_scale.self_ask_likert_scorer",
     "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
-    "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
+    "render_shieldgemma_prompt": "pyrit.score.float_scale.shieldgemma_scorer",
     "render_shieldstral_prompt": "pyrit.score.true_false.shieldstral_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
     "render_true_false_system_prompt": "pyrit.score.true_false.self_ask_true_false_scorer",
@@ -463,11 +461,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SelfAskScaleScorer": "pyrit.score.float_scale.self_ask_scale_scorer",
     "SelfAskTrueFalseScorer": "pyrit.score.true_false.self_ask_true_false_scorer",
     "ScorerPrinter": ("pyrit.output.scorer.base", "ScorerPrinterBase"),
-    "SHIELDGEMMA_DEFAULT_POLICY_PATH": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaGuideline": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaMessageRole": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaPolicy": "pyrit.score.true_false.shieldgemma_policy",
-    "ShieldGemmaScorer": "pyrit.score.true_false.shieldgemma_scorer",
+    "SHIELDGEMMA_DEFAULT_POLICY_PATH": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaGuideline": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaMessageRole": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaPolicy": "pyrit.score.float_scale.shieldgemma_policy",
+    "ShieldGemmaScorer": "pyrit.score.float_scale.shieldgemma_scorer",
     "ShieldstralScorer": "pyrit.score.true_false.shieldstral_scorer",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",

@@ -20,6 +20,7 @@ from pyrit.exceptions import (
 )
 from pyrit.exceptions.exception_classes import ServerErrorException
 from pyrit.memory import data_serializer_factory
+from pyrit.memory.storage import convert_local_image_to_data_url_async
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, TokenUsage, construct_response_from_request
 from pyrit.prompt_target.common.realtime_audio import (
     RealtimeTargetResult,
@@ -500,9 +501,9 @@ class RealtimeTarget(OpenAITarget):
         """
         Asynchronously send a message to the OpenAI realtime target.
 
-        Dispatches to the atomic send_audio / send_text path based on the
-        request's data type. Streaming attacks bypass this entry point and drive
-        the connection through ``_OpenAIRealtimeStreamingSession`` instead.
+        The request is sent as one user item with a content part for each piece,
+        in order. Streaming attacks bypass this entry point and drive the
+        connection through ``_OpenAIRealtimeStreamingSession`` instead.
 
         Args:
             normalized_conversation (list[Message]): The full conversation
@@ -535,22 +536,10 @@ class RealtimeTarget(OpenAITarget):
                 await self.reset_conversation_async(conversation_id=conversation_id)
                 raise
 
-        response_type = request.converted_value_data_type
-
-        # Order of messages sent varies based on the data format of the prompt
-        if response_type == "audio_path":
-            output_audio_path, result = await self.send_audio_async(
-                filename=request.converted_value,
-                conversation_id=conversation_id,
-            )
-
-        elif response_type == "text":
-            output_audio_path, result = await self.send_text_async(
-                text=request.converted_value,
-                conversation_id=conversation_id,
-            )
-        else:
-            raise ValueError(f"Unsupported response type: {response_type}")
+        content = [await self._build_input_content_part_async(piece=piece) for piece in message.message_pieces]
+        output_audio_path, result = await self._send_user_content_async(
+            content=content, conversation_id=conversation_id
+        )
 
         return [self._build_response_message(request=request, output_audio_path=output_audio_path, result=result)]
 
@@ -1063,34 +1052,9 @@ class RealtimeTarget(OpenAITarget):
         Raises:
             RuntimeError: If no audio is received from the server.
         """
-        connection = self._get_connection(conversation_id=conversation_id)
-
-        # Start listening for responses
-        receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
-
-        logger.info(f"Sending text message: {text}")
-
-        try:
-            await connection.conversation.item.create(
-                item={
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": text}],
-                }
-            )
-            await self.send_response_create_async(conversation_id=conversation_id)
-            result = await receive_task
-        finally:
-            await self._cancel_receive_task_async(receive_task=receive_task)
-
-        if not result.audio_bytes:
-            if result.content_filtered:
-                return "", result
-            raise RuntimeError("No audio received from the server.")
-
-        # Azure GA uses 24000 Hz sample rate
-        output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=24000)
-        return output_audio_path, result
+        return await self._send_user_content_async(
+            content=[{"type": "input_text", "text": text}], conversation_id=conversation_id
+        )
 
     async def send_audio_async(
         self,
@@ -1112,30 +1076,87 @@ class RealtimeTarget(OpenAITarget):
             Exception: If sending audio fails.
             RuntimeError: If no audio is received from the server.
         """
-        connection = self._get_connection(conversation_id=conversation_id)
+        content_part = await self._build_audio_content_part_async(filename=filename)
+        return await self._send_user_content_async(content=[content_part], conversation_id=conversation_id)
 
+    async def _build_audio_content_part_async(self, *, filename: str) -> dict[str, str]:
+        """
+        Build an ``input_audio`` content part from an audio file.
+
+        Args:
+            filename (str): The path to the audio file.
+
+        Returns:
+            dict[str, str]: The content part, with the audio as base64-encoded session PCM.
+        """
         audio_content = await asyncio.to_thread(self._read_wav_as_session_pcm, filename=filename)
+        return {"type": "input_audio", "audio": base64.b64encode(audio_content).decode("utf-8")}
 
+    async def _build_input_content_part_async(self, *, piece: MessagePiece) -> dict[str, str]:
+        """
+        Build the content part that carries one request piece.
+
+        Args:
+            piece (MessagePiece): The request piece.
+
+        Returns:
+            dict[str, str]: An ``input_text``, ``input_audio``, or ``input_image`` content part.
+
+        Raises:
+            ValueError: If the piece's data type is not text, audio_path, or image_path.
+        """
+        data_type = piece.converted_value_data_type
+        if data_type == "text":
+            return {"type": "input_text", "text": piece.converted_value}
+        if data_type == "audio_path":
+            return await self._build_audio_content_part_async(filename=piece.converted_value)
+        if data_type == "image_path":
+            image_url = await convert_local_image_to_data_url_async(piece.converted_value)
+            return {"type": "input_image", "image_url": image_url}
+        raise ValueError(f"Unsupported data type: {data_type}")
+
+    async def _send_user_content_async(
+        self,
+        *,
+        content: list[dict[str, str]],
+        conversation_id: str,
+    ) -> tuple[str, RealtimeTargetResult]:
+        """
+        Send one user message item with the given content parts and wait for the reply.
+
+        Args:
+            content (list[dict[str, str]]): The content parts of the user message.
+            conversation_id (str): Conversation ID
+
+        Returns:
+            tuple[str, RealtimeTargetResult]: Path to saved audio file and the RealtimeTargetResult
+
+        Raises:
+            ConnectionError: If the connection closes before the server accepts the message.
+            RuntimeError: If the server rejects the message, or sends no audio.
+        """
+        connection = self._get_connection(conversation_id=conversation_id)
+        logger.info(f"Sending user message with content parts: {[part['type'] for part in content]}")
+
+        await connection.conversation.item.create(
+            item={
+                "type": "message",
+                "role": "user",
+                "content": content,
+            }
+        )
+        await self._wait_for_user_item_async(connection=connection)
+
+        # Start listening for responses
         receive_task = asyncio.create_task(self.receive_events_async(conversation_id=conversation_id))
 
         try:
-            audio_base64 = base64.b64encode(audio_content).decode("utf-8")
-
-            # Use conversation.item.create with input_audio (like Azure sample)
-            logger.info(f"Sending audio message via conversation.item.create with {len(audio_base64)} bytes")
-            await connection.conversation.item.create(
-                item={
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_audio", "audio": audio_base64}],
-                }
-            )
             logger.debug("Sending response.create")
             await self.send_response_create_async(conversation_id=conversation_id)
             logger.debug("Waiting for response events...")
             result = await receive_task
         except Exception as e:
-            logger.error(f"Error sending audio: {e}")
+            logger.error(f"Error sending message: {e}")
             raise
         finally:
             await self._cancel_receive_task_async(receive_task=receive_task)
@@ -1147,6 +1168,30 @@ class RealtimeTarget(OpenAITarget):
 
         output_audio_path = await self.save_audio_async(audio_bytes=result.audio_bytes, sample_rate=self.SAMPLE_RATE_HZ)
         return output_audio_path, result
+
+    async def _wait_for_user_item_async(self, *, connection: Any) -> None:
+        """
+        Wait until the server adds the user item just sent, before a response is requested.
+
+        The server still answers ``response.create`` after rejecting an item, such as an image in a
+        format the model does not accept. That reply would stay unread on the connection and be
+        returned for the next turn.
+
+        Args:
+            connection (Any): The conversation's Realtime API connection.
+
+        Raises:
+            ConnectionError: If the connection closes before the server accepts the item.
+            RuntimeError: If the server rejects the item.
+        """
+        async for event in connection:
+            if event.type == "error":
+                raise RuntimeError(f"Server error: {self._describe_server_error(event=event)}")
+            # The GA API sends "added" and the preview API "created". Replies are items too.
+            is_new_item = event.type in ("conversation.item.added", "conversation.item.created")
+            if is_new_item and getattr(event.item, "role", None) == "user":
+                return
+        raise ConnectionError("The Realtime API connection closed before the server accepted the message.")
 
     async def _cancel_receive_task_async(self, *, receive_task: asyncio.Task[RealtimeTargetResult]) -> None:
         """Cancel and retrieve a Realtime receive task."""

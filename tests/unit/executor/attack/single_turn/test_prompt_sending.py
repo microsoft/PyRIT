@@ -1660,7 +1660,6 @@ class TestEdgeCasesAndErrorHandling:
             attack=attack,
             seed_groups=[seed_group],
             adversarial_chat=MagicMock(spec=PromptTarget),
-            objective_scorer=mock_true_false_scorer,
             return_partial_on_failure=True,
         )
 

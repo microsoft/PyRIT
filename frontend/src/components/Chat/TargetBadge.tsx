@@ -69,7 +69,10 @@ export default function TargetBadge({
   const inputModalities = target?.capabilities?.supported_input_modalities ?? []
   const fileTypes = target?.capabilities?.input_file_types
   const outputModalities = target?.capabilities?.supported_output_modalities ?? []
-  const params = formatParams(target?.target_specific_params)
+  const params = formatParams({
+    reasoning_effort: target?.identifier.reasoning_effort,
+    ...target?.target_specific_params,
+  })
 
   // Extract weights from params so we can show them next to each inner target
   const weights = target?.target_specific_params?.weights as number[] | undefined
