@@ -14,9 +14,11 @@ it.
 
 from __future__ import annotations
 
+from decimal import Decimal
+from itertools import zip_longest
 from typing import TYPE_CHECKING
 
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from pyrit.backend.models.saved_entries import SavedEntryResponse, SavedEntryUpdateResponse, UpdateSavedEntryRequest
 from pyrit.backend.services.saved_entry_restore import create_request, save_entry_async
@@ -81,9 +83,9 @@ async def update_saved_entry_async(
     The recipe replaces the one the caller read; a recipe that leaves out who saved the entry keeps who did. The
     running entry stays registered until the rebuilt one replaces it, and work and entries that resolved the old entry
     keep it until the next apply or restart. An entry that isn't running, such as one that failed to restore, is only
-    saved; the next apply or restart restores it. The name, the class or attack type, the converter a copy copies, and
-    who saved it stay the same. With ``running_only``, a target is first sent one test request, as a new target is,
-    since it replaces the running one; an entry that's only saved isn't, as restore doesn't check one.
+    saved; the next apply or restart restores it. The name, the class or attack type, and who saved it stay the same.
+    With ``running_only``, a target is first sent one test request, as a new target is, since it replaces the running
+    one; an entry that's only saved isn't, as restore doesn't check one.
 
     Args:
         kind (RegistryRecipeKind): The kind of entry.
@@ -107,7 +109,7 @@ async def update_saved_entry_async(
         RegistryEntryChangedError: If the file changed since it was read, including while the new settings were built.
         SavedEntryUnusableError: If the file can't be read, isn't a valid entry, or was saved by a newer PyRIT.
         SavedEntryEditError: If the recipe isn't one of the kind or has a field only another kind has, or changes the
-            class or attack type, the converter a copy copies, or who saved the entry.
+            class or attack type or who saved the entry.
         NotSaveableError: If the new settings can't be saved, as for a new entry.
         SavedEntryConflictError: If the new settings conflict with another entry, as for a new entry; with
             ``running_only``, the entry isn't saved; the entries the recipe names would lead back to it; or a saved
@@ -116,26 +118,31 @@ async def update_saved_entry_async(
         PermissionError: If the new settings need an administrator, as for a new entry.
         TargetUnhealthyError: With ``running_only``, if a test request shows the changed target can't be used. Nothing
             is saved or replaced.
-        ValueError: If the new settings aren't valid, as for a new entry, or the converter a saved copy copies isn't
-            registered.
+        ValueError: If the new settings aren't valid, as for a new entry.
     """
     try:
-        stored = StoredRecipe(
+        changed = StoredRecipe(
             ref=SavedEntryRef(kind=kind, name=name), recipe=request.recipe, version=request.expected_version
         )
     except ValidationError as error:
         reason = str(error.errors()[0]["msg"]).removeprefix("Value error, ")
         raise SavedEntryEditError(f"{reason}.") from error
-    if not await check_saved_entry_changeable_async(
+    saved = await check_saved_entry_changeable_async(
         kind=kind,
         name=name,
         expected_version=request.expected_version,
         source=recipes_source,
         running_only=running_only,
-    ):
+    )
+    if saved is None:
         raise SavedEntryNotFoundError(f"No saved {_singular(kind)} is named '{name}'.")
+    params = {
+        key: _keep_saved_numbers(value, saved=saved.recipe.params.get(key))
+        for key, value in changed.recipe.params.items()
+    }
+    changed = changed.model_copy(update={"recipe": changed.recipe.model_copy(update={"params": params})})
     try:
-        entry_request = create_request(stored, persist=True)
+        entry_request = create_request(changed, persist=True)
     except RecipeRejectedError as error:
         raise ValueError(str(error)) from error
     written = await save_entry_async(
@@ -151,6 +158,27 @@ async def update_saved_entry_async(
     return SavedEntryUpdateResponse(
         **_describe(kind=kind, name=name, stored=written.stored).model_dump(), running=written.running
     )
+
+
+def _keep_saved_numbers(value: JsonValue, *, saved: JsonValue) -> JsonValue:
+    """
+    Keep the saved form of a number that a browser only wrote another way, also in a list or a structured setting.
+
+    A browser holds every number as a double and writes its shortest decimal, so it sends 2.0 back as 2 and rounds a
+    large whole number. Saving that would change a setting the user didn't, and 2 for 2.0 can give a target a different
+    identity.
+
+    Returns:
+        JsonValue: The value, with the saved form of each number that is what a browser sends back for the saved one.
+    """
+    if isinstance(value, dict) and isinstance(saved, dict):
+        return {key: _keep_saved_numbers(item, saved=saved.get(key)) for key, item in value.items()}
+    if isinstance(value, list) and isinstance(saved, list):
+        return [_keep_saved_numbers(item, saved=before) for item, before in zip_longest(value, saved[: len(value)])]
+    if type(saved) not in (int, float) or type(value) not in (int, float):  # a bool isn't a number here
+        return value
+    # From text, since float() refuses a whole number too large for a double.
+    return saved if Decimal(str(value)) == Decimal(str(float(str(saved)))) else value
 
 
 def _describe(*, kind: RegistryRecipeKind, name: str, stored: StoredRecipe | RestoreFailure) -> SavedEntryResponse:
