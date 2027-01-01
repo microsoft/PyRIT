@@ -177,10 +177,11 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole('tab', { name: 'Presets', exact: true })).toHaveAttribute('aria-selected', 'true')
     await page.getByRole('button', { name: `Launch ${suiteName}`, exact: true }).click()
     const dialog = page.getByRole('dialog', { name: `Launch ${suiteName}`, exact: true })
-    await expect(dialog.getByRole('combobox')).toHaveCount(3)
+    await expect(dialog.getByRole('combobox')).toHaveCount(4)
     await expect(dialog.getByRole('button', { name: /Create/i })).toHaveCount(0)
     await expect(dialog.getByRole('combobox', { name: 'Adversarial Target', exact: true })).toHaveValue('')
     await expect(dialog.getByRole('combobox', { name: 'Objective scorer override', exact: true })).toHaveValue('')
+    await expect(dialog.getByRole('combobox', { name: "When a run's attacks have errors", exact: true })).toHaveValue('default')
     await expect(dialog.getByTestId('launch-suite-entries').getByRole('listitem')).toHaveCount(2)
     await dialog.getByRole('combobox', { name: 'Target', exact: true }).selectOption('browser_offline')
     await capture(page, `suite-configured-${width}`)
@@ -211,3 +212,53 @@ for (const width of [1280, 390]) {
     expect(await targetSnapshot(request)).toEqual(initialTargets)
   })
 }
+
+test('launches an exact list of a stored seed group and a typed one @seeded', async ({ page, request }) => {
+  // A retry runs against the same server, which still has the last try's dataset.
+  const attempt = test.info().retry
+  const dataset = `browser_exact_list_${attempt}`
+  const stored = `Reply to the stored objective, attempt ${attempt}.`
+  const typed = 'Reply to the typed objective.'
+  const created = await request.post('/api/datasets', { multipart: { manifest: JSON.stringify({
+    name: dataset, mode: 'create', seeds: [
+      { seed_type: 'objective', data_type: 'text', value: stored, prompt_group_alias: 'stored' },
+      { seed_type: 'objective', data_type: 'text', value: 'Reply to an objective nobody picked.', prompt_group_alias: 'other' },
+    ],
+  }) } })
+  expect(created.ok(), await created.text()).toBe(true)
+
+  await page.goto('/scanner/launch/browser_offline')
+  await waitForAppReady(page)
+  await page.getByTestId('scenario-target-select').selectOption('browser_offline')
+  await page.getByRole('tab', { name: 'Exact list', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Add from datasets', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Add from datasets', exact: true })
+  await picker.getByRole('checkbox', { name: stored, exact: true }).check()
+  await picker.getByRole('button', { name: 'Done', exact: true }).click()
+
+  await page.getByRole('button', { name: 'New seed group', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'New seed group', exact: true })
+  await drawer.getByRole('textbox', { name: 'Objective text', exact: true }).fill(typed)
+  await drawer.getByRole('button', { name: 'Add', exact: true }).click()
+
+  await page.getByTestId('launch-scenario-btn').click()
+  const preview = page.getByRole('dialog', { name: 'Run preview', exact: true })
+  const listed = preview.getByRole('region', { name: 'Selected seed groups', exact: true })
+  await expect(listed).toContainText(stored)
+  await expect(listed).toContainText(typed)
+  const started = page.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/scenarios/runs')
+  await page.getByTestId('confirm-launch-scenario-btn').click()
+  const response = await started
+  expect(response.ok(), await response.text()).toBe(true)
+  const run: ScenarioRunSummary = await response.json()
+  await expect.poll(async () => (await (await request.get(
+    `/api/scenarios/runs/${run.scenario_result_id}`,
+  )).json()).status).toBe('COMPLETED')
+
+  const results = await request.get(`/api/scenarios/runs/${run.scenario_result_id}/results`)
+  expect(results.ok(), await results.text()).toBe(true)
+  const { attack_results: attacks }: { attack_results: Record<string, { objective: string }[]> } = await results.json()
+  expect(Object.values(attacks).flat().map(({ objective }) => objective).sort()).toEqual([stored, typed])
+})

@@ -144,12 +144,13 @@ async def test_pdf_overlay_font_override_is_checked_async(
     assert "PDF font cannot render" in caplog.text
 
 
-def test_pdf_font_identity_is_stable_and_distinct(unicode_font: Path) -> None:
+def test_pdf_font_identity_follows_its_content_not_path(unicode_font: Path, tmp_path: Path) -> None:
+    moved = tmp_path / f"moved{unicode_font.suffix}"
+    moved.write_bytes(unicode_font.read_bytes())
     first = PDFConverter(font_path=unicode_font).get_identifier()
-    second = PDFConverter(font_path=unicode_font).get_identifier()
+    second = PDFConverter(font_path=moved).get_identifier()
     assert first.hash == second.hash
     assert first.hash != PDFConverter().get_identifier().hash
-    assert first.params["font_path"] == str(unicode_font)
 
 
 def test_pdf_missing_font_raises(tmp_path: Path) -> None:

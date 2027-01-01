@@ -22,7 +22,7 @@ import shlex
 import sys
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, get_args
 from uuid import UUID
 
 from pyrit.common import print_deprecation_message
@@ -33,7 +33,7 @@ from pyrit.common.cli_helpers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pyrit.models import Parameter
 
@@ -176,62 +176,66 @@ def parse_dataset_limit(value: str) -> int | Literal["all", "default"]:
     return normalize_dataset_limit(value)
 
 
-def parse_dataset_source(value: str) -> Any:
+def parse_dataset_name(value: str) -> str:
     """
-    Parse a named source with an optional source cap.
+    Parse one dataset name, refusing the ``NAME:N`` limits earlier releases took.
 
     Returns:
-        DatasetSourceInput: Validated named source.
+        str: The dataset name.
 
     Raises:
-        ValueError: If the token is malformed.
+        ValueError: If the name is blank or has a limit.
     """
-    from pyrit.models import DatasetSourceInput
+    name, _, limit = value.rpartition(":")
+    if name and (limit.isdecimal() or limit in ("all", "default")):
+        raise ValueError(
+            f"'{value}' sets a limit for one dataset, which scans no longer take. "
+            f"Use '--datasets {name}', and '--max-objectives N' for the whole run."
+        )
+    if not value.strip():
+        raise ValueError("Dataset names must be non-empty.")
+    return value
 
-    parts = value.split(":")
-    if len(parts) > 2 or not parts[0].strip():
-        raise ValueError("Expected dataset name[:positive-limit|all|default].")
-    return DatasetSourceInput(name=parts[0], max_size=parse_dataset_limit(parts[1]) if len(parts) == 2 else "default")
+
+REMOVED_DATASET_FLAGS: dict[str, str] = {
+    "--dataset-names": "--dataset-names was replaced by --datasets NAME...",
+    "--max-dataset-size": "--max-dataset-size was replaced by --max-objectives N, the most objectives the run draws.",
+    "--max-total": "--max-total was renamed to --max-objectives.",
+    "--max-per-dataset": "--max-per-dataset was removed. Use --max-objectives N, the most objectives the run draws "
+    "from all of its datasets.",
+}
 
 
-def build_dataset_request_fields(args: dict[str, Any]) -> dict[str, Any]:
+class RefuseRemovedDatasetFlag(argparse.Action):
+    """Refuse a removed flag, with or without a value, by saying what replaces it."""
+
+    def __call__(  # pyrit-keyword-only-exempt argparse calls an action with positional arguments
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> NoReturn:
+        """Exit with the flag's replacement."""
+        parser.error(REMOVED_DATASET_FLAGS[self.option_strings[0]])
+
+
+def build_seed_group_query_fields(args: dict[str, Any]) -> dict[str, Any]:
     """
-    Build the same edit-only dataset request for scanner and shell.
+    Build the ``seed_groups`` field of a run request for scanner and shell.
 
     Returns:
-        dict[str, Any]: Either the new request or legacy dataset fields.
-
-    Raises:
-        ValueError: If new and deprecated flags are mixed.
+        dict[str, Any]: The query, or nothing when no dataset flag was used.
     """
-    from pyrit.models import ScenarioDatasetRequest
+    from pyrit.models import SeedGroupQuery
 
-    new_keys = ("datasets", "max_per_dataset", "max_total")
-    new_form = any(args.get(key) is not None for key in new_keys)
-    if new_form and any(args.get(key) is not None for key in ("dataset_names", "max_dataset_size")):
-        raise ValueError("Do not mix --datasets/--max-per-dataset/--max-total with deprecated dataset flags.")
-    filters = collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else None
-    if new_form:
-        return {
-            "datasets": ScenarioDatasetRequest(
-                sources=args.get("datasets"),
-                max_per_dataset=args.get("max_per_dataset") or "default",
-                max_total=args.get("max_total") or "default",
-                filters=filters,
-            )
-        }
-    fields: dict[str, Any] = {}
-    for key in ("dataset_names", "max_dataset_size"):
-        if args.get(key) is not None:
-            print_deprecation_message(
-                old_item="--" + key.replace("_", "-"),
-                new_item="--datasets" if key == "dataset_names" else "--max-total",
-                removed_in="1.4.0",
-            )
-            fields[key] = args[key]
-    if filters:
-        fields["dataset_filters"] = filters
-    return fields
+    values = {
+        "dataset_names": args.get("datasets"),
+        "max_seed_groups": args.get("max_objectives"),
+        **(collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else {}),
+    }
+    query = SeedGroupQuery.model_validate({name: value for name, value in values.items() if value is not None})
+    return {"seed_groups": query} if query.model_fields_set else {}
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +339,6 @@ def resolve_env_files(*, env_file_paths: list[str]) -> list[Path]:
 # ---------------------------------------------------------------------------
 validate_database_argparse = _argparse_validator(validate_database)
 positive_int = _argparse_validator(lambda v: validate_integer(v, min_value=1))
-non_negative_int = _argparse_validator(lambda v: validate_integer(v, min_value=0))
 resolve_env_files_argparse = _argparse_validator(resolve_env_files)
 
 
@@ -381,6 +384,88 @@ def parse_memory_labels(json_string: str) -> dict[str, str]:
     return validated_labels
 
 
+def parse_max_retries(value: str) -> int:
+    """
+    Parse the deprecated ``--max-retries``, and say what to use instead.
+
+    Args:
+        value (str): The number of errors to allow.
+
+    Returns:
+        int: The number.
+
+    Raises:
+        ValueError: If it isn't a non-negative integer.
+    """
+    parsed = validate_integer(value, name="--max-retries", min_value=0)
+    # The server's DeprecationWarning doesn't reach the user.
+    print("Note: --max-retries is deprecated; use --scenario-error-policy instead.", file=sys.stderr)
+    return parsed
+
+
+def parse_scenario_error_policy_setting(arg: str) -> tuple[str, str | None]:
+    """
+    Parse a single ``KEY=VALUE`` scenario-error-policy token from the CLI, and check it.
+
+    ``arg`` is positional for the same reason as in ``parse_dataset_filter``.
+
+    Args:
+        arg (str): The raw ``KEY=VALUE`` token.
+
+    Returns:
+        tuple[str, str | None]: The setting's name and its value, where ``none`` is ``None``.
+
+    Raises:
+        ValueError: If the token is not in ``KEY=VALUE`` form, or ``ScenarioErrorPolicy`` doesn't accept it.
+    """
+    from pydantic import ValidationError
+
+    from pyrit.models import ScenarioErrorPolicy
+
+    key, separator, text = arg.partition("=")
+    key = key.strip()
+    value = None if text.strip().lower() == "none" else text
+    if not separator:
+        raise ValueError(f"An error policy setting must be in KEY=VALUE form, got: {arg!r}")
+    if key not in ScenarioErrorPolicy.model_fields:
+        raise ValueError(
+            f"Unknown error policy setting {key!r} in {arg!r}. "
+            f"Use one of: {', '.join(ScenarioErrorPolicy.model_fields)}."
+        )
+    try:
+        ScenarioErrorPolicy.model_validate({key: value})
+    except ValidationError as error:
+        raise ValueError(f"Invalid error policy setting {arg!r}: {error.errors()[0]['msg']}") from error
+    return key, value
+
+
+def build_scenario_error_policy_fields(args: dict[str, Any]) -> dict[str, Any]:
+    """
+    Build the ``scenario_error_policy`` field of a run request for scanner and shell.
+
+    Args:
+        args (dict[str, Any]): The parsed arguments.
+
+    Returns:
+        dict[str, Any]: The policy, or nothing when the flag wasn't used.
+
+    Raises:
+        ValueError: If a setting appears more than once.
+    """
+    from pyrit.models import ScenarioErrorPolicy
+
+    settings = args.get("scenario_error_policy")
+    if not settings:
+        return {}
+    names = [name for name, _ in settings]
+    if repeated := sorted({name for name in names if names.count(name) > 1}):
+        raise ValueError(f"Error policy settings given more than once: {', '.join(repeated)}")
+    return {"scenario_error_policy": ScenarioErrorPolicy.model_validate(dict(settings))}
+
+
+_DATASET_FILTERS = ("harm_categories", "data_types")
+
+
 def parse_dataset_filter(arg: str) -> tuple[str, str]:
     """
     Parse a single ``KEY=VALUE`` dataset-filter token from the CLI.
@@ -398,15 +483,15 @@ def parse_dataset_filter(arg: str) -> tuple[str, str]:
             server can coerce and validate it.
 
     Raises:
-        ValueError: If the token is not in ``KEY=VALUE`` form or the key is empty. Argparse
+        ValueError: If the token is not in ``KEY=VALUE`` form or the key is unknown. Argparse
             converts this into a clean CLI error; the shell catches it directly.
     """
     if "=" not in arg:
         raise ValueError(f"Dataset filter must be in KEY=VALUE form, got: {arg!r}")
     key, _, value = arg.partition("=")
     key = key.strip()
-    if not key:
-        raise ValueError(f"Dataset filter key cannot be empty in: {arg!r}")
+    if key not in _DATASET_FILTERS:
+        raise ValueError(f"Unknown dataset filter {key!r} in {arg!r}. Use one of: {', '.join(_DATASET_FILTERS)}.")
     return key, value
 
 
@@ -417,8 +502,7 @@ def collapse_dataset_filters(tokens: list[tuple[str, str]]) -> dict[str, list[st
     Repeating a key (e.g. ``harm_categories=cyber harm_categories=violence``) would otherwise be
     silently collapsed by ``dict(...)`` to the last value, dropping earlier constraints. Since
     list-valued filters accept comma-separated values, a repeated key is almost certainly a
-    mistake, so this fails loud instead. Each value is coerced into a list of tokens (comma
-    splitting is CLI input parsing); the server-side request model validates the keys.
+    mistake, so this fails loud instead. Each value is coerced into a list of tokens.
 
     Args:
         tokens (list[tuple[str, str]]): The parsed ``(key, value)`` pairs.
@@ -459,21 +543,6 @@ def _coerce_filter_values(value: str) -> list[str]:
 # Shared argument help text
 # ---------------------------------------------------------------------------
 
-# Per-key help for --dataset-filters. Kept in sync with
-# pyrit.models.catalog.scenario.DATASET_FILTERS (this module deliberately avoids importing
-# pyrit.models to keep argument-parsing startup fast); tests/unit/cli/test_pyrit_scan.py pins
-# the key sets equal so the two cannot drift.
-#
-# Each value states this key's comma-list semantics, because those differ per field (the actual
-# behavior lives in get_seeds, in pyrit.memory). When you add a key here to match a new
-# DATASET_FILTERS entry, the surrounding entries model the expected one-line semantics note --
-# write one for the new key too.
-_DATASET_FILTER_HELP: dict[str, str] = {
-    "harm_categories": "matches seeds tagged with ALL given values (AND, substring match), "
-    "so harm_categories=cyber,violence is an intersection",
-    "data_types": "matches seeds of ANY given value (OR, exact match), so data_types=text,image_path is a union",
-}
-
 ARG_HELP = {
     "config_file": CONFIG_FILE_HELP,
     "initializers": (
@@ -489,25 +558,27 @@ ARG_HELP = {
     "role_play_movie_script:converter.translation_spanish:converter.leetspeak. The converter is appended on top of "
     "the technique's built-in converters. Use the list-converters command to see registered converter names",
     "max_concurrency": "Maximum number of concurrent attack executions (must be >= 1)",
+    "scenario_error_policy": (
+        "When to give up because of errors, as KEY=VALUE tokens (e.g., max_error_percent=0 to stop at the first "
+        "error). max_error_percent: stop the run if more than this percentage of its attacks have errors (default 20). "
+        "skip_technique_if_errors_over_percent: skip the rest of a technique if more than this percentage of its "
+        "attacks have errors (default 10; none never skips a technique). "
+        "max_starting_errors: stop early if the run starts with this many errors and nothing has finished, which "
+        "usually means it's misconfigured (default 5; none turns this check off)"
+    ),
     "max_retries": (
-        "Budget of unplanned failures: how many objectives may end incomplete "
-        "(each trial counts separately) before the run stops and fails; retries rerun only unfinished "
-        "work (must be >= 0)"
+        "Deprecated: use --scenario-error-policy. The run stops once more than this many attacks have errors"
     ),
     "memory_labels": 'Additional labels as JSON string (e.g., \'{"experiment": "test1"}\')',
     "database": "Database type to use for memory storage",
     "log_level": "Logging level",
-    "dataset_names": "Deprecated; use --datasets. List of dataset names instead of scenario defaults "
-    "(e.g., harmbench advbench). "
-    "Retains source settings for names already selected by the scenario",
-    "max_dataset_size": "Deprecated; use --max-total. Total attack-group limit "
-    "(positive integer, 'default', or 'all'). "
-    "Omit to retain the scenario default. Per-dataset limits still apply",
-    "dataset_filters": "Dataset seed filters as KEY=VALUE tokens "
-    "(e.g., harm_categories=cyber data_types=text). Keys filter seeds before sizing. "
-    "List values may be comma-separated, but semantics differ per key: "
-    + "; ".join(f"{key} {semantics}" for key, semantics in _DATASET_FILTER_HELP.items())
-    + ".",
+    "datasets": "Datasets to draw objectives from, instead of the scenario's default (e.g., harmbench advbench)",
+    "max_objectives": "The most objectives to run, drawn at random from all the chosen datasets, or 'all' for every "
+    "one the run can use. Each selected technique can run on every one. Omit for the scenario's default",
+    "dataset_filters": "Draw only seed groups (an objective with any prompts that go with it) that match, as "
+    "KEY=VALUE tokens with comma-separated values (e.g., harm_categories=cyber,violence data_types=text). "
+    "harm_categories keeps seed groups with any of the values as a whole category, and data_types keeps those "
+    "with a seed of any of the types",
     "target": "Name of a registered target from the TargetRegistry to use as the objective target. "
     "Targets are registered by initializers (e.g., 'target' initializer). "
     "Use the list-targets command to see available target names after initializers have run",
@@ -693,7 +764,13 @@ _MAX_CONCURRENCY_ARG = _ArgSpec(
 _MAX_RETRIES_ARG = _ArgSpec(
     flags=["--max-retries"],
     result_key="max_retries",
-    parser=lambda v: validate_integer(v, name="--max-retries", min_value=0),
+    parser=parse_max_retries,
+)
+_SCENARIO_ERROR_POLICY_ARG = _ArgSpec(
+    flags=["--scenario-error-policy"],
+    result_key="scenario_error_policy",
+    multi_value=True,
+    parser=parse_scenario_error_policy_setting,
 )
 _MEMORY_LABELS_ARG = _ArgSpec(
     flags=["--memory-labels"],
@@ -709,16 +786,6 @@ _LOG_LEVEL_ARG = _ArgSpec(
     flags=["--log-level"],
     result_key="log_level",
     parser=lambda v: validate_log_level(log_level=v),
-)
-_DATASET_NAMES_ARG = _ArgSpec(
-    flags=["--dataset-names"],
-    result_key="dataset_names",
-    multi_value=True,
-)
-_MAX_DATASET_SIZE_ARG = _ArgSpec(
-    flags=["--max-dataset-size"],
-    result_key="max_dataset_size",
-    parser=parse_dataset_limit,
 )
 _DATASET_FILTERS_ARG = _ArgSpec(
     flags=["--dataset-filters"],
@@ -737,15 +804,13 @@ _RUN_ARG_SPECS: list[_ArgSpec] = [
     _INITIALIZERS_ARG,
     _TECHNIQUES_ARG,
     _MAX_CONCURRENCY_ARG,
+    _SCENARIO_ERROR_POLICY_ARG,
     _MAX_RETRIES_ARG,
     _MEMORY_LABELS_ARG,
     _OPERATION_ID_ARG,
-    _DATASET_NAMES_ARG,
-    _MAX_DATASET_SIZE_ARG,
     _DATASET_FILTERS_ARG,
-    _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_source),
-    _ArgSpec(flags=["--max-per-dataset"], result_key="max_per_dataset", parser=parse_dataset_limit),
-    _ArgSpec(flags=["--max-total"], result_key="max_total", parser=parse_dataset_limit),
+    _ArgSpec(flags=["--datasets"], result_key="datasets", multi_value=True, parser=parse_dataset_name),
+    _ArgSpec(flags=["--max-objectives"], result_key="max_objectives", parser=parse_dataset_limit),
     _TARGET_ARG,
 ]
 
@@ -839,6 +904,9 @@ def parse_run_arguments(*, args_string: str, declared_params: list[Parameter] | 
 
     if not parts:
         raise ValueError("No scenario name provided")
+    for part in parts[1:]:
+        if (removed := REMOVED_DATASET_FLAGS.get(part.partition("=")[0])) is not None:
+            raise ValueError(removed)
 
     augmented_specs: list[_ArgSpec] = list(_RUN_ARG_SPECS)
     if declared_params:
@@ -936,7 +1004,7 @@ def _resolve_scenario_flag_collisions(*, scenario_specs: list[_ArgSpec], base_sp
     Drop scenario specs whose flag is already taken; first declaration wins.
 
     A scenario's ``supported_parameters`` (fetched from the API) include the framework's common
-    parameters — e.g. ``memory_labels``, ``max_concurrency``, ``max_retries`` — which normalize to
+    parameters — e.g. ``memory_labels``, ``max_concurrency``, ``scenario_error_policy`` — which normalize to
     flags already provided as built-ins. A scenario could also declare two params that normalize to
     the same flag. In both cases the colliding spec is silently dropped and the earlier owner (the
     built-in, or the first-declared scenario param) keeps the flag. This mirrors
