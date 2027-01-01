@@ -76,25 +76,17 @@ export const useTargetTableStyles = makeStyles({
     display: 'block',
     color: tokens.colorNeutralForeground3,
   },
-  capabilityCell: {
-    width: '75px',
-    textAlign: 'center',
+  // Two lines of tags.
+  capabilitiesCell: {
+    width: '190px',
   },
   modalityCell: {
-    width: '110px',
+    width: '90px',
     textAlign: 'center',
   },
   inputsModalityCell: {
     width: '160px',
     textAlign: 'center',
-  },
-  capabilityIconSupported: {
-    color: tokens.colorPaletteGreenForeground1,
-    fontSize: tokens.fontSizeBase500,
-  },
-  capabilityIconUnsupported: {
-    color: tokens.colorPaletteRedForeground1,
-    fontSize: tokens.fontSizeBase500,
   },
   accountColumn: {
     width: '110px',
@@ -113,6 +105,10 @@ export const useTargetTableStyles = makeStyles({
   },
   unhealthyIcon: {
     color: tokens.colorStatusDangerForeground1,
+    fontSize: tokens.fontSizeBase400,
+  },
+  detectionFailedIcon: {
+    color: tokens.colorStatusWarningForeground3,
     fontSize: tokens.fontSizeBase400,
   },
   credentialsHelp: {

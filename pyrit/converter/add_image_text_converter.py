@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 from PIL.ImageFont import FreeTypeFont
 
-from pyrit.common import get_mime_type
+from pyrit.common import get_file_extension, get_mime_type
 from pyrit.converter._image_orientation import apply_exif_orientation
 from pyrit.converter.base_image_text_converter import _BaseImageTextConverter
 from pyrit.converter.converter import ConverterResult
@@ -213,12 +213,14 @@ class AddImageTextConverter(_BaseImageTextConverter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
-        img_serializer = data_serializer_factory(
-            category="prompt-memory-entries", value=self._img_to_add, data_type="image_path"
-        )
-
         mime_type = get_mime_type(self._img_to_add) or "image/png"
         image_type = mime_type.split("/")[-1]
+        img_serializer = data_serializer_factory(
+            category="prompt-memory-entries",
+            value=self._img_to_add,
+            data_type="image_path",
+            extension=(get_file_extension(mime_type) or image_type).removeprefix("."),
+        )
         # Rendering text and encoding the updated image with Pillow is CPU-bound, so keep it off the event loop.
         image_str = await asyncio.to_thread(self._render_and_encode, text=prompt, image_format=image_type)
         # Save image as generated UUID filename

@@ -19,13 +19,11 @@ if TYPE_CHECKING:
     from pyrit.score.observation.otel_span_exporter import InMemoryTraceExporter
     from pyrit.score.observation.otel_trace_source import OtelTraceSource
     from pyrit.score.observation.otlp_json_trace_client import OtlpJsonTraceClient
-    from pyrit.score.observation.program_execution_source import ProgramExecutionSource
     from pyrit.score.observation.saved_observation_source import SavedObservationSource
     from pyrit.score.observation.trace_client import InMemoryTraceClient, TraceAcquisitionError, TraceClient
     from pyrit.score.observation.trace_manifest import TraceManifestProcessor
 
 _LAZY_EXPORTS: dict[str, str] = {
-    "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
     "AttemptObserver": "pyrit.score.observation.lifecycle",
     "ConversationSource": "pyrit.score.observation.conversation_source",
     "InMemoryTraceClient": "pyrit.score.observation.trace_client",

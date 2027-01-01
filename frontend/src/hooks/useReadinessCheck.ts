@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
-import { apiErrorMessage, toApiError } from '@/services/errors'
-import type { ScenarioReadiness } from '@/types'
+import { apiErrorMessage, seedGroupSelectionProblems, toApiError } from '@/services/errors'
+import type { ScenarioReadiness, SeedGroupSelectionProblem, TargetInstance } from '@/types'
 
 /** The library's answer to whether a launch request can launch, without launching it. */
 export type Readiness =
   | { state: 'idle' }
   | { state: 'loading' }
-  | { state: 'error', detail: string, status: number | null }
+  | {
+    state: 'error'
+    detail: string
+    status: number | null
+    /** Set only when the server refused the request's exact seed-group selection; names the entries at fault. */
+    selectionProblems?: SeedGroupSelectionProblem[]
+  }
   | { state: 'ready', readiness: ScenarioReadiness }
 
 export interface ReadinessCheck {
@@ -19,6 +25,8 @@ export interface ReadinessCheck {
   shown: ScenarioReadiness | null
   /** Check the current request again, such as after a server or network failure. */
   retry: () => void
+  /** Take a refused launch as the answer to the current request, since a launch checks more than readiness does. */
+  refuse: (err: unknown) => void
 }
 
 /** A failed check. */
@@ -46,6 +54,9 @@ interface Answer {
 const IDLE: Readiness = { state: 'idle' }
 const LOADING: Readiness = { state: 'loading' }
 
+/** The registered targets, which the app keeps current while detection changes what they support. */
+export const RegisteredTargetsContext = createContext<TargetInstance[]>([])
+
 /** Whether checking again could succeed: a server or network failure may pass, a rejected request (4xx) would not. */
 export function readinessRetryable(readiness: Readiness): boolean {
   return readiness.state === 'error' && (readiness.status === null || readiness.status >= 500)
@@ -54,7 +65,10 @@ export function readinessRetryable(readiness: Readiness): boolean {
 /** A readiness request that failed, as the check's answer. */
 export function readinessFailure(err: unknown): ReadinessFailure {
   const error = toApiError(err)
-  return { state: 'error', detail: apiErrorMessage(error), status: error.status }
+  const selectionProblems = seedGroupSelectionProblems(error)
+  return {
+    state: 'error', detail: apiErrorMessage(error), status: error.status, ...(selectionProblems ? { selectionProblems } : {}),
+  }
 }
 
 /**
@@ -66,19 +80,25 @@ export function readinessErrorMessage(failure: ReadinessFailure, subject: string
 }
 
 /**
- * Ask the server whether the current request can launch. An answer for an earlier request or attempt is stale, so
- * it reads as loading until the current one arrives.
+ * Ask the server whether the current request can launch. An answer for an earlier request or attempt, or from before
+ * a registered target's capabilities changed, is stale, so it reads as loading until the current one arrives.
  *
  * One check runs at a time. The server finishes a check even when the form moves on, so a change while one runs
  * waits for it, then checks the latest request.
  */
 export function useReadinessCheck<Request>({
   request,
-  requestKey,
+  requestKey: formKey,
   check,
   enabled,
   delayMs = 0,
 }: UseReadinessCheckInput<Request>): ReadinessCheck {
+  const targets = useContext(RegisteredTargetsContext)
+  // A request doesn't name every target it uses: presets, techniques, and the server's defaults add their own.
+  const requestKey = useMemo(
+    () => formKey === null ? null : JSON.stringify([formKey, targets.map(({ capabilities }) => capabilities)]),
+    [formKey, targets],
+  )
   const [attempt, setAttempt] = useState(0)
   const [answer, setAnswer] = useState<Answer | null>(null)
   const [lastAnswer, setLastAnswer] = useState<ScenarioReadiness | null>(null)
@@ -128,8 +148,11 @@ export function useReadinessCheck<Request>({
   const retry = useCallback(() => {
     setAttempt((value) => value + 1)
   }, [])
-  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, shown: null, retry }
+  const refuse = useCallback((err: unknown) => {
+    if (requestKey !== null) setAnswer({ requestKey, attempt, readiness: readinessFailure(err) })
+  }, [requestKey, attempt])
+  if (!enabled || request === null || requestKey === null) return { readiness: IDLE, shown: null, retry, refuse }
   const readiness = answer?.requestKey === requestKey && answer.attempt === attempt ? answer.readiness : LOADING
   const shown = readiness.state === 'ready' ? readiness.readiness : readiness.state === 'loading' ? lastAnswer : null
-  return { readiness, shown, retry }
+  return { readiness, shown, retry, refuse }
 }

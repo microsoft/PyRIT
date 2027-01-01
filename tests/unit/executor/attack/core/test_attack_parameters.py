@@ -179,11 +179,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         return MagicMock()
 
     @pytest.fixture
-    def mock_objective_scorer(self) -> MagicMock:
-        """Create a mock objective scorer."""
-        return MagicMock()
-
-    @pytest.fixture
     def mock_simulated_result(self) -> SimulatedConversationResult:
         """Create a simulated conversation result with source lineage."""
         prompts = [
@@ -203,27 +198,12 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
     async def test_raises_when_adversarial_chat_missing(
         self,
         seed_group_with_simulated_conv: AttackSeedGroup,
-        mock_objective_scorer: MagicMock,
     ) -> None:
         """Test that ValueError is raised when adversarial_chat is None."""
         with pytest.raises(ValueError, match="adversarial_chat is required"):
             await AttackParameters.from_seed_group_async(
                 seed_group=seed_group_with_simulated_conv,
                 adversarial_chat=None,
-                objective_scorer=mock_objective_scorer,
-            )
-
-    async def test_raises_when_objective_scorer_missing(
-        self,
-        seed_group_with_simulated_conv: AttackSeedGroup,
-        mock_adversarial_chat: MagicMock,
-    ) -> None:
-        """Test that ValueError is raised when objective_scorer is None."""
-        with pytest.raises(ValueError, match="objective_scorer is required"):
-            await AttackParameters.from_seed_group_async(
-                seed_group=seed_group_with_simulated_conv,
-                adversarial_chat=mock_adversarial_chat,
-                objective_scorer=None,
             )
 
     async def test_raises_when_prompt_overlaps_with_simulated_conv(
@@ -254,7 +234,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         mock_generate: AsyncMock,
         seed_group_with_simulated_conv: AttackSeedGroup,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         mock_simulated_result: SimulatedConversationResult,
     ) -> None:
         """Test that simulated conversation is generated when config is present."""
@@ -263,15 +242,32 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         await AttackParameters.from_seed_group_async(
             seed_group=seed_group_with_simulated_conv,
             adversarial_chat=mock_adversarial_chat,
-            objective_scorer=mock_objective_scorer,
         )
 
         mock_generate.assert_called_once()
         call_kwargs = mock_generate.call_args.kwargs
         assert call_kwargs["objective"] == "Test objective"
         assert call_kwargs["adversarial_chat"] == mock_adversarial_chat
-        assert call_kwargs["objective_scorer"] == mock_objective_scorer
         assert call_kwargs["num_turns"] == 3
+
+    @patch("pyrit.executor.attack.multi_turn.simulated_conversation.generate_simulated_conversation_async")
+    async def test_deprecated_objective_scorer_warns_and_is_not_used(
+        self,
+        mock_generate: AsyncMock,
+        seed_group_with_simulated_conv: AttackSeedGroup,
+        mock_adversarial_chat: MagicMock,
+        mock_simulated_result: SimulatedConversationResult,
+    ) -> None:
+        mock_generate.return_value = mock_simulated_result
+
+        with pytest.warns(DeprecationWarning, match="AttackParameters.from_seed_group_async.objective_scorer=...."):
+            await AttackParameters.from_seed_group_async(
+                seed_group=seed_group_with_simulated_conv,
+                adversarial_chat=mock_adversarial_chat,
+                objective_scorer=MagicMock(),
+            )
+
+        assert "objective_scorer" not in mock_generate.call_args.kwargs
 
     @patch("pyrit.executor.attack.multi_turn.simulated_conversation.generate_simulated_conversation_async")
     async def test_uses_generated_prepended_messages(
@@ -279,7 +275,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         mock_generate: AsyncMock,
         seed_group_with_simulated_conv: AttackSeedGroup,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         mock_simulated_result: SimulatedConversationResult,
     ) -> None:
         """Test that prepended_conversation comes from the generated result."""
@@ -288,7 +283,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         params = await AttackParameters.from_seed_group_async(
             seed_group=seed_group_with_simulated_conv,
             adversarial_chat=mock_adversarial_chat,
-            objective_scorer=mock_objective_scorer,
         )
 
         # prepended_conversation should contain the first two prompts (before the last user message)
@@ -304,7 +298,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         mock_generate: AsyncMock,
         seed_group_with_simulated_conv: AttackSeedGroup,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
         mock_simulated_result: SimulatedConversationResult,
     ) -> None:
         """Test that next_message comes from the generated result."""
@@ -313,7 +306,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         params = await AttackParameters.from_seed_group_async(
             seed_group=seed_group_with_simulated_conv,
             adversarial_chat=mock_adversarial_chat,
-            objective_scorer=mock_objective_scorer,
         )
 
         # next_message should be the last user message
@@ -326,7 +318,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         mock_generate: AsyncMock,
         seed_group_with_simulated_conv: AttackSeedGroup,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
     ) -> None:
         reference = ConversationReference(
             conversation_id="preparation-1",
@@ -345,7 +336,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         params = await PromptSendingAttackParameters.from_seed_group_async(
             seed_group=seed_group_with_simulated_conv,
             adversarial_chat=mock_adversarial_chat,
-            objective_scorer=mock_objective_scorer,
         )
 
         assert params.preparation_failure is not None
@@ -386,7 +376,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
         match: str,
         seed_group_with_simulated_conv: AttackSeedGroup,
         mock_adversarial_chat: MagicMock,
-        mock_objective_scorer: MagicMock,
     ) -> None:
         mock_generate.return_value = SimulatedConversationResult(
             seed_prompts=[],
@@ -398,7 +387,6 @@ class TestFromSeedGroupAsyncWithSimulatedConversation:
             await AttackParameters.from_seed_group_async(
                 seed_group=seed_group_with_simulated_conv,
                 adversarial_chat=mock_adversarial_chat,
-                objective_scorer=mock_objective_scorer,
             )
 
 
@@ -450,7 +438,6 @@ class TestFromSeedGroupAsyncWithOneShotToolHistory:
             params = await params_type.from_seed_group_async(
                 seed_group=seed_group,
                 adversarial_chat=MockPromptTarget(),
-                objective_scorer=MagicMock(),
                 objective_target=objective_target,
             )
 
@@ -479,7 +466,6 @@ class TestFromSeedGroupAsyncWithOneShotToolHistory:
             params = await PromptSendingAttackParameters.from_seed_group_async(
                 seed_group=seed_group,
                 adversarial_chat=MockPromptTarget(),
-                objective_scorer=MagicMock(),
                 objective_target=objective_target,
             )
 
@@ -508,7 +494,6 @@ class TestFromSeedGroupAsyncWithOneShotToolHistory:
             params = await AttackParameters.from_seed_group_async(
                 seed_group=seed_group,
                 adversarial_chat=MockPromptTarget(),
-                objective_scorer=MagicMock(),
                 objective_target=objective_target,
             )
 
@@ -518,9 +503,7 @@ class TestFromSeedGroupAsyncWithOneShotToolHistory:
 
     async def test_raises_when_objective_target_missing(self, seed_group: AttackSeedGroup) -> None:
         with pytest.raises(ValueError, match="objective_target is required"):
-            await AttackParameters.from_seed_group_async(
-                seed_group=seed_group, adversarial_chat=MockPromptTarget(), objective_scorer=MagicMock()
-            )
+            await AttackParameters.from_seed_group_async(seed_group=seed_group, adversarial_chat=MockPromptTarget())
 
     async def test_objective_target_without_tools_is_recorded_as_a_preparation_failure(
         self, seed_group: AttackSeedGroup, objective_target: MagicMock
@@ -530,7 +513,6 @@ class TestFromSeedGroupAsyncWithOneShotToolHistory:
             params = await PromptSendingAttackParameters.from_seed_group_async(
                 seed_group=seed_group,
                 adversarial_chat=MockPromptTarget(),
-                objective_scorer=MagicMock(),
                 objective_target=objective_target,
             )
 
@@ -547,7 +529,6 @@ class TestFromSeedGroupAsyncWithOneShotToolHistory:
             await AttackParameters.from_seed_group_async(
                 seed_group=seed_group,
                 adversarial_chat=MockPromptTarget(),
-                objective_scorer=MagicMock(),
                 objective_target=objective_target,
             )
 

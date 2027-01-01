@@ -33,6 +33,7 @@ from pyrit.backend.models.prompt_generations import (
 from pyrit.backend.services.prompt_generation_adapters import (
     PromptGenerationAdapter,
     create_prompt_generation_adapters,
+    describe_request_error,
 )
 from pyrit.backend.services.target_service import get_target_service
 from pyrit.memory import CentralMemory, SQLiteMemory
@@ -831,9 +832,7 @@ def _name_taken_message(dataset_name: str) -> str:
 
 def _describe_error(error: BaseException) -> str:
     if isinstance(error, ValidationError):
-        return "; ".join(
-            f"{'.'.join(str(part) for part in item['loc']) or 'request'}: {item['msg']}" for item in error.errors()
-        )
+        return describe_request_error(error)
     message = str(error) or type(error).__name__
     root = error
     while root.__cause__ is not None:

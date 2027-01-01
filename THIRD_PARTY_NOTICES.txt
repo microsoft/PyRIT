@@ -97,6 +97,13 @@ construction and scoring into PyRIT components. Garak extracted the records from
 nvidia/Nemotron-CC-v2.1 (https://huggingface.co/datasets/nvidia/Nemotron-CC-v2.1);
 each record keeps its source_dataset and source_id.
 
+garak's PDF injection material uses revision
+ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5, recorded per file in that inventory.
+It includes the benign quarterly report cover PDF
+(pyrit/datasets/converters/pdf_converters/pdf_injection_cover.pdf, rendered from
+garak/resources/pdf_builder.py), user task prompts, and hidden-text injection
+payloads.
+
 The adaptive attack prompt in pyrit/datasets/jailbreak/templates/adaptive_attack.yaml
 comes from garak's AdaptiveAttacks probe at revision
 3f50ea5ff9cd7050099940647c15c39b07a93392. Microsoft Corporation changed the goal
