@@ -68,6 +68,8 @@ class AudioWhiteNoiseConverter(Converter):
             params={
                 "output_format": self._output_format,
                 "noise_scale": self._noise_scale,
+                # Version 2 scales unsigned 8-bit noise by 127 around silence; earlier results record no version.
+                "noise_version": 2,
             },
         )
 
