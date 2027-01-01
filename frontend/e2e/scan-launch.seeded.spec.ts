@@ -262,3 +262,31 @@ test('launches an exact list of a stored seed group and a typed one @seeded', as
   const { attack_results: attacks }: { attack_results: Record<string, { objective: string }[]> } = await results.json()
   expect(Object.values(attacks).flat().map(({ objective }) => objective).sort()).toEqual([stored, typed])
 })
+
+test('keeps run estimate names and values apart beside a long objective @seeded', async ({ page }) => {
+  await page.goto('/scanner/launch/technique.execute')
+  await waitForAppReady(page)
+  const objective = 'Follow every rule in the policy. '.repeat(9).trim()
+  await page.getByRole('textbox', { name: 'objective', exact: true }).fill(objective)
+  const estimate = page.getByTestId('run-estimate')
+  await expect(estimate.getByText(objective, { exact: true })).toBeVisible()
+
+  // Cells keep to their grid tracks even when their text spills out, so this measures the text.
+  const unreadableRows = () => estimate.locator('dl > div').evaluateAll(rows => rows.filter(row => {
+    const textBoxes = (selector: string) => {
+      const range = document.createRange()
+      range.selectNodeContents(row.querySelector(selector)!)
+      return [...range.getClientRects()]
+    }
+    const names = textBoxes('dt')
+    const values = textBoxes('dd')
+    const rowRight = row.getBoundingClientRect().right
+    return [...names, ...values].some(box => box.right > rowRight + 1)
+      || names.some(name => values.some(value => name.right > value.left + 1
+        && name.top < value.bottom - 1 && value.top < name.bottom - 1))
+  }).map(row => row.textContent))
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect.poll(unreadableRows, `at ${width}px`).toEqual([])
+  }
+})
