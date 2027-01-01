@@ -1397,29 +1397,33 @@ class MessageScorer(Scorer):
             # An error acquisition has no judgment to parse, but its stored replay contract
             # must still match before it may replay as undetermined. Route it through the
             # leaf scorer's parser, which validates the contract (including the judge target's
-            # adaptation in the judgment identity) and then signals that nothing can be parsed.
+            # adaptation in the judgment identity) and then signals that nothing can be parsed,
+            # or raises the same blocked error as live scoring when the stored text shows it.
+            reason: str | None = None
             try:
                 self._score_judgment_observation(
                     observation=observation,
                     evidence=evidence,
                     expectation=expectation,
                 )
+            except ScorerLLMResponseBlockedException as error:
+                reason = error.reason
             except _ErrorJudgmentObservationError:
-                pass
+                blocked_piece = (
+                    next((piece for piece in evidence.message_pieces if piece.is_blocked()), None)
+                    if blocked and isinstance(evidence, Message)
+                    else None
+                )
+                if blocked_piece is not None:
+                    # Rebuild the live judgment's reason from the stored response so both scores read alike.
+                    reason = _describe_blocked_judgment(
+                        piece=blocked_piece, scored_prompt_id=observation.payload.scored_piece_id
+                    )
             else:
                 raise NonReplayableObservationError(
                     f"{type(self).__name__} returned a score for an error-acquired judgment observation."
                 )
-            blocked_piece = (
-                next((piece for piece in evidence.message_pieces if piece.is_blocked()), None)
-                if blocked and isinstance(evidence, Message)
-                else None
-            )
-            if blocked_piece is not None:
-                # Rebuild the live judgment's reason from the stored response so both scores read alike.
-                reason = _describe_blocked_judgment(
-                    piece=blocked_piece, scored_prompt_id=observation.payload.scored_piece_id
-                )
+            if reason is not None:
                 return [
                     self._build_blocked_judgment_score(
                         reason=reason,

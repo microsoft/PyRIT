@@ -427,6 +427,8 @@ class TestDecisionScorer:
         assert observation.acquisition is Acquisition.ERROR
         assert observation.metadata == {"reason": "scorer_response_blocked"}
         assert replay.is_undetermined
+        assert replay.score_rationale == stored.score_rationale
+        assert replay.score_value_description == stored.score_value_description
         assert len(requests) == 1
 
     @pytest.mark.parametrize(
