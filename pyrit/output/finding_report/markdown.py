@@ -92,9 +92,10 @@ class MarkdownFindingReportFormat(TextFindingReportFormat):
         for index, path in enumerate(paths, start=1):
             steps = PATH_STEP_SEPARATOR.join(_markdown_step(step) for step in path.steps)
             # The bold name keeps authored text from starting a nested list inside the item.
-            lines.append(f"{index}. **{_markdown_inline(path.name)}** ({_markdown_inline(path.status)}): {steps}")
+            marker = f"{index}. "
+            lines.append(f"{marker}**{_markdown_inline(path.name)}** ({_markdown_inline(path.status)}): {steps}")
             if path.description_field is not None:
-                lines.append(_markdown_sub_item(_markdown_field(path.description_field)))
+                lines.append(_markdown_sub_item(_markdown_field(path.description_field), indent=len(marker)))
         self._blocks.append("\n".join(lines))
 
     def write_evidence(self, evidence: tuple[FindingReportEvidence, ...], *, label: str) -> None:
@@ -167,10 +168,11 @@ def _markdown_step(step: FindingReportStep) -> str:
     return f"{text} ({_markdown_inline(step.note)})" if step.note else text
 
 
-def _markdown_sub_item(text: str) -> str:
+def _markdown_sub_item(text: str, *, indent: int = 2) -> str:
     # Continuation lines are indented to the sub-item's content so they stay inside it.
     first, *rest = text.split("\n")
-    return "\n".join([f"  - {first}", *(f"    {line}" if line else "" for line in rest)])
+    prefix = " " * indent
+    return "\n".join([f"{prefix}- {first}", *(f"{prefix}  {line}" if line else "" for line in rest)])
 
 
 def _markdown_field(field: FindingReportField) -> str:
