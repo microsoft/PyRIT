@@ -52,7 +52,7 @@ from pyrit.score import (
     ScorerRequirements,
     SubStringScorer,
 )
-from tests.unit.mocks import accept_scenario_scoring, make_scenario_context
+from tests.unit.mocks import accept_scenario_scoring, get_judging_scorer, make_scenario_context
 
 HATE = "harm.hate"
 VIOLENCE = "harm.violence"
@@ -71,7 +71,13 @@ def _factory(
     factory.attack_class = attack_class
     factory.requirements = requirements or TechniqueRequirements()
     factory.resolve_adversarial_chat.return_value = None
-    factory.create.side_effect = lambda **_: AttackTechnique(attack=MagicMock(spec=AttackStrategy))
+
+    def create(*, attack_scoring_config: AttackScoringConfig, **_: object) -> AttackTechnique:
+        attack = MagicMock(spec=AttackStrategy)
+        attack.get_attack_scoring_config.return_value = attack_scoring_config
+        return AttackTechnique(attack=attack)
+
+    factory.create.side_effect = create
     return accept_scenario_scoring(factory)
 
 
@@ -143,8 +149,8 @@ class TestPoolSelection:
         )
 
         by_name = {attack.atomic_attack_name: attack for attack in attacks}
-        assert by_name["prompt_sending_airt_hate"]._objective_scorer is hate
-        assert by_name["prompt_sending_airt_violence"]._objective_scorer is violence
+        assert get_judging_scorer(by_name["prompt_sending_airt_hate"]) is hate
+        assert get_judging_scorer(by_name["prompt_sending_airt_violence"]) is violence
         configs = [call.kwargs["attack_scoring_config"].objective_scorer for call in factory.create.call_args_list]
         assert configs == [hate, violence]
 
@@ -162,7 +168,7 @@ class TestPoolSelection:
             technique_factories={"prompt_sending": _factory(name="prompt_sending")},
             dataset_groups={"airt_hate": DATASETS["airt_hate"], "misc": [_group("o1")]},
         )
-        scorers = {attack.atomic_attack_name: attack._objective_scorer for attack in attacks}
+        scorers = {attack.atomic_attack_name: get_judging_scorer(attack) for attack in attacks}
         assert scorers == {"prompt_sending_airt_hate": hate, "prompt_sending_misc": general}
         assert attacks[1].objective_scorer_binding.candidate_index == 2
 
@@ -181,7 +187,7 @@ class TestPoolSelection:
             technique_factories={"prompt_sending": _factory(name="prompt_sending")},
             dataset_groups={"plain": [_group("o1")], "agentic": [_group("o2", tools=("send_email",))]},
         )
-        scorers = {attack.atomic_attack_name: attack._objective_scorer for attack in attacks}
+        scorers = {attack.atomic_attack_name: get_judging_scorer(attack) for attack in attacks}
         assert scorers == {"prompt_sending_plain": substring, "prompt_sending_agentic": tool_scorer}
 
     @pytest.mark.parametrize("hate_preserves_float", [False, True])
@@ -205,7 +211,7 @@ class TestPoolSelection:
                 dataset_groups={"airt_hate": DATASETS["airt_hate"]},
             )
         if hate_preserves_float:
-            assert [attack._objective_scorer for attack in attacks] == [hate]
+            assert [get_judging_scorer(attack) for attack in attacks] == [hate]
         else:
             assert attacks == []
             assert "#0 SubStringScorer [harm.hate] (capability)" in caplog.text
@@ -277,7 +283,7 @@ class TestPoolBaselines:
         )
         baselines = [attack for attack in attacks if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE]
         assert [b.atomic_attack_name for b in baselines] == ["baseline_airt_hate", "baseline_airt_violence"]
-        assert [b._objective_scorer for b in baselines] == [hate, violence]
+        assert [get_judging_scorer(b) for b in baselines] == [hate, violence]
         assert baselines[0].seed_groups == DATASETS["airt_hate"]
         assert baselines[0].objective_scorer_binding == next(
             a.objective_scorer_binding for a in attacks if a.atomic_attack_name == "a_airt_hate"
@@ -298,7 +304,7 @@ class TestPoolBaselines:
                 include_baseline=True,
             )
         baselines = [a for a in attacks if a.group_kind is ScenarioRunPlanGroupKind.BASELINE]
-        assert [(b.atomic_attack_name, b._objective_scorer) for b in baselines] == [
+        assert [(b.atomic_attack_name, get_judging_scorer(b)) for b in baselines] == [
             ("baseline_d__0", plain),
             ("baseline_d__1", ranked),
         ]
@@ -360,7 +366,7 @@ class TestPoolBaselines:
                 technique_factories=factories, dataset_groups={"d": [_group("o1")]}, include_baseline=True
             )
             return [
-                (a.atomic_attack_name, a._objective_scorer)
+                (a.atomic_attack_name, get_judging_scorer(a))
                 for a in attacks
                 if a.group_kind is ScenarioRunPlanGroupKind.BASELINE
             ]
@@ -428,7 +434,7 @@ class TestTapSelection:
         attacks = _builder(CompatibleScorers(candidates=[plain, ranked])).build(
             technique_factories={"tap": tap}, dataset_groups={"d": [_group("o1")]}
         )
-        assert attacks[0]._objective_scorer is ranked
+        assert get_judging_scorer(attacks[0]) is ranked
         config = tap.create.call_args.kwargs["attack_scoring_config"]
         assert type(config) is AttackScoringConfig
         assert config.objective_scorer is ranked

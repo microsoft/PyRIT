@@ -7,9 +7,15 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from pyrit.datasets import find_missing_datasets_async, load_datasets_async
+from pyrit.datasets import (
+    find_missing_datasets_async,
+    get_dataset_names_differing_from_packaged_async,
+    load_datasets_async,
+)
+from pyrit.datasets.dataset_loading import DatasetProviderError
 from pyrit.models import (
     DatasetSelectionMode,
     ScenarioDatasetOptions,
@@ -18,21 +24,25 @@ from pyrit.models import (
     SeedGroupRequirements,
 )
 from pyrit.scenario.core.scenario_settings import _get_selection_problem
-from pyrit.scenario.datasets.dataset_configuration import (
-    DatasetConstraintError,
-    MissingDatasetError,
-    provider_errors_as_constraint_errors,
-)
+from pyrit.scenario.datasets.dataset_errors import DatasetConstraintError, MissingDatasetError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Collection, Generator, Mapping, Sequence
 
-    from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
     from pyrit.models import SeedDatasetGroupProfile
     from pyrit.scenario.core.scenario_settings import ScenarioSettings
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _provider_errors_as_constraint_errors() -> Generator[None]:
+    # A failed fetch keeps its own error, ``DatasetFetchError``.
+    try:
+        yield
+    except DatasetProviderError as error:
+        raise DatasetConstraintError(str(error)) from error
 
 
 class ScenarioDatasets:
@@ -46,32 +56,31 @@ class ScenarioDatasets:
         self,
         *,
         settings: ScenarioSettings,
+        required_datasets: Sequence[str],
         defaults: ScenarioDatasetSettings,
         options: ScenarioDatasetOptions,
         requirements: SeedGroupRequirements,
         memory: MemoryInterface,
-        get_providers: Callable[[], Mapping[str, SeedDatasetProvider]] = dict,
     ) -> None:
         """
         Set up the answers for one configured scenario.
 
         Args:
             settings (ScenarioSettings): The run's settings, with the datasets it draws from.
-            defaults (ScenarioDatasetSettings): The scenario's default datasets, and those it always reads.
+            required_datasets (Sequence[str]): The datasets this run reads in full.
+            defaults (ScenarioDatasetSettings): The scenario's default datasets, and all that a run can require.
             options (ScenarioDatasetOptions): Which other datasets it takes.
             requirements (SeedGroupRequirements): What it needs from a seed group.
             memory (MemoryInterface): Where datasets are stored.
-            get_providers (Callable[[], Mapping[str, SeedDatasetProvider]]): Returns what loads some datasets, instead
-                of the registered provider with their name. It is called when they are looked for.
         """
         self._seed_groups = settings.seed_groups
         self._required = list(defaults.required_datasets)
-        self._names = [*self._required, *settings.dataset_names]
+        self._required_by_run = list(required_datasets)
+        self._names = [*required_datasets, *settings.dataset_names]
         self._defaults = defaults
         self._options = options
         self._requirements = requirements
         self._memory = memory
-        self._get_providers = get_providers
 
     async def list_compatible_async(
         self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
@@ -102,21 +111,24 @@ class ScenarioDatasets:
             if name in self._required or (name not in ruled_out if name in loaded_dataset_names else name in own)
         ]
 
-    def list_searchable(self, *, loaded_dataset_names: Sequence[str]) -> list[str]:
+    def list_searchable(self, *, seed_types_by_dataset: Mapping[str, Collection[str]]) -> list[str]:
         """
-        List the stored datasets to look for seed groups in, when the user picks them one by one.
+        List the datasets to look for seed groups in, when the user picks them one by one.
+
+        A search over a large database is fast only when it skips the datasets without objectives.
 
         Args:
-            loaded_dataset_names (Sequence[str]): The datasets that are stored.
+            seed_types_by_dataset (Mapping[str, Collection[str]]): The types of the stored seeds in each dataset that
+                ``list_compatible_async`` lists.
 
         Returns:
-            list[str]: The names, in the order given, without the ones the scenario always reads.
+            list[str]: The datasets that hold objectives, in the order given, without the ones the scenario always
+                reads.
         """
-        permitted = self._get_permitted_names()
         return [
             name
-            for name in loaded_dataset_names
-            if (permitted is None or name in permitted) and name not in self._required
+            for name, seed_types in seed_types_by_dataset.items()
+            if "objective" in seed_types and name not in self._required
         ]
 
     async def find_missing_async(self) -> list[str]:
@@ -131,11 +143,11 @@ class ScenarioDatasets:
         """
         if problem := self._get_selection_problem():
             raise DatasetConstraintError(problem)
-        with provider_errors_as_constraint_errors():
-            return await find_missing_datasets_async(names=self._names, providers=self._get_providers())
+        with _provider_errors_as_constraint_errors():
+            return await find_missing_datasets_async(names=self._names)
 
     def _get_selection_problem(self) -> str | None:
-        return _get_selection_problem(self._seed_groups, options=self._options)
+        return _get_selection_problem(self._seed_groups, options=self._options, required_datasets=self._required_by_run)
 
     async def require_stored_async(self) -> None:
         """
@@ -157,12 +169,24 @@ class ScenarioDatasets:
         """
         Load the run's datasets that aren't stored. Stored ones stay as they are.
 
+        A warning names the stored ones that ship with PyRIT but differ from the version this PyRIT build installs.
+
         Raises:
             DatasetConstraintError: If nothing can load a missing dataset.
             DatasetFetchError: If a dataset can't be fetched.
         """
-        with provider_errors_as_constraint_errors():
-            await load_datasets_async(names=self._names, providers=self._get_providers())
+        # Checked before loading, so only the copies the run keeps are read.
+        differing = await get_dataset_names_differing_from_packaged_async(
+            dataset_names=self._names, memory=self._memory
+        )
+        with _provider_errors_as_constraint_errors():
+            await load_datasets_async(names=self._names)
+        if differing:
+            logger.warning(
+                f"The run uses the stored copies of {differing}, which differ from the versions this PyRIT build "
+                "installs. To use those versions, reload the datasets on the Datasets page or with "
+                "load_datasets_async(names=..., reload=True); that replaces the stored copies, including any edits."
+            )
 
     def _get_permitted_names(self) -> set[str] | None:
         # None means any dataset.
@@ -197,11 +221,12 @@ class ScenarioDatasets:
         by_dataset: defaultdict[str, list[SeedDatasetGroupProfile]] = defaultdict(list)
         for profile in profiles:
             by_dataset[profile.dataset_name].append(profile)
-        return {name for name, stored in by_dataset.items() if not self._may_use(stored)}
-
-    def _may_use(self, profiles: Sequence[SeedDatasetGroupProfile]) -> bool:
         # A draw skips the seed groups it can't use, so one that may meet the requirements is enough.
-        return any(_may_meet_requirements(self._requirements, profile=profile) for profile in profiles)
+        return {
+            name
+            for name, stored in by_dataset.items()
+            if not any(_may_meet_requirements(self._requirements, profile=profile) for profile in stored)
+        }
 
 
 def _may_meet_requirements(requirements: SeedGroupRequirements, *, profile: SeedDatasetGroupProfile) -> bool:

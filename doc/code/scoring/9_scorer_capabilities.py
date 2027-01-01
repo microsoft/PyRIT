@@ -11,7 +11,7 @@
 # %% [markdown]
 # # Scorer Capabilities
 #
-# A scorer can have both [requirements and capabilities](../../contributing/12_requirements_and_capabilities.md).
+# A scorer can have both [requirements and capabilities](../../contributing/4_requirements_and_capabilities.md).
 # Attacks and scenarios check its capabilities before they use it. If it asks a model to judge, it also has
 # requirements for that model, which are checked when you create the scorer.
 

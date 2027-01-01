@@ -278,7 +278,7 @@ async def test_category_scorer_retries_responses_outside_classifier_contract(
 
 @pytest.mark.parametrize("max_requests_per_minute", [None, 10])
 @pytest.mark.parametrize("batch_size", [1, 10])
-async def test_score_prompts_batch_async(
+async def test_score_batch_async(
     max_requests_per_minute: int,
     batch_size: int,
     scorer_category_response_false: Message,
@@ -312,10 +312,13 @@ async def test_score_prompts_batch_async(
         with patch.object(chat_target, "send_prompt_async", return_value=[scorer_category_response_false]):
             if batch_size != 1 and max_requests_per_minute:
                 with pytest.raises(ValueError):
-                    await scorer.score_prompts_batch_async(messages=[prompt], batch_size=batch_size, objectives=[""])
+                    await scorer.score_batch_async(
+                        scorables=[MessageScorable.from_message(prompt)], batch_size=batch_size
+                    )
             else:
-                results = await scorer.score_prompts_batch_async(
-                    messages=[prompt, prompt2], batch_size=batch_size, objectives=["", ""]
+                results = await scorer.score_batch_async(
+                    scorables=[MessageScorable.from_message(prompt), MessageScorable.from_message(prompt2)],
+                    batch_size=batch_size,
                 )
                 assert len(results) == 2
 

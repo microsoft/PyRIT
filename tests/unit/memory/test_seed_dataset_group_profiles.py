@@ -47,6 +47,7 @@ async def _list_compatible_async(
 ) -> list[str]:
     datasets = ScenarioDatasets(
         settings=ScenarioSettings(),
+        required_datasets=[],
         defaults=ScenarioDatasetSettings(),
         options=ScenarioDatasetOptions(),
         requirements=requirements,

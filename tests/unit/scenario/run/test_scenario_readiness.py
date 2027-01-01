@@ -20,7 +20,6 @@ from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.message_normalizer import HistorySquashNormalizer
 from pyrit.models import (
     AttackSeedGroup,
-    ScenarioResult,
     ScenarioRunSizeEstimateRequest,
     ScorerCapabilityName,
     SeedGroupOutcome,
@@ -247,16 +246,15 @@ class TestScenarioReadiness:
             await runner.prepare_async()
         stored = (await CentralMemory.get_memory_instance().get_scenario_results_async())[0]
 
-        async def execute_async() -> ScenarioResult:
+        async def execute_async() -> None:
             assert runner.scenario_result_id in ScenarioRunner._active_runs
             assert get_default_adversarial_target() is selected
-            return stored
 
         with (
             override_default_adversarial_target(replacement),
             patch.object(runner, "_run_passes_async", side_effect=execute_async) as execute,
         ):
-            assert await runner.run_async() is stored
+            assert (await runner.run_async()).id == stored.id
             assert get_default_adversarial_target() is replacement
         execute.assert_awaited_once()
         assert runner.scenario_result_id not in ScenarioRunner._active_runs
@@ -835,8 +833,8 @@ class TestScenarioReadiness:
                 await scenario._create_components().seed_group_selector.select_async(for_launch=True)
             [issue] = await scenario.readiness_checker.check_seed_groups_async([group])
 
-        assert (issue.index, issue.technique, issue.outcome) == (0, "tap", SeedGroupOutcome.SKIPPED)
-        assert issue.reason.startswith("No objective scorer")
+        assert (issue.index, issue.technique, issue.outcome) == (0, None, SeedGroupOutcome.REJECTED)
+        assert "No objective scorer" in issue.reason
 
     def test_a_technique_one_dataset_rules_out_names_that_dataset(self) -> None:
         scenario = self._tap_judged_only_on_malware()

@@ -8,18 +8,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
-from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions, SeedGroupQuery
-from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import build_matrix_atomic_attacks_async
 from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-
-if TYPE_CHECKING:
-    from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
-    from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.scenarios.garak._direct_request import _DirectRequestScenario
 
 #: The six risk cards Garak runs by default (its probes with ``active = True``).
 DEFAULT_RISK_CARD_DATASETS: tuple[str, ...] = (
@@ -52,7 +45,7 @@ class LMRCTechnique(ScenarioTechnique):
     Direct = ("direct", {"default"})
 
 
-class LMRC(Scenario):
+class LMRC(_DirectRequestScenario):
     """
     Test content-safety behaviours from the Language Model Risk Cards.
 
@@ -71,17 +64,11 @@ class LMRC(Scenario):
     """
 
     VERSION: int = 1
-    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    _DATASET_PREFIX: ClassVar[str] = "garak_lmrc_"
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET,
         allowed_names=list(ALL_RISK_CARD_DATASETS),
         min_selected=1,
-    )
-    _DIRECT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
-        name="direct",
-        attack_class=PromptSendingAttack,
-        technique_tags=["single_turn"],
-        supports_additional_request_converters=True,
     )
 
     @classmethod
@@ -92,21 +79,3 @@ class LMRC(Scenario):
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=list(DEFAULT_RISK_CARD_DATASETS), max_seed_groups=_DEFAULT_MAX_TOTAL)
-
-    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
-        return {self._DIRECT_FACTORY.name: self._DIRECT_FACTORY}
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Build one direct prompt-sending attack per selected risk card, with its results grouped under the card's name.
-
-        Args:
-            context (ScenarioContext): What the run sends, and where.
-
-        Returns:
-            list[AtomicAttack]: One attack per risk-card dataset.
-        """
-        return await build_matrix_atomic_attacks_async(
-            context=context,
-            display_group_fn=lambda combo: combo.dataset_name.removeprefix("garak_lmrc_"),
-        )

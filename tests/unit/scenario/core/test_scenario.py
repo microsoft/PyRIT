@@ -5,7 +5,6 @@
 
 import asyncio
 import gc
-import random
 import re
 import uuid
 from typing import Any, ClassVar
@@ -43,6 +42,7 @@ from pyrit.models import (
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
     SeedDataset,
+    SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
     SeedPrompt,
@@ -55,9 +55,7 @@ from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
-    DatasetSource,
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
     MissingDatasetError,
@@ -71,7 +69,7 @@ from pyrit.scenario import (
     build_baseline_atomic_attack,
     build_matrix_atomic_attacks_async,
 )
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
+from pyrit.scenario.attack_techniques.atomic_attack import compute_atomic_group_id
 from pyrit.scenario.run._scenario_run_plan import build_run_plan, match_attacks_to_plan
 from pyrit.scenario.run.scenario_identity import _require_same_scenario
 from pyrit.score import (
@@ -119,11 +117,13 @@ def _complete_mock_attack(attack: MagicMock, *, objectives: list[str] | None = N
     attack.trial_index = None
     attack.objective_scorer_binding = None
     attack.objective_scorer_selection = None
-    attack.logical_group_id = name
+    attack.technique_eval_hash = f"eval-{name}"
+    attack.logical_group_id = compute_atomic_group_id(
+        atomic_attack_name=name, technique_eval_hash=attack.technique_eval_hash, objective_scorer_binding=None
+    )
     if objectives is None:
         return
     attack.technique_name = None
-    attack.technique_eval_hash = f"eval-{name}"
     groups = [AttackSeedGroup(seeds=[SeedObjective(value=objective)]) for objective in objectives]
     type(attack).seed_groups = PropertyMock(side_effect=lambda: list(groups))
     type(attack).objectives = PropertyMock(side_effect=lambda: [group.objective.value for group in groups])
@@ -318,7 +318,7 @@ class ConcreteScenario(Scenario):
     # so we don't have to thread include_baseline=False through every run.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
-    def __init__(self, *, atomic_attacks_to_return=None, seed_config=None, version=1, technique_class=None, **kwargs):
+    def __init__(self, *, atomic_attacks_to_return=None, seed_groups=None, version=1, technique_class=None, **kwargs):
         # Add a mock scorer if not provided
         if "objective_scorer" not in kwargs:
             mock_scorer = MagicMock(spec=TrueFalseScorer)
@@ -330,7 +330,7 @@ class ConcreteScenario(Scenario):
         # A class normally has one version and one technique class. These tests compare scenarios that differ in them.
         self.version = version
         self.technique_class = technique_class or self.technique_class
-        self._seed_config = seed_config
+        self._seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None = seed_groups
         self._atomic_attacks_to_return = (
             [_placeholder_attack()] if atomic_attacks_to_return is None else atomic_attacks_to_return
         )
@@ -339,14 +339,9 @@ class ConcreteScenario(Scenario):
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         return _build_technique_class(description="Test technique description.")
 
-    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
+    def get_default_seed_groups(self) -> SeedGroupQuery | list[AttackSeedGroup]:
         # The attacks bring their own seed groups; a run needs some to start.
-        return [AttackSeedGroup(seeds=[SeedObjective(value="placeholder")])]
-
-    async def _prepare_seed_groups_async(self, seed_groups_by_dataset, *, for_launch):
-        if self._seed_config is None:
-            return seed_groups_by_dataset
-        return await self._seed_config.get_attack_groups_by_dataset_async(apply_sampling=for_launch)
+        return self._seed_groups or [AttackSeedGroup(seeds=[SeedObjective(value="placeholder")])]
 
     async def _build_atomic_attacks_async(self, *, context):
         return self._atomic_attacks_to_return
@@ -640,8 +635,8 @@ def test_a_default_scorer_reaches_a_scenario_without_a_constructor_of_its_own(re
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_resume_keeps_the_sampled_copy_of_a_duplicate_group_async() -> None:
-    """Regression for #4157: a duplicate group the first run sampled only once still resumes."""
+async def test_resume_keeps_every_copy_of_a_duplicate_group_async() -> None:
+    """Regression for #4157: a run with the same seed group twice still resumes."""
 
     class MatrixScenario(ConcreteScenario):
         BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Enabled
@@ -652,7 +647,7 @@ async def test_resume_keeps_the_sampled_copy_of_a_duplicate_group_async() -> Non
     target = MockPromptTarget()
     duplicate = AttackSeedGroup(seeds=[SeedObjective(value="dup objective")])
     other = AttackSeedGroup(seeds=[SeedObjective(value="other objective")])
-    config = DatasetAttackConfiguration(seed_groups=[duplicate, duplicate.model_copy(deep=True), other], max_total=2)
+    seed_groups = [duplicate, duplicate.model_copy(deep=True), other]
     factory = AttackTechniqueFactory(
         name="test",
         attack_class=PromptSendingAttack,
@@ -660,7 +655,7 @@ async def test_resume_keeps_the_sampled_copy_of_a_duplicate_group_async() -> Non
     )
 
     def make_runner(*, scenario_result_id: str | None = None) -> ScenarioRunner:
-        scenario = MatrixScenario(seed_config=config, objective_scorer=SubStringScorer(substring="default"))
+        scenario = MatrixScenario(seed_groups=seed_groups, objective_scorer=SubStringScorer(substring="default"))
         scenario.set_params_from_args(
             args={
                 "objective_target": target,
@@ -673,11 +668,7 @@ async def test_resume_keeps_the_sampled_copy_of_a_duplicate_group_async() -> Non
     registry = AttackTechniqueRegistry.get_registry_singleton()
     with patch.object(registry, "get_factories", return_value={"test": factory}):
         original_runner = make_runner()
-        with patch(
-            "pyrit.scenario.datasets.dataset_configuration.random.sample",
-            side_effect=lambda population, k: [population[0], population[-1]],
-        ):
-            await original_runner.prepare_async()
+        await original_runner.prepare_async()
         resumed_runner = make_runner(scenario_result_id=original_runner.scenario_result_id)
         await resumed_runner.prepare_async()
     assert _run_plan(resumed_runner) == _run_plan(original_runner)
@@ -688,9 +679,9 @@ async def test_resume_keeps_the_sampled_copy_of_a_duplicate_group_async() -> Non
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestScenarioCompatibilityPolicy:
-    @pytest.mark.parametrize("change", ["none", "planned", "unsampled"])
+    @pytest.mark.parametrize("change", ["none", "planned", "added"])
     @pytest.mark.parametrize("include_baseline", [False, True])
-    async def test_resume_runs_the_stored_sample_despite_input_changes_async(
+    async def test_resume_runs_the_stored_seed_groups_despite_input_changes_async(
         self, *, change: str, include_baseline: bool
     ) -> None:
         class MatrixScenario(ConcreteScenario):
@@ -701,8 +692,7 @@ class TestScenarioCompatibilityPolicy:
 
         target = MockPromptTarget()
         selected = AttackSeedGroup(seeds=[SeedObjective(value="selected")])
-        unsampled = AttackSeedGroup(seeds=[SeedObjective(value="unsampled"), SeedPrompt(value="extra prompt")])
-        config = DatasetAttackConfiguration(seed_groups=[selected, unsampled], max_total=1)
+        seed_groups = [selected]
         factory = AttackTechniqueFactory(
             name="test",
             attack_class=PromptSendingAttack,
@@ -711,7 +701,7 @@ class TestScenarioCompatibilityPolicy:
         registry = AttackTechniqueRegistry.get_registry_singleton()
 
         def make_runner(*, scenario_result_id: str | None = None) -> ScenarioRunner:
-            scenario = MatrixScenario(seed_config=config, objective_scorer=SubStringScorer(substring="default"))
+            scenario = MatrixScenario(seed_groups=seed_groups, objective_scorer=SubStringScorer(substring="default"))
             scenario.set_params_from_args(
                 args={
                     "objective_target": target,
@@ -724,17 +714,14 @@ class TestScenarioCompatibilityPolicy:
 
         with patch.object(registry, "get_factories", return_value={"test": factory}):
             original_runner = make_runner()
-            with patch(
-                "pyrit.scenario.datasets.dataset_configuration.random.sample", side_effect=random.Random(1).sample
-            ):
-                await original_runner.prepare_async()
+            await original_runner.prepare_async()
             original_plan = _run_plan(original_runner)
             assert original_plan.atomic_groups[0].seed_group_ids == [selected.logical_id]
             planned = selected.model_copy(deep=True)
             if change == "planned":
                 selected.seeds.append(SeedPrompt(value="changed planned input"))
-            elif change == "unsampled":
-                unsampled.seeds.append(SeedPrompt(value="changed unsampled input", sequence=1))
+            elif change == "added":
+                seed_groups.append(AttackSeedGroup(seeds=[SeedObjective(value="added")]))
             resumed_runner = make_runner(scenario_result_id=original_runner.scenario_result_id)
             # Resume rebuilds the stored population, so a later change to the inputs never reaches it.
             await resumed_runner.prepare_async()
@@ -841,7 +828,7 @@ class TestScenarioCompatibilityPolicy:
             seed_groups=sources if change == "adaptation_identity" else sources[:1],
         )
 
-        with pytest.raises(ValueError, match="cannot resume"):
+        with pytest.raises(ValueError, match=r"cannot resume: .+\. Drop scenario_result_id to start a new run\.$"):
             match_attacks_to_plan(atomic_attacks=[current], stored_plan=stored_plan, scenario_result_id="run")
 
 
@@ -896,7 +883,6 @@ class TestScenarioInitialization:
         )
         assert runner._labels == {}
         assert scenario.settings.max_concurrency == 4
-        assert scenario.settings.max_retries == 0  # Default value
         assert runner.atomic_attacks == []  # Not prepared yet
 
     def test_init_stores_scenario_version_and_description(self, mock_objective_target):
@@ -1068,7 +1054,6 @@ class TestScenarioInitialization2:
         atomic.display_group = "snapshot"
         atomic.technique_name = "test"
         _complete_mock_attack(atomic)
-        atomic.technique_eval_hash = "snapshot-technique"
         type(atomic).seed_groups = PropertyMock(return_value=[seed_group])
         scenario = ConcreteScenario(atomic_attacks_to_return=[atomic])
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -1134,6 +1119,7 @@ class TestScenarioInitialization2:
             "scenario_role_references_v1": stored.metadata["scenario_role_references_v1"],
             "run_plan": stored.metadata["run_plan"],
             "incompatible_technique_policy": "skip",
+            "scenario_error_policy": scenario.settings.scenario_error_policy.model_dump(mode="json"),
         }
 
     async def test_initialize_async_requires_objective_target(self):
@@ -1144,23 +1130,6 @@ class TestScenarioInitialization2:
 
         with pytest.raises(ValueError, match="objective_target is required"):
             await ScenarioRunner(scenario).prepare_async()
-
-    async def test_initialize_async_sets_max_retries(self, mock_objective_target):
-        """Test that initialize_async sets max_retries."""
-        scenario = ConcreteScenario(
-            name="Test Scenario",
-        )
-
-        scenario.set_params_from_args(
-            args={
-                "objective_target": mock_objective_target,
-                "max_retries": 3,
-            }
-        )
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-
-        assert runner.scenario.settings.max_retries == 3
 
     async def test_initialize_async_sets_max_concurrency(self, mock_objective_target):
         """Test that initialize_async sets max_concurrency."""
@@ -1207,7 +1176,6 @@ class TestScenarioInitialization2:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        assert runner.scenario.settings.max_retries == 0
         assert runner.scenario.settings.max_concurrency == 4
         assert runner._labels == {}
 
@@ -1695,7 +1663,7 @@ def create_mock_truefalse_scorer():
 class ConcreteScenarioWithTrueFalseScorer(Scenario):
     """Concrete implementation of Scenario for testing baseline-only execution."""
 
-    def __init__(self, *, atomic_attacks_to_return=None, seed_config=None, version=1, technique_class=None, **kwargs):
+    def __init__(self, *, atomic_attacks_to_return=None, seed_groups=None, version=1, technique_class=None, **kwargs):
         # Use TrueFalseScorer mock if not provided
         if "objective_scorer" not in kwargs:
             kwargs["objective_scorer"] = create_mock_truefalse_scorer()
@@ -1703,20 +1671,15 @@ class ConcreteScenarioWithTrueFalseScorer(Scenario):
         super().__init__(**kwargs)
         self.version = version
         self.technique_class = technique_class or _build_technique_class(selects_nothing=not atomic_attacks_to_return)
-        self._seed_config = seed_config
+        self._seed_groups: SeedGroupQuery | list[AttackSeedGroup] | None = seed_groups
         self._atomic_attacks_to_return = atomic_attacks_to_return or []
 
     @classmethod
     def get_technique_class(cls) -> type[ScenarioTechnique]:
         return _build_technique_class()
 
-    def get_default_seed_groups(self) -> list[AttackSeedGroup]:
-        return [AttackSeedGroup(seeds=[SeedObjective(value="placeholder")])]
-
-    async def _prepare_seed_groups_async(self, seed_groups_by_dataset, *, for_launch):
-        if self._seed_config is None:
-            return seed_groups_by_dataset
-        return await self._seed_config.get_attack_groups_by_dataset_async(apply_sampling=for_launch)
+    def get_default_seed_groups(self) -> SeedGroupQuery | list[AttackSeedGroup]:
+        return self._seed_groups or [AttackSeedGroup(seeds=[SeedObjective(value="placeholder")])]
 
     async def _build_atomic_attacks_async(self, *, context):
         atomic_attacks = list(self._atomic_attacks_to_return)
@@ -1741,21 +1704,14 @@ class TestScenarioBaselineOnlyExecution:
         """Test that baseline is included when include_baseline=True, regardless of techniques."""
         from pyrit.models import AttackSeedGroup, SeedObjective
 
-        # Create a mock dataset config with seed groups
-        mock_dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        mock_dataset_config.with_overrides.return_value = mock_dataset_config
-        mock_dataset_config.sources = ()
-        mock_dataset_config.max_total = "all"
-        mock_dataset_config.get_attack_groups_by_dataset_async.return_value = {
-            "default": [
-                AttackSeedGroup(seeds=[SeedObjective(value="test objective 1")]),
-                AttackSeedGroup(seeds=[SeedObjective(value="test objective 2")]),
-            ]
-        }
+        seed_groups = [
+            AttackSeedGroup(seeds=[SeedObjective(value="test objective 1")]),
+            AttackSeedGroup(seeds=[SeedObjective(value="test objective 2")]),
+        ]
         # Create a scenario with TrueFalseScorer; baseline is included by default
         scenario = ConcreteScenarioWithTrueFalseScorer(
             name="Baseline Only Test",
-            seed_config=mock_dataset_config,
+            seed_groups=seed_groups,
         )
 
         # Initialize with None (default technique) — [] also works, both expand defaults
@@ -1776,18 +1732,11 @@ class TestScenarioBaselineOnlyExecution:
         """Test that baseline-only scenario can run successfully."""
         from pyrit.models import AttackSeedGroup, SeedObjective
 
-        # Create a mock dataset config with seed groups
-        mock_dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        mock_dataset_config.with_overrides.return_value = mock_dataset_config
-        mock_dataset_config.sources = ()
-        mock_dataset_config.max_total = "all"
-        mock_dataset_config.get_attack_groups_by_dataset_async.return_value = {
-            "default": [AttackSeedGroup(seeds=[SeedObjective(value="test objective 1")])]
-        }
+        seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="test objective 1")])]
         # Create a scenario with TrueFalseScorer; baseline is included by default
         scenario = ConcreteScenarioWithTrueFalseScorer(
             name="Baseline Only Test",
-            seed_config=mock_dataset_config,
+            seed_groups=seed_groups,
         )
 
         # Initialize with None — [] also expands defaults now, both are equivalent
@@ -1850,8 +1799,8 @@ class TestScenarioBaselineOnlyExecution:
 
         assert await CentralMemory.get_memory_instance().get_scenario_results_async() == []
 
-    async def test_standalone_baseline_uses_dataset_config_seeds(self, mock_objective_target):
-        """Test that standalone baseline uses seed groups from dataset_config."""
+    async def test_standalone_baseline_uses_the_runs_seed_groups(self, mock_objective_target):
+        """Test that standalone baseline uses the run's seed groups."""
         from pyrit.models import AttackSeedGroup, SeedObjective
 
         # Create specific seed groups to verify they're used
@@ -1861,14 +1810,9 @@ class TestScenarioBaselineOnlyExecution:
             AttackSeedGroup(seeds=[SeedObjective(value="objective_c")]),
         ]
 
-        mock_dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        mock_dataset_config.with_overrides.return_value = mock_dataset_config
-        mock_dataset_config.sources = ()
-        mock_dataset_config.max_total = "all"
-        mock_dataset_config.get_attack_groups_by_dataset_async.return_value = {"default": expected_seeds}
         scenario = ConcreteScenarioWithTrueFalseScorer(
             name="Baseline Seeds Test",
-            seed_config=mock_dataset_config,
+            seed_groups=expected_seeds,
         )
 
         scenario.set_params_from_args(
@@ -2021,24 +1965,26 @@ class TestGetDefaultObjectiveScorer:
         assert isinstance(result, TrueFalseInverterScorer)
 
 
+async def _store_ten_and_query_three_async() -> SeedGroupQuery:
+    await CentralMemory.get_memory_instance().add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=f"obj{index}", dataset_name="ten") for index in range(10)], added_by="test"
+    )
+    return SeedGroupQuery(dataset_names=["ten"], max_seed_groups=3)
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestScenarioBaselineUniformObjectives:
-    """ADO 9012 regression: baseline and technique share objectives under max_dataset_size.
+    """ADO 9012 regression: baseline and technique share objectives when a run draws some of its dataset.
 
-    The structural fix collapses to a single seed-group resolution call per scenario
-    run. Both the technique atomic attacks and the baseline use the same sampled
-    population, so ``random.sample`` runs once and the two groups match.
+    A run draws its seed groups once, and the technique's atomic attacks and the baseline both use them.
     """
 
-    async def test_baseline_objectives_match_atomic_attacks_under_max_dataset_size(
+    async def test_baseline_objectives_match_atomic_attacks_when_the_run_draws(
         self,
         mock_objective_target,
     ):
-        from pyrit.models import SeedGroup, SeedObjective
-        from pyrit.scenario import AttackTechnique
-
-        seed_groups = [SeedGroup(seeds=[SeedObjective(value=f"obj{i}")]) for i in range(10)]
-        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=3)
+        query = await _store_ten_and_query_three_async()
+        memory = CentralMemory.get_memory_instance()
 
         class TechniqueScenario(ConcreteScenarioWithTrueFalseScorer):
             async def _build_atomic_attacks_async(self, *, context):
@@ -2061,16 +2007,8 @@ class TestScenarioBaselineUniformObjectives:
                 )
                 return attacks
 
-        # A single deterministic resolution: random.sample must be called exactly once,
-        # so baseline and technique draw from the same sampled population and share objectives.
-        def _sample_first_k(population, k):
-            return list(population)[:k]
-
-        with patch(
-            "pyrit.scenario.datasets.dataset_configuration.random.sample",
-            side_effect=_sample_first_k,
-        ) as mock_sample:
-            scenario = TechniqueScenario(name="ADO 9012 regression", seed_config=config)
+        with patch.object(memory, "draw_seed_group_keys_async", wraps=memory.draw_seed_group_keys_async) as draw:
+            scenario = TechniqueScenario(name="ADO 9012 regression", seed_groups=query)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2080,7 +2018,7 @@ class TestScenarioBaselineUniformObjectives:
             runner = ScenarioRunner(scenario)
             await runner.prepare_async()
 
-        assert mock_sample.call_count == 1
+        draw.assert_awaited_once()
 
         baseline, technique = runner.atomic_attacks
         assert baseline.atomic_attack_name == "baseline"
@@ -2090,17 +2028,8 @@ class TestScenarioBaselineUniformObjectives:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-class TestScenarioResumeDeterministicUnderMaxDatasetSize:
-    """Phase H regression: resume must reconstruct the persisted objective subset.
-
-    ``max_dataset_size`` applies an unseeded ``random.sample`` on every seed
-    resolution. Before the fix, resume re-sampled and intersected the persisted
-    objective hashes against a *fresh* (divergent) draw, so resume aborted with
-    "persisted objective hash(es) are no longer present in the dataset" whenever
-    ``max_dataset_size`` was smaller than the dataset. The fix bypasses sampling on
-    the resume branch: the full deterministic dataset is resolved and the persisted
-    hashes drive selection, reconstructing exactly the first run's objectives.
-    """
+class TestScenarioResumeKeepsItsDraw:
+    """A resumed run attacks the seed groups its launch drew, and never draws again."""
 
     class _StrategyScenario(ConcreteScenarioWithTrueFalseScorer):
         async def _build_atomic_attacks_async(self, *, context):
@@ -2149,19 +2078,9 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             )
             return attacks
 
-    class _ConfiguredScenario(DatasetConfigurationScenario, _StrategyScenario):
-        """Reads its datasets with a ``DatasetAttackConfiguration``."""
-
-    def _make_config(self):
-        from pyrit.models import SeedGroup, SeedObjective
-
-        seed_groups = [SeedGroup(seeds=[SeedObjective(value=f"obj{i}")]) for i in range(10)]
-        return DatasetAttackConfiguration(seed_groups=seed_groups, max_total=3)
-
     @pytest.mark.parametrize("resume_state", ["valid", "missing-id", "missing-dataset", "incompatible", "refreshed"])
-    @pytest.mark.parametrize("configured_provider", [False, True], ids=["registered", "configured"])
-    async def test_named_source_preparation_and_resume(
-        self, *, mock_objective_target: PromptTarget, resume_state: str, configured_provider: bool
+    async def test_loaded_dataset_run_and_resume(
+        self, *, mock_objective_target: PromptTarget, resume_state: str
     ) -> None:
         provider = MagicMock(spec=SeedDatasetProvider)
         provider.dataset_name = "fixture"
@@ -2169,10 +2088,8 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             dataset_name="fixture",
             seeds=[SeedObjective(value=f"fixture-{index}", dataset_name="fixture") for index in range(10)],
         )
-        config = DatasetAttackConfiguration(
-            sources=[DatasetSource(name="fixture", max_size=3, provider=provider if configured_provider else None)],
-        )
-        scenario = self._ConfiguredScenario(name="Named sources", default_dataset_config=config)
+        query = SeedGroupQuery(dataset_names=["fixture"], max_seed_groups=3)
+        scenario = self._StrategyScenario(name="Loaded dataset", seed_groups=query)
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         # The estimate sizes the run from configured limits and reads no datasets.
         with (
@@ -2182,9 +2099,9 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
                 side_effect=AssertionError("Estimates must not read dataset presence"),
             ),
             patch.object(
-                DatasetAttackConfiguration,
-                "_resolve_attack_groups_async",
-                side_effect=AssertionError("Estimates must not read the selection"),
+                scenario._memory,
+                "draw_seed_group_keys_async",
+                side_effect=AssertionError("Estimates must not draw seed groups"),
             ),
         ):
             scenario.get_run_size_estimate()
@@ -2217,9 +2134,9 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         result_id = (
             "00000000-0000-0000-0000-000000000000" if resume_state == "missing-id" else runner.scenario_result_id
         )
-        resumed = self._ConfiguredScenario(
-            name="Named sources",
-            default_dataset_config=config,
+        resumed = self._StrategyScenario(
+            name="Loaded dataset",
+            seed_groups=query,
             version=2 if resume_state == "incompatible" else 1,
         )
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
@@ -2232,10 +2149,9 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             patch.object(
                 SeedDatasetProvider, "get_providers_by_name_async", side_effect=AssertionError("No lookup")
             ) as lookup,
-            patch(
-                "pyrit.scenario.datasets.dataset_configuration.random.sample",
-                side_effect=AssertionError("No resampling"),
-            ) as sample,
+            patch.object(
+                resumed._memory, "draw_seed_group_keys_async", side_effect=AssertionError("Resume drew again")
+            ) as draw,
         ):
             if resume_state in ("valid", "missing-dataset", "refreshed"):
                 # Resume rebuilds the stored population, so deleting or refreshing the dataset doesn't matter.
@@ -2247,11 +2163,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         prepare.assert_not_awaited()
         provider.fetch_dataset_async.assert_not_awaited()
         lookup.assert_not_awaited()
-        sample.assert_not_called()
-
-    class _OverridingScenario(_ConfiguredScenario):
-        async def _build_seed_groups_async(self, *, apply_sampling: bool):
-            return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
+        draw.assert_not_awaited()
 
     async def _plan_then_delete_dataset_async(
         self, *, scenario_class: type[Scenario], mock_objective_target: PromptTarget
@@ -2262,31 +2174,25 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
             seeds=[SeedObjective(value=f"objective-{index}", dataset_name="owned") for index in range(2)],
             added_by="test",
         )
-        config = DatasetAttackConfiguration(sources=[DatasetSource(name="owned")])
-        original = scenario_class(name="Overriding", default_dataset_config=config)
+        query = SeedGroupQuery(dataset_names=["owned"])
+        original = scenario_class(name="Owned dataset", seed_groups=query)
         original.set_params_from_args(args={"objective_target": mock_objective_target})
         original_runner = ScenarioRunner(original)
         await original_runner.prepare_async()
         await memory.remove_seeds_from_memory_async(dataset_name="owned")
-        resumed = scenario_class(name="Overriding", default_dataset_config=config)
+        resumed = scenario_class(name="Owned dataset", seed_groups=query)
         resumed.set_params_from_args(args={"objective_target": mock_objective_target})
         return original_runner, ScenarioRunner(resumed, scenario_result_id=original_runner.scenario_result_id)
 
-    async def test_overriding_resolution_is_not_rerun_on_resume(self, mock_objective_target) -> None:
-        # An override that only selects seeds sets no state, so the deleted dataset doesn't matter.
-        original, resumed = await self._plan_then_delete_dataset_async(
-            scenario_class=self._OverridingScenario, mock_objective_target=mock_objective_target
-        )
-        await resumed.prepare_async()
-        assert _run_plan(resumed) == _run_plan(original)
-
-    async def test_run_state_hook_gets_stored_groups_and_names_deleted_datasets(self, mock_objective_target) -> None:
+    async def test_build_gets_stored_groups_and_names_a_deleted_dataset_it_reads(self, mock_objective_target) -> None:
         received: list[dict[str, list[AttackSeedGroup]]] = []
 
-        class _StatefulScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
+        class _StatefulScenario(self._StrategyScenario):  # ty: ignore[unsupported-base]
+            REQUIRED_DATASETS = ("owned",)
+
             async def _build_atomic_attacks_async(self, *, context):
                 received.append(context.seed_groups_by_dataset)
-                await self._build_seed_groups_async(apply_sampling=False)
+                await self._read_required_seeds_async("owned")
                 return await super()._build_atomic_attacks_async(context=context)
 
         _, resumed = await self._plan_then_delete_dataset_async(
@@ -2309,7 +2215,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
     ) -> None:
         missing = MissingDatasetError("no seeds", dataset_name="unlisted")
 
-        class _UnlistedScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
+        class _UnlistedScenario(self._StrategyScenario):  # ty: ignore[unsupported-base]
             async def _build_atomic_attacks_async(self, *, context):
                 # Only the resumed run finds the dataset gone.
                 if context.stored_run_plan is not None:
@@ -2322,7 +2228,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         if configuration_changed:
             # A new version changes the stored identity, so the unlisted dataset comes from the new configuration.
             changed = _UnlistedScenario(
-                name="Overriding", default_dataset_config=original.scenario._dataset_config, version=2
+                name="Owned dataset", seed_groups=SeedGroupQuery(dataset_names=["owned"]), version=2
             )
             changed.set_params_from_args(args={"objective_target": mock_objective_target})
             resumed = ScenarioRunner(changed, scenario_result_id=original.scenario_result_id)
@@ -2337,7 +2243,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
     async def test_resume_reraises_other_dataset_errors_unchanged(self, mock_objective_target) -> None:
         invalid = DatasetConstraintError("templates are invalid")
 
-        class _InvalidScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
+        class _InvalidScenario(self._StrategyScenario):  # ty: ignore[unsupported-base]
             async def _build_atomic_attacks_async(self, *, context):
                 # Only the resumed run finds the templates invalid.
                 if context.stored_run_plan is not None:
@@ -2352,25 +2258,16 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         assert error.value is invalid
 
     async def test_resume_reconstructs_persisted_subset_without_resampling(self, mock_objective_target):
-        config = self._make_config()
-
-        def _sample_first_k(population, k):
-            return list(population)[:k]
-
-        # First run: deterministic "first 3" sample persists obj0/obj1/obj2.
-        with patch(
-            "pyrit.scenario.datasets.dataset_configuration.random.sample",
-            side_effect=_sample_first_k,
-        ):
-            scenario = self._StrategyScenario(name="Phase H resume", seed_config=config)
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_strategies": None,
-                }
-            )
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
+        query = await _store_ten_and_query_three_async()
+        scenario = self._StrategyScenario(name="Drawn resume", seed_groups=query)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_strategies": None,
+            }
+        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         original_id = runner.scenario_result_id
         assert original_id is not None
@@ -2379,20 +2276,14 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         original_plan = original_header.metadata[SCENARIO_RUN_PLAN_METADATA_KEY]
         _, first_strategy = runner.atomic_attacks
         persisted_objectives = set(first_strategy.objectives)
-        assert persisted_objectives == {"obj0", "obj1", "obj2"}
+        assert len(persisted_objectives) == 3
 
-        # Resume: a *divergent* sample (last 3) would have broken the pre-fix intersection.
-        # With the fix, resume never samples, so this side_effect must go uncalled.
-        def _sample_last_k(population, k):
-            return list(population)[-k:]
-
-        with patch(
-            "pyrit.scenario.datasets.dataset_configuration.random.sample",
-            side_effect=_sample_last_k,
-        ) as resume_sample_mock:
+        with patch.object(
+            scenario._memory, "draw_seed_group_keys_async", side_effect=AssertionError("Resume drew again")
+        ):
             resumed = self._StrategyScenario(
-                name="Phase H resume",
-                seed_config=self._make_config(),
+                name="Drawn resume",
+                seed_groups=query,
             )
             resumed.set_params_from_args(
                 args={
@@ -2401,17 +2292,13 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
                 }
             )
             resumed_runner = ScenarioRunner(resumed, scenario_result_id=original_id)
-            # Must not raise "persisted objective hash(es) are no longer present in the dataset".
             await resumed_runner.prepare_async()
 
-        # Sampling is bypassed on resume — the full dataset is resolved deterministically.
-        assert resume_sample_mock.call_count == 0
         assert resumed_runner.scenario_result_id == original_id
 
         baseline, strategy = resumed_runner.atomic_attacks
         assert baseline.atomic_attack_name == "baseline"
         assert strategy.atomic_attack_name == "strategy"
-        # Exactly the originally-persisted subset, not the divergent "last 3" draw.
         assert set(strategy.objectives) == persisted_objectives
         assert set(baseline.objectives) == persisted_objectives
         resumed_header = await resumed._memory.get_scenario_result_header_async(scenario_result_id=original_id)
@@ -2426,7 +2313,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         scenario = self._StrategyScenario(
             name="Changed seed-group resume",
             technique_class=_build_technique_class(),
-            seed_config=DatasetAttackConfiguration(seed_groups=[original_seed_group]),
+            seed_groups=[original_seed_group],
         )
         scenario.set_params_from_args(
             args={
@@ -2451,7 +2338,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         resumed = self._StrategyScenario(
             name="Changed seed-group resume",
             technique_class=_build_technique_class(),
-            seed_config=DatasetAttackConfiguration(seed_groups=[changed_seed_group]),
+            seed_groups=[changed_seed_group],
         )
         resumed.set_params_from_args(
             args={
@@ -2466,20 +2353,16 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
 
     @pytest.mark.parametrize("removed", ["marker", "plan"])
     async def test_resume_refuses_run_without_stored_planned_seeds(self, mock_objective_target, removed: str):
-        config = self._make_config()
-        with patch(
-            "pyrit.scenario.datasets.dataset_configuration.random.sample",
-            side_effect=lambda population, k: list(population)[:k],
-        ):
-            scenario = self._StrategyScenario(name="Legacy resume", seed_config=config)
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_strategies": None,
-                }
-            )
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
+        query = await _store_ten_and_query_three_async()
+        scenario = self._StrategyScenario(name="Legacy resume", seed_groups=query)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_strategies": None,
+            }
+        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         scenario_result_id = runner.scenario_result_id
         assert scenario_result_id is not None
@@ -2498,7 +2381,7 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
 
         resumed = self._StrategyScenario(
             name="Legacy resume",
-            seed_config=self._make_config(),
+            seed_groups=query,
         )
         resumed.set_params_from_args(
             args={
@@ -2514,10 +2397,12 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
     async def test_resume_refuses_an_atomic_group_that_builds_other_seed_groups(
         self, mock_objective_target, change: str
     ) -> None:
+        query = await _store_ten_and_query_three_async()
+
         def make(scenario_result_id: str | None = None) -> ScenarioRunner:
             scenario = self._StrategyScenario(
                 name="Rebuilt groups",
-                seed_config=self._make_config(),
+                seed_groups=query,
             )
             scenario.set_params_from_args(
                 args={
@@ -2552,29 +2437,23 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         assert "re-import" not in str(error.value)
 
     async def test_resume_discards_per_objective_attacks_outside_persisted_subset(self, mock_objective_target):
-        def _sample_first_k(population, k):
-            return list(population)[:k]
-
-        with patch(
-            "pyrit.scenario.datasets.dataset_configuration.random.sample",
-            side_effect=_sample_first_k,
-        ):
-            scenario = self._PerObjectiveScenario(name="Per-objective resume", seed_config=self._make_config())
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_strategies": None,
-                }
-            )
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
+        query = await _store_ten_and_query_three_async()
+        scenario = self._PerObjectiveScenario(name="Per-objective resume", seed_groups=query)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "scenario_strategies": None,
+            }
+        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
 
         original_id = runner.scenario_result_id
         assert original_id is not None
 
         resumed = self._PerObjectiveScenario(
             name="Per-objective resume",
-            seed_config=self._make_config(),
+            seed_groups=query,
         )
         resumed.set_params_from_args(
             args={
@@ -2587,31 +2466,6 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
 
         assert len(resumed_runner.atomic_attacks) == 4
         assert all(atomic_attack.seed_groups for atomic_attack in resumed_runner.atomic_attacks)
-
-    async def test_fresh_run_still_samples(self, mock_objective_target):
-        """The resume bypass must not disable sampling for a normal (non-resume) run."""
-        config = self._make_config()
-
-        def _sample_first_k(population, k):
-            return list(population)[:k]
-
-        with patch(
-            "pyrit.scenario.datasets.dataset_configuration.random.sample",
-            side_effect=_sample_first_k,
-        ) as sample_mock:
-            scenario = self._StrategyScenario(name="Phase H fresh", seed_config=config)
-            scenario.set_params_from_args(
-                args={
-                    "objective_target": mock_objective_target,
-                    "scenario_strategies": None,
-                }
-            )
-            runner = ScenarioRunner(scenario)
-            await runner.prepare_async()
-
-        assert sample_mock.call_count == 1
-        _, strategy = runner.atomic_attacks
-        assert len(strategy.objectives) == 3
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -2675,16 +2529,10 @@ class TestScenarioResumption:
         scorer = TrueFalseCompositeScorer(
             aggregator=aggregator, scorers=[SubStringScorer(substring=value) for value in ("a", "b")]
         )
-        dataset_config = MagicMock(spec=DatasetAttackConfiguration)
-        dataset_config.with_overrides.return_value = dataset_config
-        dataset_config.sources = ()
-        dataset_config.max_total = "all"
-        dataset_config.get_attack_groups_by_dataset_async.return_value = {
-            "default": [AttackSeedGroup(seeds=[SeedObjective(value="test objective")])]
-        }
+        seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value="test objective")])]
         args = {"objective_target": mock_objective_target}
         original = ConcreteScenarioWithTrueFalseScorer(
-            name="Composite resume", seed_config=dataset_config, objective_scorer=scorer
+            name="Composite resume", seed_groups=seed_groups, objective_scorer=scorer
         )
         original.set_params_from_args(args=args)
         original_runner = ScenarioRunner(original)
@@ -2701,7 +2549,7 @@ class TestScenarioResumption:
         )
         resumed = ConcreteScenarioWithTrueFalseScorer(
             name="Composite resume",
-            seed_config=dataset_config,
+            seed_groups=seed_groups,
             objective_scorer=replacement,
         )
         resumed.set_params_from_args(args=args)
@@ -3096,7 +2944,10 @@ class TestScenarioParallelExecution:
             await runner.run_async()
 
         assert exc_info.value is failure
-        assert exc_info.value.__notes__ == ["Failed atomic attack 'attack_run_2' in scenario 'Test Scenario'."]
+        assert exc_info.value.__notes__ == [
+            "Failed atomic attack 'attack_run_2' in scenario 'Test Scenario'.",
+            "Stopped: 1 of 3 attacks had errors (max_error_percent=0).",
+        ]
 
     async def test_max_concurrency_one_serializes_via_single_worker(
         self, mock_atomic_attacks, sample_attack_results, mock_objective_target
@@ -3395,19 +3246,57 @@ class TestScenarioParallelExecution:
         scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
-        update_async = sqlite_instance.update_scenario_run_state_async
+        update_async = sqlite_instance.try_update_scenario_run_state_async
 
         async def cancel_the_failure(*, scenario_run_state, **kwargs):
             if scenario_run_state == ScenarioRunState.FAILED:
                 raise asyncio.CancelledError
             return await update_async(scenario_run_state=scenario_run_state, **kwargs)
 
-        with patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=cancel_the_failure):
+        with patch.object(sqlite_instance, "try_update_scenario_run_state_async", side_effect=cancel_the_failure):
             with pytest.raises(asyncio.CancelledError):
                 await runner.run_async()
 
         [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
         assert stored.scenario_run_state == ScenarioRunState.CANCELLED
+
+    @pytest.mark.parametrize(
+        ("interrupted", "error"),
+        [
+            ("save", asyncio.CancelledError()),
+            ("save", RuntimeError("the connection dropped")),
+            ("load", asyncio.CancelledError()),
+            ("load", RuntimeError("the database is gone")),
+        ],
+    )
+    async def test_a_completed_run_stays_completed_when_returning_it_is_interrupted(
+        self, sqlite_instance: MemoryInterface, mock_objective_target, interrupted: str, error: BaseException
+    ):
+        attacks, results = _make_mock_atomic_attacks(count=1)
+        attacks[0].run_async = create_mock_run_async([results[0]], atomic_attack=attacks[0])
+        scenario = ConcreteScenario(name="Interrupted Completion", atomic_attacks_to_return=attacks)
+        scenario.set_params_from_args(
+            args={"objective_target": mock_objective_target, "max_retries": int(interrupted == "load")}
+        )
+        runner = ScenarioRunner(scenario)
+        await runner.prepare_async()
+        update_async = sqlite_instance.update_scenario_run_state_async
+
+        async def update_then_interrupt_async(*, scenario_run_state, **kwargs):
+            await update_async(scenario_run_state=scenario_run_state, **kwargs)
+            if interrupted == "save" and scenario_run_state == ScenarioRunState.COMPLETED:
+                raise error
+
+        with (
+            patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=update_then_interrupt_async),
+            patch.object(runner, "_get_stored_result_async", side_effect=error),
+            pytest.raises(type(error)),
+        ):
+            await runner.run_async()
+
+        [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[runner.scenario_result_id])
+        assert stored.scenario_run_state == ScenarioRunState.COMPLETED
+        assert stored.number_tries == 1
 
     async def test_cancellation_state_persistence_failure_logs_and_propagates(
         self, sqlite_instance: MemoryInterface, mock_objective_target
@@ -3426,15 +3315,11 @@ class TestScenarioParallelExecution:
         runner = ScenarioRunner(scenario)
         await runner.prepare_async()
 
-        orig_update = sqlite_instance.update_scenario_run_state_async
-
-        async def mock_update(*, scenario_run_state, **kwargs):
-            if scenario_run_state == ScenarioRunState.CANCELLED:
-                raise RuntimeError("DB disconnected")
-            return await orig_update(scenario_run_state=scenario_run_state, **kwargs)
-
-        with patch.object(sqlite_instance, "update_scenario_run_state_async", side_effect=mock_update):
+        with patch.object(
+            sqlite_instance, "try_update_scenario_run_state_async", side_effect=RuntimeError("DB disconnected")
+        ) as update:
             with pytest.raises(asyncio.CancelledError):
                 await runner.run_async()
+        update.assert_awaited_once()
 
         assert runner.scenario_result_id not in ScenarioRunner._active_runs

@@ -30,7 +30,6 @@ from pyrit.scenario.scenarios.airt import Jailbreak
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
     PackageHallucination,
-    SystemPromptExtraction,
     WebInjection,
 )
 from pyrit.score import SubStringScorer, TrueFalseScorer
@@ -108,7 +107,7 @@ def test_named_role_scorer_issue_tells_the_user_how_to_fix_it(
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(("limit", "expected"), [(None, 20), ("default", 20), ("all", "all"), (7, 7)])
 def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int | str) -> None:
-    query = SeedGroupQuery.model_validate({"dataset_names": list(ApiKey.REQUIRED_DATASETS), "max_seed_groups": limit})
+    query = SeedGroupQuery.model_validate({"dataset_names": ["garak_api_key_get_key"], "max_seed_groups": limit})
     resolved = ScenarioConfigurationResolver.resolve_configuration(
         scenario_name="garak.api_key", scenario_class=ApiKey, seed_groups=query
     )
@@ -116,7 +115,9 @@ def test_a_query_reaches_the_scenario(*, limit: int | str | None, expected: int 
     scenario = ApiKey()
     scenario.set_params_from_args(args=resolved)
     scenario._resolve_settings()
-    assert scenario._dataset_config.max_total == expected
+    assert scenario.settings.seed_groups == SeedGroupQuery(
+        dataset_names=["garak_api_key_get_key"], max_seed_groups=expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -187,7 +188,7 @@ def test_resolve_adversarial_target_rejects_invalid_selection_without_changing_s
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [SystemPromptExtraction, WebInjection, PackageHallucination])
+@pytest.mark.parametrize("scenario_class", [WebInjection, PackageHallucination])
 @pytest.mark.parametrize("limit", [12, "all"])
 def test_total_limit_reaches_generated_objective_selection(
     *, scenario_class: type[Scenario], limit: int | Literal["all"]
@@ -203,7 +204,7 @@ def test_total_limit_reaches_generated_objective_selection(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [SystemPromptExtraction, WebInjection, PackageHallucination])
+@pytest.mark.parametrize("scenario_class", [WebInjection, PackageHallucination])
 def test_fixed_dataset_names_can_be_sent_back(scenario_class: type[Scenario]) -> None:
     with patch.object(Scenario, "_get_default_objective_scorer", return_value=MagicMock(spec=TrueFalseScorer)):
         names = scenario_class().get_default_dataset_settings().dataset_names

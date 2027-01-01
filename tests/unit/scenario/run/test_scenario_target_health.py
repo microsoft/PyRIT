@@ -153,13 +153,18 @@ class TestScenarioTargetHealth:
         target.attack_errors = [_auth_error()]
         runner = await _initialized_scenario_async(objective_target=target, max_retries=0)
 
-        with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+        with pytest.raises(TargetUnhealthyError, match="HTTP 401") as raised:
             await runner.run_async()
 
         assert (target.probes, target.attack_requests) == (1, 1)
         [stored] = await sqlite_instance.get_scenario_results_async()
         assert stored.scenario_run_state == ScenarioRunState.FAILED
         assert stored.error_type == "TargetUnhealthyError"
+        # It also says which limit the run passed.
+        reason = "Stopped: 1 of 1 attacks had errors (max_error_percent=0)."
+        assert raised.value.__notes__ == [reason]
+        assert reason in str(stored.error_message)
+        assert "HTTP 401" in str(stored.error_message)
 
     async def test_last_attempt_with_a_healthy_target_keeps_its_own_error(
         self, sqlite_instance: MemoryInterface
@@ -240,11 +245,11 @@ class TestScenarioTargetHealth:
         # the judge is used, so that test request is all the second attempt has about the judge.
         target.attack_errors = [None, _transient_error()]
         judge.attack_errors = [_transient_error()]
-        runner = await _initialized_scenario_async(objective_target=target, max_retries=2, judge=judge)
+        runner = await _initialized_scenario_async(objective_target=target, max_retries=1, judge=judge)
 
-        result = await runner.run_async()
+        with pytest.raises(ScenarioPartialFailureException):
+            await runner.run_async()
 
-        assert result.scenario_run_state == ScenarioRunState.COMPLETED
         assert (target.probes, judge.probes) == (2, 3)
 
     @pytest.mark.parametrize("cancelled_check", [1, 2], ids=["before-the-run", "before-a-retry"])

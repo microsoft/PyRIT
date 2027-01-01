@@ -71,6 +71,12 @@ Datasets can be loaded from local YAML files or fetched remotely from sources li
 A scan loads the selected datasets that aren't stored yet from their providers. It never changes a stored dataset, so
 edits and generated datasets are kept.
 
+The stored copy of a dataset that ships with PyRIT can differ from the installed version, because PyRIT was upgraded
+or because someone edited the copy. A scan that uses such a copy logs a warning that names the dataset, and the
+scanner marks it **Differs from this PyRIT build**. To use the installed version, reload the dataset; that replaces
+the stored copy, including any edits. Datasets whose names don't ship with PyRIT aren't checked.
+`get_dataset_names_differing_from_packaged_async` runs the same check in Python.
+
 To get a new copy of a stored dataset, choose **Reload** on its page in the GUI, or call:
 
 ```python
@@ -86,13 +92,13 @@ every dataset PyRIT can download again whose newest stored seed is older than 30
 Reloading replaces the whole stored dataset, including manual edits. If the provider fails or returns invalid data, or
 someone changes the dataset during the reload, the stored copy stays. To reload from a provider you configured, pass it
 as `providers={"my_dataset": provider}`. Runs that already started keep the seed groups they planned. A few scenarios,
-such as `garak.prompt_inject`, build their attacks or scorers from separate datasets of templates or reference values;
-if reloading changes those, an unfinished run may not resume.
+such as `garak.package_hallucination`, build their attacks or scorers from separate datasets of reference values; if
+reloading changes those, an unfinished run may not resume.
 
 On the scanner page, selected datasets that aren't stored yet and have a provider load automatically when the page
 opens or when you select them, once per visit. A failed load shows its error with **Retry**. Estimating a scan never
 loads data. **Launch scan** stays usable while datasets load: the run is saved first, shown as **Preparing
-datasets**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
+seed groups**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
 has no provider. If loading fails, the run fails before any attack executes and can't be resumed; use **Rerun with
 changes** to start a new run. A scan that selects no dataset launches directly, and an API launch that doesn't ask
 for background preparation loads its datasets before the run starts. A scan started from Python loads nothing:
@@ -184,7 +190,7 @@ simulated-conversation configurations, because their stored value is JSON. Use
 `seed_type=simulated_conversation` to find them.
 
 Seed groups sort by the earliest member `date_added`, newest first, then by canonical textual
-group ID, descending. SQLite and Azure SQL use the same UUID order. A
+group ID, descending. With only `seed_type=objective`, the date is the objective's. SQLite and Azure SQL use the same UUID order. A
 cursor is valid only for the same `dataset_name` and filters. Other cursors return 400.
 
 Each list item is one seed group, and the GUI shows it as one row tagged with its main
@@ -192,7 +198,9 @@ seed's type, `preview_seed_type`. It previews that main seed, named by `preview_
 objective, or else the first prompt, preferring text. The preview has at most 500 characters, with `...`
 and `preview_truncated` when it is shortened. `preview_media` lists the images, audio, and
 video in the same turn as a previewed prompt, and `attached_prompts` counts the members
-beyond the previewed one and `preview_media`. A media main seed shows only its file name.
+beyond the previewed one and `preview_media`. `turn_count` says how many turns the seed
+group sends: the distinct sequences of its prompt seeds, which is 0 for an objective
+alone. A media main seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

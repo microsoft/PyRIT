@@ -1176,7 +1176,6 @@ async def test_gui_converter_edit_converts_simulated_history_on_replay_only_asyn
             attack=technique.attack,
             seed_groups=[group],
             adversarial_chat=TargetRegistry.get_registry_singleton().instances.get("adversarial_chat"),
-            objective_scorer=SubStringScorer(substring="done"),
         )
     generate.assert_awaited_once()
     assert generate.call_args.kwargs.get("attack_converter_config") is None

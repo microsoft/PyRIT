@@ -94,6 +94,7 @@ class _Run(NamedTuple):
             requirements=self.requirements,
             technique_checker=self.technique_checker,
             checker=self.checker,
+            scorer_selector=MagicMock(limits_techniques=False),
             prepare_seed_groups_async=keep_all_async,
             memory=MagicMock(),
         )
@@ -342,4 +343,5 @@ def test_issues_follow_the_passed_order_and_repeat_for_a_seed_group_passed_twice
     marks = [(issue.index, issue.technique, issue.outcome) for issue in issues]
     assert marks[0] == (0, None, SeedGroupOutcome.REJECTED)
     assert {index for index, _, _ in marks} == {0, 1, 3}
-    assert {technique for index, technique, _ in marks if index == 3} == {"needs_prompt", "baseline"}
+    # Nothing can run the repeated group, so its row is rejected and the baseline keeps its own reason.
+    assert {technique for index, technique, _ in marks if index == 3} == {None, "baseline"}

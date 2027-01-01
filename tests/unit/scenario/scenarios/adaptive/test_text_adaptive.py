@@ -40,9 +40,7 @@ from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
-    DatasetSource,
     IncompatibleTechniquePolicy,
     ScenarioRunner,
     ScenarioTechnique,
@@ -285,8 +283,8 @@ class TestTextAdaptiveBasics:
                     return TextAdaptive.get_technique_class()
 
                 @classmethod
-                def default_dataset_config(cls) -> DatasetAttackConfiguration:
-                    return DatasetAttackConfiguration(sources=[DatasetSource(name="mine")])
+                def default_dataset_config(cls) -> object:
+                    return object()
 
     def test_targetless_run_size_uses_configured_budget(self, mock_objective_scorer):
         """A targetless estimate uses the budget without reading populations."""
