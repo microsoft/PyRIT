@@ -140,7 +140,7 @@ class SeedPrompt(Seed[PromptDataType | None]):
                     self.data_type = "video_path"
                 elif ext in ["flac", "mp3", "mpeg", "mpga", "m4a", "ogg", "wav"]:
                     self.data_type = "audio_path"
-                elif ext in ["jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif"]:
+                elif ext in ["jpg", "jpeg", "png", "gif", "bmp", "tiff", "tif", "webp"]:
                     self.data_type = "image_path"
                 else:
                     raise ValueError(f"Unable to infer data_type from file extension: {ext}")
