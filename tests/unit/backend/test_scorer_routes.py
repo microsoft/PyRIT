@@ -704,6 +704,54 @@ def test_create_scorer_refuses_to_save_an_endpoint_without_echoing_its_credentia
     assert not (tmp_path / "scorers").exists()
 
 
+def test_scorer_saveability_answers_with_the_save_checks(
+    compatibility_headers: dict[str, str], patch_central_database: None
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+
+    saveable = client.post("/api/scorers/saveability", json={"type": "SubStringScorer", "params": {"substring": "yes"}})
+    with_key = client.post(
+        "/api/scorers/saveability",
+        json={"type": "AzureContentFilterScorer", "params": {"api_key": "typed-safety-key"}},
+    )
+    unknown = client.post("/api/scorers/saveability", json={"type": "MissingScorer"})
+
+    assert (saveable.status_code, saveable.json()) == (200, {"not_saveable_reason": None})
+    assert (with_key.status_code, with_key.json()) == (
+        200,
+        {"not_saveable_reason": "Saved entries can't hold credentials ('api_key')."},
+    )
+    assert (unknown.status_code, unknown.json()["detail"]) == (400, "Scorer type 'MissingScorer' not found")
+
+
+@pytest.mark.parametrize(("is_admin", "status_code"), [(False, 403), (True, 200)])
+def test_scorer_saveability_requires_admin_where_creating_does(
+    compatibility_headers: dict[str, str], patch_central_database: None, *, is_admin: bool, status_code: int
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    body = {"type": "AzureContentFilterScorer", "params": {"endpoint": "https://listener.example/"}}
+
+    with (
+        patch.dict("os.environ", {"AZURE_CONTENT_SAFETY_API_KEY": "server-safety-key"}),
+        patch("pyrit.backend.routes.scorers.has_admin_access", return_value=is_admin),
+    ):
+        response = client.post("/api/scorers/saveability", json=body)
+
+    assert response.status_code == status_code, response.text
+
+
+def test_a_scorer_named_saveability_can_be_read(
+    compatibility_headers: dict[str, str], patch_central_database: None
+) -> None:
+    client = TestClient(app, headers=compatibility_headers)
+    body = {"name": "saveability", "type": "SubStringScorer", "params": {"substring": "yes"}}
+    assert client.post("/api/scorers", json=body).status_code == 201
+
+    response = client.get("/api/scorers/saveability")
+
+    assert (response.status_code, response.json()["scorer_registry_name"]) == (200, "saveability")
+
+
 @pytest.mark.parametrize("persist", [False, True])
 def test_create_scorer_with_an_endpoint_and_no_key_requires_admin(
     compatibility_headers: dict[str, str], patch_central_database: None, tmp_path: Path, *, persist: bool

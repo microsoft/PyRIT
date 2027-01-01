@@ -259,6 +259,7 @@ class TestComponentType:
                 "github_token",
                 "hf_access_token",
                 "sas_token",
+                "secret",
                 "session_id",
             }
         )

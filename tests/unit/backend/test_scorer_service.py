@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from pyrit.backend.models import CreateScorerRequest
+from pyrit.backend.models.scorers import ScorerSaveabilityRequest
 from pyrit.backend.services.chat_scoring_service import ChatScoringService
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.scorer_service import ScorerService, get_scorer_service
@@ -717,6 +718,74 @@ async def test_an_admin_cant_save_a_scorer_that_sends_this_servers_key_to_its_en
         )
 
     assert not (tmp_path / "scorers").exists()
+
+
+async def test_a_scorer_that_looks_for_a_fixed_secret_is_never_saved(tmp_path: Path) -> None:
+    service = ScorerService()
+    params = {"secret": "RECOVERY9731CODE", "known_context": ["RECOVERY"]}
+
+    with pytest.raises(NotSaveableError, match=r"can't hold credentials \('secret'\)"):
+        await service.create_scorer_async(
+            request=_persist_scorer("recovery_code", "SecretDisclosureScorer", params), recipes_source=str(tmp_path)
+        )
+    assert not (tmp_path / "scorers").exists()
+    temporary = await service.create_scorer_async(
+        request=CreateScorerRequest(name="recovery_code", type="SecretDisclosureScorer", params=params)
+    )
+    # Without a fixed secret, the scorer reads one from each request, so its file has nothing to keep out.
+    saved = await service.create_scorer_async(
+        request=_persist_scorer("request_secret", "SecretDisclosureScorer", {}), recipes_source=str(tmp_path)
+    )
+
+    assert (temporary.origin, saved.origin) == (RegistryEntryOrigin.TEMPORARY, RegistryEntryOrigin.SAVED)
+    assert _saved_scorer(tmp_path, "request_secret")["params"] == {}
+
+
+@pytest.mark.parametrize(
+    ("scorer_type", "params", "reason"),
+    [
+        ("SubStringScorer", _LEAK, None),
+        ("SecretDisclosureScorer", {"secret": "RECOVERY9731CODE"}, "Saved entries can't hold credentials ('secret')."),
+        (
+            "AzureContentFilterScorer",
+            {"endpoint": _CALLER_ENDPOINT, "api_key": "typed-safety-key"},
+            "Saved entries can't hold credentials ('api_key').",
+        ),
+        ("DecisionScorer", {"chat_target": "chat"}, "Uses temporary target 'chat', which won't exist after a restart."),
+    ],
+)
+@pytest.mark.usefixtures("chat_target")
+async def test_saveability_answers_with_the_checks_saving_runs_without_building_anything(
+    scorer_type: str, params: dict[str, Any], reason: str | None
+) -> None:
+    service = ScorerService()
+
+    with patch.object(service._registry, "create_instance_from_external_input") as build:
+        response = await service.check_saveability_async(
+            request=ScorerSaveabilityRequest(type=scorer_type, params=params)
+        )
+
+    assert response.not_saveable_reason == reason
+    build.assert_not_called()
+    assert service._registry.instances.get_names() == []
+
+
+async def test_saveability_refuses_a_scorer_only_an_admin_can_create() -> None:
+    service = ScorerService()
+    request = ScorerSaveabilityRequest(type="AzureContentFilterScorer", params={"endpoint": _CALLER_ENDPOINT})
+
+    with patch.dict("os.environ", _SERVER_SAFETY_KEY):
+        # A reason would offer the scorer as Temporary, which this caller can't create either.
+        with pytest.raises(PermissionError, match="requires administrator access"):
+            await service.check_saveability_async(request=request)
+        for_admin = await service.check_saveability_async(request=request, is_admin=True)
+
+    assert (for_admin.not_saveable_reason or "").startswith("'api_key' is empty")
+
+
+async def test_saveability_refuses_an_unknown_scorer_type() -> None:
+    with pytest.raises(ValueError, match="Scorer type 'MissingScorer' not found"):
+        await ScorerService().check_saveability_async(request=ScorerSaveabilityRequest(type="MissingScorer"))
 
 
 async def test_restore_refuses_a_saved_scorer_that_sends_this_servers_key_to_its_endpoint(tmp_path: Path) -> None:

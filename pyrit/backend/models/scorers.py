@@ -41,7 +41,20 @@ class ScorerListResponse(BaseModel):
     pagination: PaginationInfo
 
 
-class CreateScorerRequest(RegistrationRequest):
+class ScorerParametersRequest(BaseModel):
+    """The scorer a request describes: its type and constructor parameters."""
+
+    type: IdentifierStr = Field(..., description="Scorer class name")
+    params: dict[IdentifierStr, JSONValue] = Field(
+        default_factory=dict, max_length=MAX_ITEMS, description="Scorer constructor parameters"
+    )
+
+
+class ScorerSaveabilityRequest(ScorerParametersRequest):
+    """A scorer to check, as a create request would give it, without building or saving it."""
+
+
+class CreateScorerRequest(RegistrationRequest, ScorerParametersRequest):
     """Request to construct and register a named scorer."""
 
     name: str | None = Field(
@@ -54,10 +67,6 @@ class CreateScorerRequest(RegistrationRequest):
             "only until then (false). A saved scorer needs a name of lowercase letters, digits, and underscores, "
             "and can't hold a key or be private."
         ),
-    )
-    type: IdentifierStr = Field(..., description="Scorer class name")
-    params: dict[IdentifierStr, JSONValue] = Field(
-        default_factory=dict, max_length=MAX_ITEMS, description="Scorer constructor parameters"
     )
     private: bool | None = Field(
         None,

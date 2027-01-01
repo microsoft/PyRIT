@@ -15,7 +15,8 @@ from pyrit.backend.models import (
     ScorerTypeEntry,
     ScorerTypeResponse,
 )
-from pyrit.backend.models.scorers import UnregisteredScorer
+from pyrit.backend.models.common import SaveabilityResponse
+from pyrit.backend.models.scorers import ScorerSaveabilityRequest, UnregisteredScorer
 from pyrit.models import ScorerEvaluationIdentifier, ScorerIdentifier, project_behavioral_identity
 from pyrit.models.catalog import (
     ComponentRecipe,
@@ -27,6 +28,7 @@ from pyrit.models.catalog import (
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.output.scorer.json import format_scorer_type, scorer_metrics_to_dict
 from pyrit.registry import (
+    NotSaveableError,
     SavedEntryBuilder,
     SavedEntryWrite,
     ScorerRegistry,
@@ -308,6 +310,66 @@ class ScorerService:
         """
         return self._registry.create_instance_from_external_input(scorer_type, params=params)
 
+    async def check_saveability_async(
+        self, *, request: ScorerSaveabilityRequest, is_admin: bool = False
+    ) -> SaveabilityResponse:
+        """
+        Say whether a scorer could be saved as asked, without building or saving it.
+
+        Only the type and parameters are checked, by the checks saving runs before the scorer is built. The name isn't
+        checked, and the scorer isn't built, so its constructor's own checks don't run: no reason means the save checks
+        pass, not that creating the scorer succeeds.
+
+        Args:
+            request (ScorerSaveabilityRequest): The scorer to check.
+            is_admin (bool): Whether the caller may send this server's credentials to a destination they choose.
+                Defaults to False.
+
+        Returns:
+            SaveabilityResponse: Why the scorer can't be saved, or no reason when the save checks pass.
+
+        Raises:
+            ValueError: If the scorer type is not found, or saving would refuse a parameter as invalid.
+            PermissionError: If creating the scorer needs an administrator, saved or not.
+        """
+        try:
+            await self._prepare_saved_params_async(scorer_type=request.type, params=request.params, is_admin=is_admin)
+        except NotSaveableError as error:
+            return SaveabilityResponse(not_saveable_reason=error.cause)
+        return SaveabilityResponse()
+
+    async def _prepare_saved_params_async(
+        self, *, scorer_type: str, params: dict[str, Any], is_admin: bool
+    ) -> tuple[type, dict[str, Any]]:
+        """
+        Run the checks saving a scorer runs before it's built, and return what to build and save it with.
+
+        Saving and the saveability check both use this, so they can't disagree.
+
+        Returns:
+            tuple[type, dict[str, Any]]: The scorer class and the parameters to build and save it with.
+
+        Raises:
+            ValueError: If the scorer type is unknown, or saving would refuse a parameter as invalid.
+            NotSaveableError: If the scorer can't be saved but can be created without saving it.
+            PermissionError: If creating the scorer needs an administrator, saved or not.
+        """
+
+        def find_class() -> type:
+            if scorer_type not in self._registry:
+                raise ValueError(f"Scorer type '{scorer_type}' not found")
+            return self._registry.get_class(scorer_type)
+
+        # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
+        scorer_cls = await asyncio.to_thread(find_class)
+        _enforce_server_fallback_permission(
+            scorer_type=scorer_type, scorer_cls=scorer_cls, params=params, is_admin=is_admin
+        )
+        saved_params = await prepare_saved_params_async(
+            registry=self._registry, type_name=scorer_type, cls=scorer_cls, params=params
+        )
+        return scorer_cls, saved_params
+
     async def save_scorer_async(
         self,
         *,
@@ -383,19 +445,8 @@ class ScorerService:
             SavedEntryConflictError: If a saved or registered scorer already has the name.
             SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
         """
-
-        def find_class() -> type:
-            if request.type not in self._registry:
-                raise ValueError(f"Scorer type '{request.type}' not found")
-            return self._registry.get_class(request.type)
-
-        # Finding the class can run the registry's first, slow class discovery, so it stays off the event loop.
-        scorer_cls = await asyncio.to_thread(find_class)
-        _enforce_server_fallback_permission(
-            scorer_type=request.type, scorer_cls=scorer_cls, params=request.params, is_admin=is_admin
-        )
-        params = await prepare_saved_params_async(
-            registry=self._registry, type_name=request.type, cls=scorer_cls, params=request.params
+        scorer_cls, params = await self._prepare_saved_params_async(
+            scorer_type=request.type, params=request.params, is_admin=is_admin
         )
 
         def build() -> tuple[Any, ScorerInstance, dict[str, Any]]:

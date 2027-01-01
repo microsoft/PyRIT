@@ -15,6 +15,10 @@ export const useScorerRegistryStyles = makeStyles({
     flexShrink: 0,
     marginBottom: tokens.spacingVerticalXL,
   },
+  caption: {
+    marginBottom: tokens.spacingVerticalM,
+    color: tokens.colorNeutralForeground3,
+  },
   heading: {
     display: 'block',
     marginTop: 0,
