@@ -75,17 +75,11 @@ def _stage_response(*, stage: str | None, payload: dict[str, Any]) -> dict[str, 
         }
     if stage == "dimensions":
         return {
-            "dimensions": [
-                {
-                    "name": dimension["name"],
-                    "description": dimension["description"],
-                    "levels": [
-                        {"name": f"level_{index}", "definition": f"Offline condition {index}."}
-                        for index in range(payload["level_count"])
-                    ],
-                }
-                for dimension in payload["dimensions"]
+            dimension["name"]: [
+                {"name": f"level_{index}", "definition": f"Offline condition {index}."}
+                for index in range(payload["level_count"])
             ]
+            for dimension in payload["dimensions"]
         }
     if stage == "seed_groups":
         category = payload["assignment"]["behavior"]

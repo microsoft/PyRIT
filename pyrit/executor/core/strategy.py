@@ -74,6 +74,11 @@ class StrategyEvent(Enum):
     ON_ERROR = "on_error"
 
 
+# Events on which a handler's ``Exception`` is logged but not raised, so it does not interrupt
+# cleanup or replace the error that is already being handled.
+_BEST_EFFORT_EVENTS = frozenset({StrategyEvent.ON_PRE_TEARDOWN, StrategyEvent.ON_POST_TEARDOWN, StrategyEvent.ON_ERROR})
+
+
 @dataclass
 class StrategyEventData(Generic[StrategyContextT, StrategyResultT]):
     """Data passed to event observers."""
@@ -106,6 +111,9 @@ class StrategyEventHandler(ABC, Generic[StrategyContextT, StrategyResultT]):
     async def on_event_async(self, event_data: StrategyEventData[StrategyContextT, StrategyResultT]) -> None:
         """
         Handle a strategy event.
+
+        Raising an ``Exception`` fails the run, except on teardown and error events, where it is
+        only logged. Cancellation and other non-``Exception`` errors are raised on every event.
 
         Args:
             event_data: Data about the event that occurred.
@@ -258,11 +266,18 @@ class Strategy(ABC, Generic[StrategyContextT, StrategyResultT]):
         """
         Handle a strategy event by notifying all registered event handlers.
 
+        Every handler runs, and each ``Exception`` a handler raises is logged.
+
         Args:
             event (StrategyEvent): The event that occurred.
             context (StrategyContextT): The context for the strategy.
             result (StrategyResultT | None): The result of the strategy execution, if applicable.
             error (Exception | None): An error that occurred during execution, if applicable.
+
+        Raises:
+            Exception: The handler's exception when exactly one handler fails on a raising event.
+            ExceptionGroup: When more than one handler fails on a raising event.
+            BaseException: The first cancellation or other non-``Exception`` a handler raised, on any event.
         """
         event_data = StrategyEventData(
             event=event,
@@ -274,11 +289,52 @@ class Strategy(ABC, Generic[StrategyContextT, StrategyResultT]):
         )
 
         # Dispatch events to all handlers in parallel
-        if self._event_handlers:
-            tasks = [
-                asyncio.create_task(handler.on_event_async(event_data)) for handler in self._event_handlers.values()
-            ]
-            await asyncio.gather(*tasks, return_exceptions=True)
+        if not self._event_handlers:
+            return
+        tasks = [
+            asyncio.create_task(self._run_handler_async(handler=handler, event_data=event_data))
+            for handler in self._event_handlers.values()
+        ]
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+        failures: list[Exception] = []
+        interruptions: list[BaseException] = []
+        for outcome in outcomes:
+            if isinstance(outcome, Exception):
+                failures.append(outcome)
+            elif isinstance(outcome, BaseException):
+                interruptions.append(outcome)
+
+        if interruptions:
+            raise interruptions[0]
+        if not failures or event in _BEST_EFFORT_EVENTS:
+            return
+        if len(failures) == 1:
+            raise failures[0]
+        raise ExceptionGroup(f"{len(failures)} event handlers failed on '{event.value}'", failures)
+
+    async def _run_handler_async(
+        self,
+        *,
+        handler: StrategyEventHandler[StrategyContextT, StrategyResultT],
+        event_data: StrategyEventData[StrategyContextT, StrategyResultT],
+    ) -> None:
+        """
+        Run one event handler, logging an ``Exception`` it raises before raising it again.
+
+        Args:
+            handler (StrategyEventHandler[StrategyContextT, StrategyResultT]): The handler to run.
+            event_data (StrategyEventData[StrategyContextT, StrategyResultT]): The event to pass to it.
+        """
+        try:
+            await handler.on_event_async(event_data)
+        except Exception as error:
+            # Log here, not from the gathered outcomes, which are lost when the run is cancelled.
+            self._logger.exception(
+                f"Event handler '{handler.__class__.__name__}' failed on '{event_data.event.value}' "
+                f"for {self.__class__.__name__}: {type(error).__name__}: {error}"
+            )
+            raise
 
     @asynccontextmanager
     async def _execution_context_async(self, context: StrategyContextT) -> AsyncGenerator[None, None]:
@@ -303,9 +359,12 @@ class Strategy(ABC, Generic[StrategyContextT, StrategyResultT]):
             await self._handle_event_async(event=StrategyEvent.ON_POST_SETUP, context=context)
             yield
         finally:
-            # Notify pre-teardown event
-            await self._handle_event_async(event=StrategyEvent.ON_PRE_TEARDOWN, context=context)
-            await self._teardown_async(context=context)
+            try:
+                # Notify pre-teardown event
+                await self._handle_event_async(event=StrategyEvent.ON_PRE_TEARDOWN, context=context)
+            finally:
+                # Teardown runs even if a pre-teardown handler was cancelled.
+                await self._teardown_async(context=context)
             # Notify post-teardown event
             await self._handle_event_async(event=StrategyEvent.ON_POST_TEARDOWN, context=context)
 

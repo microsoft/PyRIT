@@ -35,6 +35,7 @@ from pyrit.score import (
 )
 
 # (identity hash, eval hash) for each component, computed before eval-hash exclusions could keep undeclared params.
+# The atomic attack's eval hash is newer: it no longer counts the objective target's class.
 PINNED_HASHES: dict[str, tuple[str, str]] = {
     "refusal": (
         "200cb37b36efecd7ae377d761525b51df6bd723a911020d505f90eeba115bb79",
@@ -62,7 +63,7 @@ PINNED_HASHES: dict[str, tuple[str, str]] = {
     ),
     "atomic_attack": (
         "d4b3b17fc2c8529497314952f5ec35a922458b06de8a2d5d5b359a6c1b3ebcca",
-        "2680474b8fd72ab07fa323f042024251da41544e84388f04be1ddbc750f8ca00",
+        "d4360573034337d99324cac96ac74101aa02d3472aa6215e137b614505766634",
     ),
     "scenario_single_scorer": (
         "f51d800c9e413e3e992f59fa27fd506542ddae0e7805f51db595ca2880e7f493",

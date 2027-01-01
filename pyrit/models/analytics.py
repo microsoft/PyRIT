@@ -264,8 +264,10 @@ class AttackResultSelection(StrEnum):
 
     ``ALL_RESULTS`` keeps different result IDs distinct even when they share a
     conversation. ``LATEST_PER_CONVERSATION`` represents the legacy
-    newest-matching-result-per-conversation behavior. Defining these modes does
-    not change any caller's selection policy.
+    newest-matching-result-per-conversation behavior; results with an empty
+    ``conversation_id`` have no conversation and are never deduplicated
+    against each other. Defining these modes does not change any caller's
+    selection policy.
     """
 
     ALL_RESULTS = "all_results"

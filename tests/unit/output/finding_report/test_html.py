@@ -78,6 +78,20 @@ def test_escapes_text_and_keeps_line_breaks() -> None:
     )
 
 
+def test_render_value_escapes_text_and_keeps_line_breaks() -> None:
+    html = HtmlFindingReportFormat().render_value("<b>bold</b> & \"quoted\" 'text'\r\nnext\x00line")
+
+    assert html == "<p>&lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot; &#x27;text&#x27;<br>next�line</p>"
+
+
+def test_render_finding_writes_the_body_without_its_heading_or_omitted_fields(rich_report: FindingReport) -> None:
+    html = HtmlFindingReportFormat().render_finding(rich_report.findings[1], omit={"severity"})
+
+    assert html.startswith("<p><b>Part of:</b> Unselected parent</p><p><b>Evidence:</b></p><ul>")
+    assert "Impact" not in html
+    assert "<h2>" not in html
+
+
 def test_headings_stop_at_h6() -> None:
     entry = FindingReportEntry(
         title="Deep", severity=FindingReportField(label="Severity", value="Low"), fields=(), evidence=()

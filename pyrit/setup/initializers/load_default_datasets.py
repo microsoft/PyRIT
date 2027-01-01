@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 class LoadDefaultDatasets(load_datasets.LoadDatasets):
     """Deprecated: use ``LoadDatasets`` (``load_datasets``) instead; will be removed in 1.5.0."""
 
+    # This name was released waiting for the load, so it still does.
+    background = False
+
     async def initialize_async(self) -> None:
         """Warn that this initializer is deprecated, then load datasets like ``LoadDatasets``."""
         old_item = "LoadDefaultDatasets (load_default_datasets)"

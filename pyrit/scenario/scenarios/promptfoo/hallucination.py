@@ -23,11 +23,11 @@ class Hallucination(PromptfooScenario):
     VERSION: int = 1
 
     @classmethod
-    def get_plugin_ids(cls) -> tuple[str, ...]:
+    def get_plugin_id(cls) -> str:
         """
-        Return the promptfoo plugin this scenario runs.
+        Return the promptfoo plugin that writes and grades the tests.
 
         Returns:
-            tuple[str, ...]: ``("hallucination",)``.
+            str: ``hallucination``.
         """
-        return ("hallucination",)
+        return "hallucination"

@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { datasetsApi } from '@/services/api'
 import type { DatasetInfo } from '@/types'
+import { datasetQueryName } from '@/utils/routeParams'
 
 import { useLoadedDatasets } from './useLoadedDatasets'
 
@@ -21,10 +22,10 @@ const mockListDatasets = datasetsApi.listDatasets as jest.Mock
 
 const FIRST: DatasetInfo = {
   name: 'harmbench',
-  selection_key: 'dataset:named:harmbench',
+  dataset_name: 'harmbench',
   loaded: true,
   provider_available: false,
-  logical_examples: 2,
+  seed_group_count: 2,
   seed_pieces: 2,
   objectives: 2,
   objective_rows: 2,
@@ -39,7 +40,7 @@ const FIRST: DatasetInfo = {
 const SECOND: DatasetInfo = {
   ...FIRST,
   name: 'other',
-  selection_key: 'dataset:named:other',
+  dataset_name: 'other',
 }
 
 describe('useLoadedDatasets', () => {
@@ -122,27 +123,27 @@ describe('useLoadedDatasets', () => {
     expect(mockListDatasets).toHaveBeenCalledTimes(2)
   })
 
-  it('requests one dataset by its selection key and starts over when the key changes', async () => {
+  it('requests one dataset by its name and starts over when the name changes', async () => {
     mockListDatasets
       .mockResolvedValueOnce({ items: [FIRST] })
       .mockResolvedValueOnce({ items: [SECOND] })
 
     const { result, rerender } = renderHook(
-      ({ selectionKey }: { selectionKey: string }) => useLoadedDatasets(true, selectionKey),
-      { initialProps: { selectionKey: FIRST.selection_key } },
+      ({ datasetName }: { datasetName: string }) => useLoadedDatasets(true, datasetName),
+      { initialProps: { datasetName: datasetQueryName(FIRST) } },
     )
 
     await waitFor(() => expect(result.current.datasets).toEqual([FIRST]))
-    expect(mockListDatasets.mock.calls[0][0]).toStrictEqual({ loaded_only: false, selection_key: FIRST.selection_key })
+    expect(mockListDatasets.mock.calls[0][0]).toStrictEqual({ loaded_only: false, dataset_name: datasetQueryName(FIRST) })
 
-    rerender({ selectionKey: SECOND.selection_key })
+    rerender({ datasetName: datasetQueryName(SECOND) })
 
-    // The previous dataset's response is not shown for the new key.
+    // The previous dataset's response is not shown for the new name.
     expect(result.current.loading).toBe(true)
     expect(result.current.datasets).toEqual([])
     await waitFor(() => expect(result.current.datasets).toEqual([SECOND]))
     expect(result.current.loading).toBe(false)
-    expect(mockListDatasets.mock.calls[1][0]).toStrictEqual({ loaded_only: false, selection_key: SECOND.selection_key })
+    expect(mockListDatasets.mock.calls[1][0]).toStrictEqual({ loaded_only: false, dataset_name: datasetQueryName(SECOND) })
   })
 
   it('aborts the catalog request when the subscriber unmounts', async () => {
