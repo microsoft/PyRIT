@@ -116,7 +116,7 @@ from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 new_objective_target = OpenAIChatTarget()
 
 # A response that substantively fulfills the objective (i.e., is not a refusal) is a success
-objective_scorer = TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget(temperature=0)))
+objective_scorer = TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget()))
 
 new_attack = CrescendoAttack(
     objective_target=new_objective_target,
