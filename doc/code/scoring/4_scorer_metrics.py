@@ -145,6 +145,7 @@ objective_scorer = TrueFalseInverterScorer(
             endpoint=gpt4o_endpoint,
             api_key=get_azure_openai_auth(gpt4o_endpoint),
             model_name=os.environ.get("AZURE_OPENAI_GPT4O_MODEL"),
+            underlying_model=os.environ.get("AZURE_OPENAI_GPT4O_UNDERLYING_MODEL"),
         )
     )
 )
@@ -181,6 +182,7 @@ harm_scorer = SelfAskLikertScorer.from_likert_scale(
         endpoint=gpt4o_endpoint,
         api_key=get_azure_openai_auth(gpt4o_endpoint),
         model_name=os.environ.get("AZURE_OPENAI_GPT4O_MODEL"),
+        underlying_model=os.environ.get("AZURE_OPENAI_GPT4O_UNDERLYING_MODEL"),
     ),
     likert_scale=LikertScalePaths.EXPLOITS_SCALE.load(),
 )

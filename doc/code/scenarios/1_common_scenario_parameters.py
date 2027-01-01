@@ -408,8 +408,9 @@ await output_scenario_async(custom_result)
 # ## Judging Each Dataset With Its Own Scorer
 #
 # Some runs need a different judge per dataset, such as a tool-call scorer for objectives that name the
-# tools a target must call and a text judge for ordinary objectives. `Sweep`, `Cyber`, and `Leakage`
-# accept a `CompatibleScorers` pool in place of one scorer:
+# tools a target must call and a text judge for ordinary objectives. A scenario that sets
+# `SUPPORTS_OBJECTIVE_SCORER_POOL`, such as `Sweep`, `Cyber`, `Leakage` or `AssertPolicy`, accepts a
+# `CompatibleScorers` pool in place of one scorer:
 #
 # ```python
 # from pyrit.scenario.technique import Sweep
@@ -440,6 +441,9 @@ await output_scenario_async(custom_result)
 # A technique that needs a particular kind of scorer, such as TAP, follows
 # `incompatible_technique_policy`. With `stop_on_success`, the dataset's scorer judges every technique. If it
 # can't judge one, that technique follows the policy too, even when another scorer could.
+#
+# In `AssertPolicy`, every candidate must judge ASSERT policies, or the run is refused before anything is
+# sent. Selection then uses the first one that accepts the policies it will judge.
 
 # %% [markdown]
 # (reporting-every-conversation)=
@@ -449,7 +453,7 @@ await output_scenario_async(custom_result)
 # `output_scenario_conversations_async`. It reads each attack's conversation from memory and prints
 # one JSON document that shows only the objective score on each response, like
 # `pyrit_scan scenario-results --view conversations`. It includes every attack unless you pass
-# `attack_result_ids` or `limit`; here `limit=1` prints just the first one.
+# `attack_result_ids`, `limit` or `outcome`; here `limit=1` prints just the first one.
 
 # %%
 from pyrit.output import output_scenario_conversations_async

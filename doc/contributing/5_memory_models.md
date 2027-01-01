@@ -1,4 +1,4 @@
-# Memory Models & Migrations
+# 5. Memory Models & Migrations
 
 This guide covers how to work with PyRIT's memory models — where they live, how to add or update them, and how the migration system works.
 

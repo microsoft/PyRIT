@@ -13,7 +13,7 @@
 #
 # PyRIT provides multiple layers of retry and resiliency mechanisms to handle failures gracefully during security testing. This notebook explains the different retry mechanisms, how they work together, and how to configure them for your use case.
 #
-# Recorded output below predates explicit scan roles. Historical "fallback default objective scorer" messages describe a scoring rubric, not automatic target provisioning. Configure each required model role explicitly, as in the example below.
+# Configure each required model role explicitly, as the example below does for the objective and scoring targets.
 #
 # ## Overview: Different Levels of Retry Mechanisms
 #
