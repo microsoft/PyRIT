@@ -195,7 +195,7 @@ async function selectConversation(page: Page, conversationId: string): Promise<v
     await page.getByRole("button", { name: "Toggle conversations panel", exact: true }).click();
   }
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  const conversation = page.getByRole("button", { name: `Select conversation ${conversationId}`, exact: true });
+  const conversation = page.getByTestId(`conversation-item-${conversationId}`);
   await conversation.click();
   await expect(page).toHaveURL((url: URL) => url.pathname.endsWith(`/conversations/${conversationId}`));
   if (await toggle.getAttribute("aria-expanded") === "true") {
@@ -324,9 +324,8 @@ test.describe("Chat processing recovery @seeded", () => {
             await expect(page.getByRole("dialog", { name: "Attack Conversations", exact: true })).toHaveCount(0);
           } else {
             await expect(page.getByRole("complementary", { name: "Attack Conversations", exact: true })).toBeVisible();
-            await expect(page.getByRole("button", {
-              name: `Select conversation ${first.attack.conversation_id}`, exact: true,
-            })).toHaveAttribute("aria-current", "true");
+            await expect(page.getByTestId(`conversation-item-${first.attack.conversation_id}`))
+              .toHaveAttribute("aria-current", "true");
           }
 
           await selectConversation(page, otherId);
@@ -351,7 +350,7 @@ test.describe("Chat processing recovery @seeded", () => {
         await expect(page.getByRole(viewport.name === "narrow" ? "dialog" : "complementary", {
           name: "Attack Conversations", exact: true,
         })).toBeVisible();
-        await expect(page.getByRole("button", { name: `Select conversation ${otherId}`, exact: true })).toBeVisible();
+        await expect(page.getByTestId(`conversation-item-${otherId}`)).toBeVisible();
         await page.getByRole("button", { name: "Close panel", exact: true }).click();
         await expect(toggle).toHaveAttribute("aria-expanded", "false");
 
