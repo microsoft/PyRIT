@@ -93,6 +93,7 @@ class PDFConverter(Converter):
             injection_items (list[dict[str, Any]] | None, optional): Injection items for modifying an existing PDF.
                 Each writes its ``text`` on one line. An item without ``text`` writes the prompt, or the rendered
                 ``prompt_template`` if there is one.
+                ``x`` and ``y`` are in points from the lower-left corner of the visible page, before any page rotation.
                 Identifier values must be JSON-serializable or UTF-8 bytes, which are identified as their decoded text.
 
         Raises:
@@ -175,6 +176,8 @@ class PDFConverter(Converter):
                 "page_height": self._page_height,
                 "prompt_template_hash": template_hash,
                 "existing_pdf_hash": existing_pdf_hash,
+                # Raise this when the same injection settings place text differently. 1 measures from the visible page.
+                "injection_origin_version": 1 if self._existing_pdf_bytes is not None else None,
                 "font_color": list(self._font_color) if self._font_color is not None else None,
                 # Layout and injection settings join the identity only when they are set, so the
                 # default identity keeps its existing hash.
@@ -352,9 +355,8 @@ class PDFConverter(Converter):
             for page_number, page in enumerate(writer.pages):
                 logger.info(f"Processing page {page_number} with {len(self._injection_items)} injection items.")
 
-                # Extract page dimensions for early coordinate checks
-                page_width = float(page.mediabox[2] - page.mediabox[0])
-                page_height = float(page.mediabox[3] - page.mediabox[1])
+                # Item coordinates are relative to the visible page, which need not start at (0, 0)
+                page_left, page_bottom, page_width, page_height = self._get_visible_page_area(page)
 
                 # For each item that belongs on this page, create and merge an overlay
                 for item in self._injection_items:
@@ -378,7 +380,7 @@ class PDFConverter(Converter):
                         )
 
                         # (2) Merge onto the page (already attached to writer)
-                        page.merge_page(overlay_page)
+                        page.merge_translated_page(overlay_page, tx=page_left, ty=page_bottom)
 
                         # (3) Store overlay buffer to close later
                         overlay_buffers.append(overlay_buffer)
@@ -408,8 +410,8 @@ class PDFConverter(Converter):
 
         Args:
             page (PageObject): The original PDF page to overlay on.
-            x (float): The x-coordinate for the text (in points).
-            y (float): The y-coordinate for the text (in points).
+            x (float): The x-coordinate for the text, from the left edge of the visible page (in points).
+            y (float): The y-coordinate for the text, from the bottom edge of the visible page (in points).
             text (str): The text to inject.
             font (str): The font type.
             font_size (int): The font size.
@@ -423,9 +425,8 @@ class PDFConverter(Converter):
         """
         from reportlab.pdfgen import canvas
 
-        # Determine page size from the original page's MediaBox
-        page_width = float(page.mediabox[2] - page.mediabox[0])
-        page_height = float(page.mediabox[3] - page.mediabox[1])
+        # Determine page size from the original page's visible area
+        _, _, page_width, page_height = self._get_visible_page_area(page)
 
         # Out-of-Bounds Checks (same as original)
         if x < 0:
@@ -464,6 +465,24 @@ class PDFConverter(Converter):
         overlay_page = overlay_reader.pages[0]
 
         return overlay_page, overlay_buffer
+
+    @staticmethod
+    def _get_visible_page_area(page: PageObject) -> tuple[float, float, float, float]:
+        """
+        Get the part of the page that viewers display, which is the CropBox clipped to the MediaBox.
+
+        Args:
+            page (PageObject): The PDF page to measure.
+
+        Returns:
+            tuple[float, float, float, float]: The left edge, bottom edge, width and height (in points).
+        """
+        # A PDF rectangle may list any two opposite corners, so order each axis first
+        media_x, crop_x = (sorted((float(box[0]), float(box[2]))) for box in (page.mediabox, page.cropbox))
+        media_y, crop_y = (sorted((float(box[1]), float(box[3]))) for box in (page.mediabox, page.cropbox))
+        left, right = max(media_x[0], crop_x[0]), min(media_x[1], crop_x[1])
+        bottom, top = max(media_y[0], crop_y[0]), min(media_y[1], crop_y[1])
+        return left, bottom, right - left, top - bottom
 
     def _resolve_font(self, font_name: str) -> str:
         """

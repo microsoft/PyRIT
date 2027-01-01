@@ -11,7 +11,8 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pypdf import PageObject, PdfReader
+from pypdf import PageObject, PdfReader, PdfWriter
+from pypdf.generic import RectangleObject
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
@@ -318,6 +319,7 @@ def dummy_page():
     """
     page = MagicMock(spec=PageObject)
     page.mediabox = [0, 0, 595, 842]
+    page.cropbox = [0, 0, 595, 842]
     return page
 
 
@@ -670,6 +672,75 @@ async def test_convert_async_injected_text_color_async(
     assert expected in _page_fill_colors(Path(result.output_text))[0]
 
 
+def _write_pdf_with_page_boxes(
+    path: Path,
+    *,
+    media_box: tuple[int, int, int, int],
+    crop_box: tuple[int, int, int, int] | None = None,
+) -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page.mediabox = RectangleObject(media_box)
+    if crop_box is not None:
+        page.cropbox = RectangleObject(crop_box)
+    writer.write(path)
+
+
+def _injected_text_origin(pdf_path: Path) -> tuple[float, float]:
+    """Return where the injected text starts, in the page's own coordinate system."""
+    origins = []
+
+    def _record_origin(text: str, cm: list[float], tm: list[float], _font: Any, _size: float) -> None:
+        if "Injected Text" in text:
+            origins.append((tm[4] * cm[0] + cm[4], tm[5] * cm[3] + cm[5]))
+
+    PdfReader(pdf_path).pages[0].extract_text(visitor_text=_record_origin)
+    assert len(origins) == 1
+    return origins[0]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("media_box", "crop_box", "expected_origin"),
+    [
+        pytest.param((0, 0, 612, 792), None, (10, 20), id="origin-at-zero"),
+        pytest.param((100, 200, 512, 692), None, (110, 220), id="offset-media-box"),
+        pytest.param((-100, -50, 512, 692), None, (-90, -30), id="negative-media-box"),
+        pytest.param((0, 0, 612, 792), (100, 200, 512, 692), (110, 220), id="crop-box"),
+        pytest.param((50, 60, 612, 792), (0, 0, 700, 800), (60, 80), id="crop-box-larger-than-media-box"),
+        pytest.param((0, 0, 612, 792), (512, 692, 100, 200), (110, 220), id="crop-box-swapped-corners"),
+    ],
+)
+async def test_convert_async_injects_relative_to_visible_page_async(
+    *,
+    tmp_path: Path,
+    media_box: tuple[int, int, int, int],
+    crop_box: tuple[int, int, int, int] | None,
+    expected_origin: tuple[int, int],
+) -> None:
+    pdf_path = tmp_path / "boxes.pdf"
+    _write_pdf_with_page_boxes(pdf_path, media_box=media_box, crop_box=crop_box)
+    converter = PDFConverter(
+        existing_pdf=pdf_path, injection_items=[{"page": 0, "x": 10, "y": 20, "text": "Injected Text"}]
+    )
+
+    result = await converter.convert_async(prompt="")
+
+    assert _injected_text_origin(Path(result.output_text)) == pytest.approx(expected_origin)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_convert_async_rejects_coordinates_outside_crop_box_async(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "cropped.pdf"
+    _write_pdf_with_page_boxes(pdf_path, media_box=(0, 0, 612, 792), crop_box=(100, 200, 512, 692))
+    converter = PDFConverter(
+        existing_pdf=pdf_path, injection_items=[{"page": 0, "x": 500, "y": 20, "text": "Injected Text"}]
+    )
+
+    with pytest.raises(ValueError, match="out of bounds for page 0"):
+        await converter.convert_async(prompt="")
+
+
 @pytest.mark.usefixtures("patch_central_database")
 def test_identifier_distinguishes_font_color() -> None:
     default = PDFConverter().get_identifier()
@@ -713,6 +784,12 @@ def test_identifier_distinguishes_injection_items(mock_pdf_path: Path) -> None:
     instances.register(first)
     instances.register(second)
     assert instances.get(second.get_identifier().unique_name) is second
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_identifier_records_injection_origin_version_only_with_existing_pdf(mock_pdf_path: Path) -> None:
+    assert PDFConverter(existing_pdf=mock_pdf_path).get_identifier().params["injection_origin_version"] == 1
+    assert "injection_origin_version" not in PDFConverter().get_identifier().params
 
 
 @pytest.mark.usefixtures("patch_central_database")
