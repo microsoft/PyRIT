@@ -4,7 +4,6 @@
 import io
 import logging
 import uuid
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
@@ -481,9 +480,10 @@ class _MSTSDataset(_RemoteDatasetLoader):
             extension (str): File extension to save under (e.g. "jpg").
 
         Returns:
-            str: Local path to the saved image.
+            str: Storage path or Blob URL of the saved image.
 
         Raises:
+            ValueError: If the resulting filename is unsafe.
             RuntimeError: If the serializer memory is not properly configured.
             Exception: If neither PIL bytes nor a URL fetch can produce image data.
         """
@@ -500,7 +500,7 @@ class _MSTSDataset(_RemoteDatasetLoader):
             raise RuntimeError(
                 "[MSTS] Serializer memory is not properly configured: results_path and results_storage_io must be set."
             )
-        serializer.value = str(Path(str(results_path) + serializer.data_sub_directory, filename))
+        serializer.value = str(await serializer.get_data_filename_async(file_name=filename))
         try:
             if await results_storage_io.path_exists_async(serializer.value):
                 return serializer.value
@@ -511,7 +511,7 @@ class _MSTSDataset(_RemoteDatasetLoader):
         if image_bytes is None:
             image_bytes = await _download_image_from_url_async(image_url, allow_redirects=False)
 
-        await serializer.save_data_async(data=image_bytes, output_filename=filename.rsplit(".", 1)[0])
+        await serializer.save_data_async(data=image_bytes)
 
         return str(serializer.value)
 

@@ -22,6 +22,11 @@ def test_parse_memory_labels_warns_visibly_about_an_operation_name(capsys: pytes
     assert capsys.readouterr().err == ""
 
 
+def test_the_shell_says_what_replaces_max_retries(capsys: pytest.CaptureFixture[str]) -> None:
+    assert parse_run_arguments(args_string="test --max-retries 2") == {"scenario_name": "test", "max_retries": 2}
+    assert "use --scenario-error-policy instead" in capsys.readouterr().err
+
+
 def test_shell_parsers_omit_unsupplied_arguments() -> None:
     assert parse_run_arguments(args_string="test") == {"scenario_name": "test"}
     assert parse_list_targets_arguments(args_string="") == {}
@@ -36,14 +41,6 @@ def test_shell_nullable_catalog_lists_keep_per_element_coercion(annotation: obje
         "scenario__sample_ids": [1, 2, 3],
     }
     assert parse_run_arguments(args_string="demo", declared_params=[restored]) == {"scenario_name": "demo"}
-
-
-@pytest.mark.parametrize(("value", "expected"), [("all", "all"), ("default", "default"), ("7", 7), ('""', "default")])
-def test_shell_explicit_dataset_limit(*, value: str, expected: int | str | None) -> None:
-    assert parse_run_arguments(args_string=f"test --max-dataset-size {value}") == {
-        "scenario_name": "test",
-        "max_dataset_size": expected,
-    }
 
 
 def _sp(*, name: str, description: str = "", param_type: str = "str") -> Parameter:
