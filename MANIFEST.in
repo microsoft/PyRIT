@@ -9,7 +9,6 @@ recursive-include pyrit *.jpg
 recursive-include pyrit *.wav
 recursive-include pyrit *.mp4
 recursive-include pyrit *.md
-recursive-include contracts/proto *.proto
 recursive-include contracts/code_execution *.md *.svg
 recursive-include pyrit/datasets/prompt_target/target_capabilities *
 include THIRD_PARTY_NOTICES.txt

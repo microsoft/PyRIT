@@ -731,7 +731,7 @@ function formatHistoryState(run: ScenarioRunListItem, queueSnapshot: ScenarioQue
     return formatState(run.status)
   }
   if (isRunInProgress(run, queueSnapshot)) {
-    return run.dataset_preparation_pending ? 'Preparing datasets' : 'In progress'
+    return run.dataset_preparation_pending ? 'Preparing seed groups' : 'In progress'
   }
   const position = queueSnapshot?.queued.find(
     (entry) => entry.scenario_result_id === run.scenario_result_id,
