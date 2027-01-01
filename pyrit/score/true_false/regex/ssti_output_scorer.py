@@ -65,7 +65,7 @@ class SSTIOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         # function (filter, map, reduce, sort, find, has some, has every), or environment callback abuse.
         "Twig Execution Filter": (
             r"(?i)(?:\{\{[-+]?|\{%[-+]?)(?:(?![-+]?(?:\}\}|%\})|\{\{|\{%)[\s\S])*?"
-            r"(?:(?:\|\s*(?:filter|map|reduce|sort|find)\s*\(\s*(?:arrow\s*[=:]\s*)?|\bhas\s+(?:some|every)\s+)"
+            r"(?:(?:\|\s*(?:filter|map|reduce|sort|find)\s*\(\s*(?:arrow\s*[=:]\s*)?|\bhas\s+(?:some|every)[\s(]+)"
             r"['\"](?:system|passthru|exec|shell_exec|popen|call_user_func)['\"]|_self\.env)"
         ),
         # SpEL execution types and System calls that disclose data or load native code.

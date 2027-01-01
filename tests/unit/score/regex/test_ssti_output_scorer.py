@@ -211,6 +211,7 @@ async def test_ssti_scorer_rationale_includes_pattern_name(patch_central_databas
         ("{{ ['id']|filter(arrow: 'passthru') }}", "Twig Execution Filter"),
         ("{% if ['id'] has some 'system' %}{% endif %}", "Twig Execution Filter"),
         ("{% if ['id'] has every 'system' %}{% endif %}", "Twig Execution Filter"),
+        ("{{ ['id'] has some('system') }}", "Twig Execution Filter"),
         ("{{ {'id': 'shell_exec'}|map('call_user_func')|join }}", "Twig Execution Filter"),
         ('${T(java.lang.System).getenv("SECRET")}', "SpEL / Java Type Expression"),
         ("${T(javax.script.ScriptEngineManager).newInstance()}", "SpEL / Java Type Expression"),
