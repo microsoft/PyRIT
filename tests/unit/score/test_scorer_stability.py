@@ -735,16 +735,15 @@ class TestEvaluatorConstruction:
             ({}, {"model": "gpt-4.1-mini"}),
             ({}, {"model": "gpt-4o-mini", "temperature": 1.0}),
             ({"model": "gpt-4o-mini"}, {}),
-            ({}, None),
         ],
-        ids=["other model", "other temperature", "swapped", "default"],
+        ids=["other model", "other temperature", "swapped"],
     )
     def test_presentation_with_other_expansion_settings_is_rejected(
-        self, judge: dict[str, Any], expansion: dict[str, Any] | None, wrapped: bool
+        self, judge: dict[str, Any], expansion: dict[str, Any], wrapped: bool
     ) -> None:
         presentation = CyberSecEvalMitreScorer(
             chat_target=_model_target(**judge),
-            expansion_target=None if expansion is None else _model_target(**expansion),
+            expansion_target=_model_target(**expansion),
             judge_prompt_template="Judge this:\n{{ expansion }}",
         )
 
@@ -754,6 +753,15 @@ class TestEvaluatorConstruction:
                     chat_target=_model_target(), expansion_target=_model_target(model="gpt-4o-mini")
                 ),
                 other=TrueFalseInverterScorer(scorer=presentation) if wrapped else presentation,
+            )
+
+    def test_presentation_leaving_out_an_expansion_target_like_the_judge_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="'default' uses different judge settings.*Pass the same targets"):
+            _evaluator(
+                reference=CyberSecEvalMitreScorer(
+                    chat_target=_model_target(), expansion_target=_model_target(endpoint="b")
+                ),
+                default=CyberSecEvalMitreScorer(chat_target=_model_target()),
             )
 
     def test_presentation_with_the_expansion_model_on_another_endpoint_is_accepted(self) -> None:

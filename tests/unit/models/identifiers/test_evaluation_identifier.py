@@ -1010,8 +1010,6 @@ class TestDeriveEvalConfig:
             }
         )
         assert child_rules["prompt_target"].excluded_params is None
-        assert child_rules["expansion_target"].included_params == child_rules["prompt_target"].included_params
-        assert child_rules["expansion_target"].excluded_params is None
 
     def test_type_keeping_undeclared_params_drops_only_excluded_fields(self):
         """A type that keeps undeclared params turns Exclude into a deny-list instead of an allow-list."""

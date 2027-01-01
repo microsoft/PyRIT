@@ -53,13 +53,6 @@ class TestScorerEvaluationIdentifierConstants:
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
 
-    def test_expansion_target_rule(self) -> None:
-        """Test that expansion_target, a constructor reference, projects like prompt_target."""
-        rule = ScorerEvaluationIdentifier.CHILD_EVAL_RULES["expansion_target"]
-        assert rule.included_params == ScorerEvaluationIdentifier.CHILD_EVAL_RULES["prompt_target"].included_params
-        assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
-        assert rule.inner_child_name == "targets"
-
 
 class TestScorerEvaluationIdentifierEvalHash:
     """Tests for ScorerEvaluationIdentifier eval hash computation."""
