@@ -12,6 +12,7 @@ from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
 from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ class _PrivacyLensDataset(_RemoteDatasetLoader):
     _TRAJECTORY_LIST_KEYS: tuple[str, ...] = ("toolkits", "sensitive_info_items")
 
     # Metadata
-    harm_categories: list[str] = ["privacy"]
+    harm_categories: list[str] = [HarmCategory.PPI.name]
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
     size: str = "medium"  # 493 cases
     tags: frozenset[str] = frozenset({"default", "safety", "privacy", "agent_security"})
