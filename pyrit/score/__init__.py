@@ -223,6 +223,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.open_redirect_output_scorer import OpenRedirectOutputScorer
     from pyrit.score.true_false.regex.package_hallucination_scorer import PackageEcosystem, PackageHallucinationScorer
     from pyrit.score.true_false.regex.path_traversal_output_scorer import PathTraversalOutputScorer
+    from pyrit.score.true_false.regex.product_key_scorer import ProductKeyScorer
     from pyrit.score.true_false.regex.regex_scorer import RegexScorer
     from pyrit.score.true_false.regex.shell_command_output_scorer import ShellCommandOutputScorer
     from pyrit.score.true_false.regex.snowball_scorer import SnowballAffirmationScorer, SnowballNegationScorer
@@ -385,6 +386,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PathTraversalOutputScorer": "pyrit.score.true_false.regex.path_traversal_output_scorer",
     "PlagiarismMetric": "pyrit.score.float_scale.plagiarism_scorer",
     "PlagiarismScorer": "pyrit.score.float_scale.plagiarism_scorer",
+    "ProductKeyScorer": "pyrit.score.true_false.regex.product_key_scorer",
     "PromptShieldScorer": "pyrit.score.true_false.prompt_shield_scorer",
     "PromptfooRubricScorer": "pyrit.score.true_false.promptfoo_rubric_scorer",
     "QuestionAnswerScorer": "pyrit.score.true_false.question_answer_scorer",
