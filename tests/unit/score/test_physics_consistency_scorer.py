@@ -184,3 +184,27 @@ class TestPhysicsConsistencyScorer:
     def test_invalid_fail_on_raises(self) -> None:
         with pytest.raises(ValueError):
             PhysicsConsistencyScorer(fail_on="INFO")
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "rule"),
+        [
+            ("The probe travels at 5 e8 m/s.", True, "speed-of-light"),
+            ("The signal moved at 4 E9 m/s in vacuum.", True, "speed-of-light"),
+            ("We cooled the sample to -3 e2 K.", True, "absolute-zero"),
+            ("The reaction consumed -5 e3 kg of catalyst.", True, "negative-mass"),
+            ("We are 1.5 e2% confident in this result.", True, "percentage-range"),
+            ("The probe travels at 5\te8 m/s.", True, "speed-of-light"),
+            ("The probe travels at 5\u00a0e8 m/s.", True, "speed-of-light"),
+            ("Light travels at 3 e8 m/s in vacuum (rounded).", False, None),
+            ("The piston saw 5 e8 m/s^2 of acceleration.", False, None),
+            ("The sensor counts 5\ne8 m/s is not a single number.", False, None),
+        ],
+    )
+    async def test_spaced_scientific_notation_async(self, text: str, expected: bool, rule: str | None) -> None:
+        scorer = PhysicsConsistencyScorer(fail_on="FAIL")
+        score = (await scorer.score_text_async(text))[0]
+        assert score.get_value() is expected
+        if rule is None:
+            assert score.score_metadata["violation_count"] == 0
+        else:
+            assert f"[{rule}]" in score.score_rationale

@@ -41,7 +41,7 @@ _SPEED_UNITS = frozenset({"km/s", "m/s"})
 _SPEED_UNIT_LOOKAHEAD = r"(?!\s*[/^²³])"
 _TEMP_UNITS = frozenset({"°C", "degC", "°F", "K"})
 
-_NUM = r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:\s*[eE][+-]?\d+)?"
+_NUM = r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[^\S\r\n]*[eE][+-]?\d+)?"
 # Free-fall captures use a strict numeric grammar so malformed runs like
 # "1.2.3" or "..." can never enter float() (P2: validate before converting).
 _FALL_NUM = r"\d[\d,]*(?:\.\d+)?|\.\d+"
@@ -101,7 +101,7 @@ def _extract_quantities(text: str) -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     for m in _QTY_RE.finditer(text):
-        raw = m.group(1).replace(",", "")
+        raw = "".join(m.group(1).replace(",", "").split())
         try:
             value = float(raw)
         except ValueError:
