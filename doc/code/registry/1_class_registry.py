@@ -14,16 +14,14 @@
 # Use `get_class_names()` to see what's available, or `get_all_registered_class_metadata()` for detailed information.
 
 # %%
+from pyrit.datasets import load_datasets_async
 from pyrit.registry import ScenarioRegistry
+from pyrit.scenario import ScenarioRunner
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
-from pyrit.setup.initializers import LoadDefaultDatasets, TechniqueInitializer
+from pyrit.setup.initializers import TechniqueInitializer
 
-dataset_initializer = LoadDefaultDatasets()
-dataset_initializer.set_params_from_args(args={"dataset_names": ["garak_slur_terms_en", "garak_web_html_js"]})
-await initialize_pyrit_async(
-    memory_db_type=IN_MEMORY,
-    initializers=[TechniqueInitializer(), dataset_initializer],
-)  # type: ignore
+await initialize_pyrit_async(memory_db_type=IN_MEMORY, initializers=[TechniqueInitializer()])  # type: ignore
+await load_datasets_async(names=["garak_encoding_slur_terms_en", "garak_encoding_web_html_js"])  # type: ignore
 
 registry = ScenarioRegistry.get_registry_singleton()
 
@@ -62,9 +60,10 @@ target = OpenAIChatTarget()
 encoding_class = registry.get_class("garak.encoding")
 scenario = encoding_class()  # type: ignore
 
-# Set the objective target, then initialize
+# Set the objective target, then prepare the run
 scenario.set_params_from_args(args={"objective_target": target})  # type: ignore
-await scenario.initialize_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+await runner.prepare_async()  # type: ignore
 
 # Option 2: Use create_instance() shortcut
 # scenario = registry.create_instance("garak.encoding", objective_target=my_target, ...)

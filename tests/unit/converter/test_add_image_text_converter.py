@@ -123,6 +123,24 @@ async def test_add_image_text_converter_convert_async(
     assert os.path.exists(converted_image.output_text)
 
 
+@pytest.mark.parametrize(
+    ("image_format", "expected_suffix"),
+    [("JPEG", ".jpg"), ("WEBP", ".webp"), ("GIF", ".gif")],
+)
+async def test_add_image_text_converter_keeps_output_extension(
+    tmp_path, patch_central_database, image_format, expected_suffix
+) -> None:
+    image_path = tmp_path / f"input.{image_format.lower()}"
+    Image.new("RGB", (100, 100), color=(125, 125, 125)).save(image_path, format=image_format)
+    converter = AddImageTextConverter(img_to_add=image_path)
+
+    converted_image = await converter.convert_async(prompt="Sample Text!", input_type="text")
+
+    assert Path(converted_image.output_text).suffix == expected_suffix
+    with Image.open(converted_image.output_text) as output_img:
+        assert output_img.format == image_format
+
+
 def test_text_image_converter_input_supported(image_text_converter_sample_image):
     converter = AddImageTextConverter(img_to_add=image_text_converter_sample_image)
     assert converter.input_supported("image_path") is False

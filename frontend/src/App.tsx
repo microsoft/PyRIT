@@ -31,6 +31,7 @@ import FeedbackDialogLoading from './components/Feedback/FeedbackDialogLoading'
 import { useAttackTargetResolution } from './hooks/useAttackTargetResolution'
 import { useAuthConfig } from './auth/AuthConfigContext'
 import { useTargetPreferences } from './hooks/useTargetPreferences'
+import { RegisteredTargetsContext } from './hooks/useReadinessCheck'
 import { useTargetRegistry } from './hooks/useTargetRegistry'
 import { useTargetCapabilityDetection } from './hooks/useTargetCapabilityDetection'
 import { useOperationSelection } from './hooks/useOperationSelection'
@@ -210,6 +211,8 @@ interface LoadedAttack {
   mainConversationId: string | null
   labels: Record<string, string> | null
   operator: string | null
+  operationId: string | null
+  operationName: string | null
   target: TargetInfo | null
   targetUnbound?: boolean
   createdTarget?: TargetInstance
@@ -242,6 +245,8 @@ function savedAttackFields(attack: AttackMetadata): SavedAttackFields {
     mainConversationId: attack.conversation_id,
     labels: attack.labels,
     operator: attack.operator ?? null,
+    operationId: attack.operation_id ?? null,
+    operationName: attack.operation_name ?? null,
     target: attack.target ?? null,
     targetUnbound: attack.target_unbound === true,
     relatedConversationCount: attack.related_conversation_count,
@@ -348,13 +353,16 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   }
   const capabilityDetection = useTargetCapabilityDetection({
     generation,
-    onTargetDetected: (updated, previous) => {
+    onTargetDetected: (updated, previous, requested) => {
       registry.rememberTarget(updated)
-      if (sameTarget(targetDefaults.adversarialTarget, previous)) {
+      // Startup's detections must not change what the user saved.
+      if (requested && sameTarget(targetDefaults.adversarialTarget, previous)) {
         targetDefaults.setDefault('adversarial', updated.capabilities?.supports_multi_turn ? updated : null)
       }
     },
   })
+  const { follow: followDetections } = capabilityDetection
+  useEffect(() => { followDetections(registry.targets) }, [followDetections, registry.targets])
 
   // The URL is the source of truth for which attack/conversation is open.
   const conversationMatch = matchPath(
@@ -608,6 +616,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       mainConversationId: null,
       labels: null,
       operator: null,
+      operationId: null,
+      operationName: null,
       target: null,
       knownConversationIds: [],
       relatedConversationCount: 0,
@@ -640,7 +650,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           if (toApiError(savedCause).status !== 404) throw savedCause
         }
         return {
-          mainConversationId: null, labels: {}, operator: null, target: null,
+          mainConversationId: null, labels: {}, operator: null, operationId: null, operationName: null, target: null,
           knownConversationIds: records.map((record: ScenarioActiveConversation) => record.conversation_id),
           relatedConversationCount: Math.max(0, records.length - 1), objective: selected.objective,
           outcome: 'undetermined', automatedScore: null, humanScore: null, lastResponseMessagePieceId: null,
@@ -671,6 +681,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           mainConversationId: null,
           labels: null,
           operator: null,
+          operationId: null,
+          operationName: null,
           target: null,
           knownConversationIds: [],
           relatedConversationCount: 0,
@@ -892,6 +904,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       // New attack uses the current user's labels, so it is never operator-locked.
       labels: null,
       operator: null,
+      operationId: null,
+      operationName: null,
       target,
       targetUnbound: createdTarget === null,
       ...(createdTarget ? { createdTarget } : {}),
@@ -925,6 +939,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       current && current.id === attack.attack_result_id
         ? {
             ...current,
+            labels: attack.labels,
+            operator: attack.operator ?? null,
+            operationId: attack.operation_id ?? null,
+            operationName: attack.operation_name ?? null,
             target: attack.target ?? null,
             targetUnbound: attack.target_unbound === true,
             targetSource: 'persisted',
@@ -1036,6 +1054,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       newActivityBlockedReason={operationBlockedReason}
       onNavigate={handleNavigate}
       attackOperator={readyAttack ? readyAttack.operator : null}
+      attackLabels={readyAttack ? readyAttack.labels : null}
+      attackOperationId={readyAttack ? readyAttack.operationId : null}
+      attackOperationName={readyAttack ? readyAttack.operationName : null}
       attackTarget={readyAttack ? readyAttack.target : null}
       targetResolutionStatus={targetResolutionStatus}
       onRetryTargetResolution={retryTargetResolution}
@@ -1157,7 +1178,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               && !targetDefaults.adversarialTarget && (
               <MessageBar intent="warning">
                 <MessageBarBody>
-                  The saved default adversarial target is unavailable or has changed. Select a new default in the registry.
+                  {resolveTargetReference(targetDefaults.preferences.adversarial, registry.targets)
+                    ? "The saved default adversarial target doesn't support multi-turn conversations."
+                    : 'The saved default adversarial target is unavailable or has changed.'}
+                  {' '}Select a new default in the registry.
                   <Button appearance="subtle" onClick={() => setDefaultTarget('adversarial', null)}>
                     Clear adversarial default
                   </Button>
@@ -1169,6 +1193,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 currentView lags behind the URL (the tour reads it to decide where to go).
                 The boundary keeps a failed screen inside the shell, so navigation still works. */}
             <ScreenLoadingProvider track={initialScreenShown ? null : trackScreenLoading}>
+            <RegisteredTargetsContext.Provider value={registry.targets}>
             <ErrorBoundary variant="section" resetKeys={[screenKey(location.pathname)]}>
             <Suspense key={screenKey(location.pathname)} fallback={<ScreenLoading />}>
             <Routes>
@@ -1341,6 +1366,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             <ScreenCommitted onCommit={markScreenCommitted} />
             </Suspense>
             </ErrorBoundary>
+            </RegisteredTargetsContext.Provider>
             </ScreenLoadingProvider>
           </MainLayout>
           {feedbackOpen && (

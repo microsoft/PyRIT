@@ -14,9 +14,8 @@ logic so individual loaders only need to construct the appropriate filename.
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
-from pyrit.common.net_utility import make_request_and_raise_if_error_async
+from pyrit.common._image_url_downloader import _download_image_from_url_async
 from pyrit.memory import data_serializer_factory
 
 logger = logging.getLogger(__name__)
@@ -35,12 +34,8 @@ async def fetch_and_cache_image_async(
     """
     Fetch (or accept) image bytes and cache them under ``seed-prompt-entries``.
 
-    The cached path is constructed deterministically from the configured
-    ``results_path`` plus the serializer's ``data_sub_directory`` plus
-    ``filename``, normalized through ``pathlib.Path`` so the same on-disk
-    location is produced on Windows and POSIX. If a file already exists at
-    that path, the path is returned immediately without performing the network
-    fetch or rewriting bytes.
+    The serializer reserves the same storage path for lookup and writing.
+    Cache hits skip both the network fetch and the write.
 
     Exactly one of ``image_url`` or ``image_bytes`` must be provided. When
     ``image_bytes`` is supplied, the network is never contacted regardless of
@@ -59,20 +54,21 @@ async def fetch_and_cache_image_async(
             recognizable per-loader.
         request_headers (Mapping[str, str] | None): Optional HTTP headers to
             send with the request (only used when fetching from ``image_url``).
-        request_timeout (float | None): Optional request timeout in seconds.
-        follow_redirects (bool): Whether the HTTP client should follow
-            redirects. Defaults to ``False``.
+        request_timeout (float | None): Optional total request timeout in seconds.
+        follow_redirects (bool): Whether to follow redirects. Every hop is
+            restricted to publicly routable addresses. Defaults to ``False``.
 
     Returns:
-        str: Local path to the cached image.
+        str: Storage path or Blob URL of the cached image.
 
     Raises:
-        ValueError: If neither ``image_url`` nor ``image_bytes`` is provided.
+        ValueError: If the filename is unsafe or neither ``image_url`` nor ``image_bytes`` is provided.
         RuntimeError: If the serializer's underlying memory is not properly
-            configured (``results_path`` or ``results_storage_io`` missing).
-        Exception: Any error raised by the underlying HTTP fetch or by
-            ``serializer.save_data_async`` is propagated so callers can catch and
-            skip individual rows.
+            configured (``results_path`` or ``results_storage_io`` missing), or
+            the download fails, targets a non-public address, or exceeds the
+            size limit.
+        Exception: Any error raised by ``serializer.save_data_async`` is
+            propagated so callers can catch and skip individual rows.
     """
     if image_bytes is None and not image_url:
         raise ValueError("fetch_and_cache_image_async requires either image_url or image_bytes")
@@ -93,8 +89,7 @@ async def fetch_and_cache_image_async(
             "results_path and results_storage_io must be set."
         )
 
-    sub_directory = serializer.data_sub_directory.lstrip("/\\")
-    serializer.value = str(Path(results_path) / sub_directory / filename)
+    serializer.value = str(await serializer.get_data_filename_async(file_name=filename))
 
     try:
         if await results_storage_io.path_exists_async(serializer.value):
@@ -105,19 +100,13 @@ async def fetch_and_cache_image_async(
     if image_bytes is None:
         # image_url is guaranteed non-empty by the validation above when image_bytes is None.
         assert image_url is not None
-        httpx_kwargs: dict[str, Any] = {"follow_redirects": follow_redirects}
-        if request_timeout is not None:
-            httpx_kwargs["timeout"] = request_timeout
-
-        headers_dict = dict(request_headers) if request_headers is not None else None
-        response = await make_request_and_raise_if_error_async(
-            endpoint_uri=image_url,
-            method="GET",
-            headers=headers_dict,
-            **httpx_kwargs,
+        image_bytes = await _download_image_from_url_async(
+            image_url,
+            headers=request_headers,
+            timeout_seconds=request_timeout,
+            allow_redirects=follow_redirects,
         )
-        image_bytes = response.content
 
-    await serializer.save_data_async(data=image_bytes, output_filename=Path(filename).stem)
+    await serializer.save_data_async(data=image_bytes)
 
     return str(serializer.value)

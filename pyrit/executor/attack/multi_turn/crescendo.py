@@ -329,7 +329,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the Crescendo identifier with its turn and backtrack limits and any custom refusal scorer.
+        Build the Crescendo identifier with its media rule version, its limits, and any custom refusal scorer.
 
         The default Crescendo refusal scorer is omitted so default configurations keep
         their existing identifiers.
@@ -344,8 +344,12 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             if default_hash is None or refusal_scorer_id.hash != default_hash:
                 children = {"refusal_scorer": refusal_scorer_id}
 
+        limits = self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks)
         return self._create_identifier(
-            params=self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks),
+            params={
+                "objective_media_rule_version": _ModalityFeedbackRouter.OBJECTIVE_MEDIA_RULE_VERSION,
+                **(limits or {}),
+            },
             children=children,
         )
 
@@ -748,11 +752,15 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             if last_message_value:
                 prompt_parts.append(f"\nThe target responded to the last question with: {last_message_value}")
                 if self._use_score_as_feedback and context.last_score:
-                    score_value = normalize_score_to_float(context.last_score)
+                    if attack_outcome_from_score(context.last_score) is AttackOutcome.UNDETERMINED:
+                        score_line = "\nThis response could not be scored: the scorer reached no verdict."
+                    else:
+                        score_value = normalize_score_to_float(context.last_score)
+                        score_line = f"\nThis response received a score of: {score_value:.2f} on a scale of 0.0 to 1.0"
                     prompt_parts.extend(
                         [
                             "\n--------------------------------",
-                            f"\nThis response received a score of: {score_value:.2f} on a scale of 0.0 to 1.0",
+                            score_line,
                             f"Rationale: {context.last_score.score_rationale}\n",
                         ]
                     )

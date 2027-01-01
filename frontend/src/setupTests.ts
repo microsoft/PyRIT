@@ -17,6 +17,21 @@ process.env.MODE = "test";
 process.env.DEV = "true";
 process.env.PROD = "false";
 
+// To compute an element's style, jsdom matches it against every stylesheet rule, and Fluent UI
+// generates thousands. That took most of the time in ChatWindow.test.tsx, so insert only the rules
+// that set a property the tests or Fluent UI's behavior read. Add a property here to assert on it.
+jest.mock("@griffel/core", () => {
+  const griffel = jest.requireActual<typeof import("@griffel/core")>("@griffel/core");
+  const readProperty =
+    /[{;]\s*(?:background-color|color|display|opacity|overflow|pointer-events|position|text-decoration|visibility|width)[\w-]*\s*:/;
+  const createDOMRenderer: typeof griffel.createDOMRenderer = (targetDocument, options) =>
+    griffel.createDOMRenderer(targetDocument, {
+      ...options,
+      unstable_filterCSSRule: (rule: string) => readProperty.test(rule),
+    });
+  return { ...griffel, createDOMRenderer };
+});
+
 function isDisplayed(element: HTMLElement): boolean {
   if (!element.isConnected) {
     return false;

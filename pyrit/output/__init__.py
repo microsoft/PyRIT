@@ -12,6 +12,8 @@ This module provides:
 - **Convenience functions** (e.g., ``output_attack_async``)
 - **Finding reports**: ``build_finding_selection_async`` gathers an Operation's findings, and ``build_finding_report``
   lays them out for a printer
+- **Work-item publishers** (`WorkItemPublisher`), which create one item per finding in a tracker, with a shared
+  `WorkItemFieldMap`, such as `AzureDevOpsWorkItemPublisher`; whole documents go through sinks
 
 File names indicate output format (pretty.py = ANSI-colored, markdown.py = Markdown).
 Abstract methods inside each printer determine the data source (memory, REST, fixtures).
@@ -43,8 +45,28 @@ if TYPE_CHECKING:
         output_scorer_selection_report_async,
     )
     from pyrit.output.sink import FileSink, IPythonMarkdownSink, OutputFormat, Sink, StdoutSink, get_default_sink
+    from pyrit.output.work_item_publisher.azure_devops import AzureDevOpsWorkItemPublisher
+    from pyrit.output.work_item_publisher.base import WorkItemPublisher
+    from pyrit.output.work_item_publisher.errors import (
+        WorkItemPublishCreateError,
+        WorkItemPublishDestinationError,
+        WorkItemPublisherConfigurationError,
+        WorkItemPublishError,
+        WorkItemPublisherUnavailableError,
+        WorkItemPublishPlanChangedError,
+        WorkItemPublishValidationError,
+    )
+    from pyrit.output.work_item_publisher.mapping import (
+        WorkItemContent,
+        WorkItemField,
+        WorkItemFieldKind,
+        WorkItemFieldMap,
+        WorkItemFieldValue,
+    )
+    from pyrit.output.work_item_publisher.plan import WorkItemPublishPlan, WorkItemPublishPlanItem
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "AzureDevOpsWorkItemPublisher": "pyrit.output.work_item_publisher.azure_devops",
     "build_finding_report": "pyrit.output.finding_report.report",
     "build_finding_selection_async": "pyrit.output.finding_report.selection",
     "FileSink": "pyrit.output.sink",
@@ -68,6 +90,21 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PrinterBase": "pyrit.output.base",
     "Sink": "pyrit.output.sink",
     "StdoutSink": "pyrit.output.sink",
+    "WorkItemContent": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemField": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemFieldKind": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemFieldMap": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemFieldValue": "pyrit.output.work_item_publisher.mapping",
+    "WorkItemPublishCreateError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishDestinationError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublisher": "pyrit.output.work_item_publisher.base",
+    "WorkItemPublisherConfigurationError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublisherUnavailableError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishPlan": "pyrit.output.work_item_publisher.plan",
+    "WorkItemPublishPlanChangedError": "pyrit.output.work_item_publisher.errors",
+    "WorkItemPublishPlanItem": "pyrit.output.work_item_publisher.plan",
+    "WorkItemPublishValidationError": "pyrit.output.work_item_publisher.errors",
 }
 
 __all__ = list(_LAZY_EXPORTS)

@@ -443,6 +443,8 @@ class AttackService:
             objective=summary.objective,
             labels=summary.labels,
             operator=summary.operator,
+            operation_id=str(summary.operation_id) if summary.operation_id is not None else None,
+            operation_name=summary.operation_name,
             target=summary.target,
             target_unbound=summary.target_unbound,
             outcome=summary.outcome,
@@ -707,6 +709,7 @@ class AttackService:
             CreateAttackResponse with the new attack's ID and creation time.
 
         Raises:
+            LookupError: If the source is an agent conversation.
             ValueError: If the target is not found.
         """
         operation_id = await self._memory.resolve_operation_id_async(
@@ -730,7 +733,7 @@ class AttackService:
             raise ValueError("Both source_conversation_id and cutoff_index must be provided together")
         if request.source_conversation_id is not None and request.cutoff_index is not None:
             if await self._memory.get_copyrit_agent_conversation_async(conversation_id=request.source_conversation_id):
-                raise ValueError("Cannot branch an attack from an agent conversation.")
+                raise LookupError("Cannot branch an attack from an agent conversation.")
             conversation, copied = await self._prepare_conversation_up_to_async(
                 source_conversation_id=request.source_conversation_id,
                 cutoff_index=request.cutoff_index,

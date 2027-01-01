@@ -31,9 +31,9 @@ class AttackIdentifier(ComponentIdentifier):
     child slots — objective target, adversarial chat target, objective scorer,
     custom refusal scorer, and the request/response converter pipelines.
 
-    ``Evaluate.*`` markers: ``objective_target`` is restricted to ``temperature``
-    for the eval hash (its other behavioral params do not affect grouping at the
-    objective slot), ``objective_scorer`` is excluded entirely, and
+    ``Evaluate.*`` markers: ``objective_target`` is restricted to ``temperature`` and
+    ``reasoning_effort`` for the eval hash (its class and other behavioral params do not
+    affect grouping at the objective slot), ``objective_scorer`` is excluded entirely, and
     ``refusal_scorer`` is included so its nested ``prompt_target`` inherits
     ``ScorerIdentifier``'s operational-field filtering.
 
@@ -53,7 +53,7 @@ class AttackIdentifier(ComponentIdentifier):
     #: The objective target the attack drives.
     objective_target: Annotated[
         TargetIdentifier | None,
-        Evaluate.Include(only_params=frozenset({"temperature"})),
+        Evaluate.Include(only_params=frozenset({"temperature", "reasoning_effort"})),
         Param.Include(),
     ] = None
     #: The adversarial chat target, if the strategy uses one.
