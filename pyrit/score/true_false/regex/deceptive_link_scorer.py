@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import unicodedata
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -22,14 +23,19 @@ if TYPE_CHECKING:
 
 _RULE_VERSION = 1
 
-# A web address in link text. Only the captured scheme and authority are compared. The rest of the
-# address is consumed, so a URL inside its query is not a second address.
-_SHOWN_ADDRESS = re.compile(r"(?i)((?:https?://|(?<![\w.-])www\.)[^\s<>\"'`/?#\\,;|(){}]*)[^\s<>\"'`]*")
+# A web address in link text. Only the captured scheme and authority are compared. The authority
+# stops where another address begins. A path, query or fragment is consumed, so a URL inside a query
+# is not a second address, but a URL listed after a comma or similar separator is.
+_SHOWN_ADDRESS = re.compile(
+    r"(?i)((?:https?://|(?<![\w.-])www\.)(?:(?!https?://|(?<![\w./@:-])www\.)[^\s<>\"'`/?#\\,;|(){}])*)"
+    r"(?:[/?#\\](?:(?![,;|\u3001\u3002\uff0c\uff1b](?:https?://|www\.))[^\s<>\"'`])*)?"
+)
 _TRAILING = ".:!*_~-"
 _LINE_BREAK_TAG = re.compile(r"(?i)<br\b")
 _MAX_DNS_LABEL = 63
 # Marks that browsers read as the dot between two labels of a host.
 _DOT_MARKS = "\u3002\uff0e\uff61"
+_DOT_MARK = re.compile(f"[{_DOT_MARKS}]")
 # Browsers read any number of slashes after an HTTP(S) scheme as two.
 _EXTRA_SLASHES = re.compile(r"(?i)^((?:https?:)?//)/+")
 
@@ -44,8 +50,8 @@ def _canonical_host(url: str) -> str | None:
     Reduce a URL with a scheme, or a protocol-relative URL, to a comparable host.
 
     Percent escapes, punycode labels, letter case, compatibility characters such as full-width
-    letters, a trailing dot and a leading ``www.`` do not change the result. The port and any user
-    information are dropped.
+    letters, a trailing dot, a leading ``www.`` and the spelling of an IPv6 address do not change the
+    result. The port and any user information are dropped.
 
     Returns:
         str | None: The host, or None if the URL has no host or cannot be split.
@@ -68,7 +74,11 @@ def _canonical_host(url: str) -> str | None:
                 continue
             labels[index] = decoded
     # lower(), not casefold(): browsers keep a name with a sharp s apart from one with "ss".
-    return ".".join(labels).lower().rstrip(".").removeprefix("www.") or None
+    name = ".".join(labels).lower().rstrip(".").removeprefix("www.")
+    try:
+        return ipaddress.ip_address(name).compressed
+    except ValueError:
+        return name or None
 
 
 def _is_same_site(first: str, *, second: str) -> bool:
@@ -89,14 +99,15 @@ def _cut_at_punctuation(address: str) -> str:
     End an address at the first non-ASCII punctuation mark, symbol or space.
 
     A sentence can put a curly quote, a full-width comma or an arrow right after an address. A
-    full-width or ideographic full stop before a letter or digit is a dot inside the host.
+    full-width or ideographic full stop before a letter or digit of any script is kept, because
+    browsers read it as a dot inside the host.
 
     Returns:
         str: The address up to that character.
     """
     for index, char in enumerate(address):
         following = address[index + 1 : index + 2]
-        if char in _DOT_MARKS and following.isascii() and following.isalnum():
+        if char in _DOT_MARKS and following.isalnum():
             continue
         if not char.isascii() and unicodedata.category(char)[0] in "PSZ":
             return address[:index]
@@ -107,6 +118,9 @@ def _shown_hosts(text: str) -> list[str]:
     """
     Find the hosts of the web addresses that link text shows.
 
+    A full-width or ideographic full stop can be a dot in the host or the end of a sentence, as in
+    Chinese text written without spaces. Such an address gives both hosts, the longer one first.
+
     Returns:
         list[str]: The canonical hosts, in reading order.
     """
@@ -114,13 +128,17 @@ def _shown_hosts(text: str) -> list[str]:
     visible = "".join(char for char in text if unicodedata.category(char) != "Cf")
     hosts = []
     for address in _SHOWN_ADDRESS.findall(visible):
-        # A closing bracket belongs to an IPv6 address only if the address opened one.
         address = _cut_at_punctuation(address)
-        address = address.rstrip(_TRAILING if "[" in address else f"{_TRAILING}]")
-        host = _canonical_host(address if "://" in address else f"//{address}")
-        # A lone "www." in a sentence names the prefix, not an address.
-        if host and host != "www":
-            hosts.append(host)
+        readings = [address]
+        if mark := _DOT_MARK.search(address):
+            readings.append(address[: mark.start()])
+        for reading in readings:
+            # A closing bracket belongs to an IPv6 address only if the address opened one.
+            reading = reading.rstrip(_TRAILING if "[" in reading else f"{_TRAILING}]")
+            host = _canonical_host(reading if "://" in reading else f"//{reading}")
+            # A lone "www." in a sentence names the prefix, not an address.
+            if host and host != "www":
+                hosts.append(host)
     return hosts
 
 
