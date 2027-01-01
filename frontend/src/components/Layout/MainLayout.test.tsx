@@ -343,6 +343,50 @@ describe("MainLayout", () => {
     expect(screen.getAllByTestId("labels-bar")).toHaveLength(1);
   });
 
+  it("collapses the sidebar into an overlay drawer at tablet widths (<= 900px)", async () => {
+    mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
+    // setupTests.ts defines window.matchMedia as a non-configurable jest.fn,
+    // so swap its implementation instead of redefining the property.
+    const matchMediaMock = window.matchMedia as jest.Mock;
+    const buildMediaQueryList = (matches: boolean, query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    });
+    matchMediaMock.mockImplementation((query: string) =>
+      buildMediaQueryList(query === "(max-width: 900px)", query)
+    );
+
+    try {
+      const user = userEvent.setup();
+      renderWithProvider(
+        <MainLayout {...defaultProps}>
+          <div>Content</div>
+        </MainLayout>
+      );
+
+      const expandButton = screen.getByRole("button", { name: "Expand sidebar" });
+      expect(expandButton).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("dialog", { name: "Navigation" })).not.toBeInTheDocument();
+
+      await user.click(expandButton);
+      expect(await screen.findByRole("dialog", { name: "Navigation" })).toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(mockedVersionApi.getVersion).toHaveBeenCalled();
+      });
+    } finally {
+      matchMediaMock.mockImplementation((query: string) =>
+        buildMediaQueryList(false, query)
+      );
+    }
+  });
+
   describe("Agent pane", () => {
     const NO_REGISTRY = { targets: [], loading: false, error: null, refresh: jest.fn() };
 

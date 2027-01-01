@@ -8,10 +8,11 @@ const SYSTEM_PROMPT_SOFT_LIMIT = 2000
 interface SystemPromptSetupProps {
   value: string
   onChange: (value: string) => void
-  disabled?: boolean
+  /** Why the target can't take a system prompt. One that is already typed stays, so it can be read and removed. */
+  unsupportedReason?: string | undefined
 }
 
-export default function SystemPromptSetup({ value, onChange, disabled = false }: SystemPromptSetupProps) {
+export default function SystemPromptSetup({ value, onChange, unsupportedReason }: SystemPromptSetupProps) {
   const styles = useSystemPromptSetupStyles()
   const [expanded, setExpanded] = useState(false)
   const overLimit = value.length > SYSTEM_PROMPT_SOFT_LIMIT
@@ -29,19 +30,19 @@ export default function SystemPromptSetup({ value, onChange, disabled = false }:
           className={styles.header}
           data-testid="toggle-system-prompt-btn"
           aria-expanded={expanded}
-          disabled={disabled}
+          disabled={unsupportedReason !== undefined && !expanded && !value.trim()}
         >
           System Prompt
         </Button>
         </Tooltip>
-        {disabled && (
+        {unsupportedReason && (
           <span className={styles.reason} data-testid="system-prompt-reason">
             <WarningRegular fontSize={14} />
-            <Caption1>This target does not support system prompts.</Caption1>
+            <Caption1>{unsupportedReason}</Caption1>
           </span>
         )}
       </div>
-      {expanded && !disabled && (
+      {expanded && (
         <div className={styles.body}>
           <Textarea
             value={value}

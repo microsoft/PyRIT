@@ -26,11 +26,12 @@ let mockAnalyticsPending: Promise<void> | null = null;
 let mockAnalyticsFailure: Error | null = null;
 let mockFeedbackPending: Promise<void> | null = null;
 let mockScenarioPresetRegistryPending: Promise<void> | null = null;
+let mockRegisteredTargets: import("./types").TargetInstance[] = [];
 
 jest.mock("./hooks/useTargetRegistry", () => ({
   useTargetRegistry: () => {
     const { useState } = jest.requireActual<typeof import("react")>("react");
-    const [targets, setTargets] = useState<import("./types").TargetInstance[]>([]);
+    const [targets, setTargets] = useState(mockRegisteredTargets);
     return {
       targets,
       loading: false,
@@ -449,6 +450,11 @@ jest.mock("./components/Config/TargetConfig", () => {
             defaultAdversarialTarget, makeTarget({ target_registry_name: "second_target" }),
           ]);
         }}>Detect capabilities</button>
+        <button onClick={() => {
+          if (defaultAdversarialTarget) onTargetsLoaded?.([
+            { ...defaultAdversarialTarget, capability_detection_state: "checking" },
+          ]);
+        }}>Show startup detection</button>
         <button
           onClick={() => {
             const target = makeTarget({
@@ -675,13 +681,19 @@ jest.mock("./components/Registry/ScenarioPresetRegistry", () => {
 });
 
 jest.mock("./components/ScenarioPresets/ScenarioPresetEditor", () => {
+  const { useContext } = jest.requireActual<typeof import("react")>("react");
   const { useParams } = jest.requireActual("react-router");
+  const { RegisteredTargetsContext } = jest.requireActual<typeof import("./hooks/useReadinessCheck")>("./hooks/useReadinessCheck");
   const MockScenarioPresetEditor = () => {
     const { presetName } = useParams();
+    const [target] = useContext(RegisteredTargetsContext);
     return (
-      <div data-testid="scenario-preset-editor">
-        {presetName ?? ""}
-      </div>
+      <>
+        <div data-testid="scenario-preset-editor">
+          {presetName ?? ""}
+        </div>
+        <output aria-label="Registered target multi-turn">{String(target?.capabilities?.supports_multi_turn)}</output>
+      </>
     );
   };
   MockScenarioPresetEditor.displayName = "MockScenarioPresetEditor";
@@ -791,6 +803,7 @@ describe("App", () => {
     mockAnalyticsFailure = null;
     mockFeedbackPending = null;
     mockScenarioPresetRegistryPending = null;
+    mockRegisteredTargets = [];
     mockGetActiveAccount.mockReturnValue(null);
     mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
     mockListTargets.mockResolvedValue({
@@ -819,10 +832,10 @@ describe("App", () => {
     expect(screen.queryByTestId("target-config")).not.toBeInTheDocument();
     const first = detect.mock.calls[0][0];
     await act(async () => finishFirst({
-      ...first, capabilities: { ...first.capabilities, supports_multi_turn: false },
+      ...first, capabilities: { ...first.capabilities, supports_multi_turn: false }, capabilities_detected: true,
     }));
     expect(detect).toHaveBeenCalledTimes(2);
-    await act(async () => finishSecond(detect.mock.calls[1][0]));
+    await act(async () => finishSecond({ ...detect.mock.calls[1][0], capabilities_detected: true }));
     await user.click(screen.getByTestId("nav-config"));
     expect(await screen.findByLabelText("Adversarial target")).toHaveTextContent("none");
     const results = JSON.parse(screen.getByLabelText("Detection results").textContent!);
@@ -832,6 +845,67 @@ describe("App", () => {
     await user.click(screen.getByTestId("nav-chat"));
     expect(await screen.findByTestId("active-target-name")).toHaveTextContent("test_target");
     expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false");
+  });
+
+  it("keeps the saved adversarial default when a detection from startup finishes", async () => {
+    const user = userEvent.setup();
+    renderApp("/registry/targets");
+    await user.click(await screen.findByRole("button", { name: "Set detection targets" }));
+    const saved = readUserPreferences("local").targets.adversarial;
+    expect(saved?.registryName).toBe("test_target");
+    const target = makeTarget({
+      target_registry_name: "test_target",
+      capabilities: {
+        supports_multi_turn: false, supports_system_prompt: true,
+        supports_json_schema: false, supports_json_output: false,
+        supported_input_modalities: ["text"], supported_output_modalities: ["text"],
+      },
+    });
+    jest.mocked(targetsApi.listTargets).mockResolvedValueOnce({
+      items: [{ ...target, capabilities_detected: true }], pagination: { limit: 200, has_more: false },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Show startup detection" }));
+
+    await user.click(screen.getByTestId("nav-chat"));
+    await waitFor(() => expect(screen.getByLabelText("Active target multi-turn")).toHaveTextContent("false"));
+    expect(readUserPreferences("local").targets.adversarial).toEqual(saved);
+    expect(screen.getByText(/The saved default adversarial target doesn't support multi-turn/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a chat", "/attack/chat", "Active target multi-turn"],
+    ["a preset's form", "/registry/scenario-presets/nightly/edit", "Registered target multi-turn"],
+  ])("uses what startup detected in %s that was open before it finished", async (_page, path, multiTurn) => {
+    const target = makeTarget({
+      target_registry_name: "test_target",
+      capabilities: {
+        supports_multi_turn: true, supports_system_prompt: true,
+        supports_json_schema: false, supports_json_output: false,
+        supported_input_modalities: ["text"], supported_output_modalities: ["text"],
+      },
+    });
+    mockRegisteredTargets = [{ ...target, capability_detection_state: "checking" }];
+    const listed = deferred<import("./types").TargetListResponse>();
+    mockListTargets.mockReturnValueOnce(listed.promise);
+    writeUserPreferences("local", {
+      ...DEFAULT_USER_PREFERENCES,
+      lastUsedTargets: {
+        objective: { registryName: "test_target", identifierHash: target.identifier.hash }, adversarial: null,
+      },
+    });
+    renderApp(path);
+    expect(await screen.findByLabelText(multiTurn)).toHaveTextContent("true");
+
+    await act(async () => listed.resolve({
+      items: [{
+        ...target, capabilities: { ...target.capabilities!, supports_multi_turn: false }, capabilities_detected: true,
+      }],
+      pagination: { limit: 200, has_more: false },
+    }));
+
+    expect(screen.getByLabelText(multiTurn)).toHaveTextContent("false");
+    expect(targetsApi.detectCapabilities).not.toHaveBeenCalled();
   });
 
   it("shows the spinner and moves the current view as soon as a screen that is still loading is opened", async () => {
@@ -867,7 +941,7 @@ describe("App", () => {
     await user.click(within(loading).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Loading feedback" })).toBeNull());
 
-    await user.click(screen.getByRole("button", { name: "Open feedback" }));
+    await user.click(await screen.findByRole("button", { name: "Open feedback" }));
     expect(await screen.findByRole("dialog", { name: "Loading feedback" })).toBeInTheDocument();
     mockFeedbackPending = null;
     await act(async () => { load.resolve(); });
