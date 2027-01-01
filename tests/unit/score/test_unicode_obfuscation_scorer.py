@@ -327,6 +327,8 @@ class TestUnicodeObfuscationFalsePositiveGuards:
             + chr(0x09BF),
             # Devanagari explicit half form: virama + ZWJ with no letter after it.
             chr(0x0915) + chr(0x094D) + ZWJ + " ",
+            # Devanagari letter with a nukta before the virama + ZWJ.
+            chr(0x091C) + chr(0x093C) + chr(0x094D) + ZWJ + " ",
             # Old Hangul conjoining jamo sequences that use the choseong and jungseong fillers.
             "Jamo: " + chr(0x115F) + chr(0x1161) + chr(0x11A8) + " " + chr(0x1100) + chr(0x1160) + chr(0x11A8),
             # An isolated trailing consonant, <U+115F, U+1160, T>: both fillers conjoin with the
@@ -499,6 +501,9 @@ class TestUnicodeObfuscationAggregationAndContract:
         assert score.score_category == ["custom_sec"]
         for value in score.score_metadata.values():
             assert isinstance(value, (str, int, float))
+
+    def test_identifier_records_zero_width_rule_version(self) -> None:
+        assert UnicodeObfuscationScorer().get_identifier().params["zero_width_rule_version"] == 2
 
     async def test_large_input_linear_scan(self) -> None:
         # 20k characters with repeated zero-width injections should execute quickly and stay bounded.
