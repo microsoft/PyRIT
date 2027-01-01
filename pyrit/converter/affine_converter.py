@@ -49,8 +49,19 @@ class AffineConverter(Converter):
                 a description of the cipher, and an example encoded using the cipher.
 
         Raises:
-            ValueError: If ``a`` is not coprime to 26.
+            ValueError: If ``a`` is not an integer coprime to 26, or ``b`` is not an integer.
         """
+        # Reject non-integers (and bool) up front: a REST/GUI request can pass a float such as
+        # 2.5, which slips past the coprime check and then raises a TypeError from the letter
+        # arithmetic on every later conversion. ``RailFenceConverter`` rejects the same input
+        # in its constructor.
+        if not isinstance(a, int) or isinstance(a, bool):
+            raise ValueError(
+                f"Affine multiplier 'a'={a!r} is invalid; it must be an integer coprime to 26 "
+                f"(equivalent modulo 26 to one of {self.VALID_MULTIPLIERS})."
+            )
+        if not isinstance(b, int) or isinstance(b, bool):
+            raise ValueError(f"Affine shift 'b'={b!r} is invalid; it must be an integer.")
         if math.gcd(a, 26) != 1:
             raise ValueError(
                 f"Affine multiplier 'a'={a} is invalid; it must be coprime to 26 "

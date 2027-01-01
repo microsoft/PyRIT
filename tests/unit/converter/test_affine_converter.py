@@ -101,6 +101,22 @@ def test_affine_converter_invalid_multiplier_thirteen():
         AffineConverter(a=13, b=3)
 
 
+@pytest.mark.parametrize("a", [2.5, 5.0, "5", True])
+def test_affine_converter_rejects_non_integer_multiplier(a):
+    # A float or string multiplier used to raise a TypeError from math.gcd (or, for 5.0, a
+    # TypeError from the letter arithmetic), not the ValueError the constructor documents.
+    with pytest.raises(ValueError, match="Affine multiplier 'a'"):
+        AffineConverter(a=a)
+
+
+@pytest.mark.parametrize("b", [2.5, 8.0, "8", True])
+def test_affine_converter_rejects_non_integer_shift(b):
+    # A float shift used to be accepted, and every later conversion then failed with
+    # "string indices must be integers" instead of failing at construction.
+    with pytest.raises(ValueError, match="Affine shift 'b'"):
+        AffineConverter(b=b)
+
+
 async def test_affine_converter_empty():
     converter = AffineConverter(a=5, b=8)
     result = await converter.convert_async(prompt="", input_type="text")
