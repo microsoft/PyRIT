@@ -8,6 +8,7 @@ from colorama import Fore, Style
 from pyrit.analytics.outcome_statistics import success_percentage
 from pyrit.models import (
     AttackOutcome,
+    OutcomeStatistics,
     ScenarioObjectiveCounts,
     ScenarioObjectiveScorerScope,
     ScenarioObjectiveScorerStatistics,
@@ -15,6 +16,7 @@ from pyrit.models import (
 )
 from pyrit.output._derivation import (
     ScenarioOverview,
+    SuiteEntryStatistics,
     attack_score_display,
     attack_technique_label,
     format_rate,
@@ -36,14 +38,17 @@ _ATTACK_OUTCOME_COLORS = {
 }
 
 
-def _outcome_counts(*, successes: int, failures: int, undetermined: int, errors: int) -> str:
+def _outcome_counts(counts: OutcomeStatistics | SuiteEntryStatistics) -> str:
     """
     Spell out how the executions behind a success rate ended.
 
     Returns:
         str: The count of each outcome.
     """
-    return f"{successes} succeeded, {failures} failed, {undetermined} undetermined, {errors} errors"
+    return (
+        f"{counts.successes} succeeded, {counts.failures} failed, "
+        f"{counts.undetermined} undetermined, {counts.errors} errors"
+    )
 
 
 def _single_objective_scorer_line(overview: ScenarioOverview, *, run_scorer_hash: str | None) -> str | None:
@@ -253,13 +258,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if overview.outcomes is not None:
                 lines.append(
                     self._format_colored(
-                        f"{self._indent * 2}• Outcomes: "
-                        + _outcome_counts(
-                            successes=overview.outcomes.successes,
-                            failures=overview.outcomes.failures,
-                            undetermined=overview.outcomes.undetermined,
-                            errors=overview.outcomes.errors,
-                        ),
+                        f"{self._indent * 2}• Outcomes: {_outcome_counts(overview.outcomes)}",
                         Fore.GREEN,
                     )
                 )
@@ -304,13 +303,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if baseline.successes is not None:
                 lines.append(
                     self._format_colored(
-                        f"{self._indent}Outcomes: "
-                        + _outcome_counts(
-                            successes=baseline.successes,
-                            failures=baseline.failures or 0,
-                            undetermined=baseline.undetermined or 0,
-                            errors=baseline.errors or 0,
-                        ),
+                        f"{self._indent}Outcomes: {_outcome_counts(baseline)}",
                         Fore.CYAN,
                     )
                 )
@@ -347,13 +340,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             if group.outcomes is not None:
                 lines.append(
                     self._format_colored(
-                        f"{self._indent * 2}• Outcomes: "
-                        + _outcome_counts(
-                            successes=group.outcomes.successes,
-                            failures=group.outcomes.failures,
-                            undetermined=group.outcomes.undetermined,
-                            errors=group.outcomes.errors,
-                        ),
+                        f"{self._indent * 2}• Outcomes: {_outcome_counts(group.outcomes)}",
                         Fore.YELLOW,
                     )
                 )
@@ -411,13 +398,7 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
         if outcomes is not None:
             lines.append(
                 self._format_colored(
-                    f"{self._indent * 2}• Outcomes: "
-                    + _outcome_counts(
-                        successes=outcomes.successes,
-                        failures=outcomes.failures,
-                        undetermined=outcomes.undetermined,
-                        errors=outcomes.errors,
-                    ),
+                    f"{self._indent * 2}• Outcomes: {_outcome_counts(outcomes)}",
                     Fore.YELLOW,
                 )
             )

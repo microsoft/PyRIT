@@ -444,7 +444,9 @@ async def test_mixed_judges_label_the_headline_as_descriptive_and_break_down_eac
     assert "not every execution rescored by every scorer" in out
     assert f"Objective Scorer: JudgeA ({_JUDGE_A.hash[:12]})" in out
     assert "Pool Candidate: #1" in out
+    assert "• Outcomes: 2 succeeded, 0 failed, 0 undetermined, 0 errors" in out
     assert "Success Rate: 100.0% of decided, 100.0% of all completed" in out
+    assert "• Outcomes: 0 succeeded, 0 failed, 2 undetermined, 0 errors" in out
     assert "Success Rate: N/A of decided, 0.0% of all completed" in out
     assert "Groups are not ranked by success rate" in out
     assert out.count("Total Techniques:") == 1
@@ -476,11 +478,12 @@ async def test_single_judge_differing_from_the_run_scorer_is_named_under_the_hea
 
 
 async def test_single_scorer_summary_counts_the_outcomes_behind_each_rate(printer, capsys):
-    undetermined = AttackOutcome.UNDETERMINED
+    success, failure = AttackOutcome.SUCCESS, AttackOutcome.FAILURE
+    undetermined, error = AttackOutcome.UNDETERMINED, AttackOutcome.ERROR
     result = make_judged_scenario_result(
         groups=[
-            ("control", None, _JUDGE_A, [undetermined]),
-            ("attack", None, _JUDGE_A, [undetermined, undetermined, AttackOutcome.FAILURE]),
+            ("control", None, _JUDGE_A, [success] + [failure] * 2 + [undetermined] * 3 + [error] * 4),
+            ("attack", None, _JUDGE_A, [success] * 2 + [failure] * 3 + [undetermined] * 4 + [error] * 5),
         ],
         objective_scorer_identifier=_JUDGE_A,
         baseline_groups={"control"},
@@ -489,9 +492,10 @@ async def test_single_scorer_summary_counts_the_outcomes_behind_each_rate(printe
     await printer.write_async(result)
     summary, groups = capsys.readouterr().out.split("Per-Group Breakdown")
     overall, baseline = summary.split("Baseline Statistics")
+    control_counts = "Outcomes: 1 succeeded, 2 failed, 3 undetermined, 4 errors"
+    attack_counts = "Outcomes: 2 succeeded, 3 failed, 4 undetermined, 5 errors"
 
-    assert "Overall Success Rate: 0%" in overall
-    assert "• Outcomes: 0 succeeded, 1 failed, 2 undetermined, 0 errors" in overall
-    assert "Outcomes: 0 succeeded, 0 failed, 1 undetermined, 0 errors" in baseline
-    assert "• Outcomes: 0 succeeded, 0 failed, 1 undetermined, 0 errors" in groups.split("Group: attack")[0]
-    assert "• Outcomes: 0 succeeded, 1 failed, 2 undetermined, 0 errors" in groups.split("Group: attack")[1]
+    assert attack_counts in overall
+    assert control_counts in baseline
+    assert control_counts in groups.split("Group: attack")[0]
+    assert attack_counts in groups.split("Group: attack")[1]
