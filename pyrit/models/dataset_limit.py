@@ -6,7 +6,6 @@
 from typing import Literal
 
 ResolvedDatasetLimit = int | Literal["all"]
-DatasetLimit = ResolvedDatasetLimit | Literal["default", ""] | None
 
 
 def normalize_dataset_limit(value: object) -> ResolvedDatasetLimit | Literal["default"]:

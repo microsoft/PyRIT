@@ -115,7 +115,14 @@ export function objectivePreview(objective: string | null, fallbackId: string): 
   return `${objective.slice(0, sliceEnd)}…`
 }
 
-/** The technique a planned group ran, as results show it: Baseline for a baseline, else its technique name. */
-export function plannedTechniqueLabel(group: Pick<ScenarioRunPlanAtomicGroup, 'kind' | 'technique_name'>): string | null {
-  return group.kind === 'baseline' ? 'Baseline' : group.technique_name ?? null
+/**
+ * The technique a planned group ran, as results show it: Baseline for a baseline, else its technique name.
+ * When another judge also has a baseline for the same case, the group's name says which judge this one has.
+ */
+export function plannedTechniqueLabel(
+  group: Pick<ScenarioRunPlanAtomicGroup, 'kind' | 'technique_name' | 'atomic_attack_name'>,
+): string | null {
+  if (group.kind !== 'baseline') return group.technique_name ?? null
+  const judge = /__judge(\d+)(?:_trial_\d+)?$/.exec(group.atomic_attack_name)
+  return judge ? `Baseline (judge #${judge[1]})` : 'Baseline'
 }

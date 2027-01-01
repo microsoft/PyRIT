@@ -34,10 +34,10 @@ def text_and_media_request_check(
         Require a single-turn request that sends text and the media together.
 
         Raises:
-            ValueError: If the group has earlier turns, no next message, or a next message without
+            ValueError: If the group has earlier or simulated turns, no next message, or a next message without
                 both text and media pieces.
         """
-        if group.prepended_conversation:
+        if group.has_simulated_conversation or group.prepended_conversation:
             raise ValueError(f"{scenario_name} seed groups must contain exactly one user message.")
         message = group.next_message
         if message is None:

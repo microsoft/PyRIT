@@ -7,7 +7,7 @@ from unittest.mock import patch
 import jwt as pyjwt
 import pytest
 
-from pyrit.auth import ManualCopilotAuthenticator
+from pyrit.auth import CopilotConnection, ManualCopilotAuthenticator
 
 # HS256 requires a key >= 32 bytes (RFC 7518 §3.2) to avoid PyJWT's
 # InsecureKeyLengthWarning. The authenticator decodes tokens with
@@ -99,3 +99,13 @@ def test_direct_token_takes_precedence_over_env_var():
     with patch.dict(os.environ, {ManualCopilotAuthenticator.ACCESS_TOKEN_ENV_VAR: other_token}):
         auth = ManualCopilotAuthenticator(access_token=VALID_TOKEN)
         assert auth.get_token() == VALID_TOKEN
+
+
+def test_connection_is_the_first_one_given():
+    connections = [CopilotConnection.M365_LEGACY, CopilotConnection.M365]
+
+    assert ManualCopilotAuthenticator(access_token=VALID_TOKEN).connection == CopilotConnection.M365
+    assert (
+        ManualCopilotAuthenticator(access_token=VALID_TOKEN, connections=connections).connection
+        == CopilotConnection.M365_LEGACY
+    )

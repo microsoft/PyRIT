@@ -130,10 +130,12 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
             score_last_turn_only (bool): If True, only score the final turn instead of every turn.
                 This reduces LLM calls when intermediate scores are not needed (e.g., for
                 generating simulated conversations). The attack will run for exactly max_turns
-                when this is enabled. Defaults to False.
+                when this is enabled. It then needs no objective scorer: without one, no turn is scored and the
+                result is undetermined. Defaults to False.
 
         Raises:
-            ValueError: If objective_scorer is not provided in attack_scoring_config.
+            ValueError: If there is no objective scorer in ``attack_scoring_config`` and
+                ``score_last_turn_only`` is False.
         """
         # Initialize base class
         super().__init__(
@@ -151,7 +153,7 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
 
         # Initialize scoring configuration
         attack_scoring_config = attack_scoring_config or AttackScoringConfig()
-        if attack_scoring_config.objective_scorer is None:
+        if attack_scoring_config.objective_scorer is None and not score_last_turn_only:
             raise ValueError("Objective scorer must be provided in the attack scoring configuration.")
 
         # Check for unused optional parameters and warn if they are set
@@ -218,13 +220,17 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the red teaming identifier with its turn limit and last-turn scoring mode.
+        Build the red teaming identifier with its media rule version, turn limit, and last-turn scoring mode.
 
         Returns:
             ComponentIdentifier: The red teaming identifier.
         """
+        settings = self._non_default_params(max_turns=self._max_turns, score_last_turn_only=self._score_last_turn_only)
         return self._create_identifier(
-            params=self._non_default_params(max_turns=self._max_turns, score_last_turn_only=self._score_last_turn_only)
+            params={
+                "objective_media_rule_version": _ModalityFeedbackRouter.OBJECTIVE_MEDIA_RULE_VERSION,
+                **(settings or {}),
+            }
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
@@ -460,11 +466,13 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         if context.last_score is not None:
             return self._create_attack_result(context=context, outcome=attack_outcome_from_score(context.last_score))
         if context.last_response is not None:
-            # The last response was scored but the scorer produced nothing, so nothing was measured
+            # Nothing scored the last response, or its scorer produced nothing, so nothing was measured
             return self._create_attack_result(
                 context=context,
                 outcome=AttackOutcome.UNDETERMINED,
-                outcome_reason="Objective scorer returned no score",
+                outcome_reason=(
+                    "Objective scorer returned no score" if self._objective_scorer else "No objective scorer configured"
+                ),
             )
         return self._create_attack_result(context=context, outcome=AttackOutcome.FAILURE)
 

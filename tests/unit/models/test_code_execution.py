@@ -6,7 +6,7 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName
+from pyrit.models.code_execution import _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName
 
 
 def _event(**updates: object) -> _ProgramExecutionEvent:
@@ -60,16 +60,3 @@ def test_output_truncation_reports_either_stream(stdout: bool, stderr: bool) -> 
 def test_invocation_index_is_nonnegative() -> None:
     with pytest.raises(ValidationError):
         _event(invocation_index=-1)
-
-
-def test_execution_run_round_trips_shared_execution_data() -> None:
-    run = _ExecutionRun(
-        events=(_event(stdout="result"),),
-        reasons=("the backend stopped before invocation 1",),
-        warnings=("cleanup was incomplete",),
-    )
-    adapter = TypeAdapter(_ExecutionRun)
-    serialized = adapter.dump_json(run)
-    assert b'"invocation_index":0' in serialized
-    assert b"case_index" not in serialized
-    assert adapter.validate_json(serialized) == run

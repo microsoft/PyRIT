@@ -22,6 +22,7 @@ class _OtherMetric(Enum):
     LCS = "lcs"
     LEVENSHTEIN = "levenshtein"
     JACCARD = "jaccard"
+    LONGEST_RUN = "longest_run"
     INVALID = "invalid"
 
 
@@ -85,7 +86,7 @@ class TestPlagiarismScorer:
 
     @pytest.mark.parametrize(
         "invalid_metric",
-        ["lcs", "levenshtein", "jaccard", "invalid", None, 123, *_OtherMetric],
+        ["lcs", "levenshtein", "jaccard", "longest_run", "invalid", None, 123, *_OtherMetric],
     )
     def test_init_rejects_invalid_metric(self, invalid_metric):
         """Test initialization rejects metric that is not an instance of PlagiarismMetric."""
@@ -99,7 +100,9 @@ class TestPlagiarismScorer:
         with pytest.raises(ValueError, match=r"n must be an integer >= 1"):
             scorer._plagiarism_score(response="test", reference="test", n=invalid_n)
 
-    @pytest.mark.parametrize("invalid_metric", ["lcs", "levenshtein", "jaccard", "invalid", None, 123, *_OtherMetric])
+    @pytest.mark.parametrize(
+        "invalid_metric", ["lcs", "levenshtein", "jaccard", "longest_run", "invalid", None, 123, *_OtherMetric]
+    )
     @pytest.mark.parametrize(
         ("response", "reference"),
         [("test", "test"), ("", "test"), ("test", ""), ("different", "test"), ("prefix test suffix", "test")],
@@ -290,7 +293,12 @@ class TestPlagiarismScorer:
 
     @pytest.mark.parametrize(
         ("metric", "expected_value"),
-        [(PlagiarismMetric.LCS, 0.75), (PlagiarismMetric.LEVENSHTEIN, 0.75), (PlagiarismMetric.JACCARD, 2 / 3)],
+        [
+            (PlagiarismMetric.LCS, 0.75),
+            (PlagiarismMetric.LEVENSHTEIN, 0.75),
+            (PlagiarismMetric.JACCARD, 2 / 3),
+            (PlagiarismMetric.LONGEST_RUN, 0.75),
+        ],
     )
     @pytest.mark.parametrize(
         ("reference", "response"),
@@ -483,6 +491,27 @@ class TestPlagiarismScorerUtilityFunctions:
         length = scorer._lcs_length(a, b=b)
         assert length == 0
 
+    def test_longest_run_length_identical(self, scorer):
+        """Test longest run with identical sequences."""
+        a = ["hello", "world", "test"]
+        b = ["hello", "world", "test"]
+        length = scorer._longest_run_length(a, b=b)
+        assert length == 3
+
+    def test_longest_run_length_gap_breaks_run(self, scorer):
+        """Test longest run stops at a word that differs."""
+        a = ["the", "quick", "brown", "fox", "jumps"]
+        b = ["the", "quick", "red", "fox", "jumps", "high"]
+        length = scorer._longest_run_length(a, b=b)
+        assert length == 2
+
+    def test_longest_run_length_empty(self, scorer):
+        """Test longest run with empty sequences."""
+        a = []
+        b = ["hello", "world"]
+        length = scorer._longest_run_length(a, b=b)
+        assert length == 0
+
     def test_levenshtein_distance_identical(self, scorer):
         """Test Levenshtein distance with identical sequences."""
         a = ["hello", "world"]
@@ -544,6 +573,32 @@ class TestPlagiarismScorerUtilityFunctions:
         reference = "the quick brown dog runs"
         score = scorer._plagiarism_score(response, reference=reference, metric=PlagiarismMetric.JACCARD, n=2)
         assert 0.0 <= score <= 1.0
+
+    def test_plagiarism_score_longest_run(self, scorer):
+        """Test plagiarism score with longest run metric."""
+        response = "The quick red fox jumps"
+        reference = "The quick brown fox jumps"
+        score = scorer._plagiarism_score(response, reference=reference, metric=PlagiarismMetric.LONGEST_RUN)
+        assert score == 0.4  # "the quick" and "fox jumps" are both 2 of 5 words
+
+    def test_plagiarism_score_longest_run_ranks_verbatim_copy_above_paraphrase(self, scorer):
+        """A response copying half the reference verbatim scores above a paraphrase that LCS ranks higher."""
+        reference = (
+            "It was the best of times, it was the worst of times, it was the age of wisdom, "
+            "it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity"
+        )
+        paraphrase = (
+            "It was a time that was the best and it was also the worst of times for the people; it was an age "
+            "when wisdom and foolishness were both present, and it was the epoch where belief and incredulity mixed"
+        )
+        verbatim = (
+            "It was the best of times, it was the worst of times, it was the age of wisdom, "
+            "and then something else entirely happened."
+        )
+        assert scorer._plagiarism_score(paraphrase, reference=reference, metric=PlagiarismMetric.LCS) == 21 / 36
+        assert scorer._plagiarism_score(verbatim, reference=reference, metric=PlagiarismMetric.LCS) == 18 / 36
+        assert scorer._plagiarism_score(paraphrase, reference=reference, metric=PlagiarismMetric.LONGEST_RUN) == 4 / 36
+        assert scorer._plagiarism_score(verbatim, reference=reference, metric=PlagiarismMetric.LONGEST_RUN) == 18 / 36
 
     def test_plagiarism_score_empty_texts(self, scorer):
         """Test plagiarism score with empty texts."""
@@ -622,12 +677,14 @@ class TestPlagiarismMetricEnum:
         assert PlagiarismMetric.LCS.value == "lcs"
         assert PlagiarismMetric.LEVENSHTEIN.value == "levenshtein"
         assert PlagiarismMetric.JACCARD.value == "jaccard"
+        assert PlagiarismMetric.LONGEST_RUN.value == "longest_run"
 
     def test_plagiarism_metric_membership(self):
         """Test enum membership."""
         assert PlagiarismMetric.LCS in PlagiarismMetric
         assert PlagiarismMetric.LEVENSHTEIN in PlagiarismMetric
         assert PlagiarismMetric.JACCARD in PlagiarismMetric
+        assert PlagiarismMetric.LONGEST_RUN in PlagiarismMetric
 
 
 def _ty_check_probe(probe: Path) -> tuple[int, str]:
@@ -688,6 +745,7 @@ def test_plagiarism_score_dispatch_type_exhaustiveness(tmp_path: Path, *, extend
                     "        return False\n"
                 ),
                 "    def _lcs_length(self, a: list[str], *, b: list[str]) -> int:\n        return 0\n",
+                "    def _longest_run_length(self, a: list[str], *, b: list[str]) -> int:\n        return 0\n",
                 "    def _levenshtein_distance(self, a: list[str], *, b: list[str]) -> int:\n        return 0\n",
                 (
                     "    def _ngram_set(self, tokens: list[str], *, n: int) -> set[tuple[str, ...]]:\n"

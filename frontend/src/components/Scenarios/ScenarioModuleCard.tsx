@@ -1,27 +1,71 @@
-import { Spinner } from '@fluentui/react-components'
+import { Spinner, Text } from '@fluentui/react-components'
 
 import CollapsibleCard from '@/components/CollapsibleCard'
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
-import type { RegisteredScenario } from '@/types'
+import type { RegisteredScenario, ScenarioRequirementsSummary } from '@/types'
 
-import ScenarioCatalogTable, { DatasetSummary, ScannerRow, type ScannerColumnLabels } from './ScenarioCatalogTable'
+import ScenarioCatalogTable, {
+  CellSummary,
+  DatasetSummary,
+  ScannerRow,
+  type ScannerColumnLabels,
+} from './ScenarioCatalogTable'
 import { useScenarioModuleCardStyles } from './ScenarioModuleCard.styles'
-import { ScenarioRunEstimateSummary } from './ScenarioRunEstimate'
+import { requiresDatasetSelection } from './scenarioLaunchRequest'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
 import { type ScenarioModuleGroup, shortScenarioName } from './scenarioModules'
 import type { ScenarioLaunchNavigationState } from './scenarioRunNavigation'
-import { mapScenarioRunEstimate } from './scenarioRunEstimateAdapter'
 
-/** The Launch table shows what each scenario runs by default. */
+/** The Launch table shows what each scenario needs and what it runs by default. */
 const SCENARIO_DEFAULT_COLUMNS: ScannerColumnLabels = {
   scenario: 'Scenario / purpose',
+  requirements: 'Requirements',
   datasets: 'Default datasets',
   techniques: 'Default techniques',
-  runSize: 'Default run size',
 }
+
+/**
+ * Each part of a run that a scenario can require something of, with its heading. The baseline is left
+ * out: groups that fail its requirements only stay out of the baseline, so they never block a run.
+ */
+const REQUIREMENT_PARTS: ReadonlyArray<[keyof ScenarioRequirementsSummary, string]> = [
+  ['objective_target', 'Objective target'],
+  ['seed_group', 'Datasets'],
+  ['objective_scorer', 'Objective scorer'],
+  // Some scenarios need these for every run, others only for certain techniques; the catalog doesn't say which.
+  ['adversarial_chat', 'Adversarial chat (may depend on techniques)'],
+  ['required_techniques', 'Techniques'],
+]
 
 function scenarioCount(count: number): string {
   return `${count} scenario${count === 1 ? '' : 's'}`
+}
+
+interface RequirementsSummaryProps {
+  requirements: ScenarioRequirementsSummary | undefined
+}
+
+/** What the scenario itself requires, in the library's words. Its techniques can still have their own needs. */
+function RequirementsSummary({ requirements }: RequirementsSummaryProps) {
+  const styles = useScenarioModuleCardStyles()
+  const parts = REQUIREMENT_PARTS
+    .map(([part, heading]) => ({ heading, required: requirements?.[part] ?? [] }))
+    .filter(({ required }) => required.length > 0)
+
+  if (parts.length === 0) {
+    return <Text weight="semibold">None of its own</Text>
+  }
+  return (
+    <div className={styles.requirements}>
+      {parts.map(({ heading, required }) => (
+        <CellSummary
+          key={heading}
+          heading={heading}
+          detail={required.map((requirement) => requirement.description).join('; ')}
+        />
+      ))}
+    </div>
+  )
 }
 
 interface ScenarioLaunchRowProps {
@@ -35,6 +79,11 @@ function ScenarioLaunchRow({ scenario, estimatesLoading, linkState }: ScenarioLa
   const descriptionMarkdown = normalizeScenarioMarkdown(
     scenario.description_markdown || scenario.description,
   )
+  // Only the estimate lists datasets a scenario builds itself, so without it the scenario may still have some.
+  // A scenario that needs datasets selected has declared that it has none by default.
+  const datasetsUnknown = scenario.default_datasets.length === 0
+    && scenario.default_run_size.status === 'unavailable'
+    && !requiresDatasetSelection(scenario)
 
   return (
     <ScannerRow
@@ -52,22 +101,19 @@ function ScenarioLaunchRow({ scenario, estimatesLoading, linkState }: ScenarioLa
         />
       )}
       descriptionKey={descriptionMarkdown}
-      datasets={(
+      requirements={<RequirementsSummary requirements={scenario.requirements} />}
+      datasets={datasetsUnknown ? (
+        estimatesLoading
+          ? <Spinner className={styles.calculating} size="tiny" label="Calculating..." labelPosition="after" />
+          : <Text weight="semibold">Default datasets unavailable</Text>
+      ) : (
         <DatasetSummary
           datasets={scenario.default_run_size.datasets}
           declaredDatasets={scenario.default_datasets}
-          datasetSize={scenario.default_run_size.dataset_size}
+          datasetSize={estimatesLoading ? null : scenario.default_run_size.dataset_size}
         />
       )}
       techniques={[...new Set(scenario.default_techniques)].map((name) => ({ name, converters: [] }))}
-      runSize={estimatesLoading ? (
-        <Spinner size="tiny" label="Calculating..." labelPosition="after" />
-      ) : (
-        <ScenarioRunEstimateSummary
-          state={mapScenarioRunEstimate(scenario.default_run_size, 'default')}
-          compact
-        />
-      )}
     />
   )
 }
