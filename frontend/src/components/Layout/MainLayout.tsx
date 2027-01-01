@@ -21,7 +21,7 @@ import { useTheme } from '@/hooks/useTheme'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { usePreventFileNavigation } from '@/hooks/usePreventFileNavigation'
 import { versionApi } from '@/services/api'
-import { NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
+import { COMPACT_WIDTH_SCREEN_QUERY, NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
 import type { UserPreferences } from '@/types'
 
 import { useMainLayoutStyles } from './MainLayout.styles'
@@ -82,6 +82,8 @@ export default function MainLayout({
     setDrawerOpen(false)
   }, [])
   const narrow = useMediaQuery(NARROW_SCREEN_QUERY, closeDrawer)
+  const compactWidth = useMediaQuery(COMPACT_WIDTH_SCREEN_QUERY, closeDrawer)
+  const collapseSidebar = narrow || compactWidth
 
   useEffect(() => {
     versionApi.getVersion()
@@ -155,15 +157,15 @@ export default function MainLayout({
         <UserAccountButton />
       </div>
       <div className={styles.contentArea}>
-        <aside className={mergeClasses(styles.sidebar, !narrow && sidebarExpanded && styles.sidebarExpanded)}>
+        <aside className={mergeClasses(styles.sidebar, !collapseSidebar && sidebarExpanded && styles.sidebarExpanded)}>
           <Navigation
             currentView={currentView}
             onNavigate={onNavigate}
             onOpenFeedback={onOpenFeedback}
             canManageConfiguration={canManageConfiguration}
-            expanded={!narrow && sidebarExpanded}
+            expanded={!collapseSidebar && sidebarExpanded}
             onToggleExpanded={() => {
-              if (narrow) setDrawerOpen(true)
+              if (collapseSidebar) setDrawerOpen(true)
               else updatePreferences((current: UserPreferences) => ({
                 ...current,
                 sidebarExpanded: !(current.sidebarExpanded ?? true),
@@ -171,7 +173,7 @@ export default function MainLayout({
             }}
           />
         </aside>
-        {narrow && (
+        {collapseSidebar && (
           <OverlayDrawer
             open={drawerOpen}
             onOpenChange={(_, data) => { setDrawerOpen(data.open) }}

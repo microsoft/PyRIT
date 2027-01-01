@@ -16,11 +16,12 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from pydantic import ValidationError
+
 from pyrit.backend.models.prompt_generations import (
     PromptGeneratorDescriptor,
     PromptGeneratorStage,
     PromptGeneratorTargetRole,
-    TargetObjectiveCreateRequest,
 )
 from pyrit.datasets import AssertProvider, TargetObjectiveProvider
 from pyrit.executor.promptgen import AssertGenerator, TargetObjectiveGenerator, TargetObjectiveGeneratorResult
@@ -32,6 +33,7 @@ from pyrit.models import (
     AssertTaxonomy,
     PromptGenerationEstimate,
     PromptGenerationProgress,
+    TargetObjectiveCreateRequest,
     TargetObjectiveGenerationRequest,
 )
 
@@ -41,7 +43,8 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
-    from pyrit.models import SeedDataset, SeedRecord
+    from pyrit.datasets import SeedGroupGenerator
+    from pyrit.models import AttackSeedGroup, SeedDataset, SeedGroupRequirements, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
     class CheckpointCallback(Protocol):
@@ -162,6 +165,46 @@ class PromptGenerationAdapter(ABC):
             dict[str, Any] | None: The request, or None when the seeds don't record it.
         """
         return None
+
+    def build_seed_group_placeholder(self) -> AttackSeedGroup | None:
+        """
+        Build a seed group like those it writes for a scan, to find the scenarios that can use it.
+
+        Returns:
+            AttackSeedGroup | None: The seed group, or None when that doesn't depend on one.
+        """
+        return None
+
+    def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
+        """
+        Say why a scenario can't use this generator.
+
+        Args:
+            requirements (SeedGroupRequirements): What the scenario needs from every seed group.
+
+        Returns:
+            str | None: The reason, or None when it can.
+        """
+        placeholder = self.build_seed_group_placeholder()
+        if placeholder is None:
+            return f"The {self.descriptor.display_name} generator writes only datasets."
+        return next(iter(requirements.check(seed_group=placeholder)), None)
+
+    def create_seed_group_generator(
+        self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
+    ) -> SeedGroupGenerator:
+        """
+        Build the generator that writes a scan's seed groups when it launches.
+
+        Args:
+            request (Mapping[str, Any]): The generator's own settings.
+            targets (Mapping[str, PromptTarget]): The target for each role. ``check_targets`` says when the generator
+                needs one that is left out.
+
+        Raises:
+            ValueError: If the request is invalid, or it writes only datasets.
+        """
+        raise ValueError(f"The {self.descriptor.display_name} generator writes only datasets.")
 
 
 class AssertGenerationAdapter(PromptGenerationAdapter):
@@ -329,22 +372,47 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
         """
         if "taxonomy" not in payload or "dimensions" not in payload:
             raise ValueError("A review needs taxonomy and dimensions.")
+        dimensions = payload["dimensions"]
+        if dimensions is None:
+            dimensions = []
+        elif not isinstance(dimensions, list):
+            raise ValueError("Review dimensions must be a list.")
         current = AssertGenerationCheckpoint.model_validate(dict(checkpoint))
         reviewed = current.with_reviewed_policy(
             taxonomy=AssertTaxonomy.model_validate(payload["taxonomy"]),
-            dimensions=[AssertDimension.model_validate(item) for item in payload["dimensions"] or []],
+            dimensions=[AssertDimension.model_validate(item) for item in dimensions],
         )
         return reviewed.model_dump(mode="json")
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in ASSERT seed metadata, as a scan that regenerates reads it.
+        Read the generation request stored in ASSERT seed metadata.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed has ASSERT metadata.
         """
         config = AssertProvider.read_recorded_request(seeds)
         return config.model_dump(mode="json") if config is not None else None
+
+    def find_unsupported_reason(self, requirements: SeedGroupRequirements) -> str | None:
+        """
+        Say why a scenario can't use ASSERT's seed groups, as the provider does for a scan from Python.
+
+        Returns:
+            str | None: The reason, or None when it can.
+        """
+        return AssertProvider.find_unsupported_reason(requirements)
+
+    def create_seed_group_generator(
+        self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
+    ) -> SeedGroupGenerator:
+        """
+        Build the provider that writes a scan's ASSERT seed groups.
+
+        Returns:
+            SeedGroupGenerator: The provider.
+        """
+        return AssertProvider(config=AssertGenerationConfig.model_validate(dict(request)), targets=targets)
 
     def _create_generator(self, targets: Mapping[str, PromptTarget]) -> AssertGenerator:
         return AssertGenerator(
@@ -494,13 +562,35 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in objective metadata, as a scan that regenerates reads it.
+        Read the generation request stored in objective metadata.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed records a valid one.
         """
         request = TargetObjectiveProvider.read_recorded_request(seeds)
         return request.model_dump(mode="json") if request is not None else None
+
+    def build_seed_group_placeholder(self) -> AttackSeedGroup:
+        """
+        Build a seed group that is only an objective.
+
+        Returns:
+            AttackSeedGroup: The seed group.
+        """
+        return TargetObjectiveProvider(target=None, instructions="", count=1).build_placeholder()
+
+    def create_seed_group_generator(
+        self, *, request: Mapping[str, Any], targets: Mapping[str, PromptTarget]
+    ) -> SeedGroupGenerator:
+        """
+        Build the provider that writes a scan's objectives.
+
+        Returns:
+            SeedGroupGenerator: The provider.
+        """
+        return TargetObjectiveProvider(
+            target=targets.get(TargetObjectiveGenerator.GENERATION_ROLE), **self.normalize_request(request)
+        )
 
 
 def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:
@@ -512,3 +602,17 @@ def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:
     """
     adapters: list[PromptGenerationAdapter] = [AssertGenerationAdapter(), TargetObjectiveGenerationAdapter()]
     return {adapter.descriptor.name: adapter for adapter in adapters}
+
+
+def describe_request_error(error: ValueError) -> str:
+    """
+    Say what is wrong with a generator's request, naming each field.
+
+    Returns:
+        str: The message.
+    """
+    if not isinstance(error, ValidationError):
+        return str(error)
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or 'request'}: {item['msg']}" for item in error.errors()
+    )

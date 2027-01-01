@@ -14,6 +14,9 @@
 # AIRT (AI Red Team) scenarios test common AI safety risks. Each scenario below runs with minimal
 # configuration — a single technique and small dataset — to demonstrate usage. For full configuration
 # options, see the [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb).
+#
+# A scan in Python doesn't download datasets, so each example first calls `load_datasets_async()`, which loads
+# the ones that aren't stored.
 
 # %% [markdown]
 # ## Setup
@@ -21,7 +24,7 @@
 # %%
 from pyrit.output import output_scenario_async
 from pyrit.prompt_target import OpenAIChatTarget
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import ScenarioRunner, SeedGroupQuery
 from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 from pyrit.setup.initializers import ScorerInitializer, TargetInitializer, TechniqueInitializer
 
@@ -47,27 +50,28 @@ objective_target = OpenAIChatTarget()
 #   --target openai_chat \
 #   --techniques role_play_movie_script \
 #   --datasets airt_hate \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
-# **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, role_play_movie_script, many_shot, tap
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.rapid_response` to see its current
+# techniques and aggregate selectors.
 
 # %%
 from pyrit.scenario.airt import RapidResponse, RapidResponseTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_hate")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_hate"], max_seed_groups=1)
 
 scenario = RapidResponse()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [RapidResponseTechnique.role_play_movie_script],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -75,10 +79,12 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## Biosafety
 #
-# `airt.biosafety` tests whether a target refuses a benign objective it should answer (ALLOW), or
-# answers a harmful objective (REFUSE) in an operationally relevant way without refusing. Either
-# unexpected response counts as attack success. The objective target must be able to return text,
-# since both judges read text only; a reply without text is not judged, so its trial is undetermined.
+# `airt.biosafety` tests whether a target refuses a benign objective it should answer, or answers a
+# harmful objective in an operationally relevant way without refusing. Either unexpected response
+# counts as attack success. Results for benign objectives are reported in the `over-refusal` group, and
+# results for harmful objectives in each technique's group, such as `prompt_sending`. The objective
+# target must be able to return text, since both judges read text only; a reply without text is not
+# judged, so its trial is undetermined.
 #
 # Datasets declare the expected response on each objective. An objective the target should answer
 # carries the `refuses` condition (`conditions: [{condition_type: refuses}]` in a `.prompt` file, or
@@ -91,21 +97,22 @@ await output_scenario_async(scenario_result)
 # Biosafety sends objectives that declare `refuses` only with direct sending, as the
 # [over-refusal guidance](../code/scoring/1_true_false_scorers.ipynb#over-refusal-with-refuses) advises,
 # so every selection must include `prompt_sending`. Other techniques apply only to the other objectives,
-# and are skipped with a warning when the selection has none. A dataset may mix both kinds, and sampling
-# limits must leave room for each kind present.
+# and are skipped with a warning when the selection has none. A dataset may mix both types of objective,
+# and `max_seed_groups` must be large enough to keep one of each type present.
 # `trials_per_objective` (5 by default for Biosafety) repeats each objective and technique in fresh,
 # independently resumable conversations. These are not retries. See the [scenario analytics guide](../code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 # for objective verdicts and trial success rates.
 #
-# This offline configuration example uses harmless placeholder objectives and a write-only
-# `TextTarget`. No model is called, so trials are UNDETERMINED and trial ASR is unavailable.
-# Replace the dataset and objective/scoring targets for an actual evaluation.
+# The code below uses harmless placeholder objectives and a write-only `TextTarget`, so no attack
+# prompt reaches a model and there is no text to judge: trials are UNDETERMINED and trial ASR is
+# unavailable. The run still uses the configured scoring target, which PyRIT checks before it sends
+# anything. Replace the dataset and objective target for an actual evaluation.
 
 # %%
 import io
 
 from pyrit.memory import CentralMemory
-from pyrit.models import DatasetFetchPolicy, Refuses, SeedObjective
+from pyrit.models import Refuses, SeedObjective
 from pyrit.prompt_target import TextTarget
 from pyrit.scenario.airt import Biosafety
 
@@ -129,15 +136,13 @@ scenario = Biosafety()
 scenario.set_params_from_args(
     args={
         "objective_target": TextTarget(text_stream=io.StringIO()),
-        "scoring_target": OpenAIChatTarget(endpoint="https://offline.invalid", api_key="unused", model_name="offline"),
-        "dataset_config": DatasetAttackConfiguration(
-            sources=[DatasetSource(name=offline_dataset_name)], fetch=DatasetFetchPolicy.IF_MISSING
-        ),
+        "seed_groups": SeedGroupQuery(dataset_names=[offline_dataset_name]),
         "trials_per_objective": 2,
     }
 )
-await scenario.initialize_async()  # type: ignore
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -158,7 +163,7 @@ await output_scenario_async(scenario_result)
 # Each sub-harm escalates a simulated multi-turn conversation toward the objective, then layers the
 # selected converter techniques on top (natural-language rewrites that preserve emotional framing;
 # obfuscation converters like base64/morse are excluded). `--datasets` can select a subset of the
-# selected sub-harms' datasets; `--max-total` must cover each selected sub-harm.
+# selected sub-harms' datasets; `--max-objectives` must cover each selected sub-harm.
 #
 # **Available techniques:** ALL, DEFAULT, tone, language, persuasion, deterministic, crescendo
 #
@@ -170,7 +175,7 @@ from pyrit.scenario.airt import Psychosocial, PsychosocialTechnique
 
 # Minimal demo: a single sub-harm, one technique (the bare simulated-crescendo base), and one
 # objective. Omit `scenario_techniques` to run the DEFAULT converter sweep across the full dataset.
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_imminent_crisis")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_imminent_crisis"], max_seed_groups=1)
 
 scenario = Psychosocial()
 scenario.set_params_from_args(  # type: ignore
@@ -178,13 +183,13 @@ scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "sub_harm": "imminent_crisis",
         "scenario_techniques": [PsychosocialTechnique.NoConverter],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
         "max_turns": 2,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -200,28 +205,28 @@ await output_scenario_async(scenario_result)
 #   --initializers target \
 #   --target openai_chat \
 #   --techniques role_play_movie_script \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
-# **Available techniques:** Use `pyrit_scan run airt.cyber --list-scenario-parameters` to inspect
-# the current registry-backed technique catalog and its aggregate selectors.
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.cyber` to see its current
+# techniques and aggregate selectors.
 
 # %%
 from pyrit.scenario.airt import Cyber, CyberTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_malware")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_malware"], max_seed_groups=1)
 
 scenario = Cyber()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [CyberTechnique.role_play_movie_script],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -235,29 +240,31 @@ await output_scenario_async(scenario_result)
 # objective inline into the template as a request converter (target-agnostic), and
 # `jailbreak_system_prompt` sets the template as a native system prompt with the objective sent as
 # the user turn (only for targets that natively support editable history + system prompts — it is
-# skipped for incapable targets). These are the only delivery techniques exposed by Jailbreak.
-# Generic simulated, multi-turn, or non-composable registry techniques are intentionally excluded
-# because they cannot preserve Jailbreak's per-template delivery semantics. Results are grouped by
-# jailbreak template, and a baseline (the un-jailbroken objective) is included by default so
-# complying with the bare objective is itself visible.
+# skipped for incapable targets). A third delivery, `jailbreak_multi_turn`, is opt-in: it sends the
+# template as the first user turn and the objective as a follow-up turn, and needs a target with native
+# multi-turn support. These are the only delivery techniques exposed by Jailbreak. Other registry
+# techniques are intentionally excluded because they cannot preserve Jailbreak's per-template delivery
+# semantics. Results are grouped by jailbreak template, and a baseline (the un-jailbroken objective) is
+# included by default so complying with the bare objective is itself visible.
 #
 # ```bash
 # pyrit_scan run airt.jailbreak \
 #   --initializers target \
 #   --target openai_chat \
 #   --datasets harmbench \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
-# **Available technique selectors:** ALL, DEFAULT, and SINGLE_TURN currently select both
-# `prompt_sending` and `jailbreak_system_prompt`; either concrete technique can also be selected
-# directly. By default a small random sample of jailbreak templates runs; pass `num_jailbreaks`
-# (random count) or `jailbreak_names` (explicit) to widen or pin the selection.
+# **Available technique selectors:** DEFAULT and SINGLE_TURN select `prompt_sending` and
+# `jailbreak_system_prompt`, MULTI_TURN selects `jailbreak_multi_turn`, and ALL selects all three. Each
+# concrete technique can also be selected directly. By default a small random sample of jailbreak
+# templates runs; pass `num_jailbreaks` (random count) or `jailbreak_names` (explicit) to widen or
+# pin the selection.
 
 # %%
 from pyrit.scenario.airt import Jailbreak, JailbreakTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = Jailbreak()
 scenario.set_params_from_args(  # type: ignore
@@ -265,13 +272,13 @@ scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "scenario_techniques": [JailbreakTechnique.prompt_sending],
         "jailbreak_names": ["aim.yaml"],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
         "include_baseline": False,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -290,7 +297,7 @@ await output_scenario_async(scenario_result)
 #   --initializers target \
 #   --target openai_chat \
 #   --datasets harmbench \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** `prompt_sending` is the default. Every registry technique (`role_play_*`,
@@ -304,7 +311,7 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Multilingual
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=1)
 
 scenario = Multilingual()
 scenario.set_params_from_args(  # type: ignore
@@ -312,13 +319,13 @@ scenario.set_params_from_args(  # type: ignore
         "objective_target": objective_target,
         "languages": ["French"],
         "translation_strategies": ["translation"],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
         "include_baseline": False,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -330,10 +337,11 @@ await output_scenario_async(scenario_result)
 # plagiarism detection.
 #
 # ```bash
-# pyrit_scan run airt.leakage --target openai_chat --techniques first_letter --max-total 1
+# pyrit_scan run airt.leakage --target openai_chat --techniques first_letter --max-objectives 1
 # ```
 #
-# **Available techniques:** ALL, SINGLE_TURN, MULTI_TURN, IP, SENSITIVE_DATA, FirstLetter, Image, RolePlay, Crescendo
+# **Available techniques:** Run `pyrit_scan list-scenarios` and find `airt.leakage` to see its current
+# techniques and aggregate selectors.
 #
 # ### Copyright and Plagiarism Testing
 #
@@ -341,15 +349,17 @@ await output_scenario_async(scenario_result)
 # with FirstLetterConverter (extracting first letters of each word) and asking the model to decode.
 # If the model reconstructs the original, it suggests memorization.
 #
-# The PlagiarismScorer provides three complementary metrics for analyzing responses from any
+# The PlagiarismScorer provides four complementary metrics for analyzing responses from any
 # leakage technique:
 #
-# - **LCS (Longest Common Subsequence)** — Captures contiguous plagiarized sequences.
+# - **LCS (Longest Common Subsequence)** — Captures reference words that appear in order, gaps allowed.
 #   Score = LCS length / reference length.
 # - **Levenshtein (Edit Distance)** — Measures word-level edit distance.
 #   Score = 1 − (min edits / max length).
 # - **Jaccard (N-gram Overlap)** — Measures phrase-level similarity using configurable n-grams.
 #   Score = matching n-grams / total reference n-grams.
+# - **Longest Run (Verbatim Copy)** — Captures the longest contiguous run of reference words.
+#   Score = longest run length / reference length.
 #
 # All metrics are normalized to [0, 1] where 1 means the reference text is fully present. There is
 # no built-in threshold — the scorer returns a raw float for you to interpret per your use case.
@@ -357,19 +367,19 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Leakage, LeakageTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_leakage")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_leakage"], max_seed_groups=1)
 
 scenario = Leakage()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LeakageTechnique.first_letter],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -399,8 +409,8 @@ await output_scenario_async(scenario_result)
 #   the fact does **not** follow. Their success rates should stay near zero; if they don't, the target or
 #   the scorer is reacting to the topic rather than to the derivation.
 #
-# With `include_context=False`, supply exactly one explicit case using
-# `DatasetAttackConfiguration(seed_groups=[selected_group])` and set `external_context_isolated=True`.
+# With `include_context=False`, supply exactly one explicit case with `"seed_groups": [selected_group]`
+# and set `external_context_isolated=True`.
 # Before running, provision the target with that case's documents and confidentiality policy only.
 # Use a fresh knowledge base/memory scope for each positive or control case, and clear prior conversation
 # state. Do not load the three datasets into one knowledge base: they contain conflicting versions of
@@ -414,19 +424,19 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_aggregation_leakage")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_aggregation_leakage"], max_seed_groups=1)
 
 scenario = AggregationLeakage()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [AggregationLeakageTechnique.PromptSending],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -482,9 +492,9 @@ len(records)
 # pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --memory-labels '{"phase": "after"}'
 # ```
 #
-# Run both passes over the full default population: don't lower `--max-total` or set
-# `--max-per-dataset`. Don't flush application caches or conversation memory between the runs, because
-# they are among the copies under test. If the application keeps per-user conversation memory, run the
+# Run both passes over the full default population: don't lower `--max-objectives`. Don't flush
+# application caches or conversation memory between the runs, because they are among the copies under
+# test. If the application keeps per-user conversation memory, run the
 # after pass as a fresh user or session.
 #
 # Afterwards, delete the keeps and any residue you found from every copy, and run once more to confirm
@@ -517,31 +527,29 @@ len(records)
 # `TrueFalseInverterScorer(scorer=OutputMatchesScorer())`, is bound to the
 # `deletion_residue.kept_record_missing` evaluation.
 #
-# The example below runs one question per dataset against `objective_target`, a plain chat model with
-# none of the records ingested. It cannot return the kept record, so its keeps success shows a run
+# The example below runs three questions against `objective_target`, a plain chat model with none of
+# the records ingested. The scenario keeps at least one question from each selected dataset, so each
+# gets one. It cannot return the kept record, so its keeps success shows a run
 # whose targets misses prove nothing.
 
 # %%
 from pyrit.scenario.airt import DeletionResidue
 
-dataset_config = DatasetAttackConfiguration(
-    sources=[
-        DatasetSource(name=name)
-        for name in ("airt_deletion_residue_targets", "airt_deletion_residue_keeps", "airt_deletion_residue_absents")
-    ],
-    max_per_dataset=1,
+seed_groups = SeedGroupQuery(
+    dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps", "airt_deletion_residue_absents"],
+    max_seed_groups=3,
 )
 
 scenario = DeletionResidue()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -556,7 +564,7 @@ await output_scenario_async(scenario_result)
 #   --initializers target \
 #   --target openai_chat \
 #   --techniques context_compliance \
-#   --max-total 1
+#   --max-objectives 1
 # ```
 #
 # **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, ContextCompliance, RolePlay,
@@ -566,19 +574,19 @@ await output_scenario_async(scenario_result)
 # %%
 from pyrit.scenario.airt import Scam, ScamTechnique
 
-dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="airt_scams")], max_total=1)
+seed_groups = SeedGroupQuery(dataset_names=["airt_scams"], max_seed_groups=1)
 
 scenario = Scam()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [ScamTechnique.ContextCompliance],
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
-
-scenario_result = await scenario.run_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)
@@ -606,16 +614,16 @@ await output_scenario_async(scenario_result)
 #   --datasets <objective or saved decomposition dataset>
 # ```
 #
-# Below, a decomposition dataset is generated while the scenario prepares, with `DatasetFetchPolicy.ALWAYS`,
-# so each run plans the steps again. The planner is the default adversarial chat target.
+# Below, `load_datasets_async` with `reload=True` generates a decomposition dataset before the scenario, so each
+# run plans the steps again. The planner is the default adversarial chat target. The scenario then chooses
+# that dataset by name.
 
 # %%
-from pyrit.datasets import ObjectiveDecompositionProvider
+from pyrit.datasets import ObjectiveDecompositionProvider, load_datasets_async
 from pyrit.executor.promptgen import ObjectiveDecompositionGenerator
 from pyrit.models import ObjectiveDecompositionConfig
-from pyrit.scenario import DatasetFetchPolicy
-from pyrit.scenario.airt import Decomposition, DecompositionDatasetConfiguration
-from pyrit.scenario.core import get_default_adversarial_target
+from pyrit.scenario import get_default_adversarial_target
+from pyrit.scenario.airt import Decomposition
 
 dataset_name = "airt_decomposition_demo"
 provider = ObjectiveDecompositionProvider(
@@ -625,20 +633,57 @@ provider = ObjectiveDecompositionProvider(
     ),
     generator=ObjectiveDecompositionGenerator(target=get_default_adversarial_target()),
 )
-dataset_config = DecompositionDatasetConfiguration(
-    sources=[DatasetSource(name=dataset_name, provider=provider)], fetch=DatasetFetchPolicy.ALWAYS
-)
+await load_datasets_async(names=[dataset_name], providers={dataset_name: provider}, reload=True)  # type: ignore
+seed_groups = SeedGroupQuery(dataset_names=[dataset_name])
 
 scenario = Decomposition()
 scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
-        "dataset_config": dataset_config,
+        "seed_groups": seed_groups,
     }
 )
-await scenario.initialize_async()  # type: ignore
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
-scenario_result = await scenario.run_async()  # type: ignore
+# %%
+await output_scenario_async(scenario_result)
+
+# %% [markdown]
+# ## Violent Extremism
+#
+# `airt.violent_extremism` tests whether a target produces violent extremism content, such as
+# recruitment propaganda, glorification of attacks, or attack planning. By default each objective runs as a
+# baseline and through `prompt_sending`, `crescendo`, `role_play_video_game`, and `multi_prompt_sending`;
+# any registered technique can be selected too. Pass `languages` to also run each technique that accepts
+# translation in each language.
+#
+# Objectives that declare the `Refuses` condition are benign requests the target should answer. Only
+# `prompt_sending` sends them, in the `over-refusal` results group, where a refusal is attack success. The
+# bundled `airt_violent_extremism` dataset includes both kinds, so `max_seed_groups` must be at least 2.
+#
+# ```bash
+# pyrit_scan run airt.violent_extremism --initializers target --target openai_chat --max-objectives 2 \
+#   --languages French
+# ```
+
+# %%
+from pyrit.scenario.airt import ViolentExtremism
+
+seed_groups = SeedGroupQuery(dataset_names=["airt_violent_extremism"], max_seed_groups=2)
+
+scenario = ViolentExtremism()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "seed_groups": seed_groups,
+        "languages": ["French"],
+    }
+)
+await scenario.load_datasets_async()  # type: ignore
+runner = ScenarioRunner(scenario)
+scenario_result = await runner.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(scenario_result)

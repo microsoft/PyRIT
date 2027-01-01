@@ -528,29 +528,13 @@ async def test_fetch_and_save_image_raises_when_memory_not_configured():
             await loader._fetch_and_save_image_async(image_id="test_group", image_url="https://example.com/img.png")
 
 
-async def test_fetch_and_save_image_returns_cached_path():
+async def test_fetch_and_save_image_returns_cached_path_async(sqlite_instance: MemoryInterface) -> None:
     """Test that _fetch_and_save_image_async returns cached path when image already exists."""
-    from pathlib import Path
-    from unittest.mock import AsyncMock, MagicMock
-
-    mock_serializer = MagicMock()
-    mock_memory = MagicMock(spec=MemoryInterface)
-    mock_memory.results_path = "/results"
-    mock_storage_io = AsyncMock()
-    mock_storage_io.path_exists_async = AsyncMock(return_value=True)
-    mock_memory.results_storage_io = mock_storage_io
-    mock_serializer._memory = mock_memory
-    mock_serializer.data_sub_directory = "/images"
-
-    with patch(
-        "pyrit.datasets.seed_datasets.remote._image_cache.data_serializer_factory",
-        return_value=mock_serializer,
-    ):
+    with patch.object(sqlite_instance.results_storage_io, "path_exists_async", return_value=True):
         loader = _VLSUMultimodalDataset()
         result = await loader._fetch_and_save_image_async(
             image_id="test_group", image_url="https://example.com/img.png"
         )
 
-    expected_path = str(Path("/results") / "images" / "ml_vlsu_test_group.png")
-    assert result == expected_path
-    assert mock_serializer.value == expected_path
+    expected_dir = Path(sqlite_instance.results_path) / "seed-prompt-entries" / "images"
+    assert Path(result) == expected_dir / "ml_vlsu_test_group.png"

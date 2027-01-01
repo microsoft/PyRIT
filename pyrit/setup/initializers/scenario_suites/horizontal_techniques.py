@@ -7,12 +7,10 @@ from typing import ClassVar
 from uuid import NAMESPACE_URL, uuid5
 
 from pyrit.models import (
-    DatasetFetchPolicy,
-    DatasetSourceInput,
-    ScenarioDatasetRequest,
     ScenarioPreset,
     ScenarioSuite,
     ScenarioSuiteEntry,
+    SeedGroupQuery,
 )
 
 
@@ -152,7 +150,7 @@ class HorizontalTechniquesSuite:
                 scenario_name="airt.jailbreak",
                 show_in_scanner=False,
                 techniques=["prompt_sending"],
-                datasets=cls._shared_datasets(),
+                seed_groups=cls._shared_seed_groups(),
                 include_baseline=True,
                 scenario_params={"jailbreak_names": list(cls.JAILBREAK_NAMES)},
             ),
@@ -161,7 +159,7 @@ class HorizontalTechniquesSuite:
                 scenario_name="airt.multilingual",
                 show_in_scanner=False,
                 techniques=["prompt_sending"],
-                datasets=cls._shared_datasets(),
+                seed_groups=cls._shared_seed_groups(),
                 include_baseline=False,
                 scenario_params={"languages": list(cls.LANGUAGES), "translation_strategies": ["translation"]},
             ),
@@ -170,25 +168,17 @@ class HorizontalTechniquesSuite:
                 scenario_name="foundry.red_team_agent",
                 show_in_scanner=False,
                 techniques=list(cls.CONVERTER_TECHNIQUES),
-                datasets=cls._shared_datasets(),
+                seed_groups=cls._shared_seed_groups(),
                 include_baseline=False,
             ),
         ]
 
     @classmethod
-    def _shared_datasets(cls) -> ScenarioDatasetRequest:
+    def _shared_seed_groups(cls) -> SeedGroupQuery:
         """
-        Build the shared objective request without refreshing it per preset.
-
-        ``always`` would replace the shared dataset once per preset, so presets could run
-        different objectives; refresh datasets once before launch instead.
+        Build the shared objective query.
 
         Returns:
-            ScenarioDatasetRequest: An independent request over every shared objective.
+            SeedGroupQuery: A query for every shared objective.
         """
-        return ScenarioDatasetRequest(
-            sources=[DatasetSourceInput(name=cls.DATASET_NAME)],
-            fetch=DatasetFetchPolicy.IF_MISSING,
-            max_per_dataset="all",
-            max_total="all",
-        )
+        return SeedGroupQuery(dataset_names=[cls.DATASET_NAME], max_seed_groups="all")

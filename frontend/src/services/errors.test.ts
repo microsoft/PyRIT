@@ -1,4 +1,12 @@
-import { apiErrorMessage, decodeBlobErrorAsync, isNotSaveableError, notSaveableReason, retryAfterMilliseconds, toApiError } from './errors'
+import {
+  apiErrorMessage,
+  decodeBlobErrorAsync,
+  isNotSaveableError,
+  notSaveableReason,
+  retryAfterMilliseconds,
+  seedGroupSelectionProblems,
+  toApiError,
+} from './errors'
 import type { ApiError } from './errors'
 
 // ---------------------------------------------------------------------------
@@ -379,6 +387,36 @@ describe('notSaveableReason', () => {
     ['another bad request with a cause', 400, { detail: 'Bad endpoint.', not_saveable_reason: 'No.' }],
   ])('should give no cause for %s', (_, status, data) => {
     expect(notSaveableReason(toApiError(makeAxiosError({ status, data })))).toBeNull()
+  })
+})
+
+describe('seedGroupSelectionProblems', () => {
+  const type = '/errors/seed-group-selection'
+
+  it.each([
+    [409, 'stale'],
+    [400, 'media_unavailable'],
+  ])('reads the entries a %i refusal names', (status, code) => {
+    const problems = [{ index: 1, code, dataset_name: 'ds', group_id: 'group-1', detail: 'It changed.' }]
+    const error = toApiError(makeAxiosError({ status, data: { type, detail: `${code}: It changed.`, code, problems } }))
+
+    expect(seedGroupSelectionProblems(error)).toEqual(problems)
+  })
+
+  it('keeps a refusal that names no entry, or a malformed one, as a refusal', () => {
+    const unsupported = { type, detail: 'unsupported: Not here.', code: 'unsupported' }
+
+    expect(seedGroupSelectionProblems(toApiError(makeAxiosError({ status: 400, data: unsupported })))).toEqual([])
+    expect(seedGroupSelectionProblems(toApiError(makeAxiosError({
+      status: 400, data: { ...unsupported, problems: [null, { index: '0', detail: 'x' }, { index: 0 }] },
+    })))).toEqual([])
+  })
+
+  it.each([
+    ['another conflict', 409, { detail: 'Conflict.', code: 'stale' }],
+    ['an oversized list, which pydantic rejects', 422, { type: '/errors/validation', detail: 'Request validation failed' }],
+  ])('gives null for %s', (_, status, data) => {
+    expect(seedGroupSelectionProblems(toApiError(makeAxiosError({ status, data })))).toBeNull()
   })
 })
 

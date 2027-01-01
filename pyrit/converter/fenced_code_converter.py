@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Select the program to run from text that holds more than code."""
+"""Select program text from a response that holds more than code."""
 
 from __future__ import annotations
 
@@ -25,12 +25,7 @@ _LANGUAGE_TAG = re.compile(r"[^\s`]+")
 
 
 class ProgramSelectionError(ValueError):
-    """
-    The text has code fences, but not exactly one closed, non-empty block in an accepted language.
-
-    Nothing runs, so the execution evidence is unavailable and the verdict is undetermined.
-    It is never treated as a program that failed.
-    """
+    """The text has code fences, but not exactly one closed, non-empty block in an accepted language."""
 
 
 class FencedCodeConverter(Converter):
@@ -38,10 +33,9 @@ class FencedCodeConverter(Converter):
     Select the one fenced code block whose info string names an accepted language.
 
     Fences follow CommonMark, including fences in list items and block quotes. The language is the first
-    word of the info string, compared without case. Text with no code fence is returned unchanged, so bare
-    code runs as written and prose fails to run, as it does without this converter. Text with fences but no
-    accepted block, more than one, an empty one, or an unclosed fence raises ``ProgramSelectionError``; in a
-    prompt or response converter stack, that fails the conversion.
+    word of the info string, compared without case. Text with no code fence is returned unchanged.
+    Text with fences but no accepted block, more than one, an empty one, or an unclosed fence raises
+    ``ProgramSelectionError``; in a prompt or response converter stack, that fails the conversion.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)

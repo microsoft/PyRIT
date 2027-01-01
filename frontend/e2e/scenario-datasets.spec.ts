@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, sep } from 'node:path'
 
 import type {
-  RunScenarioRequest, ScenarioDatasetSummary, ScenarioPreset, ScenarioPresetResponse,
+  RunScenarioRequest, ScenarioPreset, ScenarioPresetResponse,
   ScenarioRunSizeEstimateRequest, ScenarioRunSizeEstimateResponse, ScenarioRunSummary,
 } from '../src/types'
 import { presetEditorRoutePath, presetScannerRoutePath } from '../src/components/ScenarioPresets/presetRoutes'
@@ -71,9 +71,14 @@ async function attachJson(testInfo: TestInfo, name: string, value: object): Prom
   await testInfo.attach(name, { path, contentType: 'application/json' })
 }
 
-function nextEstimate(page: Page, path: string = ESTIMATE_PATH): Promise<Response> {
+/**
+ * Waits for the next estimate or, with `route`, for the one the page at that route requests. The page being left can
+ * still receive its own estimate while `route` opens, and the browser discards that body with the old page.
+ */
+function nextEstimate(page: Page, path: string = ESTIMATE_PATH, route?: string): Promise<Response> {
   return page.waitForResponse((response: Response) =>
-    new URL(response.url()).pathname === path && response.request().method() === 'POST')
+    new URL(response.url()).pathname === path && response.request().method() === 'POST'
+    && (!route || response.request().headers().referer === new URL(route, response.url()).href))
 }
 
 async function expectBudget(response: Response | APIResponse, count: number): Promise<ScenarioRunSizeEstimateResponse> {
@@ -90,28 +95,20 @@ async function expectBudget(response: Response | APIResponse, count: number): Pr
   return estimate
 }
 
-async function openLimit(page: Page, label: string): Promise<Locator> {
-  const trigger = page.getByRole('button', { name: `Edit ${label}`, exact: true })
-  await trigger.focus()
-  await trigger.press('Enter')
-  const input = page.getByRole('textbox', { name: label, exact: true })
-  await expect(input).toBeVisible()
-  return input
+function seedGroupLimit(page: Page): Locator {
+  return page.getByRole('textbox', { name: 'Maximum total seed groups', exact: true })
 }
 
-async function setLimit(page: Page, label: string, value: string): Promise<void> {
-  const input = await openLimit(page, label)
-  const all = page.getByRole('checkbox', { name: `All available for ${label}`, exact: true })
-  if (await all.isChecked()) {
-    await all.focus()
-    await all.press('Space')
-  }
+/** The chip of a chosen dataset, which keeps its own name and says how many seed groups it holds. */
+function datasetChip(page: Page, name: string): Locator {
+  return page.getByRole('toolbar', { name: 'Selected datasets' }).getByRole('button').filter({ hasText: name })
+}
+
+async function setLimit(page: Page, value: string): Promise<void> {
+  const input = seedGroupLimit(page)
   await input.focus()
   await input.press('ControlOrMeta+A')
   await input.pressSequentially(value)
-  await page.getByRole('button', { name: 'Done', exact: true }).focus()
-  await page.keyboard.press('Enter')
-  await expect(input).toHaveCount(0)
 }
 
 /** Where the sticky Scanner header is, so a check can prove the app shell didn't move. */
@@ -285,7 +282,7 @@ for (const fixed of [false, true]) {
       const run: ScenarioRunSummary = await started.json()
       expect(run.dataset_preparation_pending).toBe(true)
       await expect(page).toHaveURL(new RegExp(`${scenarioRunRoutePath(run.scenario_result_id)}$`))
-      await expect(page.getByTestId('run-state-badge')).toHaveText('Preparing datasets')
+      await expect(page.getByTestId('run-state-badge')).toHaveText('Preparing seed groups')
       // With the automatic load in flight, the run waits for that writer and then finds the dataset stored,
       // rather than fetching it again.
       await expect.poll(async () => (await control(request, 'status')).preparations).toBe(2)
@@ -293,7 +290,7 @@ for (const fixed of [false, true]) {
       expect(held.provider_calls).toBe(1)
       expect(held.sent).toEqual([])
       await expect(page.getByText(/saved execution plan is incomplete/)).toHaveCount(0)
-      await expect(page.getByText('Preparing selected datasets. Execution will start when loading finishes.', { exact: true }))
+      await expect(page.getByText('Preparing seed groups. Execution will start when they are ready.', { exact: true }))
         .toBeVisible()
       await capture(page, testInfo, 'preparing-run-provider-held', page.getByTestId('run-state-badge'))
       await control(request, 'release_provider')
@@ -395,15 +392,13 @@ test('shows every launch problem after the press, scrolling only the form', asyn
   await savePreset(request, { name: preset, scenario_name: SCENARIO, include_baseline: false })
   await page.setViewportSize({ width, height })
   await page.goto(presetScannerRoutePath(SCENARIO, preset))
-  await expect(page.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
+  await expect(page.getByRole('toolbar', { name: 'Selected datasets' })).toBeVisible()
   await expect(page.getByTestId('scenario-target-select')).toHaveValue('')
   for (const technique of await page.getByRole('group', { name: 'Techniques' }).getByRole('checkbox').all()) {
     if (await technique.isChecked()) await technique.uncheck()
   }
   if (invalidLimit) {
-    const total = await openLimit(page, 'Maximum objectives')
-    await total.fill('0')
-    await page.keyboard.press('Escape')
+    await seedGroupLimit(page).fill('0')
   }
   const header = await scannerHeaderBox(page)
   const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
@@ -458,30 +453,25 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   // A new preset's first scenario starts from the scenario's defaults.
   expect(created.preset.scenario_name).toBe(SCENARIO)
   expect(created.preset.techniques ?? null).toBeNull()
-  expect(created.preset.datasets ?? null).toBeNull()
+  expect(created.preset.seed_groups ?? null).toBeNull()
   const scenarioName = created.preset.name
   await expect(newPreset).toHaveCount(0)
   // The new preset opens on its own, so its scenario's Edit is ready.
   await page.getByRole('button', { name: `Edit ${scenarioName}`, exact: true }).click()
   await expect(page).toHaveURL(presetEditorRoutePath(scenarioName))
-  await expect(page.getByRole('button', { name: 'Edit acceptance_secondary objective limit' })).toHaveText('Up to 4 of 6')
+  await expect(datasetChip(page, 'acceptance_secondary')).toContainText('6')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
 
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
   await search.focus()
   await search.pressSequentially('SEARCHABLE')
-  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable (Local files)'])
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable'])
   await capture(page, testInfo, 'dataset-search-keyboard', search)
   await search.press('ArrowDown')
   await search.press('Enter')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable (Local files)' })).toBeVisible()
-  await setLimit(page, 'acceptance_primary objective limit', '3')
-  await setLimit(page, 'acceptance_searchable objective limit', '1')
-  await setLimit(page, 'Maximum objectives', '4')
-  await openLimit(page, 'acceptance_primary objective limit')
-  await expect(page.getByText('Maximum objectives also limits the combined selection to 4.', { exact: true })).toBeVisible()
-  await capture(page, testInfo, 'per-source-cap-and-origin', page.getByRole('textbox', { name: 'acceptance_primary objective limit' }))
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toBeFocused()
+  await expect(datasetChip(page, 'acceptance_searchable')).toBeVisible()
+  await setLimit(page, '4')
+  await expect(seedGroupLimit(page)).toHaveValue('4')
 
   const saving = page.waitForResponse((response: Response) =>
     new URL(response.url()).pathname === `/api/scenario-presets/${scenarioName}` && response.request().method() === 'PUT')
@@ -490,34 +480,27 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const savedResponse = await saving
   expect(savedResponse.status(), await savedResponse.text()).toBe(200)
   const saved: ScenarioPresetResponse = await savedResponse.json()
-  const datasets = saved.preset.datasets
-  expect(datasets).toMatchObject({
-    sources: [
-      { name: 'acceptance_primary', max_size: 3 },
-      { name: 'acceptance_secondary' },
-      { name: 'acceptance_searchable', max_size: 1 },
-    ],
-    max_total: 4,
+  const seedGroups = saved.preset.seed_groups
+  expect(seedGroups).toMatchObject({
+    dataset_names: ['acceptance_primary', 'acceptance_secondary', 'acceptance_searchable'],
+    max_seed_groups: 4,
   })
   expect(saved.preset).not.toHaveProperty('target_name')
   await expect(page).toHaveURL(/\/registry\/scenario-presets$/)
   await page.goto(presetEditorRoutePath(scenarioName))
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toHaveText('Up to 3 of 8')
-  await expect(page.getByRole('button', { name: 'Edit acceptance_searchable objective limit' })).toHaveText('Up to 1 of 3')
+  await expect(seedGroupLimit(page)).toHaveValue('4')
+  await expect(datasetChip(page, 'acceptance_searchable')).toContainText('3')
 
-  const estimating = nextEstimate(page)
-  await page.goto(presetScannerRoutePath(SCENARIO, scenarioName))
+  const launchRoute = presetScannerRoutePath(SCENARIO, scenarioName)
+  const estimating = nextEstimate(page, ESTIMATE_PATH, launchRoute)
+  await page.goto(launchRoute)
   const response = await estimating
   const estimate = await expectBudget(response, 4)
   expect(response.request().postDataJSON().target_name).toBeUndefined()
-  expect(estimate.effective_datasets?.sources).toMatchObject([
-    { name: 'acceptance_primary', max_size: 3 },
-    { name: 'acceptance_secondary', max_size: 4 },
-    { name: 'acceptance_searchable', max_size: 1 },
-  ])
-  expect(estimate.datasets.find((dataset: ScenarioDatasetSummary) => dataset.name === 'acceptance_primary')?.configured_caps)
-    .toContainEqual({ label: 'per-dataset cap', count: 3, configured_on: 'dataset', dataset_name: 'acceptance_primary' })
+  expect(estimate.effective_datasets).toMatchObject({
+    dataset_names: ['acceptance_primary', 'acceptance_secondary', 'acceptance_searchable'], max_seed_groups: 4,
+  })
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Up to 4')
   await capture(page, testInfo, 'configuration-from-refreshed-preset', page.getByRole('region', { name: 'Datasets', exact: true }))
   await capture(page, testInfo, 'approximate-configured-estimate', page.getByTestId('run-estimate'))
@@ -556,11 +539,7 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const started = await starting
   expect(started.status(), await started.text()).toBe(202)
   const launchRequest: RunScenarioRequest = started.request().postDataJSON()
-  // The scanner sends only the scan-level loading policy, so the saved preset's unset per-source fetch (null) is
-  // left out of the launch request; every other dataset setting is sent as saved.
-  expect(launchRequest.datasets).toEqual({
-    ...datasets, sources: datasets?.sources?.map((source) => ({ ...source, fetch: undefined })),
-  })
+  expect(launchRequest.seed_groups).toEqual(seedGroups)
   const run: ScenarioRunSummary = await started.json()
   const completed = await completedRun(request, run)
   expect(completed).toMatchObject({ total_attacks: 4, completed_attacks: 4, planned_total_available: true, error: null })
@@ -568,54 +547,19 @@ test('configures, saves, refreshes, estimates without a target, and launches the
     headers: compatibilityHeaders(),
   })
   expect(configuration.status()).toBe(200)
-  expect((await configuration.json()).datasets).toEqual(datasets)
+  expect((await configuration.json()).seed_groups).toEqual(seedGroups)
   const finalStatus = await control(request, 'status')
   expect(finalStatus.preparations).toBe(1)
   expect(finalStatus.provider_lookups).toBe(0)
   expect(finalStatus.sent).toHaveLength(4)
   expect(finalStatus.stored).toEqual(STORED)
-  for (const [dataset, cap] of [
-    ['acceptance_primary', 3], ['acceptance_secondary', 4], ['acceptance_searchable', 1],
-  ] as const) {
-    expect(finalStatus.sent.filter((value: string) => value.includes(`for ${dataset} seed group `)).length)
-      .toBeLessThanOrEqual(cap)
-  }
   await expect(page).toHaveURL(new RegExp(`${scenarioRunRoutePath(run.scenario_result_id)}$`))
   await capture(page, testInfo, 'exact-initialized-run-plan', page.getByRole('heading', { level: 1, name: SCENARIO, exact: true }))
+  await page.getByRole('button', { name: 'Seed groups', exact: true }).click()
+  const seedGroupsRow = page.getByRole('region', { name: 'Seed groups', exact: true })
+  await expect(seedGroupsRow).toContainText('"kept_count": 4')
+  await capture(page, testInfo, 'run-seed-groups', page.getByRole('region', { name: 'Scenario configuration', exact: true }))
   await attachJson(testInfo, 'real-estimate-and-launch', { estimate, launchRequest, completed, finalStatus })
-
-  // Without the combined cap, real execution must honor source overrides and the inherited per-dataset cap.
-  const inheritedRequest: RunScenarioRequest = {
-    ...launchRequest, datasets: { ...datasets, max_per_dataset: 2, max_total: 'all' },
-  }
-  const inheritedEstimate = await request.post(ESTIMATE_PATH, {
-    headers: compatibilityHeaders(),
-    data: { ...response.request().postDataJSON(), datasets: inheritedRequest.datasets },
-  })
-  const inheritedBudget = await expectBudget(inheritedEstimate, 6)
-  expect((await control(request, 'status')).preparations).toBe(1)
-  const inheritedLaunch = await request.post('/api/scenarios/runs', {
-    headers: compatibilityHeaders(), data: inheritedRequest,
-  })
-  expect(inheritedLaunch.status(), await inheritedLaunch.text()).toBe(202)
-  const inheritedCompleted = await completedRun(request, await inheritedLaunch.json())
-  expect(inheritedCompleted).toMatchObject({
-    total_attacks: 6, completed_attacks: 6, planned_total_available: true, error: null,
-  })
-  const inheritedStatus = await control(request, 'status')
-  const delivered = inheritedStatus.sent.slice(finalStatus.sent.length)
-  expect(delivered).toHaveLength(6)
-  for (const [dataset, count] of [
-    ['acceptance_primary', 3], ['acceptance_secondary', 2], ['acceptance_searchable', 1],
-  ] as const) {
-    expect(delivered.filter((value: string) => value.includes(`for ${dataset} seed group `))).toHaveLength(count)
-  }
-  expect(inheritedStatus.preparations).toBe(2)
-  expect(inheritedStatus.provider_lookups).toBe(0)
-  expect(inheritedStatus.stored).toEqual(STORED)
-  await attachJson(testInfo, 'real-source-and-inherited-cap-execution', {
-    inheritedBudget, inheritedRequest, inheritedCompleted, inheritedStatus,
-  })
   expect(errors).toEqual([])
 })
 
@@ -632,7 +576,7 @@ test('retains configured limits through deliberately held and failed estimates a
   await expectBudget(await initial, 5)
 
   await control(request, 'hold_estimate')
-  await setLimit(page, 'Maximum objectives', '3')
+  await setLimit(page, '3')
   await expect.poll(async (): Promise<boolean> => (await control(request, 'status')).estimate_waiting).toBe(true)
   await expect(page.getByText('Updating estimate...', { exact: true })).toBeVisible()
   await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('3')
@@ -645,35 +589,29 @@ test('retains configured limits through deliberately held and failed estimates a
   await expect(page.getByTestId('run-estimate')).toContainText('Deliberate offline estimate failure.')
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Up to 5')
   await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('3')
-  await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 3')
+  await expect(seedGroupLimit(page)).toHaveValue('3')
   await capture(page, testInfo, 'stale-estimate-deliberate-error', page.getByTestId('run-estimate'))
   const recovery = nextEstimate(page)
-  await setLimit(page, 'Maximum objectives', '4')
+  await setLimit(page, '4')
   await expectBudget(await recovery, 4)
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Up to 4')
   await expect(page.getByText('Showing the last successful estimate.')).toHaveCount(0)
 
-  await openLimit(page, 'Maximum objectives')
-  const invalid = page.getByRole('textbox', { name: 'Maximum objectives', exact: true })
-  await invalid.fill('0')
-  await page.keyboard.press('Escape')
+  await seedGroupLimit(page).fill('0')
   await expect(page.getByRole('region', { name: 'Datasets', exact: true }).getByRole('alert'))
-    .toHaveText('Maximum objectives must be a positive integer.')
+    .toHaveText('Maximum total seed groups must be a positive integer.')
   // Launch scan stays enabled and lists the invalid limit with a way back to the datasets.
   await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
   const limitProblem = page.getByTestId('launch-problems').getByRole('listitem')
-    .filter({ hasText: 'Maximum objectives must be a positive integer.' })
-  await expect(limitProblem).toHaveText('Maximum objectives must be a positive integer.Go to datasets')
+    .filter({ hasText: 'Maximum total seed groups must be a positive integer.' })
+  await expect(limitProblem).toHaveText('Maximum total seed groups must be a positive integer.Go to datasets')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   // Go to datasets moves to the limit that has the error, not to Add dataset.
   await limitProblem.getByRole('button', { name: 'Go to datasets', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toBeFocused()
-  await openLimit(page, 'Maximum objectives')
+  await expect(seedGroupLimit(page)).toBeFocused()
   const reset = nextEstimate(page)
-  await page.getByRole('button', { name: 'Reset to 5', exact: true }).focus()
-  await page.keyboard.press('Enter')
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 5')
+  await seedGroupLimit(page).fill('')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
   await expect(limitProblem).toHaveCount(0)
   await expectBudget(await reset, 5)
 
@@ -683,8 +621,9 @@ test('retains configured limits through deliberately held and failed estimates a
   await page.reload()
   expect((await unavailable).status()).toBe(503)
   await expect.poll(async (): Promise<boolean> => (await control(request, 'status')).metadata_waiting).toBe(true)
+  // The first read of the listing waits where the box will be, so nothing above it moves.
   const metadataStatus = page.getByRole('region', { name: 'Datasets', exact: true })
-    .getByRole('status').filter({ hasText: 'Checking dataset details...' })
+    .getByRole('progressbar', { name: 'Loading datasets...' })
   await expect(metadataStatus).toBeVisible()
   await capture(page, testInfo, 'dataset-metadata-loading-deliberate-hold', page.getByRole('region', { name: 'Datasets', exact: true }))
   await expect(page.getByTestId('run-estimate')).toContainText('The backend estimate could not be refreshed.')
@@ -695,48 +634,33 @@ test('retains configured limits through deliberately held and failed estimates a
   await expect(page.getByRole('region', { name: 'Datasets', exact: true }).getByRole('alert'))
     .toHaveText("Couldn't load this scenario's datasets: Deliberate offline dataset metadata failure.")
   await expect(metadataStatus).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveText('Up to 5')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', '5')
   await capture(page, testInfo, 'dataset-metadata-deliberate-error', page.getByRole('region', { name: 'Datasets', exact: true }))
   await page.getByRole('button', { name: "Retry loading this scenario's datasets", exact: true }).focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toHaveText('Up to 2 of 8')
+  await expect(datasetChip(page, 'acceptance_primary')).toContainText('8')
   await assertNoPreparation(request)
 })
 
-test('uses real inherited caps, unlimited unavailability, and the benchmark conditional range without inventing precision', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
+test('keeps an unlimited maximum unsized and the benchmark conditional range without inventing precision', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
   const suffix = presetSuffix(testInfo)
-  const inheritedName = `dataset_inherited_${suffix}`
+  const unlimitedName = `dataset_unlimited_${suffix}`
   await savePreset(request, {
-    name: inheritedName, scenario_name: SCENARIO, include_baseline: false,
-    datasets: { max_per_dataset: 2, max_total: 'all' },
+    name: unlimitedName, scenario_name: SCENARIO, include_baseline: false, seed_groups: { max_seed_groups: 'all' },
   })
-  const inherited = nextEstimate(page)
-  await page.goto(presetScannerRoutePath(SCENARIO, inheritedName))
-  const estimate = await expectBudget(await inherited, 4)
-  expect(estimate.effective_datasets).toMatchObject({
-    max_per_dataset: 2, max_total: 'all',
-    sources: [{ name: 'acceptance_primary', max_size: 2 }, { name: 'acceptance_secondary', max_size: 2 }],
-  })
-  await expect(page.getByRole('button', { name: 'Edit acceptance_secondary objective limit' })).toHaveText('Up to 2 of 6')
-  await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('No total limit')
-  await capture(page, testInfo, 'inherited-per-dataset-budget', page.getByRole('region', { name: 'Datasets', exact: true }))
-
-  for (const source of ['acceptance_primary', 'acceptance_secondary']) {
-    await openLimit(page, `${source} objective limit`)
-    const all = page.getByRole('checkbox', { name: `All available for ${source} objective limit` })
-    await all.focus()
-    await all.press('Space')
-    await page.keyboard.press('Escape')
-  }
+  const unlimited = nextEstimate(page)
+  await page.goto(presetScannerRoutePath(SCENARIO, unlimitedName))
+  expect((await unlimited).status()).toBe(200)
   await expect(estimateValue(page, 'Total atomic attacks')).toHaveText('Unknown')
   await expect(page.getByTestId('run-estimate')).toContainText('No size limit is configured for at least one selected population.')
-  await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toHaveText('8 seed groups')
+  await expect(estimateValue(page, 'Dataset selection limit')).toHaveText('No total limit')
+  await expect(seedGroupLimit(page)).toHaveAttribute('placeholder', 'All available')
   await capture(page, testInfo, 'unlimited-contract-unavailable', page.getByTestId('run-estimate'))
 
   const rangeName = `dataset_cached_${suffix}`
   await savePreset(request, {
     name: rangeName, scenario_name: 'offline.dataset_cache', techniques: ['dataset_adversarial'], include_baseline: false,
-    datasets: { sources: [{ name: 'acceptance_primary' }], max_total: 3 },
+    seed_groups: { dataset_names: ['acceptance_primary'], max_seed_groups: 3 },
     scenario_params: { adversarial_targets: [TARGET], use_cached: true },
   })
   const ranging = nextEstimate(page, '/api/scenarios/catalog/offline.dataset_cache/estimate')
