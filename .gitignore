@@ -55,6 +55,7 @@ htmlcov/
 .cache
 nosetests.xml
 coverage.xml
+test_shard.txt
 *.cover
 *.py,cover
 .hypothesis/

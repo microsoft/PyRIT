@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="796" viewBox="0 0 960 796" role="img" aria-labelledby="title description">
+  <title id="title">How to contribute to PyRIT</title>
+  <desc id="description">Start in one of three ways. If you have a fix or an idea, look for a GitHub issue about it; if there is none, open one and wait for a maintainer to reply. If you want to find a task, pick an issue labeled help wanted or good first issue. If you use PyRIT first and something is broken or missing, find or open an issue; if not, let us know how it goes. Next, check whether the issue is labeled help wanted or good first issue. If it is not, it is not ready to start, but you can comment to raise awareness. If it is, check whether someone has claimed it. If they have, pick a different issue, and comment on this one if there has been no progress for a while. If nobody has, claim it by commenting "I would like to take this", open a pull request, and address feedback until a maintainer merges it.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#0065ad"/>
+    </marker>
+    <style>
+      text { font-family: Arial, "Segoe UI", sans-serif; }
+      .heading { font-size: 24px; font-weight: 700; fill: #142f49; }
+      .title { font-size: 20px; font-weight: 700; fill: #142f49; }
+      .body { font-size: 18px; fill: #142f49; }
+      .tag { font-weight: 700; fill: #0065ad; }
+      .label { font-size: 18px; font-weight: 700; fill: #0065ad; }
+      .card { fill: #ffffff; stroke: #91b9d3; stroke-width: 2; }
+      .check { fill: #d5e8f4; stroke: #0065ad; stroke-width: 2.5; }
+      .good { fill: #e6f4ea; stroke: #1e8a4c; stroke-width: 2; }
+      .warn { fill: #fdf6e3; stroke: #b8862a; stroke-width: 2; }
+      .link { fill: none; stroke: #0065ad; stroke-width: 3; marker-end: url(#arrow); }
+      .plain { fill: none; stroke: #0065ad; stroke-width: 3; }
+    </style>
+  </defs>
+  <rect width="960" height="796" fill="#ffffff"/>
+
+  <text x="20" y="38" class="heading">Where do you want to start?</text>
+  <rect x="20" y="58" width="280" height="158" rx="6" class="card"/>
+  <text x="38" y="92" class="title">I have a fix or an idea</text>
+  <text x="38" y="124" class="body">Look for a GitHub issue</text>
+  <text x="38" y="149" class="body">about it. If there is none,</text>
+  <text x="38" y="174" class="body">open one and wait for a</text>
+  <text x="38" y="199" class="body">maintainer to reply.</text>
+  <rect x="340" y="58" width="280" height="158" rx="6" class="card"/>
+  <text x="358" y="92" class="title">I want to find a task</text>
+  <text x="358" y="124" class="body">Pick a GitHub issue labeled</text>
+  <text x="358" y="149" class="body"><tspan class="tag">help wanted</tspan> or</text>
+  <text x="358" y="174" class="body"><tspan class="tag">good first issue</tspan>.</text>
+  <rect x="660" y="58" width="280" height="158" rx="6" class="card"/>
+  <text x="678" y="92" class="title">I'll use PyRIT first</text>
+  <text x="678" y="124" class="body">Is something broken or</text>
+  <text x="678" y="149" class="body">missing? Find or open an</text>
+  <text x="678" y="174" class="body">issue. If not, let us know</text>
+  <text x="678" y="199" class="body">how it goes!</text>
+
+  <path d="M480 216V244M800 216V244H160" class="plain"/>
+  <path d="M160 216V277" class="link"/>
+  <rect x="20" y="280" width="540" height="92" rx="6" class="check"/>
+  <text x="38" y="320" class="title">Is the issue labeled help wanted</text>
+  <text x="38" y="348" class="title">or good first issue?</text>
+  <path d="M560 326H657" class="link"/>
+  <text x="606" y="314" class="label" text-anchor="middle">No</text>
+  <rect x="660" y="280" width="280" height="92" rx="6" class="warn"/>
+  <text x="678" y="320" class="title">It isn't ready to start</text>
+  <text x="678" y="348" class="body">Comment to raise awareness.</text>
+
+  <path d="M160 372V429" class="link"/>
+  <text x="176" y="406" class="label">Yes</text>
+  <rect x="20" y="432" width="540" height="92" rx="6" class="check"/>
+  <text x="38" y="485" class="title">Has someone already claimed it?</text>
+  <path d="M560 478H657" class="link"/>
+  <text x="606" y="466" class="label" text-anchor="middle">Yes</text>
+  <rect x="660" y="432" width="280" height="92" rx="6" class="warn"/>
+  <text x="678" y="462" class="title">Pick a different issue</text>
+  <text x="678" y="488" class="body">No progress for a while?</text>
+  <text x="678" y="512" class="body">Comment on this one.</text>
+
+  <path d="M160 524V637" class="link"/>
+  <text x="176" y="586" class="label">No</text>
+  <rect x="20" y="640" width="280" height="136" rx="6" class="card"/>
+  <text x="38" y="674" class="title">1. Claim it</text>
+  <text x="38" y="706" class="body">Comment "I would like to</text>
+  <text x="38" y="731" class="body">take this." Ask there if</text>
+  <text x="38" y="756" class="body">anything is unclear.</text>
+  <path d="M300 708H337" class="link"/>
+  <rect x="340" y="640" width="280" height="136" rx="6" class="card"/>
+  <text x="358" y="674" class="title">2. Open a pull request</text>
+  <text x="358" y="706" class="body">Address the feedback you</text>
+  <text x="358" y="731" class="body">get. There may be a few</text>
+  <text x="358" y="756" class="body">rounds.</text>
+  <path d="M620 708H657" class="link"/>
+  <rect x="660" y="640" width="280" height="136" rx="6" class="good"/>
+  <text x="678" y="674" class="title">3. Done!</text>
+  <text x="678" y="706" class="body">A maintainer merges your</text>
+  <text x="678" y="731" class="body">pull request. Thank you!</text>
+  <!-- Roakey as pixel art, made from a frame of doc/sprites/roakey-run-and-flag.png -->
+  <image x="812" y="549" width="114" height="94" href="data:image/png;base64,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"/>
+</svg>

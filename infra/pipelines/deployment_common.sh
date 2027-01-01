@@ -280,6 +280,7 @@ wait_for_runtime_readiness() {
 
 verify_readiness() {
   local timeout_seconds=$1 expected_public_access=$2 expected_image=$3 unchanged_revision=${4:-}
+  local check_app_health=${5:-true}
   local public_network_access
   public_network_access=$(az containerapp env show \
     --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME-env" \
@@ -305,12 +306,13 @@ verify_readiness() {
     if [[ "$(jq -r '.image' <<< "$revision_state")" != "$expected_image" ]]; then
       deployment_error "Deployed revision does not contain the requested image"
     fi
+    [[ "$check_app_health" == true ]] || break
     health=$(jq -r '.health // empty' <<< "$revision_state")
     echo "Revision $revision health attempt $attempt/5: ${health:-<not-found>}"
     [[ "$health" == "Healthy" ]] && break
     [[ "$attempt" -lt 5 ]] && sleep 120
   done
-  if [[ "$health" != "Healthy" ]]; then
+  if [[ "$check_app_health" == true && "$health" != "Healthy" ]]; then
     deployment_error "Deployed revision did not become healthy"
   fi
   local app_fqdn front_door_fqdn actual_pip
@@ -338,7 +340,9 @@ verify_readiness() {
     fi
     health_url="https://$front_door_fqdn/api/health"
   fi
-  wait_for_http_health "$health_url" "$timeout_seconds"
+  if [[ "$check_app_health" == true ]]; then
+    wait_for_http_health "$health_url" "$timeout_seconds"
+  fi
   if [[ "$expected_public_access" == "Disabled" ]]; then
     local direct_aca_health
     direct_aca_health=$(curl \
@@ -356,7 +360,7 @@ verify_readiness() {
     --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME-env" \
     --query properties.publicNetworkAccess -o tsv)
   if [[ "$(jq -r '.latest' <<< "$final_app")" != "$revision" ||
-  "$(jq -r '.ready' <<< "$final_app")" != "$revision" ||
+  ("$check_app_health" == true && "$(jq -r '.ready' <<< "$final_app")" != "$revision") ||
   "$(jq -r '.image' <<< "$final_app")" != "$expected_image" || "$final_access" != "$expected_public_access" ]]; then
     deployment_error "Verified image is not the current ready revision or the access mode changed"
   fi

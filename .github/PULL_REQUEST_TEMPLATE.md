@@ -19,8 +19,8 @@
 <!-- Tests and Documentation -->
 <!--- Contributions require tests and documentation where applicable. -->
 <!--- Follow these guides; do not add a tests and documentation section or validation inventory to the PR description. -->
-<!--- Testing: https://github.com/microsoft/PyRIT/blob/main/doc/contributing/4_running_tests.md -->
-<!--- Documentation and notebook reruns: https://github.com/microsoft/PyRIT/blob/main/doc/contributing/7_notebooks.md -->
+<!--- Testing: https://github.com/microsoft/PyRIT/blob/main/doc/contributing/7_running_tests.md -->
+<!--- Documentation and notebook reruns: https://github.com/microsoft/PyRIT/blob/main/doc/contributing/10_notebooks.md -->
 
 <!--- Guidance -->
 <!--- Before starting a contribution, open an issue to confirm it fits PyRIT's plans. -->

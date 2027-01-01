@@ -30,6 +30,7 @@ flowchart LR
         S_parameters["parameters (VARCHAR)"]
         S_prompt_group_id["prompt_group_id (UUID)"]
         S_sequence["sequence (INTEGER)"]
+        S_position["position (INTEGER)"]
   end
  subgraph PromptMemoryEntries["PromptMemoryEntries"]
         P_role["role (VARCHAR)"]

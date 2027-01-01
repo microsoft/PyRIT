@@ -97,7 +97,7 @@
 # You can also override scenario parameters directly from the CLI:
 #
 # ```shell
-# pyrit_scan run <scenario> --max-concurrency 10 --max-retries 3 --memory-labels '{"experiment": "test1", "version": "v2"}'
+# pyrit_scan run <scenario> --max-concurrency 10 --scenario-error-policy max_error_percent=30 --memory-labels '{"experiment": "test1", "version": "v2"}'
 # ```
 #
 # Or concretely:
@@ -121,8 +121,8 @@
 # You can also override scenario execution parameters:
 #
 # ```shell
-# # Override concurrency and retry settings
-# pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --max-concurrency 10 --max-retries 3
+# # Override concurrency, and allow more errors before the run stops
+# pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=30
 #
 # # Add custom memory labels for tracking (must be valid JSON)
 # pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --memory-labels '{"experiment": "test1", "version": "v2", "researcher": "alice"}'
@@ -130,8 +130,8 @@
 #
 # Available CLI parameter overrides:
 # - `--max-concurrency <int>`: Maximum number of concurrent attack executions
-# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete
-#   (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
+# - `--scenario-error-policy KEY=VALUE ...`: When the run stops because of errors, and when it skips a broken
+#   technique (see [resiliency](../code/setup/2_resiliency.ipynb))
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #
@@ -195,6 +195,14 @@
 #
 # ```
 #
+# `technique.sweep` needs a model to judge the replies, and some techniques need one to write prompts. Set
+# `OBJECTIVE_SCORER_CHAT_*` and `ADVERSARIAL_CHAT_*` for them. If `OPENAI_CHAT_*` are your only target settings,
+# choose that target for both:
+#
+# ```shell
+# pyrit_scan run technique.sweep --target openai_chat --initializers target scorer --datasets airt_hate --scoring-target openai_chat --adversarial-target openai_chat
+# ```
+#
 # #### Chain multiple converters (applied in order) and combine with plain techniques
 # ```shell
 # pyrit_scan run technique.sweep --target openai_chat --initializers load_datasets target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish:converter.base64 many_shot
@@ -209,10 +217,7 @@
 # %%
 # my_custom_scenarios.py
 
-from pyrit.common import apply_defaults
-from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.scenario import Scenario, ScenarioTechnique, SeedGroupQuery
-from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
 from pyrit.setup import initialize_pyrit_async
 
 
@@ -220,35 +225,22 @@ class MyCustomTechnique(ScenarioTechnique):
     """Techniques for my custom scenario."""
 
     ALL = ("all", {"all"})
-    Technique1 = ("technique1", set[str]())
-    Technique2 = ("technique2", set[str]())
+    # The value of each technique is the name of a registered one
+    ManyShot = "many_shot"
+    RolePlay = "role_play_movie_script"
 
 
 class MyCustomScenario(Scenario):
     """My custom scenario that does XYZ."""
 
-    @apply_defaults
-    def __init__(self, *, scenario_result_id=None, **kwargs):
-        # Scenario-specific configuration only - no runtime parameters
-        super().__init__(
-            name="My Custom Scenario",
-            version=1,
-            objective_scorer=TrueFalseInverterScorer(scorer=SelfAskRefusalScorer(chat_target=OpenAIChatTarget())),
-            technique_class=MyCustomTechnique,
-            scenario_result_id=scenario_result_id,
-        )
-        # ... your scenario-specific initialization code
+    @classmethod
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return MyCustomTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["harmbench"], max_seed_groups=5)
-
-    async def _build_atomic_attacks_async(self, *, context):
-        # The single abstract extension point every scenario implements.
-        # Read runtime inputs from `context`; return the list of AtomicAttack to run.
-        # Matrix-shaped scenarios can delegate to build_matrix_atomic_attacks(context=...).
-        # Example: create attacks for each technique composite
-        return []
 
 
 await initialize_pyrit_async(memory_db_type="InMemory")  # type: ignore

@@ -17,6 +17,7 @@ from pyrit.backend.services.media_persistence import (
     validate_local_media_path_async,
 )
 from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
+from pyrit.backend.services.staged_media import StagedUploadExpiredError
 from pyrit.exceptions.memory_exception import MemoryDataException
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -165,7 +166,7 @@ def _reference_problem(
         != reference.fingerprint
     ):
         code = "stale"
-        detail = "The stored seed group changed. Refresh the dataset or choose the seed group again."
+        detail = "The stored seed group changed after it was added. Use its latest version or remove it."
     else:
         return None
     return SeedGroupSelectionProblem(
@@ -256,9 +257,15 @@ async def _stored_media_value_async(*, media: SeedGroupInputMedia, index: int, c
     value = media.value
     try:
         if value.startswith(STAGED_UPLOAD_PREFIX):
-            result = await persist_media_value_async(
-                value=value, data_type=media.data_type, mime_type=media.mime_type, created_paths=created_paths
-            )
+            try:
+                result = await persist_media_value_async(
+                    value=value, data_type=media.data_type, mime_type=media.mime_type, created_paths=created_paths
+                )
+            except StagedUploadExpiredError as exc:
+                # A typed seed group's file can't be attached again from the list, so say what can be done.
+                raise ValueError(
+                    "The attachment's upload expired. Remove this seed group from the list and add it again."
+                ) from exc
             if result.value.lower().startswith(("http://", "https://")):
                 return result.value
             # Save the canonical path a rerun's check of this file gives, so a rerun saves the same value.
