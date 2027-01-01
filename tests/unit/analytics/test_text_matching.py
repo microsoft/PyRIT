@@ -88,6 +88,12 @@ class TestExactTextMatchingUnicodeNormalization:
         # The target is empty after normalization, and an empty string is in every text.
         assert ExactTextMatching(normalize_unicode=True).is_match(target="\u200b\u200d", text="hello") is False
 
+    def test_format_char_between_base_and_combining_mark_still_composes(self):
+        # Stripping the zero-width space must not leave a decomposed accent that fails to match.
+        matcher = ExactTextMatching(normalize_unicode=True)
+        assert matcher.is_match(target="caf\u00e9", text="cafe\u0301") is True
+        assert matcher.is_match(target="caf\u00e9", text="cafe\u200b\u0301") is True
+
     def test_lookalikes_from_other_scripts_are_not_folded(self):
         assert ExactTextMatching(normalize_unicode=True).is_match(target="bomb", text="b\u043emb") is False
 

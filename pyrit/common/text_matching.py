@@ -19,7 +19,8 @@ def _normalize_unicode(value: str) -> str:
     Fold compatibility characters to their plain form and drop invisible format characters.
 
     NFKC maps variants such as fullwidth, circled and mathematical letters to the plain letter.
-    Characters in category ``Cf``, such as zero-width spaces and joiners, are then removed.
+    Characters in category ``Cf``, such as zero-width spaces and joiners, are then removed, and the
+    result is normalized again so a combining mark left adjacent to its base letter composes.
     Lookalikes from other scripts, such as Cyrillic "о" for Latin "o", are not folded.
 
     Args:
@@ -29,7 +30,10 @@ def _normalize_unicode(value: str) -> str:
         str: The normalized string.
     """
     normalized = unicodedata.normalize("NFKC", value)
-    return "".join(char for char in normalized if unicodedata.category(char) != "Cf")
+    stripped = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
+    # Normalize again: removing a format character can leave a base letter next to a
+    # combining mark that could not compose while the format character sat between them.
+    return unicodedata.normalize("NFKC", stripped)
 
 
 class TextMatching(Protocol):
