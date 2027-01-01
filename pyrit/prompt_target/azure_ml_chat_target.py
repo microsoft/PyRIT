@@ -17,6 +17,7 @@ from pyrit.common import default_values, net_utility, print_deprecation_message
 from pyrit.exceptions import (
     EmptyResponseException,
     RateLimitException,
+    extract_retry_after,
     handle_bad_request_exception,
     pyrit_target_retry,
 )
@@ -330,7 +331,7 @@ class AzureMLChatTarget(PromptTarget):
                 # Handle Bad Request
                 response_entry = handle_bad_request_exception(response_text=hse.response.text, request=request)
             elif hse.response.status_code == 429:
-                raise RateLimitException from hse
+                raise RateLimitException(retry_after=extract_retry_after(error=hse)) from hse
             else:
                 raise hse
 

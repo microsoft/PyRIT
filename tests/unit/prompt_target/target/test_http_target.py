@@ -1248,3 +1248,35 @@ def test_with_client_preserves_subclass_type() -> None:
     )
 
     assert_type(target, _DerivedHTTPTarget)
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_retry_after"),
+    [
+        ({"Retry-After": "12.5"}, 12.5),
+        ({"RETRY-AFTER": " 7 "}, 7.0),
+        (
+            {
+                "Date": "Wed, 01 Jan 2027 12:00:00 GMT",
+                "Retry-After": "Wed, 01 Jan 2027 12:00:20 GMT",
+            },
+            20.0,
+        ),
+        ({}, None),
+    ],
+    ids=["fractional-delta", "case-insensitive-ows", "http-date-with-date-header", "absent"],
+)
+def test_handle_error_status_propagates_retry_after_on_429(
+    headers: dict[str, str], expected_retry_after: float | None
+) -> None:
+    request = httpx.Request("POST", "https://example.com/v1/chat")
+    response = httpx.Response(429, headers=headers, content=b"Rate limit reached.", request=request)
+
+    with pytest.raises(RateLimitException, match="Rate limit reached") as exc_info:
+        HTTPTarget._handle_error_status(
+            response=response, request_piece=MessagePiece(role="user", original_value="prompt")
+        )
+
+    assert exc_info.value.retry_after == expected_retry_after
+    assert isinstance(exc_info.value.__cause__, httpx.HTTPStatusError)
+    assert HTTPTarget._ERROR_STATUS_VERSION == 1

@@ -5,11 +5,14 @@ import json
 import logging
 import os
 from contextlib import nullcontext, suppress
+from datetime import UTC, datetime, timedelta
 from typing import assert_type
 from unittest.mock import patch
 
+import httpx
 import pytest
-from tenacity import RetryCallState, RetryError, Retrying
+from openai import RateLimitError
+from tenacity import Future, RetryCallState, RetryError, Retrying
 
 from pyrit.exceptions import (
     CONTENT_FILTER_MARKERS,
@@ -22,7 +25,9 @@ from pyrit.exceptions import (
     PyritException,
     RateLimitException,
     TargetUnhealthyError,
+    extract_retry_after,
     handle_bad_request_exception,
+    parse_retry_after,
     pyrit_custom_result_retry,
     pyrit_json_retry,
     pyrit_target_retry,
@@ -425,3 +430,244 @@ def test_target_unhealthy_error_is_a_pyrit_exception_with_a_status_code() -> Non
     assert isinstance(error, RuntimeError)
     assert error.status_code == 503
     assert error.message.startswith("Target ChatTarget is unhealthy: The endpoint couldn't be reached.")
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("10", 10.0),
+        (" 10 ", 10.0),
+        ("\t2.5\t", 2.5),
+        ("0", 0.0),
+        ("0.0", 0.0),
+        (5, 5.0),
+        (0, 0.0),
+        (-0.0, 0.0),
+        (1.25, 1.25),
+    ],
+)
+def test_parse_retry_after_accepts_valid_delta_seconds(raw_value: object, expected: float) -> None:
+    result = parse_retry_after(retry_after=raw_value)
+    assert result == expected
+    assert isinstance(result, float)
+
+
+@pytest.mark.parametrize(
+    "raw_value",
+    [
+        None,
+        True,
+        False,
+        -1,
+        -0.5,
+        "-5",
+        "+5",
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        "NaN",
+        "inf",
+        "-inf",
+        "1e2",
+        "1_000",
+        "",
+        "   ",
+        "\u0661\u0660",
+        "\r\n10\r\n",
+        "\x1f10\x85",
+        "10\n",
+        "\u00a010\u00a0",
+        "Wed, \u0660\u0661 Jan 2027 12:00:20 GMT",
+        "not-a-date",
+        "9" * 400,
+        object(),
+    ],
+)
+def test_parse_retry_after_rejects_invalid_values(raw_value: object) -> None:
+    assert parse_retry_after(retry_after=raw_value) is None
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "response_date", "expected"),
+    [
+        (
+            "Wed, 01 Jan 2027 12:00:20 GMT",
+            "Wed, 01 Jan 2027 12:00:00 GMT",
+            20.0,
+        ),
+        (
+            "Friday, 01-Jan-27 12:00:20 GMT",
+            "Friday, 01-Jan-27 12:00:00 GMT",
+            20.0,
+        ),
+        (
+            "Fri Jan  1 12:00:20 2027",
+            "Fri Jan  1 12:00:00 2027",
+            20.0,
+        ),
+        (
+            "Wed, 01 Jan 2027 11:59:50 GMT",
+            "Wed, 01 Jan 2027 12:00:00 GMT",
+            0.0,
+        ),
+        (
+            "Wed, 01 Jan 2027 12:00:20 GMT",
+            datetime(2027, 1, 1, 12, 0, 0, tzinfo=UTC),
+            20.0,
+        ),
+        (
+            "Wed, 01 Jan 2027 12:00:20 GMT",
+            datetime(2027, 1, 1, 12, 0, 0),  # noqa: DTZ001
+            20.0,
+        ),
+    ],
+    ids=["imf-fixdate", "rfc-850", "asctime-naive-utc", "past-clamped-zero", "utc-datetime-ref", "naive-datetime-ref"],
+)
+def test_parse_retry_after_http_dates_anchored_to_response_date(
+    retry_after: str, response_date: object, expected: float
+) -> None:
+    assert parse_retry_after(retry_after=retry_after, response_date=response_date) == expected
+
+
+def test_parse_retry_after_http_date_falls_back_to_utc_now_when_response_date_invalid() -> None:
+    future = datetime.now(UTC) + timedelta(seconds=60)
+    http_date = future.strftime("%a, %d %b %Y %H:%M:%S GMT")
+
+    parsed = parse_retry_after(retry_after=http_date, response_date="not-a-valid-date")
+
+    assert parsed is not None
+    assert 30.0 <= parsed <= 90.0
+
+
+def test_rate_limit_exception_preserves_retry_after_without_changing_serialization(caplog) -> None:
+    default_ex = RateLimitException()
+    assert default_ex.retry_after is None
+
+    ex = RateLimitException(retry_after=12.5)
+    assert ex.retry_after == 12.5
+    assert str(ex) == str(default_ex)
+    with caplog.at_level(logging.ERROR):
+        serialized = ex.process_exception()
+    assert json.loads(serialized) == {"status_code": 429, "message": "Rate Limit Exception"}
+
+    zero_ex = RateLimitException(retry_after=0.0)
+    assert zero_ex.retry_after == 0.0
+
+    invalid_ex = RateLimitException(retry_after=-5.0)
+    assert invalid_ex.retry_after is None
+
+
+def test_extract_retry_after_handles_attributes_headers_chains_and_cycles() -> None:
+    assert extract_retry_after(error=RateLimitException(retry_after=7.5)) == 7.5
+
+    class _ResponseError(Exception):
+        def __init__(self, headers: dict[str, str]) -> None:
+            super().__init__("rate limited")
+            self.response = type("_Resp", (), {"headers": headers})()
+
+    # Case-insensitive plain dict headers with OWS and Date-anchored HTTP-date
+    assert extract_retry_after(error=_ResponseError({"RETRY-AFTER": " 12 "})) == 12.0
+    assert (
+        extract_retry_after(
+            error=_ResponseError(
+                {
+                    "DATE": "Wed, 01 Jan 2027 12:00:00 GMT",
+                    "Retry-after": "Wed, 01 Jan 2027 12:00:20 GMT",
+                }
+            )
+        )
+        == 20.0
+    )
+
+    # Explicit 0.0 on outer RateLimitException takes precedence over wrapped cause
+    outer_zero = RateLimitException(retry_after=0.0)
+    outer_zero.__cause__ = _ResponseError({"Retry-After": "9"})
+    assert extract_retry_after(error=outer_zero) == 0.0
+
+    # Outer RateLimitException(retry_after=None) falls through to wrapped cause
+    outer_none = RateLimitException()
+    outer_none.__cause__ = _ResponseError({"Retry-After": "9"})
+    assert extract_retry_after(error=outer_none) == 9.0
+
+    # Cycle-safe on self-cycle and mutual 2-cycle
+    self_cycle = RuntimeError("self")
+    self_cycle.__cause__ = self_cycle
+    assert extract_retry_after(error=self_cycle) is None
+
+    err_a = RuntimeError("a")
+    err_b = RuntimeError("b")
+    err_a.__cause__ = err_b
+    err_b.__cause__ = err_a
+    assert extract_retry_after(error=err_a) is None
+
+
+def _make_failed_retry_state(*, exc: BaseException, attempt_number: int = 1) -> RetryCallState:
+    state = RetryCallState(retry_object=Retrying(), fn=None, args=(), kwargs={})
+    state.attempt_number = attempt_number
+    outcome = Future(attempt_number=attempt_number)
+    outcome.set_exception(exc)
+    state.outcome = outcome
+    return state
+
+
+def test_dynamic_wait_honors_positive_retry_after_and_clamps_to_injected_max() -> None:
+    minimum, maximum = 5, 220
+    wait = _DynamicWaitRandomExponential(min_seconds_getter=lambda: minimum, max_seconds_getter=lambda: maximum)
+
+    # Positive Retry-After below min_wait is honored directly
+    short_state = _make_failed_retry_state(exc=RateLimitException(retry_after=2.0))
+    assert wait(short_state) == 2.0
+
+    # Positive Retry-After above injected max_seconds_getter is clamped to max_wait
+    maximum = 10
+    large_state = _make_failed_retry_state(exc=RateLimitException(retry_after=600.0))
+    assert wait(large_state) == 10.0
+
+    # RETRY_WAIT_MAX_SECONDS=0 keeps unit tests instant even with large Retry-After
+    minimum, maximum = 0, 0
+    assert wait(large_state) == 0.0
+
+
+def test_dynamic_wait_falls_back_to_exponential_for_zero_or_past_retry_after() -> None:
+    wait = _DynamicWaitRandomExponential(min_seconds_getter=lambda: 5, max_seconds_getter=lambda: 220)
+
+    # Retry-After: 0 falls back to exponential backoff rather than causing a 0ms retry storm
+    zero_state = _make_failed_retry_state(exc=RateLimitException(retry_after=0.0))
+    assert 5.0 <= wait(zero_state) <= 220.0
+
+    # Stale past HTTP-date resolves to 0.0 and also falls back to exponential backoff
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    response = httpx.Response(
+        429,
+        headers={
+            "Date": "Wed, 01 Jan 2027 12:00:20 GMT",
+            "Retry-After": "Wed, 01 Jan 2027 12:00:00 GMT",
+        },
+        request=request,
+    )
+    past_state = _make_failed_retry_state(exc=RateLimitError("rate limited", response=response, body=None))
+    assert 5.0 <= wait(past_state) <= 220.0
+
+    # Future HTTP-date anchored to Date header is honored directly
+    future_response = httpx.Response(
+        429,
+        headers={
+            "Date": "Wed, 01 Jan 2027 12:00:00 GMT",
+            "Retry-After": "Wed, 01 Jan 2027 12:00:18 GMT",
+        },
+        request=request,
+    )
+    future_state = _make_failed_retry_state(exc=RateLimitError("rate limited", response=future_response, body=None))
+    assert wait(future_state) == 18.0
+
+
+def test_dynamic_wait_clamps_min_to_max_when_max_below_min() -> None:
+    wait = _DynamicWaitRandomExponential(min_seconds_getter=lambda: 5.0, max_seconds_getter=lambda: 2.0)
+    state = _make_failed_retry_state(exc=RateLimitException())
+
+    with patch("pyrit.exceptions.exception_classes.wait_random_exponential") as mock_wait_cls:
+        mock_wait_cls.return_value = lambda _state: 1.5
+        delay = wait(state)
+
+    mock_wait_cls.assert_called_once_with(min=2.0, max=2.0)
+    assert delay == 1.5

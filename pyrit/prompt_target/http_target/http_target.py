@@ -16,6 +16,7 @@ import httpx
 from pyrit.exceptions import (
     CONTENT_FILTER_MARKERS,
     RateLimitException,
+    extract_retry_after,
     handle_bad_request_exception,
     pyrit_target_retry,
 )
@@ -379,7 +380,7 @@ class HTTPTarget(PromptTarget):
             response=response,
         )
         if response.status_code == 429:
-            raise RateLimitException(message=str(error)) from error
+            raise RateLimitException(message=str(error), retry_after=extract_retry_after(error=error)) from error
         raise error
 
     async def _send_following_redirects_async(
