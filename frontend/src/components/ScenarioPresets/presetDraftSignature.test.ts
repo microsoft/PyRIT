@@ -10,6 +10,7 @@ const CLEAN: ScenarioConfigFormState = {
   techniques: ['crescendo'],
   includeBaseline: false,
   seed_groups: {},
+  generation: null,
   scenarioParamValues: {},
 }
 

@@ -263,5 +263,8 @@ function formatPercent(value: number): string {
 }
 
 function techniqueLabel(technique: string): string {
-  return technique === 'baseline' ? 'Baseline' : technique
+  if (technique === 'baseline') return 'Baseline'
+  // A scorer pool that gives baselines different judges reports one baseline per judge, by pool position.
+  const judge = /^baseline__judge(\d+)$/.exec(technique)
+  return judge ? `Baseline (judge #${judge[1]})` : technique
 }

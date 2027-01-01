@@ -201,7 +201,8 @@ async def _find_providers_async(
         raise DatasetProviderError(
             f"Datasets {unavailable} have no provider to reload them from."
             if reload
-            else f"Datasets {unavailable} are missing and have no provider. Import them first."
+            else f"Datasets {unavailable} are missing and have no provider. Import them first, for example with "
+            "memory.add_seed_datasets_to_memory_async(), or select others."
         )
     return {name: found[name] for name in to_load}
 

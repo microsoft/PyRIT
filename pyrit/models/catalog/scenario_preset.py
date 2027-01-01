@@ -34,7 +34,7 @@ from pyrit.models.catalog.scenario import (
 from pyrit.models.identifiers.class_name_utils import validate_registry_name
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier, Identifiable
 from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_TEXT_LENGTH
-from pyrit.models.scenario_dataset import SeedGroupQuery
+from pyrit.models.scenario_dataset import SeedGroupGenerationRequest, SeedGroupQuery
 
 PRESET_SCHEMA_VERSION = 1
 
@@ -115,8 +115,10 @@ class ScenarioPreset(BaseModel, Identifiable):
         ),
     )
     techniques: _RequestTechniques | None = Field(None, description="Technique names; None uses the scenario default")
-    seed_groups: SeedGroupQuery | None = Field(
-        None, description="Which datasets to draw from, and how many seed groups. Omit to use the scenario's default."
+    seed_groups: SeedGroupQuery | SeedGroupGenerationRequest | None = Field(
+        None,
+        description="Which datasets to draw from, and how many seed groups, or a generator that writes new ones for "
+        "each launch. Omit to use the scenario's default.",
     )
     include_baseline: bool | None = Field(None, description="Override the scenario baseline default")
     scenario_params: _RequestParams | None = Field(
