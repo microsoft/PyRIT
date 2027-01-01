@@ -5110,10 +5110,8 @@ class MemoryInterface(abc.ABC):
                 conditions.extend(self._get_message_pieces_memory_label_conditions(memory_labels=labels))
             if prompt_metadata:
                 conditions.extend(self._get_message_pieces_prompt_metadata_conditions(prompt_metadata=prompt_metadata))
-            if sent_after:
-                conditions.append(PromptMemoryEntry.timestamp >= sent_after)
-            if sent_before:
-                conditions.append(PromptMemoryEntry.timestamp <= sent_before)
+            if sent_after is not None or sent_before is not None:
+                conditions.append(PromptMemoryEntry.sent_time_filter(sent_after=sent_after, sent_before=sent_before))
             if data_type:
                 conditions.append(PromptMemoryEntry.converted_value_data_type == data_type)
             if not_data_type:

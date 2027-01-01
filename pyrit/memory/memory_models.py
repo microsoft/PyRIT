@@ -17,6 +17,7 @@ from sqlalchemy import (
     INTEGER,
     JSON,
     Boolean,
+    ColumnElement,
     DateTime,
     Float,
     ForeignKey,
@@ -25,6 +26,8 @@ from sqlalchemy import (
     TypeDecorator,
     Unicode,
     UniqueConstraint,
+    and_,
+    or_,
 )
 from sqlalchemy.dialects.sqlite import CHAR
 from sqlalchemy.orm import (
@@ -907,10 +910,44 @@ class PromptMemoryEntry(Base):
         self.original_prompt_id = entry.original_prompt_id
         self.pyrit_version = pyrit.__version__
 
+    @staticmethod
+    def _sent_at_iso(value: datetime) -> str:
+        """
+        Normalize sent times and filter bounds the same way as UTCDateTime.
+
+        Returns:
+            A fixed-width UTC string so JSON values compare chronologically on both backends.
+        """
+        utc = value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return utc.isoformat(timespec="microseconds")
+
+    @classmethod
+    def sent_time_filter(cls, *, sent_after: datetime | None, sent_before: datetime | None) -> ColumnElement[bool]:
+        """
+        Filter by the original sent time when the stored timestamp was advanced for ordering.
+
+        Args:
+            sent_after: Inclusive lower bound, if supplied.
+            sent_before: Inclusive upper bound, if supplied.
+
+        Returns:
+            A SQL condition matching the timestamp returned by ``get_message_piece``.
+        """
+        original = cls.prompt_metadata[cls._SENT_AT].as_string()
+        stored = [original.is_(None)]
+        copied = [original.is_not(None)]
+        if sent_after is not None:
+            stored.append(cls.timestamp >= sent_after)
+            copied.append(original >= cls._sent_at_iso(sent_after))
+        if sent_before is not None:
+            stored.append(cls.timestamp <= sent_before)
+            copied.append(original <= cls._sent_at_iso(sent_before))
+        return or_(and_(*stored), and_(*copied))
+
     def order_after(self, *, previous: datetime) -> None:
         """Preserve a copied piece's sent time when its storage key must advance."""
         if self.prompt_metadata.get("source_piece_id"):
-            self.prompt_metadata[self._SENT_AT] = self.timestamp.isoformat()
+            self.prompt_metadata[self._SENT_AT] = self._sent_at_iso(self.timestamp)
         self.timestamp = previous + timedelta(microseconds=1)
 
     def get_message_piece(self) -> MessagePiece:
