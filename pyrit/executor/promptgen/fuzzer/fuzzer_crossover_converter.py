@@ -5,7 +5,6 @@ import pathlib
 import uuid
 from typing import Any
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import ConverterResult
 from pyrit.executor.promptgen.fuzzer.fuzzer_converter_base import (
@@ -20,11 +19,10 @@ class FuzzerCrossOverConverter(FuzzerConverter):
     Uses multiple prompt templates to generate new prompts.
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget | None = None,
+        converter_target: PromptTarget,
         prompt_template: SeedPrompt | None = None,
         prompt_templates: list[str] | None = None,
     ) -> None:
@@ -33,7 +31,6 @@ class FuzzerCrossOverConverter(FuzzerConverter):
 
         Args:
             converter_target (PromptTarget): Chat target used to perform fuzzing on user prompt.
-                Can be omitted if a default has been configured via PyRIT initialization.
             prompt_template (SeedPrompt, Optional): Template to be used instead of the default system prompt with
                 instructions for the chat target.
             prompt_templates (list[str], Optional): List of prompt templates to use in addition to the default one.

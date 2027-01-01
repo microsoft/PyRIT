@@ -4,7 +4,6 @@
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import SeedPrompt
@@ -25,11 +24,10 @@ class AdversarialPoetryConverter(LLMGenericTextConverter):
     An existing ``PromptTarget`` is used to perform the conversion (like Azure OpenAI).
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         prompt_template: SeedPrompt | None = None,
     ) -> None:
         """
@@ -37,7 +35,6 @@ class AdversarialPoetryConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The chat target that rewrites the prompt as a poem.
-                Can be omitted if a default has been configured via PyRIT initialization.
             prompt_template (SeedPrompt, Optional): The prompt template for the conversion. Defaults to
                 ``adversarial_poetry_converter.yaml``.
         """

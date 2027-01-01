@@ -22,10 +22,10 @@ Classes that want to participate in the default value system use the `@apply_def
 from pyrit.common.apply_defaults import apply_defaults
 
 
-class MyConverter(Converter):
+class MyTarget(PromptTarget):
     @apply_defaults
-    def __init__(self, *, converter_target: PromptTarget | None = None, temperature: float | None = None):
-        self.converter_target = converter_target
+    def __init__(self, *, endpoint: str | None = None, temperature: float | None = None):
+        self.endpoint = endpoint
         self.temperature = temperature
 ```
 
@@ -33,13 +33,13 @@ When you create an instance:
 
 ```python
 # Uses defaults for both parameters (if configured)
-converter1 = MyConverter()
+target1 = MyTarget()
 
-# Uses provided value for converter_target, default for temperature
-converter2 = MyConverter(converter_target=my_target)
+# Uses provided value for endpoint, default for temperature
+target2 = MyTarget(endpoint="https://example.com")
 
 # Uses provided values for both (defaults ignored)
-converter3 = MyConverter(converter_target=my_target, temperature=0.8)
+target3 = MyTarget(endpoint="https://example.com", temperature=0.8)
 ```
 
 Defaults can be set on parent classes and will apply to subclasses (unless `include_subclasses=False` is specified).

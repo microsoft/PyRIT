@@ -52,7 +52,7 @@ from pyrit.backend.services.component_lifecycle import construct_component_async
 from pyrit.backend.services.manual_send_scheduler import ManualSendScheduler
 from pyrit.backend.services.message_send_service import MessageSendService, resolve_applied_converter_identifiers
 from pyrit.backend.services.scorer_service import ScorerService, get_scorer_service
-from pyrit.common import forward_init_parameters, reset_default_values, set_default_value
+from pyrit.common import forward_init_parameters
 from pyrit.converter import (
     CaesarConverter,
     Converter,
@@ -701,20 +701,6 @@ class TestTemporaryComponents:
         derived.settings["values"].append("derived")
         assert source.settings == {"values": ["source", "constructed"]}
 
-    async def test_resolved_default_target_is_retained_async(self) -> None:
-        source = source_target()
-        replacement = source_target()
-        try:
-            set_default_value(class_type=LLMGenericTextConverter, parameter_name="converter_target", value=source)
-            converter = LLMGenericTextConverter()
-            set_default_value(class_type=LLMGenericTextConverter, parameter_name="converter_target", value=replacement)
-            rebuilt = ConverterRegistry.get_registry_singleton().recreate_instance(source=converter, params={})
-            assert rebuilt._converter_target is source
-        finally:
-            reset_default_values()
-            await source.cleanup_target_async()
-            await replacement.cleanup_target_async()
-
     async def test_clearing_an_optional_target_resets_it_async(self) -> None:
         target = source_target()
         try:
@@ -729,33 +715,11 @@ class TestTemporaryComponents:
         finally:
             await target.cleanup_target_async()
 
-    async def test_clearing_a_defaulted_target_uses_the_current_default_async(self) -> None:
-        target = source_target()
-        replacement = source_target()
-        try:
-            set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=target)
-            source = TranslationConverter(language="Spanish")
-            set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=replacement)
-
-            rebuilt = ConverterRegistry.get_registry_singleton().recreate_instance(
-                source=source, params={"converter_target": ""}, external_input=True
-            )
-
-            assert rebuilt.converter_target is replacement
-            assert source.converter_target is target
-        finally:
-            reset_default_values()
-            await target.cleanup_target_async()
-            await replacement.cleanup_target_async()
-
     async def test_translation_reconstruction_uses_only_its_declared_inputs_async(self) -> None:
         target = source_target()
-        replacement = source_target()
         try:
-            set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=target)
-            source = TranslationConverter(language="Spanish", max_retries=7)
+            source = TranslationConverter(converter_target=target, language="Spanish", max_retries=7)
             identifier = source.get_identifier()
-            set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=replacement)
             registry = ConverterRegistry.get_registry_singleton()
             inputs = registry.get_reconstruction_parameters(source)
             assert inputs["converter_target"] is target
@@ -769,26 +733,19 @@ class TestTemporaryComponents:
             assert source._max_retry_attempts == 7
             assert source.get_identifier() is identifier
         finally:
-            reset_default_values()
             await target.cleanup_target_async()
-            await replacement.cleanup_target_async()
 
-    async def test_forwarded_constructor_reconstruction_retains_parent_defaults_async(self) -> None:
+    async def test_forwarded_constructor_reconstruction_retains_forwarded_inputs_async(self) -> None:
         target = source_target()
-        replacement = source_target()
         try:
-            set_default_value(class_type=_ForwardedConverter, parameter_name="converter_target", value=target)
-            source = _ForwardedConverter()
-            set_default_value(class_type=_ForwardedConverter, parameter_name="converter_target", value=replacement)
+            source = _ForwardedConverter(converter_target=target)
             registry = ConverterRegistry.get_registry_singleton()
             registry.register_class(_ForwardedConverter, name="forwarded")
             rebuilt = registry.recreate_instance(source=source, params={"max_retry_attempts": "5"})
             assert rebuilt._converter_target is target
             assert rebuilt._max_retry_attempts == 5
         finally:
-            reset_default_values()
             await target.cleanup_target_async()
-            await replacement.cleanup_target_async()
 
     async def test_opaque_constructor_inputs_are_not_silently_discarded_async(self) -> None:
         target = source_target()

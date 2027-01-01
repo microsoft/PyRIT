@@ -5,7 +5,6 @@ import logging
 import pathlib
 import textwrap
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import ComponentIdentifier, SeedPrompt
@@ -21,11 +20,10 @@ class NoiseConverter(LLMGenericTextConverter):
     An existing ``PromptTarget`` is used to perform the conversion (like Azure OpenAI).
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         noise: str | None = None,
         number_errors: int = 5,
         prompt_template: SeedPrompt | None = None,
@@ -35,7 +33,6 @@ class NoiseConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The endpoint that converts the prompt.
-                Can be omitted if a default has been configured via PyRIT initialization.
             noise (str): The noise to inject. Grammar error, delete random letter, insert random space, etc.
             number_errors (int): The number of errors to inject.
             prompt_template (SeedPrompt, Optional): The prompt template for the conversion.

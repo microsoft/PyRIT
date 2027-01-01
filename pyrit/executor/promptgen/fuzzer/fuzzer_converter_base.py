@@ -7,7 +7,6 @@ import logging
 import uuid
 from typing import Any
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.converter import Converter, ConverterResult
 from pyrit.exceptions import (
     InvalidJsonException,
@@ -39,11 +38,10 @@ class FuzzerConverter(Converter):
     SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
     SUPPORTED_OUTPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         prompt_template: SeedPrompt,
     ) -> None:
         """
@@ -51,13 +49,14 @@ class FuzzerConverter(Converter):
 
         Args:
             converter_target (PromptTarget): Chat target used to perform fuzzing on user prompt.
-                Can be omitted if a default has been configured via PyRIT initialization.
             prompt_template (SeedPrompt): Template to be used instead of the default system prompt with
                 instructions for the chat target.
 
         Raises:
-            ValueError: If converter_target is not provided and no default has been configured.
+            ValueError: If converter_target is None.
         """
+        if converter_target is None:
+            raise ValueError(f"converter_target is required for {type(self).__name__}.")
         super().__init__(converter_target=converter_target)
         self.converter_target = converter_target
         self.system_prompt = prompt_template.value

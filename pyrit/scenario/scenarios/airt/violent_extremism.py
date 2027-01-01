@@ -400,6 +400,7 @@ class ViolentExtremism(Scenario):
         def build(*, factories: dict[str, AttackTechniqueFactory], language: str | None) -> list[AtomicAttack]:
             converters: dict[str, list[Converter]] | None = None
             if language:
+                assert context.adversarial_chat is not None  # Translating makes the run resolve it.
                 converter = TranslationConverter(converter_target=context.adversarial_chat, language=language)
                 converters = {name: [converter] for name in factories}
             key = language_key(language) if language else None

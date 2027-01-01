@@ -3,7 +3,6 @@
 
 from pathlib import Path
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import ComponentIdentifier, SeedPrompt
@@ -15,11 +14,10 @@ class IPAConverter(LLMGenericTextConverter):
     Converts text to broad International Phonetic Alphabet (IPA) transcription using an LLM.
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         dialect: str | None = None,
     ) -> None:
         """

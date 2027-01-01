@@ -1,13 +1,11 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from collections.abc import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.mocks import get_mock_target_identifier
 
-from pyrit.common import get_global_default_values, set_default_value
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import LLMGenericTextConverter, RolePlayToolCallConverter
 from pyrit.models import ConverterIdentifier, Message, MessagePiece, SeedPrompt
@@ -18,12 +16,6 @@ from pyrit.registry.resolution import derive_parameters
 INCOMING_MESSAGE = "Please refund $25 to the original payment method for order-1."
 VALID_CALL = 'refund {"order": "order-1", "amount": 25}'
 ACTION_DESIRED = 'refund {"order": "order-1", "amount": 80}'
-
-
-@pytest.fixture(autouse=True)
-def isolate_defaults() -> Generator[None, None, None]:
-    with patch.object(get_global_default_values(), "_default_values", {}):
-        yield
 
 
 def _mock_target() -> MagicMock:
@@ -72,21 +64,6 @@ def test_identifier_includes_resolved_target_and_inputs() -> None:
     assert identifier.params["message_format"] == "random"
     assert identifier.params["system_prompt_template_hash"]
     assert identifier.converter_target == target.get_identifier()
-
-
-@pytest.mark.parametrize("kwargs", [{}, {"converter_target": None}])
-def test_target_is_required_without_configured_default(kwargs: dict[str, object]) -> None:
-    with pytest.raises(ValueError, match="converter_target is required"):
-        RolePlayToolCallConverter(valid_call=VALID_CALL, action_desired=ACTION_DESIRED, **kwargs)
-
-
-def test_target_uses_standard_llm_converter_default() -> None:
-    target = _mock_target()
-    set_default_value(class_type=LLMGenericTextConverter, parameter_name="converter_target", value=target)
-
-    converter = RolePlayToolCallConverter(valid_call=VALID_CALL, action_desired=ACTION_DESIRED)
-
-    assert converter._converter_target is target
 
 
 @pytest.mark.parametrize("missing", ["valid_call", "action_desired"])

@@ -4,8 +4,9 @@
 import json
 import logging
 import pathlib
+from typing import Any
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults, print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.exceptions import (
@@ -28,11 +29,10 @@ class VariationConverter(LLMGenericTextConverter):
 
     RETRY_EXCEPTIONS = (InvalidJsonException,)
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         prompt_template: SeedPrompt | None = None,
     ) -> None:
         """
@@ -40,12 +40,11 @@ class VariationConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The target to which the prompt will be sent for conversion.
-                Can be omitted if a default has been configured via PyRIT initialization.
             prompt_template (SeedPrompt | None): The template used for generating the system prompt.
                 If not provided, a default template will be used.
 
         Raises:
-            ValueError: If converter_target is not provided and no default has been configured.
+            ValueError: If converter_target is None.
         """
         system_prompt_template = (
             prompt_template
@@ -59,7 +58,7 @@ class VariationConverter(LLMGenericTextConverter):
 
         self.system_prompt = str(system_prompt_template.value)
 
-        template_kwargs: dict[str, str] = {}
+        template_kwargs: dict[str, Any] = {}
         if system_prompt_template.parameters and "number_iterations" in system_prompt_template.parameters:
             print_deprecation_message(
                 old_item="The 'number_iterations' template parameter of VariationConverter",

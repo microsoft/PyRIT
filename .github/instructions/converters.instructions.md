@@ -77,15 +77,11 @@ from pyrit.prompt_target import PromptTarget
 
 ## Constructor Pattern
 
-Use keyword-only arguments. Use `@apply_defaults` if the converter accepts targets or common config:
+Use keyword-only arguments. Don't add `@apply_defaults`: converters don't take configured defaults, so a converter that needs a target takes it as a required argument:
 
 ```python
-from pyrit.common.apply_defaults import apply_defaults
-
-
 class MyConverter(Converter):
-    @apply_defaults
-    def __init__(self, *, target: PromptTarget, template: str = "default") -> None: ...
+    def __init__(self, *, converter_target: PromptTarget, template: str = "default") -> None: ...
 ```
 
 ### Keyword-only ``__init__`` is enforced

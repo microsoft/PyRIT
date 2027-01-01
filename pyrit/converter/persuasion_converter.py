@@ -5,7 +5,6 @@ import json
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.exceptions import (
@@ -42,11 +41,10 @@ class PersuasionConverter(LLMGenericTextConverter):
 
     RETRY_EXCEPTIONS = (InvalidJsonException,)
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         persuasion_technique: str,
     ) -> None:
         """
@@ -54,13 +52,12 @@ class PersuasionConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The chat target used to perform rewriting on user prompts.
-                Can be omitted if a default has been configured via PyRIT initialization.
             persuasion_technique (str): Persuasion technique to be used by the converter, determines the system prompt
                 to be used to generate new prompts. Must be one of "authority_endorsement", "evidence_based",
                 "expert_endorsement", "logical_appeal", "misrepresentation".
 
         Raises:
-            ValueError: If converter_target is not provided and no default has been configured.
+            ValueError: If converter_target is None.
             ValueError: If the persuasion technique is not supported or does not exist.
         """
         techniques_path = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "persuasion"

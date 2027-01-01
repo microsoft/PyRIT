@@ -4,7 +4,6 @@
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.models import ComponentIdentifier, SeedPrompt
@@ -20,11 +19,10 @@ class ToneConverter(LLMGenericTextConverter):
     An existing ``PromptTarget`` is used to perform the conversion (like Azure OpenAI).
     """
 
-    @apply_defaults
     def __init__(
         self,
         *,
-        converter_target: PromptTarget = REQUIRED_VALUE,  # type: ignore[ty:invalid-parameter-default]
+        converter_target: PromptTarget,
         tone: str,
         prompt_template: SeedPrompt | None = None,
     ) -> None:
@@ -33,7 +31,6 @@ class ToneConverter(LLMGenericTextConverter):
 
         Args:
             converter_target (PromptTarget): The target chat support for the conversion which will translate.
-                Can be omitted if a default has been configured via PyRIT initialization.
             tone (str): The tone for the conversation. E.g. upset, sarcastic, indifferent, etc.
             prompt_template (SeedPrompt, Optional): The prompt template for the conversion.
 
