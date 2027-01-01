@@ -397,6 +397,14 @@ class TestFilterProperties:
         f = SeedDatasetFilter(load_time={SeedDatasetLoadTime.FAST})
         assert f.criteria[0].load_time == {SeedDatasetLoadTime.FAST}
 
+    def test_load_time_string_values_normalized(self):
+        f = SeedDatasetFilter(load_time={" FAST ", "Slow"})
+        assert f.criteria[0].load_time == {SeedDatasetLoadTime.FAST, SeedDatasetLoadTime.SLOW}
+
+    def test_explicit_load_time_string_values_normalized(self):
+        f = SeedDatasetFilter(criteria=[SeedDatasetMetadata(load_time={"fast"})])
+        assert f.criteria[0].load_time == {SeedDatasetLoadTime.FAST}
+
 
 @pytest.mark.parametrize("strict_match", [False, True])
 def test_empty_criteria_raises(strict_match: bool) -> None:
