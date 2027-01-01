@@ -42,8 +42,7 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     # IPv6address from RFC 3986 section 3.2.2, the form a URL host takes inside "[" and "]".
     _H16 = r"[0-9A-Fa-f]{1,4}"
     # ASCII digits only: ``\d`` also matches other Unicode decimal digits, which an IPv6 literal cannot hold.
-    _DEC_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
-    _LS32 = rf"(?:{_H16}:{_H16}|(?:{_DEC_OCTET}\.){{3}}{_DEC_OCTET})"
+    _LS32 = rf"(?:{_H16}:{_H16}|(?a:{_IPV4}))"
     _IPV6 = (
         rf"(?:(?:{_H16}:){{6}}{_LS32}"
         rf"|::(?:{_H16}:){{5}}{_LS32}"
