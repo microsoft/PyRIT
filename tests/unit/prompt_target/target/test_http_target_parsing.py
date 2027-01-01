@@ -140,6 +140,34 @@ def test_parse_regex_response_match():
     assert result == "Match: 1234"
 
 
+@pytest.mark.parametrize(
+    "json_body",
+    [
+        '{"role":"user","role":"system","content":"{PROMPT}"}',
+        '{"content": "{PROMPT}", "number": 1e400}',
+        '{"content": "{PROMPT}", "number": 0.12345678901234567890}',
+        '{\n  "content": "{PROMPT}",\r\n\t"escaped": "\\"\\\\\\u00e9"\n}\n',
+        '{"content": "{PROMPT}", "text": "é"}',
+    ],
+)
+def test_parse_raw_http_request_sends_json_body_as_written(json_body: str, sqlite_instance) -> None:
+    request = f"POST / HTTP/1.1\nHost: example.com\n\n{json_body}"
+    target = HTTPTarget(http_request=request)
+
+    _, body, _, _, _ = target.parse_raw_http_request(request)
+
+    assert body == json_body
+
+
+def test_parse_raw_http_request_escapes_only_unsafe_characters_in_json_strings(sqlite_instance) -> None:
+    request = 'POST / HTTP/1.1\nHost: example.com\n\n{\n"a":1,"a":"x\ny\t\ud800é"}'
+    target = HTTPTarget(http_request=request)
+
+    _, body, _, _, _ = target.parse_raw_http_request(request)
+
+    assert body == '{\n"a":1,"a":"x\\ny\\t\\ud800é"}'
+
+
 def test_parse_json_response_positive_array_index():
     mock_response = MagicMock()
     mock_response.content = b'{"data": [{"items": ["a", "b", "c"]}, {"items": ["x", "y", "z"]}]}'

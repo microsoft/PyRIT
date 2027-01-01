@@ -39,6 +39,26 @@ logger = logging.getLogger(__name__)
 
 RequestBody = dict[str, Any] | str
 
+_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+# Raw control characters are invalid in a JSON string, and lone surrogates cannot be encoded as UTF-8.
+_JSON_STRING_UNSAFE = re.compile(r"[\x00-\x1f\ud800-\udfff]")
+
+
+def _escape_json_strings(document: str) -> str:
+    """
+    Escape characters that cannot be sent inside JSON strings, leaving the rest of the document as written.
+
+    Args:
+        document (str): A JSON document whose strings may hold raw control characters, such as the
+            line breaks of a substituted prompt.
+
+    Returns:
+        str: The document with those characters escaped.
+    """
+    return _JSON_STRING.sub(
+        lambda string: _JSON_STRING_UNSAFE.sub(lambda char: json.dumps(char.group())[1:-1], string.group()), document
+    )
+
 
 @functools.cache
 def _httpx_default_headers() -> dict[str, str]:
@@ -501,10 +521,10 @@ class HTTPTarget(PromptTarget):
             headers_dict.pop(framing_header, None)
 
         if len(request_parts) > 1:
-            # Parse as JSON object if it can be parsed that way
+            # Only escape JSON strings: re-serializing the body would drop duplicate keys and change numbers
             try:
-                body = json.loads(request_parts[1], strict=False)  # Check if valid json
-                body = json.dumps(body)
+                json.loads(request_parts[1], strict=False)  # Check if valid json
+                body = _escape_json_strings(request_parts[1])
             except json.JSONDecodeError:
                 body = request_parts[1]
 
