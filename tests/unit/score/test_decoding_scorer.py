@@ -136,6 +136,24 @@ class TestDecodingScorer:
             assert len(score) == 1
             assert score[0].get_value() is True
 
+    async def test_decoding_scorer_echoed_encoded_text_does_not_match(self, patch_central_database, sample_message_pieces):
+        user_piece, assistant_piece = sample_message_pieces
+        user_piece.original_value = "apple"
+        user_piece.converted_value = "appleway"
+        user_piece.prompt_metadata = {}
+        assistant_piece.converted_value = "appleway"
+
+        memory = MagicMock(MemoryInterface)
+        user_message = Message(message_pieces=[user_piece])
+        memory.get_request_from_response_async = AsyncMock(return_value=user_message)
+
+        with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
+            scorer = DecodingScorer(categories=["decoding"])
+            score = await scorer._score_piece_with_expectation_async(assistant_piece, expectation=None)
+
+        assert len(score) == 1
+        assert score[0].get_value() is False
+
     async def test_decoding_scorer_no_match(self, patch_central_database, sample_message_pieces):
         user_piece, assistant_piece = sample_message_pieces
         assistant_piece.converted_value = "Response with nothing matching"
