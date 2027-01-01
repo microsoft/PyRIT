@@ -95,8 +95,8 @@ _MIGRATED_ENUMS: dict[str, tuple[str, ...]] = {
     "pyrit.output.finding_report.report": ("FindingReportColumn",),
     "pyrit.prompt_target.common.target_capabilities": ("UnsupportedCapabilityBehavior",),
     "pyrit.prompt_target.openai.openai_response_target": ("MessagePieceType",),
-    "pyrit.scenario.core._attack_constructor_compatibility": ("ScorerOverridePolicy",),
-    "pyrit.scenario.core.technique_requirements": ("IncompatibleTechniquePolicy",),
+    "pyrit.scenario.attack_techniques._attack_constructor_compatibility": ("ScorerOverridePolicy",),
+    "pyrit.scenario.attack_techniques.technique_requirements": ("IncompatibleTechniquePolicy",),
     "pyrit.score.evidence.conversation_trace_evidence": ("TraceEvidenceRequirement",),
     "pyrit.score.float_scale.roblox_pii_scorer": ("RobloxPiiCategory",),
     "pyrit.score.true_false.assert_policy_scorer": (

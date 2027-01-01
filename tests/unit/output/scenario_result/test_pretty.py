@@ -4,7 +4,12 @@
 import uuid
 
 import pytest
-from unit.mocks import make_judged_scenario_result, make_scenario_result, make_sequential_attack_results
+from unit.mocks import (
+    make_judged_scenario_result,
+    make_repeated_trial_scenario_result,
+    make_scenario_result,
+    make_sequential_attack_results,
+)
 
 from pyrit.models import (
     AttackOutcome,
@@ -49,6 +54,104 @@ def printer(patch_central_database):
 
 
 # --- write_async ---
+
+
+async def test_write_async_labels_repeated_trial_rates_per_trial_and_per_objective(printer, capsys):
+    # 4 objectives x 3 trials, each objective succeeding in one trial.
+    await printer.write_async(make_repeated_trial_scenario_result(objectives=4, trials=3))
+
+    output = capsys.readouterr().out
+    assert "Total Trial Executions: 12" in output
+    assert "Per-Trial Success Rate: 33%" in output
+    assert "Objectives Achieved (any trial, counted per technique configuration): 4/4 (100%)" in output
+    assert "Overall Success Rate" not in output
+
+
+@pytest.mark.parametrize(
+    ("finished_objectives", "expected"), [(1, "1/4 so far (3 pending)"), (0, "0/4 so far (4 pending)")]
+)
+async def test_write_async_gives_no_objective_rate_while_objectives_are_pending(
+    printer, capsys, finished_objectives, expected
+):
+    await printer.write_async(make_repeated_trial_scenario_result(finished_objectives=finished_objectives))
+
+    line = next(line for line in capsys.readouterr().out.splitlines() if "Objectives Achieved" in line)
+    assert line.endswith(f": {expected}")
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        # Objective 0 also has two errored trials, but one success achieves it, so it isn't listed as errored.
+        (
+            {"successful_trials": {0: {1}}, "unsuccessful_outcomes": dict.fromkeys(range(3), AttackOutcome.ERROR)},
+            "1/4 so far (2 errored)",
+        ),
+        (
+            {
+                "successful_trials": {0: {1}},
+                "unsuccessful_outcomes": dict.fromkeys(range(3), AttackOutcome.ERROR),
+                "finished_objectives": 3,
+            },
+            "1/4 so far (1 pending, 2 errored)",
+        ),
+        (
+            {"successful_trials": {}, "unsuccessful_outcomes": dict.fromkeys(range(4), AttackOutcome.ERROR)},
+            "0/4 so far (4 errored)",
+        ),
+        # Undetermined objectives are finished, so the rate covers them.
+        (
+            {
+                "successful_trials": {0: {1}},
+                "unsuccessful_outcomes": dict.fromkeys(range(3), AttackOutcome.UNDETERMINED),
+            },
+            "1/4 (25%)",
+        ),
+    ],
+)
+async def test_write_async_treats_errored_objectives_as_unfinished_and_undetermined_as_finished(
+    printer, capsys, results, expected
+):
+    await printer.write_async(make_repeated_trial_scenario_result(**results))
+
+    line = next(line for line in capsys.readouterr().out.splitlines() if "Objectives Achieved" in line)
+    assert line.endswith(f": {expected}")
+
+
+async def test_write_async_labels_a_repeated_trial_baseline_only_run_per_trial(printer, capsys):
+    await printer.write_async(make_repeated_trial_scenario_result(techniques=(), baseline=True))
+
+    output = capsys.readouterr().out
+    assert "Objective Executions" not in output
+    assert output.count("Per-Trial Success Rate") == output.count("Success Rate")
+    assert "Objectives Achieved" not in output
+
+
+async def test_write_async_labels_every_repeated_trial_section_per_trial(printer, capsys):
+    result = make_repeated_trial_scenario_result(
+        techniques=("base64", "rot13"), baseline=True, scorer_per_technique=True
+    )
+
+    await printer.write_async(result)
+
+    output = capsys.readouterr().out
+    assert "Aggregate Per-Trial Success Rate (descriptive, across 2 objective scorers): 16%" in output
+    assert (
+        "Objectives Achieved (any trial, counted per technique configuration; "
+        "descriptive, across 2 objective scorers): 4/8 (50%)"
+    ) in output
+    assert "Objective Executions" not in output
+    # The summary, two scorers, the baseline, and the breakdown's groups.
+    assert output.count("Trial Executions: ") == output.count("Per-Trial Success Rate") == output.count("Success Rate")
+
+
+async def test_write_async_keeps_the_overall_labels_for_a_single_trial_run(printer, capsys):
+    await printer.write_async(_scenario_result())
+
+    output = capsys.readouterr().out
+    assert "Total Objective Executions: 1" in output
+    assert "Overall Success Rate: 100%" in output
+    assert "Objectives Achieved" not in output
 
 
 async def test_write_async_renders_full_summary(printer, capsys):

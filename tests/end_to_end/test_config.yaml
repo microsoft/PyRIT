@@ -17,6 +17,7 @@ memory_db_type: in_memory
 initializers:
   - technique
   - name: load_datasets
+    background: false
     args:
       dataset_names:
         - jailbreak_templates
