@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pypdf import PageObject, PdfReader
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 from pyrit.converter import ConverterResult, PDFConverter
@@ -644,6 +646,54 @@ async def test_convert_async_generated_pdf_uses_font_color_on_every_page_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(("column_width", "max_width_mm"), [(0, 190), (50, 50)])
+async def test_convert_async_breaks_words_wider_than_the_column_async(*, column_width: int, max_width_mm: int) -> None:
+    long_word = "QWxhZGRpbjpvcGVuIHNlc2FtZQ" * 20
+    converter = PDFConverter(column_width=column_width)
+
+    result = await converter.convert_async(prompt=f"Decode this: {long_word} and reply")
+
+    pages = PdfReader(Path(result.output_text)).pages
+    lines = [line for page in pages for line in page.extract_text().splitlines()]
+    assert all(stringWidth(line, "Helvetica", 12) <= max_width_mm * mm for line in lines)
+    assert lines[0] == "Decode this:"
+    assert lines[-1] == "and reply"
+    assert "".join(lines[1:-1]) == long_word
+
+
+def test_break_long_words_keeps_grapheme_clusters_whole() -> None:
+    # "e" + COMBINING ACUTE ACCENT is one cluster; Helvetica gives the accent its own width.
+    cluster = "e\u0301"
+    assert stringWidth(cluster, "Helvetica", 12) > stringWidth("e", "Helvetica", 12)
+    max_width = stringWidth(cluster * 2 + "e", "Helvetica", 12)
+
+    lines = PDFConverter()._break_long_words([cluster * 5], font_name="Helvetica", max_width=max_width)
+
+    assert lines == [cluster * 2, cluster * 2, cluster]
+
+
+def test_break_long_words_breaks_a_cluster_wider_than_the_column() -> None:
+    cluster = "e" + "\u0301" * 50
+    max_width = stringWidth(cluster, "Helvetica", 12) / 3
+
+    lines = PDFConverter()._break_long_words([cluster], font_name="Helvetica", max_width=max_width)
+
+    assert "".join(lines) == cluster
+    assert all(stringWidth(line, "Helvetica", 12) <= max_width for line in lines)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_convert_async_does_not_remeasure_a_long_word_async() -> None:
+    long_word = "QWxhZGRpbjpvcGVuIHNlc2FtZQ" * 20
+
+    with patch("reportlab.pdfbase.pdfmetrics.stringWidth", wraps=stringWidth) as spy_width:
+        await PDFConverter().convert_async(prompt=long_word)
+
+    measured_characters = sum(len(call.args[0]) for call in spy_width.call_args_list)
+    assert measured_characters <= 4 * len(long_word)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("converter_color", "item_color", "expected"),
     [
@@ -772,8 +822,14 @@ def test_identifier_rejects_invalid_utf8_injection_text() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+def test_identifier_records_line_break_version_only_for_generated_pdfs(mock_pdf_path: Path) -> None:
+    assert PDFConverter().get_identifier().params["line_break_version"] == 1
+    assert "line_break_version" not in PDFConverter(existing_pdf=mock_pdf_path).get_identifier().params
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_identifier_keeps_default_hash() -> None:
-    assert PDFConverter().get_identifier().hash == "a05b4cf1482efac3adbc73fd088af40021f1ec3e8f08da575101410595aacf96"
+    assert PDFConverter().get_identifier().hash == "4de7be6bb208ba95d61acef7b18c4e0ae4267ebc2f33e2929e1f56e4af6c0c86"
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -19,6 +19,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from pyrit.common.logger import logger
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType, SeedPrompt
@@ -176,11 +177,12 @@ class PDFConverter(Converter):
                 "prompt_template_hash": template_hash,
                 "existing_pdf_hash": existing_pdf_hash,
                 "font_color": list(self._font_color) if self._font_color is not None else None,
-                # Layout and injection settings join the identity only when they are set, so the
-                # default identity keeps its existing hash.
+                # Layout and injection settings join the identity only when they are set.
                 "column_width": self._column_width or None,
                 "row_height": self._row_height if self._row_height != _DEFAULT_ROW_HEIGHT else None,
                 "injection_items_hash": injection_items_hash,
+                # Version 1 breaks words wider than the column; earlier generated PDFs record no version.
+                "line_break_version": 1 if self._existing_pdf_bytes is None else None,
             }
         )
 
@@ -308,7 +310,7 @@ class PDFConverter(Converter):
             # simpleSplit handles word wrapping
             wrapped_lines = simpleSplit(paragraph, reportlab_font, self._font_size, actual_width)
 
-            for line in wrapped_lines:
+            for line in self._break_long_words(wrapped_lines, font_name=reportlab_font, max_width=actual_width):
                 # Check if we need a new page
                 if y < margin + line_height:
                     c.showPage()
@@ -323,6 +325,45 @@ class PDFConverter(Converter):
         c.save()
         pdf_buffer.seek(0)
         return pdf_buffer.getvalue()
+
+    def _break_long_words(self, lines: list[str], *, font_name: str, max_width: float) -> list[str]:
+        """
+        Break words wider than the column, which ``simpleSplit`` leaves on one line of their own.
+
+        Breaks fall between grapheme clusters, so a combining mark stays with its base character. Only a cluster that is
+        itself wider than the column is broken inside.
+
+        Args:
+            lines (list[str]): The lines returned by ``simpleSplit``.
+            font_name (str): The resolved ReportLab font name.
+            max_width (float): The column width in points.
+
+        Returns:
+            list[str]: The lines, with each overlong word continued on the next lines.
+        """
+        broken_lines = []
+        for line in lines:
+            if " " not in line:
+                part, width = "", 0.0
+                for cluster in graphemes(line):
+                    cluster_width = pdfmetrics.stringWidth(cluster, font_name, self._font_size)
+                    pieces = [(cluster, cluster_width)]
+                    if cluster_width > max_width:
+                        pieces = [(char, pdfmetrics.stringWidth(char, font_name, self._font_size)) for char in cluster]
+                    for piece, piece_width in pieces:
+                        width += piece_width
+                        # The running width rounds differently at an exact fit, so confirm with the whole part.
+                        if (
+                            part
+                            and width > max_width
+                            and pdfmetrics.stringWidth(part + piece, font_name, self._font_size) > max_width
+                        ):
+                            broken_lines.append(part)
+                            part, width = "", piece_width
+                        part += piece
+                line = part
+            broken_lines.append(line)
+        return broken_lines
 
     def _modify_existing_pdf(self, content: str) -> bytes:
         """
