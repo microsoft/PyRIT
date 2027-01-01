@@ -83,7 +83,7 @@ export default function Initializers() {
     <section className={styles.root} data-testid="initializers">
       <div className={styles.header}>
         <Text size={300}>
-          Browse every registered initializer and review the startup sequence from the active .pyrit_conf.
+          Browse every registered initializer and review the ones that the active .pyrit_conf lists.
         </Text>
         <div className={styles.headerActions}>
           <AvailableInitializersDialog

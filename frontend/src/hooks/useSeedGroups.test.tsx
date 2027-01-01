@@ -20,6 +20,7 @@ const mockDetail = datasetsApi.getSeedGroupDetail as jest.Mock
 
 const QUERY: SeedBrowserQuery = {
   search: '',
+  datasetNames: [],
   modalities: [],
   seedTypes: [],
   harmCategories: [],
@@ -45,6 +46,7 @@ function summary(groupId: string, preview: string): SeedGroupSummary {
     piece_count: 1,
     objective_count: 0,
     attached_prompts: 0,
+    turn_count: 1,
     harm_categories: [],
     has_unlabeled_harm: false,
     fingerprint: 'f'.repeat(64),

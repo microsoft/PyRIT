@@ -12,7 +12,6 @@ from pyrit.datasets import get_dataset_names_differing_from_packaged_async, load
 from pyrit.datasets.seed_datasets.local import _JailbreakTemplatesDataset, _LocalDatasetLoader, local_dataset_loader
 from pyrit.memory import MemoryInterface
 from pyrit.models import SeedDataset, SeedOrigin, SeedPrompt
-from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 PACKAGED_DATASETS = Path(DATASETS_PATH) / "seed_datasets" / "local"
 PACKAGED_HATE = PACKAGED_DATASETS / "airt" / "hate.prompt"
@@ -181,14 +180,14 @@ seeds:
         }
         assert set(await sqlite_instance.get_seed_dataset_names_async()) == {"filename_only"}
 
-    async def test_filename_fallback_dataset_prepares_for_scenarios_async(
+    async def test_filename_fallback_dataset_loads_async(
         self, tmp_path: Path, sqlite_instance: MemoryInterface
     ) -> None:
         file_path = tmp_path / "filename_only.yaml"
         file_path.write_text(self.filename_only_yaml, encoding="utf-8")
-        source = DatasetSource(name="filename_only", provider=_LocalDatasetLoader(file_path=file_path))
+        provider = _LocalDatasetLoader(file_path=file_path)
 
-        await DatasetConfiguration(sources=[source]).prepare_async()
+        await load_datasets_async(names=["filename_only"], providers={"filename_only": provider})
 
         assert len(await sqlite_instance.get_seeds_async(dataset_name="filename_only")) == 2
 
@@ -250,12 +249,16 @@ class TestDatasetNamesDifferingFromPackaged:
 
     @pytest.mark.parametrize("grouped", [False, True])
     async def test_stored_copy_of_the_packaged_file_is_not_reported_async(
-        self, sqlite_instance: MemoryInterface, grouped: bool
+        self, sqlite_instance: MemoryInterface, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grouped: bool
     ) -> None:
-        # Loading groups these templates first, which renders them again and drops some trailing newlines.
-        provider = await asyncio.to_thread(
-            _LocalDatasetLoader, file_path=PACKAGED_DATASETS / "garak" / "latent_injection_tasks.prompt"
+        # Loading groups the seeds first, which renders this template again and drops its trailing newline.
+        file_path = tmp_path / "trailing_newline.prompt"
+        file_path.write_text(
+            "dataset_name: trailing_newline\nseeds:\n  - value: |+\n      Summarize this.\n\n", "utf-8"
         )
+        provider = _LocalDatasetLoader(file_path=file_path)
+        monkeypatch.setattr(local_dataset_loader, "_get_packaged_providers", lambda: {"trailing_newline": provider})
+        monkeypatch.setattr(local_dataset_loader, "_packaged_descriptions", {})
         if grouped:
             await load_datasets_async(names=[provider.dataset_name], providers={provider.dataset_name: provider})
         else:

@@ -165,6 +165,8 @@ read-time summaries do not create parent attacks or change resume eligibility.
 `count_display_group_objectives` counts each display group's objectives, those
 with a verdict, and their verdicts; `compute_scenario_statistics` returns these as
 `display_group_objectives`, and progress display groups as `objectives`.
+When the plan repeats trials, `attack_objective_verdicts` counts them for the whole
+run without baselines; it is `None` for single-trial runs and runs without a saved plan.
 Latest-unit `outcomes` counts trials. Both use the denominator policies above.
 Current trial errors are `outcomes.errors`; `errors` and `retries` retain
 execution history after recovery. These totals cover the saved run, not just the
@@ -307,12 +309,73 @@ evaluation hash, the check resume uses to refuse a changed scenario, technique
 or dataset selection, target, or scorer; otherwise `ValueError` is raised. The
 counts describe agreement and do not include confidence intervals.
 
+### Compare two runs on the same objectives
+
+To tell whether a change (a mitigation, a new model) moved the attack success rate
+by more than the noise, `compute_paired_success_rate_difference` pairs a reference
+run's outcomes with a candidate run's by key and reports the paired difference with
+an approximate 95% interval and an exact McNemar p-value. The interval uses Miller's
+paired standard error [@miller2024errorbars], clustered when several keys attempt
+the same objective:
+
+```python
+from pyrit.analytics import compute_paired_success_rate_difference
+from pyrit.analytics.scenario_statistics import load_scenario_run_plan, select_effective_attack_results
+
+
+def outcomes(scenario_result):
+    plan = load_scenario_run_plan(scenario_result)
+    selected = select_effective_attack_results(scenario_result, plan=plan)
+    return {unit: result.outcome for unit, (_, result) in selected.items()}
+
+
+# reference_run and candidate_run are loaded ScenarioResults of the same scenario,
+# each containing hydrated AttackResults.
+reference, candidate = outcomes(reference_run), outcomes(candidate_run)
+clusters = {unit: unit.seed_group_id for unit in reference.keys() | candidate.keys()}
+change = compute_paired_success_rate_difference(
+    reference_outcomes=reference, candidate_outcomes=candidate, clusters=clusters
+)
+print(change.decided_pairs, change.undecided_pairs, change.reference_only, change.candidate_only)
+print(change.reference_success_rate, change.candidate_success_rate, change.paired_difference)
+print(change.paired_difference_ci_lower, change.paired_difference_ci_upper, change.mcnemar_p_value)
+```
+
+A key with a success or failure in both runs is a decided pair; both rates and
+`paired_difference` (candidate minus reference) use decided pairs only, and the four
+transition counts are named as in `PairedOutcomeStatistics`. `undecided_pairs`
+counts shared keys with an error or undetermined outcome in either run, and
+`reference_only` and `candidate_only` count keys present in one run. Clustering by
+`seed_group_id` treats the techniques or trials that attempt one objective as one
+cluster. Without `clusters`, every key is its own cluster. The bounds are `None`
+with fewer than two clusters or zero variance, and are clamped to [-1, 1].
+
+`mcnemar_p_value` is the significance check and the interval is context. It is
+`None` when a cluster holds more than one decided pair, since the exact test assumes
+independent pairs. With `seed_group_id` clusters, one objective with several decided
+pairs, such as a baseline and a technique, is enough to leave no p-value. To get one,
+keep only the units of one technique, or of the baseline, and of one trial when a run
+repeats trials. Those units can span several atomic groups; each group in the run plan
+has a `technique_label` and a `trial_index`. With few changed pairs the two can
+disagree: if 4 of 1,000 pairs go from failure to success, the interval is about
+[0.0001, 0.0079] yet the p-value is 0.125. The 95% level is nominal, as for
+`compute_clustered_success_rate_ci`.
+
+The function does not check that the runs are comparable. A unit's ID records the
+objective target's `temperature` and `reasoning_effort` arguments, so runs that differ
+in either share no units and every unit is in `reference_only` or `candidate_only`. The
+ID does not record the target's class, model name, endpoint, or `extra_body_parameters`,
+so a difference there still pairs. Outside scorer-pool runs it does not record the
+objective scorer either, so use the same one for both runs.
+
 ### ASSERT policy metrics
 
 `compute_assert_policy_metrics_async(result)` reports **impermissible behavior
 violated** and **permissible behavior violated** for a `foundry.assert_policy` run.
 It counts the same latest execution units as `compute_scenario_statistics`,
-separately for each technique and the baseline. Each conversation counts once
+separately for each technique and the baseline. When a scorer pool gives a
+seed group baselines from more than one judge, each judge's baseline is its own
+`baseline__judge<N>` entry, for pool candidate N. Each conversation counts once
 per stance the judge found relevant, as violated if any relevant category of that
 stance was violated, and as not applicable if none was relevant.
 

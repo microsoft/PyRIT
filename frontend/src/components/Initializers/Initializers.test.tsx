@@ -48,6 +48,7 @@ const targetInitializer: RegisteredInitializer = {
 const configuredItem: ConfiguredInitializerSetting = {
   initializer_name: 'target',
   parameters: { tags: ['configured'] },
+  background: false,
   order_index: 0,
 }
 

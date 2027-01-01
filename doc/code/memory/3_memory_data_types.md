@@ -201,7 +201,11 @@ A [`ComponentIdentifier`](../../../pyrit/models/identifiers/component_identifier
 
 The same configuration always gives the same hash, and a changed setting gives a different one.
 
-Target identifiers never record credentials, including credentials passed through `extra_body_parameters` (for example an `Authorization` entry in `extra_headers`). Earlier versions recorded those, so after upgrading, a target that passes credentials this way gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain those credentials, so rotate them.
+Target identifiers leave out credential headers, whether set in an `HTTPTarget` request, passed as `headers`, or passed through `extra_body_parameters` (for example an `Authorization` or `X-Auth-Token` entry in `extra_headers`). A header is treated as a credential when its name is a well-known credential header or contains a credential term such as `key`, `token`, `secret`, or `auth` as a word, at the end of one, or in a common compound such as `accessTokenValue`. Two targets that differ only in such headers, including non-secret ones such as `X-Max-Tokens`, share a hash.
+
+Earlier versions included some of these headers, so after upgrading, a target that uses them gets a new hash. Resuming, replaying, or rebinding existing runs or targets that use it won't match, so register such targets again. Identifiers stored before the upgrade may still contain credentials passed through `extra_body_parameters` or `LiteLLMDecisionTarget` `headers`, so rotate them. `HTTPTarget` identifiers record request headers only as part of a hash, so they never contained these values.
+
+Every `HTTPTarget` and `HTTPXAPITarget` also gets a new hash after upgrading, because their identifiers now record how they handle error statuses, so register those targets again too. Their evaluation hash changes for the same reason: an earlier result can be an error page that was scored as an answer, so PyRIT doesn't reuse earlier results for these targets, or scorer metrics where one is the judge.
 
 ### Composite Identifiers
 
@@ -218,14 +222,14 @@ Two components can have different identifiers and still behave the same, such as
 |---|---|---|
 | Target | Its endpoint and deployment name | Reusing results in the adversarial benchmark. [Attack analytics](../analytics/0_attack_results.md) keeps its own fixed rule, so saved charts don't change when this one does. That rule also keeps targets without a model name, such as HTTP targets, apart by endpoint |
 | Scorer | The endpoint and deployment name of the model that judges | [Scorer metrics](../scoring/4_scorer_metrics.ipynb) |
-| Technique | The objectives, the objective scorer, and everything about the objective target except its `temperature` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
+| Technique | The objectives, the objective scorer, and everything about the objective target except its `temperature` and `reasoning_effort` | Success rates by technique (across every target), and [adaptive scenarios](../scenarios/3_adaptive_scenarios.ipynb) |
 | Scenario | The endpoints and deployment names of its target and scorer | [Comparing reruns](../analytics/0_attack_results.md#compare-reruns-of-the-same-scenario). [Resuming a run](../scenarios/2_custom_scenario_parameters.ipynb#resume-validation) also needs the exact identifiers to match |
 
 If a deployment has its own name, set the target's `underlying_model` to the model it runs. Otherwise PyRIT uses the deployment name, and the target doesn't match others that run the same model.
 
 Each field of a typed identifier, such as `TargetIdentifier`, declares whether the evaluation hash counts it, with a marker in its [`typing.Annotated`](https://docs.python.org/3/library/typing.html#typing.Annotated) type:
 
-- `Evaluate.Include()` — count the field (the default for an unmarked field). On a param, `fallback="model_name"` uses another param's value when this one is empty. On a child, `only_params={...}` counts only those params.
+- `Evaluate.Include()` — count the field (the default for an unmarked field). On a param, `fallback="model_name"` uses another param's value when this one is empty. On a child, `only_params={...}` counts only those params, not the child's class.
 - `Evaluate.Exclude()` — leave out the field, such as a target's `endpoint`. Excluding a param also leaves out params without a declared field, unless the type sets `eval_keeps_undeclared_params = True`, as `ScorerIdentifier` does to keep a scorer's prompts.
 - `Evaluate.Unwrap()` — look through a wrapper to the component inside. `RoundRobinTarget` gets the same evaluation hash as its inner target.
 
@@ -246,15 +250,14 @@ Then record it:
 
 1. **Pass it to `_create_identifier`** in the component's `_build_identifier`. For a component it uses, pass that component's identifier.
 2. **Leave a new setting out while it has its default,** if that default keeps the old behavior, so stored results still match. In an attack, `_non_default_params` does this. If the default changes later, record the setting every time, because the component now does something else.
-3. **Check what the evaluation hash counts.** On a target, it counts only the fields that `TargetIdentifier` declares, so add a field for a setting that changes what the target does. On other components, it counts every setting you record. To leave one out, add a field marked `Evaluate.Exclude()` to the component's identifier type, and set `eval_keeps_undeclared_params = True` there, or settings without a field stop counting too. A new field also needs a database column and a migration.
+3. **Check what the evaluation hash counts.** On a target, it counts only the fields that `TargetIdentifier` declares, so add a field for a setting that changes what the target does. This list is picked by hand on purpose: missing a setting is better than equal targets that stop matching. On other components, it counts every setting you record. To leave one out, add a field marked `Evaluate.Exclude()` to the component's identifier type, and set `eval_keeps_undeclared_params = True` there, or settings without a field stop counting too. A new field also needs a database column and a migration.
 4. **Test both hashes.** Changing the setting changes the identifier's hash, and changes the evaluation hash only if it should.
 
-When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's.
+When a component's fixed rules change, rather than a setting, record a version, as `SystemPromptExtractionScorer` does with `excerpt_rule_version`. Then old scores and metrics don't count as the new rule's. On a target, also declare the version as a field, as `error_status_version` is, so the evaluation hash counts it.
 
 A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_target_capabilities.ipynb): what it supports, and how PyRIT adapts messages to it. Adapting isn't the target's job, so it doesn't change which target ran.
 
-For now, PyRIT doesn't follow these rules in three places:
+For now, PyRIT doesn't follow these rules in two places:
 
 - **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
-- **A target's evaluation hash ignores some settings that matter,** such as the reasoning effort. It counts only the model, `temperature`, `top_p`, and an HTTP target's request.
-- **A technique's evaluation hash also counts the objective target's class.**
+- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, and an HTTP target's request and error-status version.

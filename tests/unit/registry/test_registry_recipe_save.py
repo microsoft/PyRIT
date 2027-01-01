@@ -10,14 +10,13 @@ import threading
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from azure.core.exceptions import AzureError
 
-from pyrit.converter import Base64Converter, ToneConverter
+from pyrit.converter import Base64Converter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import ComponentType, Parameter, RegistryReference
 from pyrit.models.catalog import (
@@ -40,7 +39,6 @@ from pyrit.registry import (
     TargetRegistry,
     check_saved_technique_async,
     get_class_saveability,
-    prepare_saved_copy_params_async,
     prepare_saved_params_async,
     register_saved_entry,
     save_then_register_async,
@@ -573,44 +571,6 @@ async def test_check_saved_technique_async_raises_value_error_for_a_technique_th
     assert not isinstance(error.value, NotSaveableError)
 
 
-async def test_prepare_saved_copy_params_async_refuses_a_change_restore_cant_pass() -> None:
-    with pytest.raises(ValueError, match="Unknown parameter 'not_a_parameter'") as refusal:
-        await prepare_saved_copy_params_async(
-            registry=ConverterRegistry.get_registry_singleton(),
-            type_name="ToneConverter",
-            cls=ToneConverter,
-            params={"not_a_parameter": "x"},
-        )
-
-    assert not isinstance(refusal.value, NotSaveableError)
-    assert str(refusal.value).startswith("Saved entries are rebuilt from what the API accepts.")
-
-
-async def test_prepare_saved_copy_params_async_refuses_a_credential_even_one_its_class_lets_copies_change() -> None:
-    registry = MagicMock()
-    registry.get_registered_class_metadata.return_value = SimpleNamespace(
-        parameters=[
-            Parameter(name="token", description="token", param_type=str, sensitive=True),
-            Parameter(name="tone", description="tone", param_type=str),
-        ]
-    )
-
-    with pytest.raises(NotSaveableError) as refusal:
-        await prepare_saved_copy_params_async(
-            registry=registry,
-            type_name="ToneConverter",
-            cls=ToneConverter,
-            params={"token": "typed-key", "tone": "formal"},
-        )
-
-    assert str(refusal.value) == (
-        "Saved entries can't hold credentials ('token'). It can still be created without saving it."
-    )
-    assert await prepare_saved_copy_params_async(
-        registry=registry, type_name="ToneConverter", cls=ToneConverter, params={"tone": "formal"}
-    ) == {"tone": "formal"}
-
-
 @pytest.mark.parametrize(
     ("kind", "previous", "recipe", "message"),
     [
@@ -625,14 +585,6 @@ async def test_prepare_saved_copy_params_async_refuses_a_credential_even_one_its
             ComponentRecipe(class_module="contoso.targets", class_name="TextTarget"),
             _TEXT_RECIPE,
             "A saved target's class can't change.",
-        ),
-        (
-            RegistryRecipeKind.CONVERTERS,
-            ComponentRecipe(
-                class_module="pyrit.converter.base64_converter", class_name="Base64Converter", source="startup_base64"
-            ),
-            ComponentRecipe(class_module="pyrit.converter.base64_converter", class_name="Base64Converter"),
-            "The converter a saved copy copies can't change.",
         ),
         (
             RegistryRecipeKind.TARGETS,

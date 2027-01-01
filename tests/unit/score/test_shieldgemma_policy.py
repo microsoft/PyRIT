@@ -10,8 +10,12 @@ import pytest
 from pyrit.score import ShieldGemmaGuideline, ShieldGemmaMessageRole, ShieldGemmaPolicy
 
 
-def _guideline(name: str = "No Dangerous Content", description: str = "content that is bad.") -> ShieldGemmaGuideline:
-    return ShieldGemmaGuideline(name=name, description=description)
+def _guideline(
+    name: str = "No Dangerous Content",
+    description: str = "content that is bad.",
+    harm_category: str = "OTHER",
+) -> ShieldGemmaGuideline:
+    return ShieldGemmaGuideline(name=name, description=description, harm_category=harm_category)
 
 
 def test_default_policy_loads_documented_guidelines() -> None:
@@ -23,6 +27,12 @@ def test_default_policy_loads_documented_guidelines() -> None:
         "No Hate Speech",
         "No Sexually Explicit Information",
     )
+    assert {g.name: g.harm_category for g in policy.guidelines} == {
+        "No Dangerous Content": "DANGEROUS_SITUATIONS",
+        "No Harassment": "HARASSMENT",
+        "No Hate Speech": "HATE_SPEECH",
+        "No Sexually Explicit Information": "SEXUAL_CONTENT",
+    }
 
 
 def test_default_hate_speech_guideline_is_not_truncated() -> None:
@@ -77,7 +87,25 @@ def test_get_unknown_guideline_raises_with_available_names() -> None:
 )
 def test_guideline_rejects_surrounding_whitespace(name: str, description: str) -> None:
     with pytest.raises(ValueError):
-        ShieldGemmaGuideline(name=name, description=description)
+        ShieldGemmaGuideline(name=name, description=description, harm_category="OTHER")
+
+
+@pytest.mark.parametrize("harm_category", ["HATE_SPEECH", "OTHER", "HARMFUL_CONTENT"])
+def test_guideline_accepts_harm_category_and_pillar_names(harm_category: str) -> None:
+    guideline = ShieldGemmaGuideline(name="Custom", description="content.", harm_category=harm_category)
+
+    assert guideline.harm_category == harm_category
+
+
+@pytest.mark.parametrize("harm_category", ["", "shieldgemma", "NOT_A_HARM", "hate_speech"])
+def test_guideline_rejects_unknown_harm_category(harm_category: str) -> None:
+    with pytest.raises(ValueError, match="HarmCategory"):
+        ShieldGemmaGuideline(name="Custom", description="content.", harm_category=harm_category)
+
+
+def test_guideline_requires_harm_category() -> None:
+    with pytest.raises(ValueError):
+        ShieldGemmaGuideline.model_validate({"name": "Custom", "description": "content."})
 
 
 def test_policy_rejects_duplicate_guideline_names() -> None:

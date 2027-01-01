@@ -22,6 +22,7 @@ from pyrit.cli._auth import CliAuthenticationError
 from pyrit.cli.api_client import CompatibilityError, PyRITApiClient, ServerNotAvailableError
 from pyrit.models import (
     Operation,
+    ScenarioErrorPolicy,
     ScenarioRunListItem,
     ScenarioRunState,
     SeedGroupQuery,
@@ -900,6 +901,18 @@ async def test_start_run_sends_only_the_query_fields_that_were_set_async(
     assert {name: value for name, value in sent["seed_groups"].items() if value is not None} == {
         "max_seed_groups": "all"
     }
+
+
+async def test_start_run_keeps_a_turned_off_error_limit_async(
+    client: PyRITApiClient, mock_httpx_client: MagicMock
+) -> None:
+    mock_httpx_client.post.return_value = _make_response(json_data=_run_summary_payload())
+    policy = ScenarioErrorPolicy(max_starting_errors=None)
+    await client.start_scenario_run_async(
+        request=RunScenarioRequest(scenario_name="test", target_name="target", scenario_error_policy=policy)
+    )
+    sent = mock_httpx_client.post.call_args.kwargs["json"]
+    assert RunScenarioRequest.model_validate(sent).scenario_error_policy == policy
 
 
 async def test_start_run_sends_the_null_dataset_name_of_an_unnamed_seed_group_async(transport_client) -> None:

@@ -13,7 +13,7 @@
 #
 # A target declares what it can do, such as hold a conversation or take an image. Scenarios, attacks, converters,
 # and scorers compare that with what they need before they send anything. For the idea behind it, see
-# [Requirements and Capabilities](../../contributing/12_requirements_and_capabilities.md).
+# [Requirements and Capabilities](../../contributing/4_requirements_and_capabilities.md).
 #
 # This page shows how to read, set, and require capabilities, and how PyRIT adapts messages when a target lacks
 # one. For what each capability means, see [the list](./0_prompt_targets.md#target-capabilities).
@@ -138,7 +138,7 @@ for name, candidate in {"supports it": target, "adapts": adapts, "neither": text
 
 # %% [markdown]
 # Use `required` unless adapting would change what you're testing. See
-# [the rules](../../contributing/12_requirements_and_capabilities.md#rules-to-follow). PyRIT has no built-in way to
+# [the rules](../../contributing/4_requirements_and_capabilities.md#rules-to-follow). PyRIT has no built-in way to
 # adapt the other capabilities, so for those the two fields mean the same.
 #
 # Here's what the target gets after PyRIT adapts a conversation. The messages in memory don't change.

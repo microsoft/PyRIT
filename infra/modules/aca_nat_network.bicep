@@ -13,17 +13,22 @@ param vnetAddressPrefix string
 @description('Dedicated Container Apps infrastructure subnet address prefix')
 param infrastructureSubnetAddressPrefix string
 
-param sqlSubnetAddressPrefix string = ''
+@description('Subnet prefix for private endpoints, such as SQL. Empty omits the subnet.')
+param privateEndpointSubnetAddressPrefix string = ''
 
-@description('Existing Azure Policy IP tags to preserve when adopting a reserved egress public IP')
-param egressPublicIpTags array = []
+@description('Reference the existing egress public IP instead of deploying it, for subscriptions whose policy denies every public IP write')
+param useExistingEgressPublicIp bool = false
+
+@description('Reference the existing virtual network instead of deploying it, which would replace its subnet list and remove subnets added outside this template')
+param useExistingVnet bool = false
 
 @description('Protect the static egress public IP from accidental deletion')
 param protectEgressPublicIp bool = false
 
 var infrastructureSubnetName = '${namePrefix}-aca-subnet'
 
-resource egressPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = {
+// When useExistingEgressPublicIp is true, this symbol still names the existing IP for the lock, NAT Gateway and outputs.
+resource egressPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = if (!useExistingEgressPublicIp) {
   name: '${namePrefix}-egress-pip'
   location: location
   tags: tags
@@ -35,7 +40,6 @@ resource egressPublicIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = {
     ddosSettings: {
       protectionMode: 'VirtualNetworkInherited'
     }
-    ipTags: egressPublicIpTags
     publicIPAllocationMethod: 'Static'
     publicIPAddressVersion: 'IPv4'
     idleTimeoutInMinutes: 4
@@ -87,7 +91,8 @@ var infrastructureSubnet = {
   }
 }
 
-resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
+// When useExistingVnet is true, this symbol still names the existing VNet for the outputs.
+resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = if (!useExistingVnet) {
   name: '${namePrefix}-vnet'
   location: location
   tags: tags
@@ -100,11 +105,11 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
     }
     subnets: concat([
       infrastructureSubnet
-    ], empty(sqlSubnetAddressPrefix) ? [] : [
+    ], empty(privateEndpointSubnetAddressPrefix) ? [] : [
       {
-        name: '${namePrefix}-sql-subnet'
+        name: '${namePrefix}-pe-subnet'
         properties: {
-          addressPrefix: sqlSubnetAddressPrefix
+          addressPrefix: privateEndpointSubnetAddressPrefix
           defaultOutboundAccess: false
           privateEndpointNetworkPolicies: 'Disabled'
         }
@@ -118,4 +123,4 @@ output vnetName string = vnet.name
 output infrastructureSubnetId string = resourceId('Microsoft.Network/virtualNetworks/subnets', vnet.name, infrastructureSubnetName)
 output natGatewayId string = natGateway.id
 output egressPublicIpId string = egressPublicIp.id
-output egressPublicIpAddress string = egressPublicIp.properties.ipAddress
+output egressPublicIpAddress string = egressPublicIp!.properties.ipAddress

@@ -150,10 +150,12 @@ class AdversarialBenchmark(Scenario):
     #: Bumped from 6 → 7 when named-source limits became independent of the total cap.
     #: Bumped from 7 to 8 when TAP began requiring the benchmark's objective scorer to
     #: preserve float feedback instead of using a substitute judge.
+    #: Bumped from 8 to 9 when a target's ``reasoning_effort`` began to count in evaluation
+    #: hashes. Older results are saved under hashes that ignore it.
     #: ``VERSION`` participates in resume identity, so older results cannot be resumed
-    #: as v8. Cache reuse also requires this version so implementation changes cannot
+    #: as v9. Cache reuse also requires this version so implementation changes cannot
     #: silently reuse results produced by an incompatible benchmark definition.
-    VERSION: int = 8
+    VERSION: int = 9
 
     #: The run names its adversarial targets in ``adversarial_targets``.
     USES_DEFAULT_ADVERSARIAL_CHAT: ClassVar[bool | None] = False

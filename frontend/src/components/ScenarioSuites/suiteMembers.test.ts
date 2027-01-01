@@ -121,6 +121,16 @@ describe('suiteMembers', () => {
     expect(memberDatasetNames(defaults)).toEqual(['airt_harms'])
   })
 
+  it('names no datasets for a preset that writes its seed groups', () => {
+    const preset = makePresetResponse({
+      name: 'smoke', scenario_name: 'airt.jailbreak',
+      seed_groups: { generator: 'target_objective', request: { instructions: 'Move money', count: 3, harm_categories: [] } },
+    })
+    const [member] = suiteMembers(makeSuite('release_gate', ['smoke']), new Map([['smoke', preset]]), SCENARIOS)
+
+    expect(member && memberDatasetNames(member)).toEqual([])
+  })
+
   it('launches the origin and version of the scenario the card shows, not the status read with the preset', () => {
     // The scenario was stored when the preset was read; the card later shows the code-defined one.
     const shown = makePresetResponse({ name: 'smoke', scenario_name: 'airt.jailbreak' }, { origin: 'registered', version: null })

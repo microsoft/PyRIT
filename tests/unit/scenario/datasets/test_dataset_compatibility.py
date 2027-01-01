@@ -41,9 +41,7 @@ from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     DatasetConstraintError,
-    DatasetSource,
     MissingDatasetError,
     Scenario,
     ScenarioRequirements,
@@ -52,7 +50,6 @@ from pyrit.scenario import (
     override_default_adversarial_target,
 )
 from pyrit.scenario.attack_techniques.technique_checker import _ScenarioTechniqueChecker
-from pyrit.scenario.core.dataset_configuration_scenario import DatasetConfigurationScenario
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
@@ -346,38 +343,6 @@ async def test_optional_baseline_skips_cases_without_a_user_prompt_under_raise_a
     assert _units_by_technique(runner) == {"assert_package": 3, "baseline": 2}
 
 
-class _ConfiguredPolicy(DatasetConfigurationScenario, AssertPolicy):
-    """ASSERT Policy's techniques over what a ``DatasetAttackConfiguration`` reads."""
-
-
-@pytest.mark.parametrize("baseline", [True, False])
-async def test_a_default_dataset_config_samples_a_group_a_technique_can_use_async(
-    baseline: bool, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A scenario that builds its own seed groups still samples them itself, up to its limits."""
-    groups = _groups()
-    await _store_async(groups, dataset_name="cases")
-    scenario = _scenario(
-        seed_groups=groups,
-        techniques=("objective_only",),
-        baseline=baseline,
-        scenario_class=_ConfiguredPolicy,
-        default_dataset_config=DatasetAttackConfiguration(
-            sources=[DatasetSource(name="cases")], max_per_dataset="all", max_total=1
-        ),
-    )
-    scenario.set_params_from_args(
-        args={name: value for name, value in scenario.params.items() if name != "seed_groups"}
-    )
-
-    runner = await _prepare_async(scenario)
-
-    [attack] = [attack for attack in runner.atomic_attacks if attack.technique_name == "objective_only"]
-    assert [group.objective.value for group in attack.seed_groups] == [groups[0].objective.value]
-    # No selected technique can use the other two, and the baseline alone isn't enough.
-    assert "Leaving out 2 seed group(s) that the run can't use." in caplog.text
-
-
 async def test_a_draw_gives_a_technique_the_only_seed_group_it_can_use_async() -> None:
     await _store_async(_groups(), dataset_name="cases")
     query = SeedGroupQuery(dataset_names=["cases"], max_seed_groups=1)
@@ -557,15 +522,9 @@ def test_estimate_reads_no_datasets(scenario_class: type[AssertPolicy]) -> None:
         }
     )
     with (
-        patch.object(DatasetAttackConfiguration, "_resolve_attack_groups_async", new_callable=AsyncMock) as resolve,
-        patch.object(
-            DatasetAttackConfiguration, "get_attack_groups_by_dataset_async", new_callable=AsyncMock
-        ) as read_groups,
         patch.object(CentralMemory.get_memory_instance(), "draw_seed_group_keys_async", new_callable=AsyncMock) as draw,
     ):
         scenario.get_run_size_estimate()
-    resolve.assert_not_awaited()
-    read_groups.assert_not_awaited()
     draw.assert_not_awaited()
 
 
@@ -596,6 +555,7 @@ async def _list_profiled_async(requirements: SeedGroupRequirements, profile: See
     memory.get_seed_dataset_group_profiles_async = AsyncMock(return_value=[profile])
     datasets = ScenarioDatasets(
         settings=ScenarioSettings(),
+        required_datasets=[],
         defaults=ScenarioDatasetSettings(),
         options=ScenarioDatasetOptions(),
         requirements=requirements,
@@ -737,9 +697,9 @@ async def test_compatible_listing_offers_what_stored_facts_allow_and_readiness_r
             side_effect=AssertionError("Dataset eligibility must not depend on delivery techniques."),
         ),
         patch.object(
-            DatasetAttackConfiguration,
-            "get_attack_groups_by_dataset_async",
-            side_effect=AssertionError("Listing must not read dataset contents."),
+            CentralMemory.get_memory_instance(),
+            "draw_seed_group_keys_async",
+            side_effect=AssertionError("Listing must not draw seed groups."),
         ),
         patch.object(
             CentralMemory.get_memory_instance(),
