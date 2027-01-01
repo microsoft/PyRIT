@@ -294,9 +294,16 @@ class PrettyScenarioResultPrinter(_PrettyPrinterMixin, ScenarioResultPrinterBase
             # Stable sort so groups with equal rates retain their original relative order.
             group_summaries.sort(key=lambda group: group.success_rate, reverse=True)
 
+        if any(group.is_control for group in group_summaries):
+            lines.append(
+                self._format_colored(
+                    f"{self._indent}Control groups are excluded from attack statistics above.", Fore.CYAN
+                )
+            )
         for group in group_summaries:
+            label = f"{group.name} (control)" if group.is_control else group.name
             lines.append("\n")
-            lines.append(self._format_colored(f"{self._indent}🔸 Group: {group.name}", Style.BRIGHT))
+            lines.append(self._format_colored(f"{self._indent}🔸 Group: {label}", Style.BRIGHT))
             lines.append(
                 self._format_colored(
                     f"{self._indent * 2}• {executions_label}: {group.objective_executions}", Fore.YELLOW

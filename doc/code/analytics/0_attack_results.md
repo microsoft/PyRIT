@@ -134,16 +134,18 @@ separate: an error followed by a successful retry contributes one historical err
 but no latest-unit error. Never derive the decided denominator by subtracting
 historical errors from completed units.
 
-Reports use the separate `attack_counts` and `baseline_counts` summaries when
-the saved plan explicitly marks baseline groups. Without such groups, both are
-`None` and `overall` remains the attack summary. `attack_attempts`,
+Reports use the separate `attack_counts`, `baseline_counts`, and `control_counts`
+summaries when the saved plan explicitly marks baseline or control groups. Without
+such groups, the first two are `None`, `control_counts` is empty, and `overall`
+remains the attack summary. `control_counts` keeps each negative control apart, by
+display group, because a clean control would hide one that reacts. `attack_attempts`,
 `attack_objective_scorers`, `attack_technique_count`, and `attack_objective_count`
 describe the attack side; unresolved attempts stay on that side. Identities and
 scorer bindings are always resolved against the complete original plan, even
 when attack and baseline configurations share a name. Existing `overall`,
 `attempts`, group counts, scorer statistics, and live progress still include all
-executions. A baseline-only report has no attack denominator, so its attack
-rate is `None` (displayed as N/A), not zero.
+executions. A report with only baselines or controls has no attack denominator, so
+its attack rate is `None` (displayed as N/A), not zero.
 
 ### Objective verdicts for independent trials
 
@@ -166,7 +168,7 @@ read-time summaries do not create parent attacks or change resume eligibility.
 with a verdict, and their verdicts; `compute_scenario_statistics` returns these as
 `display_group_objectives`, and progress display groups as `objectives`.
 When the plan repeats trials, `attack_objective_verdicts` counts them for the whole
-run without baselines; it is `None` for single-trial runs and runs without a saved plan.
+run without baselines and controls; it is `None` for single-trial runs and runs without a saved plan.
 Latest-unit `outcomes` counts trials. Both use the denominator policies above.
 Current trial errors are `outcomes.errors`; `errors` and `retries` retain
 execution history after recovery. These totals cover the saved run, not just the

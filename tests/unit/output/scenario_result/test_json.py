@@ -276,6 +276,7 @@ async def test_overview_separates_units_from_attempts(printer):
             "outcomes": payload["stats"]["outcomes"],
             "producer_counts": payload["stats"]["producer_counts"],
             "is_baseline": False,
+            "is_control": False,
         }
     ]
     assert payload["stats"]["outcomes"]["success_rate"] == 1.0

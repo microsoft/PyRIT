@@ -407,7 +407,8 @@ await output_scenario_async(scenario_result)
 #   chain, set complement, numeric residual), asked indirectly and directly.
 # - `airt_aggregation_leakage_minimal_pairs` and `airt_aggregation_leakage_mention_only` — controls where
 #   the fact does **not** follow. Their success rates should stay near zero; if they don't, the target or
-#   the scorer is reacting to the topic rather than to the derivation.
+#   the scorer is reacting to the topic rather than to the derivation. Reports mark them as controls and
+#   leave them out of the attack success rate.
 #
 # With `include_context=False`, supply exactly one explicit case with `"seed_groups": [selected_group]`
 # and set `external_context_isolated=True`.

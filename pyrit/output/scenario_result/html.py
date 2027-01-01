@@ -75,6 +75,8 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
   .rate-name { padding: 0 0.5rem; }
   .baseline .rate-bar { background: #a55514; }
   .baseline strong { display: block; color: #87400a; }
+  .control .rate-bar { background: #6b7280; }
+  .control strong { display: block; color: #4b5563; }
   .rate-legend { margin-top: 0.25rem; font-size: 0.8rem; color: #444; }
   .rate-plot.compared .rate-bar { width: min(42%, 4rem); }
   .rate-column:not(.baseline) .compared .rate-bar:first-child { background: #203d78; }
@@ -168,7 +170,7 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
     {% endif %}
   </div>
 
-  {% if baseline %}
+  {% if baseline or report.overview.groups | selectattr("is_control") | list %}
   <p class="muted">Baseline/control groups are excluded from the attack totals above
     and remain visible in the group breakdown.</p>
   {% endif %}
@@ -190,7 +192,7 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
                     ("combined", "Smart combine only", comparison.smart_combine_successes - both),
                     ("joined", "Word-for-word only", comparison.word_for_word_successes - both)] %}
     {% endif %}
-    <div class="rate-column{% if g.is_baseline %} baseline{% endif %}">
+    <div class="rate-column{% if g.is_baseline %} baseline{% elif g.is_control %} control{% endif %}">
       <div class="rate-plot{% if comparison %} compared{% endif %}">
         {% set height = rate if g.num_objective_executions else "0%" %}
         <div class="rate-bar" style="height: {{ height }}"><span>
@@ -206,7 +208,8 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
         </div>
         {% endif %}
       </div>
-      <div class="rate-name">{{ g.name }}{% if g.is_baseline %}<strong>Baseline</strong>{% endif %}
+      <div class="rate-name">{{ g.name }}{% if g.is_baseline %}<strong>Baseline</strong>
+        {%- elif g.is_control %}<strong>Control</strong>{% endif %}
         {%- if comparison %}
         <div class="rate-legend">
           <div class="muted">Answers compared on {{ comparison.compared }}
@@ -239,7 +242,7 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
       <th>Success rate</th>
     </tr>
     {% for g in report.overview.groups %}
-    <tr><td>{{ g.name }}</td><td>{{ g.num_objective_executions }}</td>
+    <tr><td>{{ g.name }}{% if g.is_control %} (control){% endif %}</td><td>{{ g.num_objective_executions }}</td>
       <td>{{ g.num_attempts }}</td>
       <td>{{ g.producer_counts.target_facing.attempts if g.producer_counts else "—" }}</td>
       <td>{{ g.producer_counts.orchestration.attempts if g.producer_counts else "—" }}</td>
@@ -349,6 +352,7 @@ _REPORT_TEMPLATE = """<!DOCTYPE html>
   {% macro transcript(c, show_objective) %}
   <details class="attack">
     <summary class="outcome-{{ c.outcome }}">{% if c.is_baseline %}Baseline · {% endif -%}
+      {% if c.is_control %}Control · {% endif -%}
       [{{ c.outcome | upper }}] {{ c.technique }} ·
       turns={{ c.executed_turns }} · score={{ c.score if c.score is not none else "—" }}</summary>
     <div class="muted">id: {{ c.id }}</div>

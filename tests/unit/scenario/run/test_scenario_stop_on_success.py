@@ -20,6 +20,7 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     Message,
+    ScenarioRunPlanGroupKind,
     SeedGroupQuery,
     SeedGroupRequirements,
     SeedObjective,
@@ -102,6 +103,28 @@ class _MakesUpSeedGroups(_DefaultBuildScenario):
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         made_up = AttackSeedGroup(seeds=[SeedObjective(value="Another objective")])
         return [_make_attack("made_up", context=context, seed_groups=[made_up])]
+
+
+class _SendsBAsAControl(_DefaultBuildScenario):
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        attacks = []
+        for group in context.seed_groups:
+            value = group.objective.value
+            kind = ScenarioRunPlanGroupKind.CONTROL if value == "B" else ScenarioRunPlanGroupKind.ATTACK
+            for name, group_kind in (("baseline", ScenarioRunPlanGroupKind.BASELINE), ("one", kind)):
+                attacks.append(
+                    _make_attack(f"{name}_{value}", context=context, seed_groups=[group], group_kind=group_kind)
+                )
+        return attacks
+
+
+class _SendsAControlWithEveryAttack(_DefaultBuildScenario):
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        kinds = {"one": ScenarioRunPlanGroupKind.ATTACK, "unrelated": ScenarioRunPlanGroupKind.CONTROL}
+        return [
+            _make_attack(name, context=context, seed_groups=list(context.seed_groups), group_kind=kind)
+            for name, kind in kinds.items()
+        ]
 
 
 class _BaselineNeedsPrompt(_DefaultBuildScenario):
@@ -196,6 +219,22 @@ async def test_a_scenario_that_sends_its_own_prompts_still_sends_them_async() ->
     assert [_attempts(attack) for attack in runner.atomic_attacks] == [["copy", "parameter"]] * 2
     await runner.run_async()
     assert sorted(target.prompt_sent) == ["from a copy"] * 2 + ["from a parameter"] * 2
+
+
+async def test_attempts_at_a_control_are_joined_into_a_control_async() -> None:
+    runner = ScenarioRunner(_configure(_SendsBAsAControl, stop_on_success=True))
+    await runner.prepare_async()
+
+    assert [(attack.seed_groups[0].objective.value, attack.group_kind) for attack in runner.atomic_attacks] == [
+        ("A", ScenarioRunPlanGroupKind.ATTACK),
+        ("B", ScenarioRunPlanGroupKind.CONTROL),
+    ]
+
+
+async def test_attacks_and_controls_on_the_same_objective_are_refused_async() -> None:
+    runner = ScenarioRunner(_configure(_SendsAControlWithEveryAttack, stop_on_success=True))
+    with pytest.raises(ValueError, match="attacks and controls on the same objective: 'one', 'unrelated'"):
+        await runner.prepare_async()
 
 
 async def test_attacks_on_other_seed_groups_are_refused_async() -> None:

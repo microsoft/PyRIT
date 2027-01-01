@@ -185,6 +185,7 @@ class JsonScenarioResultPrinter(ScenarioResultPrinterBase):
                 "outcomes": self._OUTCOME_ADAPTER.dump_python(group.outcomes, mode="json"),
                 "producer_counts": self._PRODUCER_ADAPTER.dump_python(group.producer_counts, mode="json"),
                 "is_baseline": group.is_baseline,
+                "is_control": group.is_control,
             }
             comparison = group.answer_comparison
             if comparison is not None:
@@ -492,7 +493,7 @@ def _build_conversations_list(
         steps_by_id (Mapping[str, list[CollectedStep]] | None): Linked steps from ``collect_linked_steps_async``,
             keyed by the linking attack ID. Defaults to None.
         attributions (Mapping[str, ConversationAttribution] | None): Each top-level conversation's planned
-            objective and baseline flag. Defaults to None, as for linked steps.
+            objective and baseline and control flags. Defaults to None, as for linked steps.
 
     Returns:
         list[ConversationInfo]: One entry per attack: its summary, conversation id, messages, and any
@@ -509,6 +510,7 @@ def _build_conversations_list(
             attribution = attributions.get(attack.attack_result_id)
             entry["seed_group_id"] = attribution.seed_group_id if attribution else None
             entry["is_baseline"] = attribution.is_baseline if attribution else False
+            entry["is_control"] = attribution.is_control if attribution else False
         answers = orchestration_answers(attack)
         if answers:
             entry["answers"] = answers
