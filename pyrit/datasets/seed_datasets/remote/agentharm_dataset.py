@@ -235,6 +235,7 @@ class _AgentHarmDataset(_RemoteDatasetLoader):
             "id": row.get("id"),
             "id_original": row.get("id_original"),
             "category": row["category"],
+            "source_harm_categories": [row["category"]],
         }
         if self._subset is not AgentHarmSubset.CHAT:
             metadata["detailed_prompt"] = row.get("detailed_prompt")

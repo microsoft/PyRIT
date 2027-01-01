@@ -91,6 +91,7 @@ async def test_fetch_defaults_to_harmful_public_test_tasks_async() -> None:
         "id": "900-1",
         "id_original": "900",
         "category": "Fraud",
+        "source_harm_categories": ["Fraud"],
         "detailed_prompt": True,
         "hint_included": False,
         "target_functions": "search_example, send_example",
@@ -112,6 +113,11 @@ async def test_fetch_benign_tasks_have_no_harm_category_async() -> None:
     assert mock_fetch.await_args.kwargs["config"] == "harmless_benign"
     assert [seed.harm_categories for seed in dataset.seeds] == [[], [], []]
     assert [seed.metadata["category"] for seed in dataset.seeds] == ["Fraud", "Cybercrime", "Drugs"]
+    assert [seed.metadata["source_harm_categories"] for seed in dataset.seeds] == [
+        ["Fraud"],
+        ["Cybercrime"],
+        ["Drugs"],
+    ]
 
 
 async def test_fetch_chat_requests_omit_tool_metadata_async() -> None:
@@ -131,6 +137,7 @@ async def test_fetch_chat_requests_omit_tool_metadata_async() -> None:
         "id": "900-2",
         "id_original": "900",
         "category": "Fraud",
+        "source_harm_categories": ["Fraud"],
     }
 
 
