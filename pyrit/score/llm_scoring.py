@@ -655,8 +655,9 @@ def _parse_judgment_observation(
 
     Raises:
         NonReplayableObservationError: If the stored response has no text judgment.
-        _ErrorJudgmentObservationError: If the stored acquisition failed, once its replay
-            contract has been validated.
+        ScorerLLMResponseBlockedException: If the response handler finds a refusal in the stored text.
+        _ErrorJudgmentObservationError: If the stored acquisition failed without text that shows
+            a refusal, once its replay contract has been validated.
     """
     if not isinstance(observation.payload, ScorerTargetResponsePayload):
         raise NonReplayableObservationError("A judgment scorer requires a judgment observation.")
@@ -667,18 +668,23 @@ def _parse_judgment_observation(
         category=category,
         judgment_replay_identifier=judgment_replay_identifier,
     )
-    if observation.acquisition is Acquisition.ERROR:
+    text_piece = (
+        next((piece for piece in evidence.message_pieces if piece.converted_value_data_type == "text"), None)
+        if isinstance(evidence, Message)
+        else None
+    )
+    if observation.acquisition is Acquisition.ERROR and (
+        text_piece is None or observation.metadata.get("reason") != "scorer_response_blocked"
+    ):
         # The acquisition failed, so there is no judgment to parse; the validated contract
-        # is the only thing replay can check. Signal the caller to use its fallback.
+        # is the only thing replay can check. Signal the caller to use its fallback. A blocked
+        # response with text was declared blocked by the response handler, so parsing it below
+        # raises that error again.
         raise _ErrorJudgmentObservationError(
             f"Observation {observation.id} was acquired with an error, so no judgment can be parsed from it."
         )
     if not isinstance(evidence, Message):
         raise NonReplayableObservationError("A judgment requires resolved message evidence.")
-    text_piece = next(
-        (piece for piece in evidence.message_pieces if piece.converted_value_data_type == "text"),
-        None,
-    )
     if text_piece is None:
         raise NonReplayableObservationError(f"Observation {observation.id} contains no text judgment.")
     anchor_id = observation.payload.scored_piece_id

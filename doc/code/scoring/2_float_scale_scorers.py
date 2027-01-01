@@ -242,6 +242,9 @@ print(f"[unicode obfuscation] clean    -> {clean_score.get_value()}")
 # It returns a model probability from `0.0` to `1.0`, not calibrated confidence.
 # The instructions and criteria are in `pyrit/datasets/score/decision/objective_achieved.yaml`.
 # LiteLLM converts Boolean and numeric-string answers to numbers before the scorer validates them.
+# When the model refuses the question, LiteLLM returns no answer for it. The scorer then raises
+# `ScorerLLMResponseBlockedException` without retrying. With
+# `with_scorer_block_policy(raise_if_scorer_blocks=False)`, it records an undetermined score instead.
 #
 # Deploy Microsoft-Decision-1 in Microsoft Foundry, set `AZURE_FOUNDRY_DECISION_ENDPOINT` and
 # `AZURE_FOUNDRY_DECISION_MODEL` (the deployment name), and authenticate with Entra ID (`az login`).
