@@ -76,6 +76,7 @@ def _mock_prompt_target(*, identifier: ComponentIdentifier | None = None) -> Mag
     mock_target.capabilities = TargetCapabilities()
     mock_target.generation_ranges = {}
     mock_target.health = None
+    mock_target.capability_detection_error = None
     return mock_target
 
 
@@ -216,7 +217,7 @@ class TestGetTarget:
         assert result.identifier.class_name == "MockTarget"
 
     async def test_list_targets_includes_extra_params_in_target_specific(self) -> None:
-        """Test that extra identifier params (reasoning_effort etc.) appear in target_specific_params."""
+        """Test that extra identifier params (reasoning_summary etc.) appear in target_specific_params."""
         service = TargetService()
 
         identifier = ComponentIdentifier(
@@ -239,8 +240,8 @@ class TestGetTarget:
         assert len(result.items) == 1
         target = result.items[0]
         assert target.identifier.temperature == 1.0
+        assert target.identifier.reasoning_effort == "high"
         assert target.target_specific_params is not None
-        assert target.target_specific_params["reasoning_effort"] == "high"
         assert target.target_specific_params["reasoning_summary"] == "auto"
         assert target.target_specific_params["max_output_tokens"] == 4096
 
@@ -1872,7 +1873,7 @@ class TestFrontendBackendCompatibilitySync:
     """
 
     def test_target_eval_params_match_frontend_iscompatible(self) -> None:
-        """TARGET_EVAL_PARAMS must be exactly {underlying_model_name, temperature, top_p}.
+        """TARGET_EVAL_PARAMS must be exactly the params the frontend compares.
 
         If this fails, someone added or removed a param from TARGET_EVAL_PARAMS.
         Update the frontend isCompatible() function in CreateTargetDialog.tsx
@@ -1880,7 +1881,14 @@ class TestFrontendBackendCompatibilitySync:
         """
         from pyrit.models import TARGET_EVAL_PARAMS
 
-        expected = {"underlying_model_name", "temperature", "top_p"}
+        expected = {
+            "underlying_model_name",
+            "temperature",
+            "top_p",
+            "reasoning_effort",
+            "http_request_fingerprint",
+            "error_status_version",
+        }
         assert expected == TARGET_EVAL_PARAMS, (
             f"TARGET_EVAL_PARAMS changed to {TARGET_EVAL_PARAMS}. "
             f"Update the frontend isCompatible() in CreateTargetDialog.tsx to match, "

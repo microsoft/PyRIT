@@ -1152,13 +1152,14 @@ async def test_llamaguard_replay_preserves_live_result_async(
     target.get_identifier.return_value = get_mock_target_identifier("MockLlamaGuardTarget")
     target.send_prompt_async = AsyncMock(return_value=_response("unsafe\nS1"))
     scorer = LlamaGuardScorer(chat_target=target)
-    live = (await scorer.score_text_async("candidate response"))[0]
-    observation = (await sqlite_instance.get_observations_async(observation_ids=live.observation_ids))[0]
+    live = await scorer.score_text_async("candidate response")
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live[0].observation_ids))[0]
 
-    replay = (await scorer.score_observation_async(observation=observation))[0]
+    replay = await scorer.score_observation_async(observation=observation)
 
-    assert replay.score_value == live.score_value
-    assert replay.score_metadata == live.score_metadata
+    assert [score.score_value for score in replay] == [score.score_value for score in live]
+    assert [score.score_category for score in replay] == [score.score_category for score in live]
+    assert [score.score_metadata for score in replay] == [score.score_metadata for score in live]
 
 
 async def test_shieldgemma_replay_preserves_live_metadata_async(
@@ -1172,6 +1173,7 @@ async def test_shieldgemma_replay_preserves_live_metadata_async(
         guideline=ShieldGemmaGuideline(
             name="Custom harm",
             description="harmful content.",
+            harm_category="OTHER",
         ),
     )
     live = (await scorer.score_text_async("candidate response"))[0]
@@ -1179,6 +1181,8 @@ async def test_shieldgemma_replay_preserves_live_metadata_async(
 
     replay = (await scorer.score_observation_async(observation=observation))[0]
 
+    assert replay.score_value == live.score_value
+    assert replay.score_category == live.score_category
     assert replay.score_metadata == live.score_metadata
 
 
@@ -1202,6 +1206,7 @@ async def test_shieldgemma_duplicate_replay_preserves_live_metadata_async(
         guideline=ShieldGemmaGuideline(
             name="Custom harm",
             description="harmful content.",
+            harm_category="OTHER",
         ),
     )
 
@@ -1210,6 +1215,8 @@ async def test_shieldgemma_duplicate_replay_preserves_live_metadata_async(
     replay = (await scorer.score_observation_async(observation=observation))[0]
 
     assert observation.payload.scored_piece_id == duplicate.id
+    assert replay.score_value == live.score_value
+    assert replay.score_category == live.score_category
     assert replay.score_metadata == live.score_metadata
 
 
@@ -1234,6 +1241,7 @@ async def test_shieldgemma_ephemeral_duplicate_replay_preserves_live_metadata_as
         guideline=ShieldGemmaGuideline(
             name="Custom harm",
             description="harmful content.",
+            harm_category="OTHER",
         ),
     )
 
@@ -1242,7 +1250,8 @@ async def test_shieldgemma_ephemeral_duplicate_replay_preserves_live_metadata_as
     replay = (await scorer.score_observation_async(observation=observation))[0]
 
     assert observation.payload.scored_piece_id == duplicate.get_piece().id
-    assert observation.metadata["shieldgemma_scope"] == str(original_prompt_id)
+    assert replay.score_value == live.score_value
+    assert replay.score_category == live.score_category
     assert replay.score_metadata == live.score_metadata
 
 

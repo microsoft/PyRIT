@@ -418,8 +418,15 @@ class TestBuildObjectiveInputMessage:
         assert len(msg.message_pieces) == 1
         assert msg.get_value() == "continue"
 
-    @pytest.mark.parametrize("media_type", ["image_path", "audio_path", "video_path"])
-    def test_turn_n_generic_media_types(self, media_type):
+    @pytest.mark.parametrize(
+        ("media_type", "sent_types"),
+        [
+            ("image_path", ["text", "image_path"]),
+            ("video_path", ["text", "video_path"]),
+            ("audio_path", ["text"]),
+        ],
+    )
+    def test_turn_n_forwards_supported_media_except_audio(self, media_type, sent_types):
         router = _ModalityFeedbackRouter(
             adversarial_chat=_build_target(input_modalities=[{"text"}]),
             objective_target=_build_target(input_modalities=[{"text"}, {"text", media_type}]),
@@ -432,8 +439,8 @@ class TestBuildObjectiveInputMessage:
             turn_index=1,
         )
 
-        assert len(msg.message_pieces) == 2
-        assert msg.message_pieces[1].original_value_data_type == media_type
+        assert [piece.original_value_data_type for piece in msg.message_pieces] == sent_types
+        assert router.has_forwardable_objective_media(message=last_response, turn_index=1) == (len(sent_types) > 1)
 
 
 # ---------------------------------------------------------------------------

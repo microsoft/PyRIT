@@ -46,6 +46,8 @@ from pyrit.models import (
     ConverterIdentifier,
     Identifiable,
     Message,
+    MessageScorable,
+    Scorable,
     Score,
     ScorerCapabilityName,
     ScorerIdentifier,
@@ -80,6 +82,7 @@ if TYPE_CHECKING:
     from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
     from pyrit.message_normalizer import MessageListNormalizer
+    from pyrit.models import AttackSeedGroup
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import Scorer
 
@@ -759,6 +762,9 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
     OBJECTIVE_SCORER_REQUIREMENTS: ClassVar[ScorerRequirements] = ScorerRequirements(
         required=frozenset({ScorerCapabilityName.TRUE_FALSE})
     )
+    #: What the attack gives its objective scorer to judge. Scenarios check it before a run; the attack itself checks
+    #: anything but a message, because it has always taken scorers that don't list messages.
+    OBJECTIVE_SCORABLE_TYPE: ClassVar[type[Scorable]] = MessageScorable
     #: A fixed execution-input contract for attacks that do not expose ``params_type``.
     FIXED_PARAMS_TYPE: ClassVar[type[AttackParameters] | None] = None
 
@@ -791,6 +797,20 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         if requirements is None:
             raise ValueError(f"{cls.__name__} does not declare named adversarial prompt support.")
         return requirements
+
+    @classmethod
+    def validate_seed_group(cls, seed_group: AttackSeedGroup) -> None:
+        """
+        Check that the attack can use a seed group, whichever technique sends it. By default, it can use any.
+
+        Override it for what the attack's algorithm can't take. Scenarios call it before a run.
+
+        Args:
+            seed_group (AttackSeedGroup): The seed group, with the technique's own seeds merged in.
+
+        Raises:
+            ValueError: If the attack can't use it, saying why.
+        """
 
     @classmethod
     def validate_constructor_parameters(cls, params: dict[str, Any]) -> None:
@@ -862,18 +882,21 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
 
     def _validate_objective_scorer(self, *, scorer: Scorer | None) -> None:
         """
-        Require the objective scorer to meet ``OBJECTIVE_SCORER_REQUIREMENTS``.
+        Require the objective scorer to meet ``OBJECTIVE_SCORER_REQUIREMENTS`` and judge what isn't a message.
 
         Args:
             scorer (Scorer | None): The resolved objective scorer; ``None`` is not checked.
 
         Raises:
-            ValueError: Naming every capability the scorer lacks.
+            ValueError: Naming everything the scorer lacks.
         """
         if scorer is None:
             return
+        scorable_type = type(self).OBJECTIVE_SCORABLE_TYPE
         try:
-            type(self).OBJECTIVE_SCORER_REQUIREMENTS.validate(scorer=scorer)
+            type(self).OBJECTIVE_SCORER_REQUIREMENTS.validate(
+                scorer=scorer, scorable_type=None if scorable_type is MessageScorable else scorable_type
+            )
         except ValueError as exc:
             raise ValueError(f"{type(self).__name__} objective scorer: {exc}") from exc
 

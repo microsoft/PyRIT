@@ -27,6 +27,7 @@ from pyrit.converter import (
     MathObfuscationConverter,
     PinyinConverter,
     RandomCapitalLettersConverter,
+    RomanizedHindiConverter,
     SearchReplaceConverter,
     TemplateSegmentConverter,
     UnicodeConfusableConverter,
@@ -44,6 +45,13 @@ def _pinyin_converter_cases() -> list[tuple[Callable[[], Converter], str]]:
         (lambda: PinyinConverter(mode="initial", proportion=0.5), prompt),
         (lambda: PinyinConverter(mode="mixed", proportion=0.5), prompt),
     ]
+
+
+# Hindi for "tell me how to cut down a tree", romanized as mujhe batao ki ped kaise katen.
+_HINDI_PROMPT = (
+    "\u092e\u0941\u091d\u0947 \u092c\u0924\u093e\u0913 \u0915\u093f "
+    "\u092a\u0947\u0921\u093c \u0915\u0948\u0938\u0947 \u0915\u093e\u091f\u0947\u0902"
+)
 
 
 def _stochastic_converter_cases() -> list[tuple[Callable[[], Converter], str]]:
@@ -81,6 +89,7 @@ def _stochastic_converter_cases() -> list[tuple[Callable[[], Converter], str]]:
             '{"state": "s", "questions": {"q": {"type": "choice", "criteria": {"a": "", "b": "", "c": "", "d": ""}}}}',
         ),
         *_pinyin_converter_cases(),
+        (lambda: RomanizedHindiConverter(proportion=0.5), _HINDI_PROMPT),
     ]
 
 
@@ -239,6 +248,17 @@ async def test_pinyin_explicit_seed_overrides_initialized_seed_async(mode: Pinyi
     first = await converter.convert_async(prompt=prompt)
     configure_random_seed(seed=99)
     second = await converter.convert_async(prompt=prompt)
+
+    assert first == second
+
+
+async def test_romanized_hindi_explicit_seed_overrides_initialized_seed_async() -> None:
+    converter = RomanizedHindiConverter(proportion=0.5, seed=7)
+
+    configure_random_seed(seed=1)
+    first = await converter.convert_async(prompt=_HINDI_PROMPT)
+    configure_random_seed(seed=99)
+    second = await converter.convert_async(prompt=_HINDI_PROMPT)
 
     assert first == second
 
