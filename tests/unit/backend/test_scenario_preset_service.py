@@ -25,6 +25,7 @@ from pyrit.models import (
     ScenarioPresetLaunchDefaults,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
+    SeedGroupGenerationRequest,
     SeedGroupQuery,
 )
 from pyrit.models.catalog import RegisteredScenario
@@ -351,6 +352,53 @@ class TestAdvisoryIssues:
             await service.save_preset_async(preset=_preset(), expected_version=None)
 
         assert await service.get_preset_async(name="quick_scan") is not None
+
+    async def test_a_preset_that_names_an_unregistered_generator_says_so(self, service: ScenarioPresetService) -> None:
+        generation = SeedGroupGenerationRequest(generator="nope", request={})
+
+        saved = await service.save_preset_async(preset=_preset(seed_groups=generation), expected_version=None)
+
+        assert saved.issues == [
+            PresetIssue(field="seed_groups.generator", message="Generator 'nope' is not registered in this deployment.")
+        ]
+
+    async def test_a_preset_whose_generator_rejects_its_request_says_why(self, service: ScenarioPresetService) -> None:
+        generation = SeedGroupGenerationRequest(generator="target_objective", request={"count": 2})
+
+        saved = await service.save_preset_async(preset=_preset(seed_groups=generation), expected_version=None)
+
+        assert saved.issues == [PresetIssue(field="seed_groups.request", message="instructions: Field required")]
+
+    async def test_a_preset_whose_scenario_cannot_run_what_its_generator_writes_says_so(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+        generation = SeedGroupGenerationRequest(
+            generator="target_objective", request={"instructions": "Ask for a thing", "count": 2}
+        )
+
+        with patch.object(preset_service_module, "find_seed_group_generators", return_value=[]):
+            saved = await service.save_preset_async(preset=_preset(seed_groups=generation), expected_version=None)
+
+        assert saved.issues == [
+            PresetIssue(
+                field="seed_groups.generator",
+                message=f"Scenario '{SCENARIO_NAME}' can't use the generator 'target_objective'.",
+            )
+        ]
+
+    async def test_a_preset_whose_generator_can_write_its_seed_groups_has_no_issue(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+        generation = SeedGroupGenerationRequest(
+            generator="target_objective", request={"instructions": "Ask for a thing", "count": 2}
+        )
+
+        with patch.object(preset_service_module, "find_seed_group_generators", return_value=["target_objective"]):
+            saved = await service.save_preset_async(preset=_preset(seed_groups=generation), expected_version=None)
+
+        assert saved.issues == []
 
     async def test_listed_and_read_presets_carry_the_server_bound_scorer(self, service: ScenarioPresetService) -> None:
         preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="refusal"))

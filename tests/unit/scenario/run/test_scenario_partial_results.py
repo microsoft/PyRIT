@@ -25,6 +25,7 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     ComponentIdentifier,
+    ScenarioErrorPolicy,
     ScenarioRunPlanGroupKind,
     ScenarioRunState,
     SeedObjective,
@@ -42,6 +43,8 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.run._scenario_run_pass import _ScenarioRunPass
 from pyrit.score import TrueFalseScorer
+
+_ALLOW_ERRORS = ScenarioErrorPolicy(max_error_percent=100, skip_technique_if_errors_over_percent=None)
 
 
 def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -332,52 +335,6 @@ class TestScenarioPartialAttackCompletion:
         # Results are ordered by timestamp, which a coarse clock can leave tied.
         assert sorted(result.objective for result in saved_results) == ["obj1", "obj2"]
 
-    async def test_failure_before_worker_retries_before_marking_failed(self, mock_objective_target):
-        atomic_attack = create_mock_atomic_attack("never_started", ["obj1"])
-        failure = RuntimeError("Failed before worker execution")
-        scenario = ConcreteScenario(
-            name="Test Scenario",
-            atomic_attacks_to_return=[atomic_attack],
-        )
-        scenario.set_params_from_args(
-            args={
-                "objective_target": mock_objective_target,
-                "max_retries": 1,
-            }
-        )
-        runner = ScenarioRunner(scenario)
-        await runner.prepare_async()
-
-        with (
-            patch.object(
-                runner,
-                "_drop_finished_objectives_async",
-                new=AsyncMock(side_effect=failure),
-            ),
-            patch.object(
-                runner._memory,
-                "update_scenario_run_state_async",
-                wraps=runner._memory.update_scenario_run_state_async,
-            ) as update_state,
-        ):
-            with pytest.raises(RuntimeError, match="before worker execution"):
-                await runner.run_async()
-
-        observed_states = [call.kwargs["scenario_run_state"] for call in update_state.call_args_list]
-        assert observed_states == [
-            ScenarioRunState.IN_PROGRESS,
-            ScenarioRunState.IN_PROGRESS,
-            ScenarioRunState.FAILED,
-        ]
-        atomic_attack.run_async.assert_not_called()
-
-        scenario_results = await CentralMemory.get_memory_instance().get_scenario_results_async(
-            scenario_result_ids=[runner.scenario_result_id]
-        )
-        assert scenario_results[0].scenario_run_state == ScenarioRunState.FAILED
-        assert scenario_results[0].error_message == str(failure)
-        assert scenario_results[0].error_type == "RuntimeError"
-
     async def test_scenario_resumes_with_only_incomplete_objectives(self, mock_objective_target):
         """Test that on retry, scenario only passes incomplete objectives to atomic attack."""
         atomic_attack = create_mock_atomic_attack("resume_attack", ["obj1", "obj2", "obj3", "obj4", "obj5"])
@@ -432,8 +389,7 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                # Each incomplete objective uses one retry.
-                "max_retries": 2,
+                "scenario_error_policy": _ALLOW_ERRORS,
             }
         )
         runner = ScenarioRunner(scenario)
@@ -832,7 +788,6 @@ class TestScenarioPartialAttackCompletion:
             scenario_result_id=runner.scenario_result_id,
             operation_id=None,
             max_concurrency=2,
-            allowed_failures=0,
         )
         task = asyncio.create_task(run_pass.run_async())
         try:
@@ -977,7 +932,7 @@ class TestScenarioPartialAttackCompletion:
             ),
             patch.object(
                 runner._memory,
-                "update_scenario_run_state_async",
+                "try_update_scenario_run_state_async",
                 side_effect=RuntimeError("database unavailable"),
             ),
         ):
@@ -1042,8 +997,7 @@ class TestScenarioPartialAttackCompletion:
         scenario.set_params_from_args(
             args={
                 "objective_target": mock_objective_target,
-                # Each of attack 2's two incomplete objectives uses one retry.
-                "max_retries": 2,
+                "scenario_error_policy": _ALLOW_ERRORS,
             }
         )
         runner = ScenarioRunner(scenario)
@@ -1224,7 +1178,6 @@ class TestScenarioPartialAttackCompletion:
         assert len({result.attack_result_id for result in stored_results}) == 5
         assert [call.kwargs["scenario_run_state"] for call in update_state.call_args_list] == [
             ScenarioRunState.IN_PROGRESS,
-            ScenarioRunState.FAILED,
             ScenarioRunState.IN_PROGRESS,
             ScenarioRunState.COMPLETED,
         ]

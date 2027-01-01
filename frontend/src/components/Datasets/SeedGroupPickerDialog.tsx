@@ -7,8 +7,11 @@ import {
 } from '@fluentui/react-components'
 
 import { useScenarioSeedGroupSearch } from '@/hooks/useScenarioSeedGroupSearch'
-import type { DatasetInfo, ScenarioRunSizeEstimateRequest } from '@/types'
+import type {
+  DatasetInfo, ScenarioRunSizeEstimateRequest, ScenarioSeedGroupSearchResponse, SeedGroupSummary,
+} from '@/types'
 
+import { Highlighted } from './AttachedPrompts'
 import { rowIssueProblems, storedSeedGroup, storedSeedGroupKey, type ExactSeedGroup } from './exactSeedGroups'
 import SeedGroupFilters from './SeedGroupFilters'
 import SeedGroupPages from './SeedGroupPages'
@@ -18,11 +21,36 @@ import {
   type SeedBrowserQuery,
 } from './seedGroupQuery'
 import { attachedLabel } from './seedRows'
-import { SeedGroupProblems } from './SelectedSeedGroupsList'
+import { RowBadges, SeedGroupProblems } from './SelectedSeedGroupsList'
+
+/** How many rows the server reads for one page before it answers with what it has (`_MAX_SEARCH_ROWS`). */
+const ROWS_READ_PER_PAGE = 200
+
+/**
+ * What a page holding no row this scan can run says.
+ *
+ * A search stops after a fixed number of rows, so with matches left it can only say what it read. A later page
+ * can't speak for the rows before it.
+ */
+function nothingRunnableMessage(
+  query: SeedBrowserQuery, page: ScenarioSeedGroupSearchResponse, firstPage: boolean,
+): string {
+  if (page.pagination.has_more) {
+    return `None of the ${firstPage ? 'first' : 'next'} ${ROWS_READ_PER_PAGE} matches can run in this scan.`
+  }
+  if (!firstPage) return 'No more rows this scan can run.'
+  if (seedFiltersActive(query)) return "No row this scan can run matches this search and these filters."
+  return "No row in these datasets is one this scan can run."
+}
+
+/** Whether a row's badges already say what it holds beyond its objective. */
+function badgedAttachments(item: SeedGroupSummary): boolean {
+  return item.turn_count > 1 || item.modalities.some((modality) => modality !== 'text')
+}
 
 const FIRST_PAGE: SeedBrowserQuery = {
-  search: '', modalities: [], seedTypes: [], harmCategories: [], limit: DEFAULT_SEED_PAGE_SIZE, cursor: null,
-  groupId: null, cursorRepeated: false, groupRepeated: false,
+  search: '', datasetNames: [], modalities: [], seedTypes: [], harmCategories: [], limit: DEFAULT_SEED_PAGE_SIZE,
+  cursor: null, groupId: null, cursorRepeated: false, groupRepeated: false,
 }
 
 interface SeedGroupPickerDialogProps {
@@ -52,7 +80,16 @@ export default function SeedGroupPickerDialog({
   }))
   const [query, setQuery] = useState(FIRST_PAGE)
   const [cursors, setCursors] = useState<readonly (string | null)[]>([])
-  const { page, loading, error, retry } = useScenarioSeedGroupSearch(scenarioName, searched.scan, query)
+  // The rows this scan can't run are left out until someone asks for them, which is how they see why.
+  const [includeRejected, setIncludeRejected] = useState(false)
+  // While rows aren't marked, nothing would say that some are missing, so none is left out.
+  const { page, loading, error, retry } = useScenarioSeedGroupSearch(
+    scenarioName, searched.scan, query, includeRejected || !searched.marked,
+  )
+  // The other filters offer what the datasets being searched hold.
+  const searchedDatasets = query.datasetNames.length === 0
+    ? searched.datasets
+    : searched.datasets.filter((dataset) => query.datasetNames.includes(dataset.name))
 
   const filter = (next: SeedBrowserQuery): void => {
     setQuery({ ...next, cursor: null })
@@ -72,6 +109,18 @@ export default function SeedGroupPickerDialog({
   let rows
   if (page === null) {
     rows = loading ? <Spinner label="Loading rows..." /> : null
+  } else if (page.items.length === 0 && page.total > 0 && !loading) {
+    // Every row read is one this scan can't run. A search that stopped before the last match says only that.
+    rows = (
+      <>
+        <Text>{nothingRunnableMessage(query, page, cursors.length === 0)}</Text>
+        {!includeRejected && (
+          <Button className={styles.button} onClick={() => { setIncludeRejected(true); filter(query) }}>
+            {"Show rows this scan can't run"}
+          </Button>
+        )}
+      </>
+    )
   } else if (page.total === 0 && !loading) {
     rows = seedFiltersActive(query) ? (
       <>
@@ -100,8 +149,11 @@ export default function SeedGroupPickerDialog({
                   }} />
               </TableCell>
               <TableCell className={styles.cell}>
-                <Text block className={styles.text}>{item.preview}</Text>
-                {item.attached_prompts > 0 && <Text block size={200} className={styles.note}>{attachedLabel(item.attached_prompts)}</Text>}
+                <Text block className={styles.text}><Highlighted text={item.preview} search={query.search} /></Text>
+                <RowBadges seedGroup={storedSeedGroup(item)} showDataset={false} />
+                {/* The badges say a row sends several turns or media; only other attached seeds need the line. */}
+                {item.attached_prompts > 0 && !badgedAttachments(item)
+                  && <Text block size={200} className={styles.note}>{attachedLabel(item.attached_prompts)}</Text>}
                 {searched.marked && <SeedGroupProblems problems={rowIssueProblems(page.seed_group_issues, index)} />}
               </TableCell>
               <TableCell className={mergeClasses(styles.cell, styles.datasetCell)}><Text>{item.dataset_name}</Text></TableCell>
@@ -121,10 +173,18 @@ export default function SeedGroupPickerDialog({
             <SeedGroupFilters
               query={query}
               searchLabel="Search objectives and prompts"
+              datasets={searched.datasets.map((dataset) => dataset.name)}
               seedTypes={['objective']}
-              harmCategories={searched.datasets.flatMap((dataset) => dataset.harm_categories)}
-              modalities={searched.datasets.flatMap((dataset) => dataset.modalities)}
+              harmCategories={searchedDatasets.flatMap((dataset) => dataset.harm_categories)}
+              modalities={searchedDatasets.flatMap((dataset) => dataset.modalities)}
               onChange={filter}
+              {...(searched.marked ? {
+                includeRejected,
+                onIncludeRejectedChange: (next: boolean) => {
+                  setIncludeRejected(next)
+                  filter(query)
+                },
+              } : {})}
             />
             {fullMessage !== null && <Text role="status">{fullMessage}</Text>}
             {error !== null && (
@@ -143,6 +203,7 @@ export default function SeedGroupPickerDialog({
                 limit={query.limit}
                 pageNumber={seedPageNumber(query, cursors)}
                 loading={loading}
+                rowsLeftOut={searched.marked && !includeRejected}
                 onLimitChange={(limit) => { filter({ ...query, limit }) }}
                 onPrevious={showPrevious}
                 onNext={showNext}

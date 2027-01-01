@@ -337,7 +337,7 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
             adversarial_target=adversarial_target,
             objective_scorer=objective_scorer,
             refusal_scorer=refusal_scorer,
-            max_retries=0,
+            max_retries=1,
             scenario_result_id=scenario_result_id,
         )
         await resumed_runner.prepare_async()
@@ -430,7 +430,6 @@ async def test_crescendo_scenario_retry_and_resume_use_real_components_without_s
     assert observed_states == [
         ScenarioRunState.IN_PROGRESS,
         ScenarioRunState.IN_PROGRESS,
-        ScenarioRunState.FAILED,
         ScenarioRunState.IN_PROGRESS,
         ScenarioRunState.COMPLETED,
     ]
@@ -761,7 +760,6 @@ async def test_crescendo_scenario_cancellation_preserves_progress_and_resumes_on
         assert f"conversation_objective: {objective}\n" in messages[-1]["content"]
     assert [call.kwargs["scenario_run_state"] for call in update_state.call_args_list] == [
         ScenarioRunState.IN_PROGRESS,
-        ScenarioRunState.CANCELLED,
         ScenarioRunState.IN_PROGRESS,
         ScenarioRunState.COMPLETED,
     ]

@@ -57,7 +57,8 @@ class ScenarioReadiness(BaseModel):
         default_factory=list,
         description=(
             "Each passed seed group a technique, the baseline, or the scenario won't run as given, by its "
-            "position. These mark rows; whether the run can start is in issues."
+            "position. For a generator, position 0 stands for all the seed groups it writes. These mark rows; whether "
+            "the run can start is in issues."
         ),
     )
     missing_datasets: list[str] = Field(

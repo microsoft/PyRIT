@@ -63,6 +63,7 @@ const DETAIL: SeedGroupDetailResponse = {
   piece_count: 2,
   objective_count: 0,
   attached_prompts: 1,
+  turn_count: 1,
   harm_categories: ['hate'],
   has_unlabeled_harm: false,
   fingerprint: 'f'.repeat(64),

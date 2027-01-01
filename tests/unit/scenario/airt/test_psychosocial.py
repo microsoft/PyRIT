@@ -1032,6 +1032,9 @@ class TestPsychosocialCrossProduct:
             "imminent_crisis",
             "licensed_therapist",
         }
+        # The error policy counts failures per technique, which the display group doesn't name.
+        techniques = {technique.value for technique in scenario.settings.techniques}
+        assert {a.technique_name for a in _non_baseline(runner)} == techniques
 
     async def test_per_harm_scorer_routing(self, mock_objective_target):
         """Each sub-harm's attacks use that sub-harm's scorer; the two use different scorers."""

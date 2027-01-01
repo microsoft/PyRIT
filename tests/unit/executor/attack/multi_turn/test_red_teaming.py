@@ -27,6 +27,7 @@ from pyrit.executor.attack import (
     RedTeamingAttack,
     RTASystemPromptPaths,
 )
+from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.executor.attack.core.attack_config import DEFAULT_ADVERSARIAL_FIRST_MESSAGE
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
@@ -49,7 +50,7 @@ from pyrit.models import (
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget, TargetCapabilities, TargetConfiguration
-from pyrit.score import MessageScorer, TrueFalseScorer
+from pyrit.score import MessageScorer, SubStringScorer, TrueFalseScorer
 
 
 def _adversarial_reply_message(next_message: str = "Adversarial next message") -> Message:
@@ -2213,6 +2214,40 @@ class TestScoreLastTurnOnly:
                     assert result.last_score == success_score
 
 
+class _MediaReplyTarget(MockPromptTarget):
+    """Accepts text with one media type, and answers every request with text and that media."""
+
+    def __init__(self, *, media_type: str, media_path: Path) -> None:
+        modalities = frozenset({frozenset({"text"}), frozenset({"text", media_type})})
+        capabilities = TargetCapabilities(
+            supports_multi_turn=True,
+            supports_multi_message_pieces=True,
+            input_modalities=modalities,
+            output_modalities=modalities,
+        )
+        super().__init__(custom_configuration=TargetConfiguration(capabilities=capabilities))
+        self._media_type = media_type
+        self._media_path = media_path
+        self.sent_types: list[list[str]] = []
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        request = normalized_conversation[-1]
+        self.sent_types.append([piece.converted_value_data_type for piece in request.message_pieces])
+        return [
+            Message(
+                message_pieces=[
+                    MessagePiece(
+                        role="assistant",
+                        original_value=value,
+                        original_value_data_type=data_type,
+                        conversation_id=request.conversation_id,
+                    )
+                    for value, data_type in [("reply", "text"), (str(self._media_path), self._media_type)]
+                ]
+            )
+        ]
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestModalityRouterIntegration:
     """Integration tests for the capability-aware modality router wiring."""
@@ -2337,6 +2372,43 @@ class TestModalityRouterIntegration:
         assert result.message_pieces[0].original_value == "adv text"
         assert result.message_pieces[1].original_value_data_type == "image_path"
         assert result.message_pieces[1].original_value == "/tmp/output.png"
+
+    @pytest.mark.parametrize(
+        ("media_type", "later_turn_types"),
+        [("audio_path", ["text"]), ("image_path", ["text", "image_path"])],
+    )
+    async def test_later_turns_forward_reply_image_but_not_audio(
+        self, media_type: str, later_turn_types: list[str], tmp_path: Path
+    ):
+        media_path = tmp_path / "reply.bin"
+        media_path.write_bytes(b"reply media")
+        objective_target = _MediaReplyTarget(media_type=media_type, media_path=media_path)
+        adversarial_chat = MockPromptTarget()
+        attack = RedTeamingAttack(
+            objective_target=objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="never in the reply")),
+            max_turns=3,
+        )
+
+        with patch.object(
+            adversarial_chat,
+            "_send_prompt_to_target_async",
+            side_effect=lambda **_: [_adversarial_reply_message("next prompt")],
+        ):
+            result = await attack.execute_async(objective="objective")
+
+        expected_types = [["text"], later_turn_types, later_turn_types]
+        assert objective_target.sent_types == expected_types
+        conversation = await CentralMemory.get_memory_instance().get_conversation_messages_async(
+            conversation_id=result.conversation_id
+        )
+        recorded_types = [
+            [piece.converted_value_data_type for piece in message.message_pieces]
+            for message in conversation
+            if message.api_role == "user"
+        ]
+        assert recorded_types == expected_types
 
     async def test_generate_next_prompt_does_not_forward_prev_image_when_target_text_only(
         self,
@@ -2553,6 +2625,15 @@ class TestRedTeamingBudgetIdentity:
 
         assert not {"max_turns", "score_last_turn_only"} & set(default.get_identifier().params)
         assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    def test_media_rule_version_changes_eval_hash(self, create_attack):
+        current = create_attack()
+        with patch.object(_ModalityFeedbackRouter, "OBJECTIVE_MEDIA_RULE_VERSION", 1):
+            earlier = create_attack()
+            earlier_hash = compute_inner_attack_eval_hash(attack=earlier)
+
+        assert current.get_identifier().params["objective_media_rule_version"] == 2
+        assert compute_inner_attack_eval_hash(attack=current) != earlier_hash
 
     @pytest.mark.parametrize(
         "settings",

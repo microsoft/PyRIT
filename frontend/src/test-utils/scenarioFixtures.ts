@@ -28,14 +28,16 @@ export function makeScenario(overrides: Partial<RegisteredScenario> = {}): Regis
     all_techniques: allTechniques,
     technique_summaries: techniqueSummaries,
     default_datasets: ['harmbench'],
-    exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
+    exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 1_000 },
+    seed_group_generators: [],
+    generates_default_seed_groups: false,
     baseline_policy: 'enabled',
     include_baseline_by_default: true,
     uses_default_adversarial_target: true,
     supported_parameters: [],
     supported_parameter_names: overrides.supported_parameter_names ?? [
       'objective_target', 'scenario_techniques', 'technique_converters', 'seed_groups',
-      'memory_labels', 'max_concurrency', 'max_retries', 'include_baseline',
+      'memory_labels', 'max_concurrency', 'scenario_error_policy', 'include_baseline',
       ...(overrides.supported_parameters ?? []).map((parameter) => parameter.name),
     ],
     default_run_size: {

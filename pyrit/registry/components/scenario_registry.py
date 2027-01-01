@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.datasets import SeedGroupGenerator
 from pyrit.models import (
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
@@ -28,6 +29,7 @@ from pyrit.models import (
     ScenarioRequirementsSummary,
     ScenarioRunSizeEstimate,
     ScenarioTechniqueSummary,
+    SeedGroupRequirements,
     class_name_to_snake_case,
 )
 from pyrit.registry.components.attack_technique_registry import AttackTechniqueRegistry
@@ -102,6 +104,14 @@ class ScenarioMetadata(RegistryMetadata):
 
     # Why the scenario can't run an exact list of seed groups, or None when it can.
     exact_selection_unsupported_reason: str | None = field(kw_only=True, default=None)
+    # Why the scenario can't have a generator write its seed groups, or None when it can.
+    generator_unsupported_reason: str | None = field(kw_only=True, default=None)
+
+    # What every seed group of a run needs, which says whether the scenario can use what a generator writes.
+    seed_group_requirements: SeedGroupRequirements = field(kw_only=True, default_factory=SeedGroupRequirements)
+
+    # Whether a run that doesn't choose any seed groups writes new ones.
+    generates_default_seed_groups: bool = field(kw_only=True, default=False)
 
     # What the scenario requires from each role of a run, read from an unconfigured instance.
     requirements: ScenarioRequirementsSummary = field(kw_only=True, default_factory=ScenarioRequirementsSummary)
@@ -304,6 +314,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             for aggregate in technique_class.get_aggregate_techniques()
         )
         dataset_defaults = instance.get_default_dataset_settings()
+        requirements = instance.get_requirements()
+        exact_selection_unsupported_reason = cls.get_exact_selection_unsupported_reason()
         # Imported here to avoid a cycle at package import.
         from pyrit.score import Scorer
 
@@ -334,8 +346,11 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             include_baseline_by_default=instance.BASELINE_ATTACK_POLICY.value == "enabled",
             uses_default_adversarial_target=instance.uses_default_adversarial_target,
             max_concrete_techniques=instance.MAX_CONCRETE_TECHNIQUES,
-            exact_selection_unsupported_reason=cls.get_exact_selection_unsupported_reason(),
-            requirements=instance.get_requirements().describe(),
+            exact_selection_unsupported_reason=exact_selection_unsupported_reason,
+            generator_unsupported_reason=cls.get_generator_unsupported_reason(),
+            seed_group_requirements=requirements.seed_group,
+            generates_default_seed_groups=isinstance(instance.get_default_seed_groups(), SeedGroupGenerator),
+            requirements=requirements.describe(),
         )
 
     async def create_and_estimate_async(
@@ -410,7 +425,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         2. **set parameters** — the scenario-specific declared parameters
            (``scenario_params``) and the common run-resolved parameters
            (``initialize_kwargs`` — ``objective_target``, ``scenario_techniques``,
-           ``seed_groups``, ``max_concurrency``, ``max_retries``,
+           ``seed_groups``, ``max_concurrency``, ``scenario_error_policy``,
            ``memory_labels``, ``include_baseline``) are merged into a single
            ``Scenario.set_params_from_args`` call, so every value flows through the
            one coerce/validate/inject-defaults path,

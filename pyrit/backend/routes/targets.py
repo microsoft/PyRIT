@@ -45,7 +45,6 @@ from pyrit.backend.services import get_target_service
 from pyrit.backend.services.target_service import CredentialUpdateConflictError
 from pyrit.exceptions import TargetUnhealthyError
 from pyrit.models.catalog import RegistryRecipeKind, TargetInstance
-from pyrit.prompt_target.common.discover_target_capabilities import CapabilityDiscoveryError
 from pyrit.registry import (
     NotSaveableError,
     SavedEntryConflictError,
@@ -59,26 +58,27 @@ router = APIRouter(prefix="/targets", tags=["targets"])
 
 @router.post(
     "/{target_registry_name}/detect-capabilities",
+    status_code=status.HTTP_202_ACCEPTED,
     response_model=TargetInstance,
     responses={
-        400: {"model": ProblemDetail, "description": "Target cannot be probed safely"},
+        400: {"model": ProblemDetail, "description": "Target cannot be checked"},
         404: {"model": ProblemDetail, "description": "Target not found"},
-        409: {"model": ProblemDetail, "description": "Target changed or detection is already running"},
-        502: {"model": ProblemDetail, "description": "Capability detection was inconclusive"},
-        504: {"model": ProblemDetail, "description": "Capability detection timed out"},
+        409: {"model": ProblemDetail, "description": "Target changed"},
     },
 )
-async def detect_capabilities_async(
-    target_registry_name: IdentifierStr, body: DetectTargetCapabilitiesRequest
+async def start_capability_detection_async(
+    *, target_registry_name: IdentifierStr, body: DetectTargetCapabilitiesRequest
 ) -> TargetInstance:
     """
-    Run live checks and automatically update a registered target.
+    Start live checks of a registered target, and apply the result when they finish.
+
+    Read the target again to follow ``capability_detection_state`` and ``capability_detection_error``.
 
     Returns:
-        TargetInstance: The updated live target.
+        TargetInstance: The target, waiting for detection or being checked.
     """
     try:
-        return await get_target_service().detect_capabilities_async(
+        return get_target_service().start_capability_detection(
             target_registry_name=target_registry_name, expected_hash=body.expected_hash
         )
     except LookupError as exc:
@@ -87,12 +87,6 @@ async def detect_capabilities_async(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except CapabilityDiscoveryError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=504, detail="Capability detection timed out; capabilities were not changed."
-        ) from exc
 
 
 @router.post(
