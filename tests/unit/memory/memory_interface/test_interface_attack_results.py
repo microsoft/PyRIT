@@ -9,12 +9,18 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import delete, select, update
-from sqlalchemy.dialects import mssql
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.dialects import mssql, sqlite
 from unit.mocks import add_legacy_attack_results_async, get_mock_target_identifier, make_scenario_result
 
 from pyrit.common.utils import to_sha256
-from pyrit.memory import AttackResultEntry, AttackResultKeysetCursor, MemoryInterface, SQLiteMemory
+from pyrit.memory import (
+    AttackResultEntry,
+    AttackResultKeysetCursor,
+    MemoryInterface,
+    PromptMemoryEntry,
+    SQLiteMemory,
+)
 from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
 from pyrit.memory.memory_interface import _AttackResultQuery
 from pyrit.memory.memory_models import AtomicAttackIdentifierEntry, ScorerIdentifierEntry, TargetIdentifierEntry
@@ -1666,6 +1672,100 @@ async def test_get_message_pieces_literal_labels_match_one_attack_without_duplic
     assert narrowed == []
 
 
+async def test_get_message_pieces_and_scores_by_operator_and_operation_labels_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """The operator and operation labels match the attack result's dedicated columns."""
+    for conversation_id in ("conv_1", "conv_2"):
+        piece = MessagePiece(role="user", original_value="hello", conversation_id=conversation_id)
+        await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
+        await sqlite_instance.add_scores_to_memory_async(
+            scores=[
+                Score(
+                    score_value="true",
+                    score_type="true_false",
+                    score_category=["test"],
+                    score_rationale=conversation_id,
+                    score_value_description="",
+                    score_metadata={},
+                    message_piece_id=piece.id,
+                    scorer_class_identifier=None,
+                )
+            ]
+        )
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            create_attack_result("conv_1", 1, labels={"team": "red"}, operator="roakey", operation="op_1"),
+            create_attack_result("conv_2", 2, labels={"team": "red"}, operator="other", operation="op_1"),
+        ]
+    )
+
+    with pytest.warns(DeprecationWarning):
+        by_operator = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey"})
+        by_both = await sqlite_instance.get_message_pieces_async(
+            labels={"operator": "roakey", "operation": "op_1", "team": "red"}
+        )
+        by_operation = await sqlite_instance.get_message_pieces_async(labels={"operation": "op_1"})
+        mismatched = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey", "team": "blue"})
+        scores_by_operator = await sqlite_instance.get_prompt_scores_async(labels={"operator": "roakey"})
+        scores_by_operation = await sqlite_instance.get_prompt_scores_async(labels={"operation": "op_1"})
+        scores_mismatched = await sqlite_instance.get_prompt_scores_async(labels={"operator": "nobody"})
+    assert [p.conversation_id for p in by_operator] == ["conv_1"]
+    assert [p.conversation_id for p in by_both] == ["conv_1"]
+    assert sorted(p.conversation_id for p in by_operation) == ["conv_1", "conv_2"]
+    assert mismatched == []
+    assert [score.score_rationale for score in scores_by_operator] == ["conv_1"]
+    assert sorted(score.score_rationale for score in scores_by_operation) == ["conv_1", "conv_2"]
+    assert scores_mismatched == []
+
+
+async def test_get_message_pieces_operator_and_operation_labels_match_one_attack_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """Every label must match the same attack result, not two that share a conversation."""
+    for conversation_id in ("conv_1", "conv_2", "conv_3"):
+        await sqlite_instance.add_message_pieces_to_memory_async(
+            message_pieces=[MessagePiece(role="user", original_value="hello", conversation_id=conversation_id)]
+        )
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            create_attack_result("conv_1", 1, operator="roakey", operation="op_1", labels={"team": "red"}),
+            create_attack_result("conv_1", 2, operator="roakey", operation="op_1", labels={"team": "red"}),
+            create_attack_result("conv_2", 3, operator="roakey", operation="other"),
+            create_attack_result("conv_2", 4, operator="other", operation="op_1"),
+            create_attack_result("conv_3", 5, operator="roakey", labels={"team": "blue"}),
+            create_attack_result("conv_3", 6, operator="other", labels={"team": "red"}),
+        ]
+    )
+
+    with pytest.warns(DeprecationWarning, match=r"get_message_pieces_async\(labels=\.\.\.\)"):
+        pieces = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey", "operation": "op_1"})
+        by_custom = await sqlite_instance.get_message_pieces_async(labels={"operator": "roakey", "team": "red"})
+    assert [p.conversation_id for p in pieces] == ["conv_1"]
+    assert [p.conversation_id for p in by_custom] == ["conv_1"]
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {"operator": "roakey"},
+        {"operation": "op_1"},
+        {"operator": "roakey", "operation": "op_1", "team": "red"},
+    ],
+)
+def test_message_piece_label_filter_finds_matching_attacks_once(
+    sqlite_instance: SQLiteMemory, labels: dict[str, str]
+) -> None:
+    """Matching attacks are looked up once, not once per message piece."""
+    conditions = sqlite_instance._get_message_pieces_memory_label_conditions(memory_labels=labels)
+    statement = select(PromptMemoryEntry.id).where(*conditions)
+    compiled = statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True})
+    with sqlite_instance._get_session() as session:
+        steps = [row[-1] for row in session.execute(text(f"EXPLAIN QUERY PLAN {compiled}"))]
+    lookup = next(index for index, step in enumerate(steps) if "AttackResultEntries" in step)
+    assert any("LIST SUBQUERY" in step for step in steps[:lookup]), steps
+
+
 async def test_get_attack_results_by_labels_multiple(sqlite_instance: MemoryInterface):
     """Test filtering attack results by multiple labels (AND logic)."""
 
@@ -3197,6 +3297,62 @@ class TestAttackResultSelection:
         assert "NOT (EXISTS" not in sql
         assert "ROW_NUMBER" not in sql
         assert "PARTITION BY" not in sql
+
+    @pytest.mark.parametrize("limit", [None, 10])
+    async def test_default_selection_keeps_results_with_no_conversation(
+        self, *, sqlite_instance: MemoryInterface, limit: int | None
+    ) -> None:
+        # SequentialAttack envelopes have no conversation, so they persist
+        # with conversation_id="". Empty means no conversation, not a shared
+        # conversation, so distinct envelopes must not supersede each other.
+        envelopes = [_make_attack_result("", ts_offset=1), _make_attack_result("", ts_offset=2)]
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=envelopes)
+
+        results = await sqlite_instance.get_attack_results_async(limit=limit)
+
+        assert {result.attack_result_id for result in results} == {envelope.attack_result_id for envelope in envelopes}
+        assert len(results) == 2
+
+    @pytest.mark.parametrize("limit", [None, 10])
+    async def test_default_selection_still_deduplicates_real_conversations_alongside_envelopes(
+        self, *, sqlite_instance: MemoryInterface, limit: int | None
+    ) -> None:
+        envelopes = [_make_attack_result("", ts_offset=1), _make_attack_result("", ts_offset=2)]
+        older_shared = _make_attack_result("shared", ts_offset=3)
+        newer_shared = _make_attack_result("shared", ts_offset=4)
+        await sqlite_instance.add_attack_results_to_memory_async(
+            attack_results=[*envelopes, older_shared, newer_shared]
+        )
+
+        results = await sqlite_instance.get_attack_results_async(limit=limit)
+
+        assert {result.attack_result_id for result in results} == {
+            envelopes[0].attack_result_id,
+            envelopes[1].attack_result_id,
+            newer_shared.attack_result_id,
+        }
+        assert len(results) == 3
+
+    def test_not_superseded_condition_exempts_empty_conversation_in_mssql_dialect(
+        self, *, sqlite_instance: MemoryInterface
+    ) -> None:
+        condition = sqlite_instance._attack_results_not_superseded_condition(conditions=[])
+        statement = select(AttackResultEntry.id).where(condition)
+        sql = str(statement.compile(dialect=mssql.dialect(), compile_kwargs={"literal_binds": True}))
+        assert "!= ''" in sql
+
+    async def test_explicit_id_lookup_keeps_results_with_no_conversation(
+        self, *, sqlite_instance: MemoryInterface
+    ) -> None:
+        envelopes = [_make_attack_result("", ts_offset=1), _make_attack_result("", ts_offset=2)]
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=envelopes)
+
+        results = await sqlite_instance.get_attack_results_async(
+            attack_result_ids=[envelope.attack_result_id for envelope in envelopes]
+        )
+
+        assert {result.attack_result_id for result in results} == {envelope.attack_result_id for envelope in envelopes}
+        assert len(results) == 2
 
     async def test_all_results_updates_existing_id_without_adding_a_row(
         self, *, sqlite_instance: MemoryInterface

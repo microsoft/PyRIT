@@ -69,16 +69,15 @@ export const useScenarioCatalogTableStyles = makeStyles({
   tableWithActions: {
     minWidth: 0,
   },
+  // The scenario column takes what the other columns leave, so it stays the widest. Table cells treat
+  // a calc() that mixes % and lengths as auto, so it can't be given 'the rest' as calc(% - actions).
   scenarioColumn: {
-    width: '40%',
-  },
-  // With actions, the data columns give up part of their share, Run size most since its text is
-  // short, and the scenario column takes the rest so it stays the widest. Table cells treat a
-  // calc() that mixes % and lengths as auto, so the scenario column is left auto rather than
-  // given 'the rest' as calc(% - actions).
-  scenarioColumnWithActions: {
     width: 'auto',
   },
+  requirementsColumn: {
+    width: '26%',
+  },
+  // With actions, the data columns give up part of their share, Run size most since its text is short.
   datasetColumnWithActions: {
     width: '18%',
   },
@@ -107,7 +106,7 @@ export const useScenarioCatalogTableStyles = makeStyles({
     },
     [NARROW_VIEWPORT_QUERY]: {
       display: 'grid',
-      gridTemplateRows: 'repeat(4, max-content)',
+      gridAutoRows: 'max-content',
       height: 'max-content',
       width: '100%',
       marginBottom: tokens.spacingVerticalM,
@@ -115,11 +114,6 @@ export const useScenarioCatalogTableStyles = makeStyles({
       border: `1px solid ${tokens.colorNeutralStroke2}`,
       borderRadius: tokens.borderRadiusLarge,
       backgroundColor: tokens.colorNeutralBackground1,
-    },
-  },
-  rowWithActions: {
-    [NARROW_VIEWPORT_QUERY]: {
-      gridTemplateRows: 'repeat(5, max-content)',
     },
   },
   attentionRow: {
@@ -204,20 +198,6 @@ export const useScenarioCatalogTableStyles = makeStyles({
   purposePreviewCollapsed: {
     maxHeight: '3.75rem',
     overflow: 'hidden',
-  },
-  techniqueList: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: tokens.spacingVerticalXXS,
-    minWidth: 0,
-    margin: 0,
-    padding: 0,
-    listStyleType: 'none',
-  },
-  techniqueItem: {
-    display: 'flex',
-    flexDirection: 'column',
-    minWidth: 0,
   },
   descriptionToggle: {
     position: 'relative',

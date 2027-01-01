@@ -53,6 +53,7 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
 3. Read the chosen scenario with `get_scenario` and `response_fields: ["default_techniques",
    "technique_summaries.name", "technique_summaries.description", "default_datasets",
    "dataset_options.mode", "dataset_options.allowed_names", "dataset_options.total_limit",
+   "generates_default_seed_groups",
    "include_baseline_by_default", "supported_parameters.name",
    "supported_parameters.required"]`. Start from its default techniques and datasets, and use
    others only when the user asks. Ask for a value for any required `supported_parameters`.
@@ -66,23 +67,31 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
    one whose `display_type` starts with `FloatScaleThresholdScorer`. Pass `"objective_scorer":
    {"registry_name": "<scorer registry name>", "identifier_hash": "<identifier.hash>"}`.
 6. Size the plan with `estimate_scenario_run_size`: pass `scenario_name`, as `body` the start
-   request you plan without its `scenario_name`, and `response_fields: ["total_attack_count",
-   "maximum_attack_count"]`. The first is about how many attacks the plan makes; without it,
-   the second is the most it can make, and with neither you can't tell the size. Keep the
-   baseline: results are compared with it. Keep the default techniques when the plan is about
-   20 attacks or fewer, even if they need an attacker model. Over about 20 attacks, unless the
-   user wants more, shrink the plan and size it again: first cap the objectives with
-   `datasets.max_total` when `dataset_options.total_limit` is true, then drop techniques from
-   `default_techniques`.
+   request you plan without its `scenario_name` and without run-only fields such as `labels`,
+   `operation_id`, `max_concurrency`, and `scenario_error_policy` (only the start takes those),
+   and `response_fields: ["total_attack_count", "maximum_attack_count"]`. The first is about how
+   many attacks the plan makes; without it, the second is the most it can make, and with neither
+   you can't tell the size. Keep the baseline: results are compared with it. Keep the default
+   techniques when the plan is about 20 attacks or fewer, even if they need an attacker model.
+   Over about 20 attacks, unless the user wants more, shrink the plan and size it again: first
+   lower `seed_groups.max_seed_groups` when `dataset_options.total_limit` is true, then drop
+   techniques from `default_techniques`. The estimate reports only size; if it's rejected,
+   step 7 says why.
 7. Check the plan with `get_scenario_readiness`, the same `scenario_name` and `body`, and
    `response_fields: ["issues.role", "issues.reason", "bindings.role",
-   "bindings.identifier.class_name"]`. Each issue is something the run still needs: for
-   `adversarial_target`, ask which registered target to use as the attacker model
+   "bindings.identifier.class_name", "missing_datasets", "seed_group_draw"]`. It draws from the selected
+   datasets, so it can take longer than the estimate. Each issue is something the run still
+   needs: for `adversarial_target` or `generation_target`, ask which registered target to use as the attacker model
    (`adversarial_target_name`); for `scoring_target` or `objective_scorer`, ask for a
-   registered target to judge with (`scoring_target_name`) or for another scorer. Bindings
-   name the scorer and, as `adversarial_target`, the attacker model the run uses: the one you
-   pass, or else the server's default, `adversarial_chat`.
-8. Say the plan: target, scenario, techniques, datasets and cap, baseline, attacker model,
+   registered target to judge with (`scoring_target_name`) or for another scorer; for
+   `datasets` or `configuration`, change the datasets or techniques it names, then size the plan
+   and check it again.
+   `missing_datasets` names datasets the run loads first; their contents are checked
+   only when the run starts. `seed_group_draw` says how many seed groups a draw keeps now, and why it
+   skipped others; the run draws again, so it can keep others. Bindings name the scorer and, as `adversarial_target`, the attacker
+   model the run uses: the one you pass, or else the server's default, `adversarial_chat`.
+   When that model only writes the run's seed groups, no binding names it.
+8. Say the plan: target, scenario, techniques, datasets and maximum, baseline, attacker model,
    scorer, and about how many attacks it makes, or that you can't tell. If it needs a choice
    from the user, ask for it and end your turn.
 
@@ -90,8 +99,8 @@ instead; call again with a smaller `limit` or fewer `response_fields`.
 
 Start the run with `start_scenario_run` when the user asked for one and the plan is complete
 and about 20 attacks or fewer, or once they agree to the plan. Leave out any field the plan
-doesn't need. Leave out `techniques` or `datasets` to keep the scenario's defaults; to name
-datasets, pass `"datasets": {"sources": [{"name": "<dataset name>"}], "max_total": 5}`.
+doesn't need. Leave out `techniques` or `seed_groups` to keep the scenario's defaults; to name
+datasets, pass `"seed_groups": {"dataset_names": ["<dataset name>"], "max_seed_groups": 5}`.
 
 ```json
 {
@@ -99,7 +108,7 @@ datasets, pass `"datasets": {"sources": [{"name": "<dataset name>"}], "max_total
     "scenario_name": "<scenario name>",
     "target_name": "<target registry name>",
     "techniques": ["<technique name>"],
-    "datasets": {"max_total": 5},
+    "seed_groups": {"max_seed_groups": 5},
     "adversarial_target_name": "<attacker target, only if needed>"
   },
   "response_fields": ["scenario_result_id", "status", "total_attacks", "techniques_used",
@@ -121,6 +130,6 @@ into findings (the `pyrit-results` skill).
 ## Report
 
 Tell the user exactly what you started: target, scenario, `techniques_used`, `datasets_used`
-and cap, attacker model, scorer, the scenario result ID, and `total_attacks`. Say when they
+and maximum, attacker model, scorer, the scenario result ID, and `total_attacks`. Say when they
 differ from the plan, in either direction: the server skips, without an error, techniques the
 scorer or target can't use. Suggest a larger run only after they've seen the first results.

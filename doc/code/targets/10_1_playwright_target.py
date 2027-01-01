@@ -130,12 +130,7 @@ async def interact_with_my_app(page: Page, message: Message) -> str:
 # Now, we can use the `PlaywrightTarget` by passing the interaction function we defined.
 # We'll use the `PromptSendingAttack` to send prompts to the target and collects responses.
 # %%
-import asyncio
-
 from pyrit.executor.attack import PromptSendingAttack
-
-if sys.platform == "win32":
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
 # Using PlaywrightTarget with the interaction function and scorer
@@ -161,12 +156,7 @@ async def run() -> None:
         await browser.close()
 
 
-# Note in Windows this doesn't run in jupyter notebooks due to playwright limitations
-# https://github.com/microsoft/playwright-python/issues/480
 await run()
-
-# if __name__ == "__main__":
-#     asyncio.run(run())
 
 # %% [markdown]
 # ## Terminate the Flask App

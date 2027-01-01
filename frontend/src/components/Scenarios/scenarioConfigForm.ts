@@ -6,15 +6,17 @@ import {
 import type {
   Parameter,
   RegisteredScenario,
-  ScenarioDatasetRequest,
   ScenarioTechniqueSummary,
+  SeedGroupGenerationRequest,
+  SeedGroupQuery,
 } from '@/types'
 
 import { scenarioDynamicParameters } from './scenarioLaunchRequest'
+import { parseGenerationDraft, type SeedGroupGenerationDraft } from './seedGroupGeneration'
 
 export const BASELINE_TECHNIQUE: ScenarioTechniqueSummary = {
   name: 'baseline',
-  description: 'Sends each objective directly to the target for comparison.',
+  description: 'Sends each seed group directly to the target for comparison.',
   tags: ['baseline', 'single_turn'],
 }
 
@@ -28,7 +30,9 @@ export interface SelectableTechnique extends ScenarioTechniqueSummary {
 export interface ScenarioConfigFormState {
   techniques: string[]
   includeBaseline: boolean
-  datasets: ScenarioDatasetRequest
+  seed_groups: SeedGroupQuery
+  /** What the preset writes in place of the query; null while it draws from datasets. */
+  generation: SeedGroupGenerationDraft | null
   scenarioParamValues: Record<string, ParameterFormValue>
 }
 
@@ -36,7 +40,7 @@ export interface ScenarioConfigFormState {
 export interface ScenarioConfigFields {
   techniques: string[]
   include_baseline: boolean
-  datasets?: ScenarioDatasetRequest
+  seed_groups?: SeedGroupQuery | SeedGroupGenerationRequest
   scenario_params?: Record<string, unknown>
 }
 
@@ -50,20 +54,15 @@ interface TechniqueOptions {
 }
 
 /**
- * Whether a dataset request carries nothing the scenario would not already do.
- *
- * The table always hands back a populated object, so without this an untouched editor
- * would write `{max_per_dataset: 'default', max_total: 'default'}` into every stored
- * document. A preset that says nothing about datasets should stay silent about them.
+ * Whether a query carries nothing the scenario would not already do. A preset that says
+ * nothing about seed groups should stay silent about them.
  */
-function datasetRequestIsEmpty(request: ScenarioDatasetRequest): boolean {
-  const isDefaultLimit = (value: ScenarioDatasetRequest['max_total']) => value === undefined || value === 'default'
+function seedGroupQueryIsEmpty(query: SeedGroupQuery): boolean {
   return (
-    (request.sources ?? []).length === 0 &&
-    isDefaultLimit(request.max_per_dataset) &&
-    isDefaultLimit(request.max_total) &&
-    (request.fetch === undefined || request.fetch === null || request.fetch === 'default') &&
-    Object.keys(request.filters ?? {}).length === 0
+    (query.dataset_names ?? []).length === 0 &&
+    query.harm_categories == null &&
+    query.data_types == null &&
+    query.max_seed_groups == null
   )
 }
 
@@ -102,7 +101,8 @@ export function initialScenarioConfigState(scenario: RegisteredScenario): Scenar
   return {
     techniques: uniqueTechniqueOptions(scenario).defaultTechniques,
     includeBaseline: scenario.baseline_policy !== 'forbidden' && scenario.include_baseline_by_default,
-    datasets: {},
+    seed_groups: {},
+    generation: null,
     scenarioParamValues: getInitialFormValues(scenarioDynamicParameters(scenario)),
   }
 }
@@ -111,7 +111,8 @@ interface BuildScenarioConfigInput {
   techniques: string[]
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
-  datasets: ScenarioDatasetRequest
+  seed_groups: SeedGroupQuery
+  generation?: SeedGroupGenerationDraft | null
   includeBaseline: boolean
 }
 
@@ -124,7 +125,8 @@ export function buildScenarioConfig({
   techniques,
   dynamicParameters,
   scenarioParamValues,
-  datasets,
+  seed_groups: seedGroups,
+  generation = null,
   includeBaseline,
 }: BuildScenarioConfigInput): BuildScenarioConfigResult {
   if (techniques.length === 0) {
@@ -141,8 +143,12 @@ export function buildScenarioConfig({
   }
 
   const config: ScenarioConfigFields = { techniques, include_baseline: includeBaseline }
-  if (!datasetRequestIsEmpty(datasets)) {
-    config.datasets = datasets
+  if (generation) {
+    const generated = parseGenerationDraft(generation)
+    if (!generated.generation) return { ok: false, error: generated.errors.join(' ') }
+    config.seed_groups = generated.generation
+  } else if (!seedGroupQueryIsEmpty(seedGroups)) {
+    config.seed_groups = seedGroups
   }
   if (scenarioParams) {
     config.scenario_params = scenarioParams
