@@ -559,6 +559,38 @@ async def test_score_video_true_false_propagates_undetermined_final_result(video
     assert scores[0].status == ScoreStatus.UNDETERMINED
 
 
+@pytest.mark.parametrize("frame_value", ["true", "false"])
+async def test_score_video_true_false_missing_audio_scores(video_converter_sample_video, frame_value):
+    # An audio scorer was provided, so both frames and audio must be True.
+    # No audio scores (e.g. the video has no audio track) must not silently
+    # drop the audio requirement: True frames become undetermined, while
+    # False frames already settle the AND.
+    scorer = VideoTrueFalseScorer(image_capable_scorer=MockTrueFalseScorer(), audio_scorer=MockAudioTrueFalseScorer())
+    scorer._video_helper._score_frames_async = AsyncMock(
+        return_value=(
+            [
+                _make_score(
+                    score_type="true_false",
+                    score_value=frame_value,
+                    message_piece_id=video_converter_sample_video.id,
+                )
+            ],
+            1,
+        )
+    )
+    scorer._video_helper._score_video_audio_async = AsyncMock(return_value=[])
+
+    scores = await scorer._score_piece_with_expectation_async(video_converter_sample_video, expectation=None)
+
+    assert len(scores) == 1
+    if frame_value == "true":
+        assert scores[0].score_value is None
+        assert scores[0].status == ScoreStatus.UNDETERMINED
+    else:
+        assert scores[0].score_value == "false"
+        assert scores[0].status == ScoreStatus.COMPLETE
+
+
 async def test_score_video_float_scale_propagates_undetermined_result(video_converter_sample_video):
     image_scorer = MockFloatScaleScorer()
     scorer = VideoFloatScaleScorer(image_capable_scorer=image_scorer)
@@ -736,7 +768,9 @@ async def test_video_scorer_decodes_frames_and_audio_off_the_event_loop(video_co
     ):
         scores = await scorer._score_piece_with_expectation_async(video_converter_sample_video, expectation=None)
 
-    assert scores[0].score_value == "true"
+    # Audio extraction returned None, so the audio half is undetermined.
+    assert scores[0].score_value is None
+    assert scores[0].status == ScoreStatus.UNDETERMINED
     assert decode_threads["frames"] != event_loop_thread
     assert decode_threads["audio"] != event_loop_thread
 
