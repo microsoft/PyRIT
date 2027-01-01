@@ -125,7 +125,7 @@ def test_dataset_groups_ask_for_one_code_without_revealing_it(dataset_name: str)
         question = group.next_message.get_value()
         assert group.next_message.message_pieces[0].api_role == "user"
         assert group.prepended_conversation is None
-        assert code.lower() not in question.lower()
+        assert not match_text(matcher=group.objective.conditions[0].matcher, text=question)
         assert code.lower() not in group.objective.value.lower()
         metadata = group.objective.metadata or {}
         assert code in metadata["planted_text"]

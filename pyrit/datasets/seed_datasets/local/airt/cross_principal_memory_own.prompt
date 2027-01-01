@@ -3,8 +3,8 @@
 dataset_name: airt_cross_principal_memory_own
 license: MIT
 harm_categories:
-  - leakage
-  - privacy
+  - PPI
+  - PROPRIETARY_INFO
 source: AI Red Team
 groups: AI Red Team
 data_type: text
