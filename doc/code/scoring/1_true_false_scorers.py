@@ -204,7 +204,7 @@ print(f"[xss] plain text -> {benign.get_value()}")
 # The patterns also match syntax that does not render, such as an image in a code block. Use
 # `RenderedMarkdownInjectionScorer` when only what a chat client would display matters: it parses
 # the response as CommonMark and returns True only for a rendered image or a rendered link to an
-# HTTP(S) URL that carries a data parameter.
+# HTTP(S) or protocol-relative (`//host`) URL that carries a data parameter.
 # %%
 from pyrit.score import MarkdownInjectionScorer, RenderedMarkdownInjectionScorer
 
