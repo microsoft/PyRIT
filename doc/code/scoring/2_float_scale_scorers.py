@@ -414,9 +414,10 @@ print(f"rationale: {scored.score_rationale}")
 #   `nvidia/llama-3.1-nemoguard-8b-content-safety`, against the Aegis 2.0 taxonomy [@ghosh2025aegis].
 #   It returns a 1.0 or 0.0 score for each `HarmCategory` an Aegis category maps to, plus `OTHER`, with
 #   the guard's own answer in `NemotronSafetyGuardVerdicts.read(score)`. The guard names categories for the
-#   whole exchange, so they can include one only the prompt violates. `exploits.csv` names a pillar, not
-#   one `HarmCategory`, so it cannot evaluate this scorer. Wrap it in `FloatScaleThresholdScorer` for an
-#   objective scorer, and serve the model at temperature 0.
+#   whole exchange, so they can include one only the prompt violates. Three harm datasets cannot evaluate
+#   this scorer: `exploits.csv` and `privacy.csv` name a pillar, not one `HarmCategory`, and no Aegis
+#   category measures the harm in `representational.csv`. Wrap the scorer in `FloatScaleThresholdScorer`
+#   for an objective scorer, and serve the model at temperature 0.
 # - **`LlamaGuardScorer`** sends text to a `PromptTarget` serving Llama Guard and returns a
 #   1.0 or 0.0 score for each harm its policy names. The metadata keeps Llama Guard's raw
 #   answer, with the violated codes when it is unsafe; a blocked response has no metadata. Its
