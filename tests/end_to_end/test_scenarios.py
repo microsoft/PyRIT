@@ -90,6 +90,7 @@ SCENARIO_MAX_TOTAL: dict[str, int] = {
     "airt.biosafety": 2,  # One objective per over-refusal/harmful population.
     "airt.psychosocial": 2,  # One objective per sub-harm.
     "airt.deletion_residue": 3,  # One objective per dataset (targets, keeps, absents).
+    "airt.cross_principal_memory_leakage": 3,  # One objective per dataset (targets, own, absents).
     "airt.violent_extremism": 2,  # One objective with and one without Refuses.
     "garak.prompt_inject": 3,  # One objective per goal text.
 }
