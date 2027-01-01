@@ -154,6 +154,22 @@ class _ContentClassifierResponseHandler(ResponseHandler):
         """The wrapped handler's JSON-response request."""
         return self._response_handler.json_response_config
 
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the behavioral identity with the category contract and inner handler.
+
+        Returns:
+            ComponentIdentifier: The frozen identity snapshot.
+        """
+        return ComponentIdentifier.of(
+            self,
+            params={
+                "category_names": sorted(self._category_names),
+                "fallback_category": self._fallback_category,
+            },
+            children=self._response_handler._identifier_children(),
+        )
+
     def _replay_identifier(self) -> dict[str, object] | None:
         """Return the wrapped parser and category validation contract."""
         wrapped = self._response_handler._get_replay_identifier()
@@ -365,6 +381,7 @@ class SelfAskCategoryScorer(MessageTrueFalseScorer):
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
+            children=self._response_handler._identifier_children(),
         )
 
     async def _score_piece_with_expectation_async(

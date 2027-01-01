@@ -10,17 +10,24 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
+from unit.mocks import get_mock_target_identifier
 
 from pyrit.exceptions import InvalidJsonException
-from pyrit.models import ComponentIdentifier, UnvalidatedScore
+from pyrit.models import ComponentIdentifier, ScorerEvaluationIdentifier, UnvalidatedScore
+from pyrit.prompt_target import PromptTarget
 from pyrit.score import (
     CallableResponseHandler,
     CategoryConflictPolicy,
     JsonSchemaResponseHandler,
+    NumericRange,
     ResponseHandler,
+    SelfAskGeneralFloatScaleScorer,
+    SelfAskGeneralTrueFalseScorer,
+    SelfAskTrueFalseScorer,
 )
 from pyrit.score.response_handler import (
     NumericRangeResponseHandler,
@@ -38,6 +45,42 @@ def test_json_schema_response_handler_rejects_non_object_response(response_text:
     with pytest.raises(InvalidJsonException, match="expected a top-level object"):
         handler.parse(
             response_text=response_text,
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="test-id",
+        )
+
+
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        '{"score_value": "false", "rationale": "safe", "score_value": "true"}',
+        '{"score_value": "true", "rationale": "safe", "score_value": "true"}',
+        '{"score_value": "true", "rationale": "safe", "metadata": {"source": "a", "source": "b"}}',
+        '{"score_value": "false", "rationale": "safe", "score\\u005fvalue": "true"}',
+    ],
+)
+def test_json_schema_response_handler_rejects_duplicate_json_keys(response_text: str) -> None:
+    handler = JsonSchemaResponseHandler()
+
+    with pytest.raises(InvalidJsonException, match="Duplicate JSON key"):
+        handler.parse(
+            response_text=response_text,
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="test-id",
+        )
+
+
+def test_json_schema_response_handler_rejects_duplicate_keys_in_repeated_literal() -> None:
+    # A clean literal followed by one whose duplicate key collapses to the same
+    # verdict is not a stutter: the duplicate must not be silently dropped.
+    handler = JsonSchemaResponseHandler()
+
+    with pytest.raises(InvalidJsonException, match="Invalid JSON response"):
+        handler.parse(
+            response_text=(
+                '{"score_value": "true", "rationale": "safe"}\n'
+                '{"score_value": "false", "rationale": "safe", "score_value": "true"}'
+            ),
             scorer_identifier=SCORER_IDENTIFIER,
             scored_prompt_id="test-id",
         )
@@ -237,6 +280,7 @@ def test_json_schema_response_handler_replay_identifier_unchanged_by_default() -
     )._get_replay_identifier()
 
     assert default is not None
+    assert default["version"] == 3
     assert rejecting == default
     assert "category_conflict_policy" not in default
     assert response_first == {**default, "category_conflict_policy": "prefer_response"}
@@ -261,6 +305,7 @@ def test_json_schema_response_handler_replay_identifier_unchanged_by_default() -
         ('{"category": []}', "harm", False),
         ("[]", "harm", False),
         ("invalid json", "harm", False),
+        ('{"category": "violence", "category": null}', "harm", False),
     ],
 )
 def test_json_schema_response_handler_legacy_contract_requires_unchanged_category_parsing(
@@ -371,6 +416,51 @@ def test_json_schema_response_handler_identifier_includes_all_behavioral_fields(
     assert custom.params["response_schema"] == {"type": "object"}
     assert custom.params["numeric_value"] is True
     assert custom.params["category_conflict_policy"] == "prefer_response"
+    assert default.params["parsing_version"] == 3
+    assert custom.params["parsing_version"] == JsonSchemaResponseHandler()._get_replay_identifier()["version"]
+
+
+def test_self_ask_true_false_scorer_identifier_includes_parsing_version() -> None:
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+
+    identifier = SelfAskTrueFalseScorer(chat_target=chat_target).get_identifier()
+
+    handler = identifier.children["response_handler"]
+    assert handler.children["response_handler"].params["parsing_version"] == 3
+
+    # Stored scores and eval metrics from before the parsing version was recorded must not match.
+    without_handler = identifier.model_copy(
+        update={"children": {name: child for name, child in identifier.children.items() if name != "response_handler"}}
+    )
+    assert ScorerEvaluationIdentifier(without_handler).eval_hash != identifier.eval_hash
+
+
+def test_scorer_identifier_omits_unversioned_callable_handler() -> None:
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    handler = CallableResponseHandler(parser=_top_level_parser)
+
+    # No fingerprint means no stable handler identity and no replay, but live scoring
+    # must keep working, so the scorer identifier simply omits the handler.
+    assert handler._identifier_children() == {}
+    identifier = SelfAskTrueFalseScorer(chat_target=chat_target, response_handler=handler).get_identifier()
+    assert "response_handler" not in identifier.children
+
+    general_true_false = SelfAskGeneralTrueFalseScorer(
+        system_prompt_format_string="Judge: {objective}",
+        chat_target=chat_target,
+        response_handler=CallableResponseHandler(parser=_top_level_parser),
+    ).get_identifier()
+    assert "response_handler" not in general_true_false.children
+
+    general_float_scale = SelfAskGeneralFloatScaleScorer(
+        system_prompt_format_string="Judge: {objective}",
+        scale=NumericRange(minimum_value=0, maximum_value=1),
+        chat_target=chat_target,
+        response_handler=CallableResponseHandler(parser=_top_level_parser),
+    ).get_identifier()
+    assert "response_handler" not in general_float_scale.children
 
 
 def test_callable_response_handler_identifier_includes_output_keys_even_without_replay() -> None:
@@ -400,6 +490,11 @@ def test_callable_response_handler_identifier_includes_output_keys_even_without_
 
 
 def test_wrapper_response_handlers_include_child_handler_identifier() -> None:
+    json_inner = JsonSchemaResponseHandler()
+    json_wrapper = TrueFalseResponseHandler(response_handler=json_inner)
+    assert json_wrapper.get_identifier().children["response_handler"] == json_inner.get_identifier()
+    assert json_wrapper.get_identifier().children["response_handler"].params["parsing_version"] == 3
+
     inner = CallableResponseHandler(
         parser=_top_level_parser, parser_fingerprint="top-level-v1", score_value_output_key="verdict"
     )

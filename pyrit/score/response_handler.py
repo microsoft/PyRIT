@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, assert_never
 
 from pydantic import BaseModel
 
+from pyrit.common.json_helper import reject_duplicate_json_keys
 from pyrit.exceptions import InvalidJsonException, remove_markdown_json
 from pyrit.models import (
     ComponentIdentifier,
@@ -202,6 +203,10 @@ def _build_unvalidated_score(
     )
 
 
+class _MissingParserFingerprintError(ValueError):
+    """A callable response handler has no fingerprint to identify it by."""
+
+
 class ResponseHandler(Identifiable, abc.ABC):
     """
     Owns the response contract for a scoring target.
@@ -224,6 +229,24 @@ class ResponseHandler(Identifiable, abc.ABC):
             ComponentIdentifier: The frozen identity snapshot.
         """
         return ComponentIdentifier.of(self)
+
+    def _identifier_children(self) -> dict[str, ComponentIdentifier]:
+        """
+        Return this handler as a scorer-identifier child, when it can identify itself.
+
+        A callable handler without a parser fingerprint cannot be identified, but it can
+        still score; only replay is disabled for it. Omitting it here keeps live scoring
+        working for such handlers, while identifiable handlers are recorded so parsing
+        changes move the scorer identity.
+
+        Returns:
+            dict[str, ComponentIdentifier]: The ``response_handler`` child, or empty when
+                the handler has no stable identity.
+        """
+        try:
+            return {"response_handler": self.get_identifier()}
+        except _MissingParserFingerprintError:
+            return {}
 
     @property
     def json_response_config(self) -> JsonResponseConfig:
@@ -314,9 +337,13 @@ class JsonSchemaResponseHandler(ResponseHandler):
     optional JSON schema handed to the target, and (when ``numeric_value`` is set) validating
     that the parsed score value is finite and numeric.
 
-    Replay version 2 excludes judge-supplied ``original_float_value`` metadata. Observations
-    acquired under version 1 must be rescored rather than replayed under changed semantics.
+    Replay version 3 rejects responses with duplicate JSON keys at any level, which plain
+    ``json.loads`` silently collapsed to the last value. Version 2 excluded judge-supplied
+    ``original_float_value`` metadata. Observations acquired under earlier versions must be
+    rescored rather than replayed under changed semantics.
     """
+
+    _PARSING_VERSION = 3
 
     def __init__(
         self,
@@ -386,6 +413,7 @@ class JsonSchemaResponseHandler(ResponseHandler):
                 "response_schema": self._response_schema,
                 "numeric_value": self._numeric_value,
                 "category_conflict_policy": self._category_conflict_policy.value,
+                "parsing_version": self._PARSING_VERSION,
             },
         )
 
@@ -393,7 +421,7 @@ class JsonSchemaResponseHandler(ResponseHandler):
         """Return all configuration that changes JSON parsing."""
         return {
             "handler": f"{type(self).__module__}.{type(self).__qualname__}",
-            "version": 2,
+            "version": self._PARSING_VERSION,
             "score_value_output_key": self._score_value_output_key,
             "rationale_output_key": self._rationale_output_key,
             "description_output_key": self._description_output_key,
@@ -432,8 +460,8 @@ class JsonSchemaResponseHandler(ResponseHandler):
         legacy = [{**historical, preference_key: True}]
         if category is not None:
             try:
-                parsed = json.loads(remove_markdown_json(response_text))
-            except json.JSONDecodeError:
+                parsed = json.loads(remove_markdown_json(response_text), object_pairs_hook=reject_duplicate_json_keys)
+            except ValueError:
                 return legacy
             if not isinstance(parsed, dict) or parsed.get(self._category_output_key) is not None:
                 return legacy
@@ -484,13 +512,18 @@ class JsonSchemaResponseHandler(ResponseHandler):
             ValueError: If a category is present in both the response and the argument (and
                 the policy is ``REJECT_CONFLICT``), or the selected configured category is not a
                 string or a sequence of strings.
-            InvalidJsonException: If the response is invalid JSON, is not a top-level JSON object,
-                is missing a required key, the selected response category is invalid, or (when this
-                handler is numeric) the score value is not parsable as a finite float.
+            InvalidJsonException: If the response is invalid JSON, repeats a JSON key at any
+                level, is not a top-level JSON object, is missing a required key, the selected
+                response category is invalid, or (when this handler is numeric) the score value
+                is not parsable as a finite float.
         """
         response_json = remove_markdown_json(response_text)
         try:
-            parsed_response = json.loads(response_json)
+            try:
+                parsed_response = json.loads(response_json, object_pairs_hook=reject_duplicate_json_keys)
+            except ValueError as ex:
+                detail = "" if isinstance(ex, json.JSONDecodeError) else f", {ex}"
+                raise InvalidJsonException(message=f"Invalid JSON response{detail}: {response_json}") from None
             if not isinstance(parsed_response, dict):
                 raise InvalidJsonException(
                     message=f"Invalid JSON response, expected a top-level object: {response_json}"
@@ -806,10 +839,11 @@ class CallableResponseHandler(ResponseHandler):
             ComponentIdentifier: The frozen identity snapshot.
 
         Raises:
-            ValueError: If the parser has no non-empty explicit behavioral fingerprint.
+            _MissingParserFingerprintError: If the parser has no non-empty explicit
+                behavioral fingerprint.
         """
         if not self._parser_fingerprint or not self._parser_fingerprint.strip():
-            raise ValueError(
+            raise _MissingParserFingerprintError(
                 "parser_fingerprint is required to identify a callable response handler. "
                 "Provide a non-secret, versioned fingerprint for the parser and its behavioral configuration."
             )

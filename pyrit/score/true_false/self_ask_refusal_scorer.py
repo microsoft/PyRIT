@@ -213,6 +213,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
             require_refuses_condition=self._require_refuses_condition or None,
+            children=self._response_handler._identifier_children(),
         )
 
     def _build_fallback_score(self, *, message: Message, objective: str | None) -> list[Score]:

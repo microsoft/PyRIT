@@ -205,6 +205,19 @@ class _LikertScaleResponseHandler(ResponseHandler):
         """The wrapped handler's JSON-response request."""
         return self._response_handler.json_response_config
 
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the behavioral identity with the accepted Likert values and inner handler.
+
+        Returns:
+            ComponentIdentifier: The frozen identity snapshot.
+        """
+        return ComponentIdentifier.of(
+            self,
+            params={"score_values": sorted(self._score_values)},
+            children=self._response_handler._identifier_children(),
+        )
+
     def _replay_identifier(self) -> dict[str, object] | None:
         """Return the wrapped parser and accepted Likert values."""
         wrapped = self._response_handler._get_replay_identifier()
@@ -390,6 +403,7 @@ class SelfAskLikertScorer(MessageFloatScaleScorer):
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
             prompt_target=self._prompt_target.get_identifier(),
+            children=self._response_handler._identifier_children(),
         )
 
     async def _score_piece_with_expectation_async(

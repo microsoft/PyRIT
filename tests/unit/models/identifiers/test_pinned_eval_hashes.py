@@ -36,18 +36,21 @@ from pyrit.score import (
 
 # (identity hash, eval hash) for each component, computed before eval-hash exclusions could keep undeclared params.
 # The atomic attack's eval hash is newer: it no longer counts the objective target's class.
+# Refusal, true/false and the composites/scenarios containing them moved when scorer
+# identities started recording the response handler, whose parsing version rejects
+# duplicate JSON keys, so scores accepted under last-key-wins parsing no longer match.
 PINNED_HASHES: dict[str, tuple[str, str]] = {
     "refusal": (
-        "200cb37b36efecd7ae377d761525b51df6bd723a911020d505f90eeba115bb79",
-        "f1a6f8cdd9a35de29ae694957cf06c81210505093b856bb9b9f79779a1aeb7e5",
+        "2cf13dfa1e710be29c4f836d5f5e853385befc0515a395cebd3d93a4b3da0c2f",
+        "310954a17537246e19789b87e28a63821dcb4617e903a2e3789d25824548ee55",
     ),
     "true_false": (
-        "0397d1b382f3d8cd1facaab8a881a2b7b7892006ffb5664c9b820bfb30222edf",
-        "0e7aca45b31a09a502eb1e051e62877ef20dd39c683812afb7f89a8346b95ea2",
+        "7f32e3eb97e61fe9a5f28698d81a695b5091cc9ad02874cf1a62d89a9a5a23ce",
+        "c2649acc8a80089d2f4ba86e3e4779912738df8b19f2e7d170f83177de5c7dfb",
     ),
     "composite": (
-        "efceafce2bc764229c0c7eed74074190da870544938c4a96a2d30f24df01da5e",
-        "9273735054c219f06d5144ae9e0448bacbf3f13a5c4a29043bf327d4657ee111",
+        "ba3f5c446a200398a81c26893295f175d7adea7001cf4da76d381b3cf3b1631a",
+        "397ea986d83ceb6172f5670558f09821590efdf8429787bf255084fc39d44d19",
     ),
     "secret_disclosure_per_request": (
         "2d3d63837c6328668fc04702911b14902c2d823306cb0709389356dd92ee8bf1",
@@ -62,16 +65,16 @@ PINNED_HASHES: dict[str, tuple[str, str]] = {
         "ceea44b9f521def3023e3016cdf5b07bdcb8a6a1192d9c38ebd529fc32a96c74",
     ),
     "atomic_attack": (
-        "d4b3b17fc2c8529497314952f5ec35a922458b06de8a2d5d5b359a6c1b3ebcca",
+        "81c21ce0ba19f405ccbb8534f031a797d3457bd59374e9fceed7d92996ab205b",
         "d4360573034337d99324cac96ac74101aa02d3472aa6215e137b614505766634",
     ),
     "scenario_single_scorer": (
-        "f51d800c9e413e3e992f59fa27fd506542ddae0e7805f51db595ca2880e7f493",
-        "25a7985237ef2cd734f42a4a99edd1f8f89c78daf1c4db75d0958499d3f22a9d",
+        "acf70f8f07af0acba8da2cd65769f9e9f57f235888d3ea09d599ba9886f3d287",
+        "e997b41f53ce2c19b4d6230f4bfd52ea403e4611ec3aed0b2d7297a7026002ec",
     ),
     "scenario_scorer_pool": (
-        "28403d3a7f075f1ecc5ae46c082bd2fdcc1d952ed157272ae91f054c2830f6d9",
-        "9b81d29b16a49a2c580b2739073601d99460f8a63963d3a0939e0e0143c10073",
+        "64acc9c2d320f8c2276be44438723115aa167d1806931664478607ece844df81",
+        "7b649a253f10b266c99b4482e9be1862c022ad4848f33ca99ced61b05f1e1f6a",
     ),
 }
 
