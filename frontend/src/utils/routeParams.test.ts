@@ -4,16 +4,15 @@ import {
   catalogPathFromNavigationState,
   DATASET_DETAIL_PATH,
   datasetDetailPath,
+  datasetNameFromSearchParams,
   datasetNamesFromSearchParams,
-  isNamedDatasetSelectionKey,
-  namedDatasetSelectionKey,
+  datasetQueryName,
   scenarioLaunchRoutePath,
   routerPathParamValue,
   scenarioRunAttackRoutePath,
   scenarioRunProvenance,
   scenarioRunRoutePath,
   findingEvidenceOrigin,
-  selectionKeyFromSearchParams,
   isDatasetsPath,
   isChatPath,
 } from './routeParams'
@@ -98,46 +97,55 @@ describe('scenario run provenance routes', () => {
   })
 })
 
-const SPECIAL_KEYS = [
+const SPECIAL_NAMES = [
+  '',
+  '__unnamed__',
   'dataset:unnamed',
-  'dataset:named:__unnamed__',
-  'dataset:named:my dataset',
-  'dataset:named:a/b',
-  'dataset:named:a?b',
-  'dataset:named:a#b',
-  'dataset:named:a&b',
-  'dataset:named:100%',
-  'dataset:named:データ',
+  'my dataset',
+  'a/b',
+  'a?b',
+  'a#b',
+  'a&b',
+  '100%',
+  'データ',
 ]
 
 describe('dataset detail paths', () => {
-  it.each(SPECIAL_KEYS)('round-trips %s through the detail query without putting it in the path', (selectionKey: string) => {
-    const url = new URL(datasetDetailPath(selectionKey), 'http://localhost')
+  it.each(SPECIAL_NAMES)('round-trips "%s" through the detail query without putting it in the path', (datasetName: string) => {
+    const url = new URL(datasetDetailPath(datasetName), 'http://localhost')
 
     expect(url.pathname).toBe(DATASET_DETAIL_PATH)
-    expect(url.pathname.split('/')).not.toContain(selectionKey)
     expect(url.hash).toBe('')
-    expect(Array.from(url.searchParams.keys())).toEqual(['selection_key'])
-    expect(url.searchParams.get('selection_key')).toBe(selectionKey)
-    expect(selectionKeyFromSearchParams(url.searchParams)).toBe(selectionKey)
-    expect(datasetDetailPath(selectionKey).startsWith(`${DATASET_DETAIL_PATH}?`)).toBe(true)
+    expect(Array.from(url.searchParams.keys())).toEqual(['dataset_name'])
+    expect(url.searchParams.get('dataset_name')).toBe(datasetName)
+    expect(datasetNameFromSearchParams(url.searchParams)).toBe(datasetName)
+    expect(datasetDetailPath(datasetName).startsWith(`${DATASET_DETAIL_PATH}?`)).toBe(true)
   })
 
-  it('treats a missing or repeated selection key as no selection', () => {
-    expect(selectionKeyFromSearchParams(new URLSearchParams())).toBeNull()
-    expect(selectionKeyFromSearchParams(new URLSearchParams('selection_key=one&selection_key=two'))).toBeNull()
-    expect(selectionKeyFromSearchParams(new URLSearchParams('selection_key='))).toBe('')
+  it('opens the unnamed seeds for an empty name and chooses no dataset for a missing or repeated one', () => {
+    expect(datasetDetailPath('')).toBe('/datasets/detail?dataset_name=')
+    expect(datasetNameFromSearchParams(new URLSearchParams('dataset_name='))).toBe('')
+    expect(datasetNameFromSearchParams(new URLSearchParams())).toBeNull()
+    expect(datasetNameFromSearchParams(new URLSearchParams('dataset_name=one&dataset_name=two'))).toBeNull()
+    // Links from before the rename name no dataset; they are not redirected.
+    expect(datasetNameFromSearchParams(new URLSearchParams('selection_key=dataset%3Anamed%3Aa'))).toBeNull()
+  })
+
+  it('sends a listed dataset by its name, and the unnamed seeds as an empty name', () => {
+    expect(datasetQueryName({ dataset_name: 'returns_policy' })).toBe('returns_policy')
+    expect(datasetQueryName({ dataset_name: null })).toBe('')
+    expect(datasetDetailPath(datasetQueryName({ dataset_name: 'a&b' }))).toBe('/datasets/detail?dataset_name=a%26b')
   })
 
   it('keeps a same-app catalog path and rejects anything else', () => {
-    const filtered = '/datasets?q=policy&modality=text&sort=logical_examples_desc'
+    const filtered = '/datasets?q=policy&modality=text&sort=seed_groups_desc'
     expect(catalogPathFromNavigationState({ catalogPath: filtered })).toBe(filtered)
     expect(catalogPathFromNavigationState({ catalogPath: '/datasets' })).toBe('/datasets')
     expect(catalogPathFromNavigationState(null)).toBe('/datasets')
     expect(catalogPathFromNavigationState({})).toBe('/datasets')
     expect(catalogPathFromNavigationState({ catalogPath: 'https://evil.example/datasets' })).toBe('/datasets')
     expect(catalogPathFromNavigationState({ catalogPath: '//evil.example/datasets' })).toBe('/datasets')
-    expect(catalogPathFromNavigationState({ catalogPath: '/datasets/detail?selection_key=dataset:unnamed' })).toBe('/datasets')
+    expect(catalogPathFromNavigationState({ catalogPath: '/datasets/detail?dataset_name=' })).toBe('/datasets')
     expect(catalogPathFromNavigationState({ catalogPath: '/datasets/../admin' })).toBe('/datasets')
   })
 })
@@ -181,18 +189,5 @@ describe('scenario dataset links', () => {
     const path = scenarioLaunchRoutePath('scenario', [...names, ' returns '])
     const search = new URL(path, 'http://localhost').searchParams
     expect(datasetNamesFromSearchParams(search)).toEqual(names)
-  })
-
-  it('builds the catalog selection key for a named dataset', () => {
-    expect(namedDatasetSelectionKey('returns_policy')).toBe('dataset:named:returns_policy')
-    expect(datasetDetailPath(namedDatasetSelectionKey('a&b'))).toBe(
-      '/datasets/detail?selection_key=dataset%3Anamed%3Aa%26b',
-    )
-  })
-
-  it('recognizes named dataset selection keys built by the shared helper', () => {
-    expect(isNamedDatasetSelectionKey(namedDatasetSelectionKey('returns'))).toBe(true)
-    expect(isNamedDatasetSelectionKey('dataset:named:')).toBe(false)
-    expect(isNamedDatasetSelectionKey('dataset:unnamed')).toBe(false)
   })
 })

@@ -1,5 +1,5 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
-import { mobileTouchTarget, NARROW_VIEWPORT_QUERY } from '../../styles/touchTargets'
+import { mobileTouchTarget, NARROW_VIEWPORT_QUERY, SHORT_VIEWPORT_QUERY } from '../../styles/touchTargets'
 
 import { WORKSPACE_CANVAS_BACKGROUND } from '@/styles/workspaceBackground'
 
@@ -71,7 +71,10 @@ export const useChatWindowStyles = makeStyles({
     flex: 1,
     minWidth: 0,
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
-    overflow: 'hidden',
+    overflowX: 'hidden',
+    // In a window too short for even the minimal composer (its toolbar and the rows around it
+    // are fixed-height), scroll the column rather than cut the rows below the composer off.
+    overflowY: 'auto',
     // Keeps the chat's raised controls, such as Send, below the conversations overlay mounted beside it.
     isolation: 'isolate',
   },
@@ -84,6 +87,9 @@ export const useChatWindowStyles = makeStyles({
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground3,
     overflowX: 'auto',
+    [SHORT_VIEWPORT_QUERY]: {
+      minHeight: '28px',
+    },
   },
   breadcrumbLink: {
     color: tokens.colorBrandForegroundLink,
@@ -118,6 +124,9 @@ export const useChatWindowStyles = makeStyles({
     justifyContent: 'space-between',
     padding: `0 ${tokens.spacingHorizontalL}`,
     gap: tokens.spacingHorizontalM,
+    [SHORT_VIEWPORT_QUERY]: {
+      minHeight: '36px',
+    },
   },
   conversationInfo: {
     display: 'flex',

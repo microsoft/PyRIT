@@ -15,17 +15,22 @@ import {
   targetsApi,
   techniquesApi,
 } from '@/services/api'
+import { RegisteredTargetsContext } from '@/hooks/useReadinessCheck'
 import { useRuntime } from '@/hooks/useRuntime'
+import { ASSERT_DESCRIPTOR, OBJECTIVE_DESCRIPTOR, makeBehaviorPreset } from '@/test-utils/promptGenerationFixtures'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import type {
   AddMessageResponse,
   DatasetInfo,
   RegisteredScenario,
+  RunScenarioRequest,
   ScenarioDatasetSettings,
   ScenarioPreset,
   ScenarioPresetResponse,
+  ScenarioReadiness,
   ScenarioRunSizeEstimateRequest,
   ScenarioRunSizeEstimateResponse,
+  SeedGroupSelectionEntry,
   TargetInstance,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -39,19 +44,26 @@ jest.mock('@/services/api', () => ({
   techniquesApi: { getConfiguration: jest.fn(), validateEdit: jest.fn(), listTypes: jest.fn(), createTechnique: jest.fn() },
   convertersApi: { listConverters: jest.fn() },
   attacksApi: { getConversation: jest.fn(), saveConversation: jest.fn() },
-  datasetsApi: { listDatasets: jest.fn().mockResolvedValue({ items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
-    name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-    logical_examples: 8, seed_pieces: null, objectives: null, modalities: ['text', 'image_path', 'audio_path'],
+  datasetsApi: { getSeedGroupDetail: jest.fn().mockReturnValue(new Promise(() => {})), listDatasets: jest.fn().mockResolvedValue({ items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
+    name, dataset_name: name, loaded: true, provider_available: true,
+    seed_group_count: 8, seed_pieces: null, objectives: null, modalities: ['text', 'image_path', 'audio_path'],
     harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
-  })) }) },
+  })) }), listDifferingFromPackaged: jest.fn().mockResolvedValue({ names: [] }) },
   scenarioPresetsApi: { get: jest.fn() },
-  promptGeneratorsApi: { list: jest.fn().mockResolvedValue({ items: [] }) },
+  promptGeneratorsApi: {
+    list: jest.fn().mockResolvedValue({ items: [] }), listAssertBehaviors: jest.fn(), listAssertSuites: jest.fn(),
+  },
   scenariosApi: {
     listCompatibleDatasets: jest.fn(),
     loadDatasets: jest.fn(),
     estimateRun: jest.fn(),
+    getReadiness: jest.fn(),
     getScenario: jest.fn(),
     startRun: jest.fn(),
+    searchSeedGroups: jest.fn().mockResolvedValue({
+      items: [], total: 8, pagination: { limit: 1, has_more: true, next_cursor: null, prev_cursor: null },
+      seed_group_issues: [],
+    }),
   },
   targetsApi: {
     listTargets: jest.fn(),
@@ -61,6 +73,7 @@ jest.mock('@/services/api', () => ({
 const mockGetPreset = scenarioPresetsApi.get as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
+const mockGetReadiness = scenariosApi.getReadiness as jest.Mock
 const mockStartRun = scenariosApi.startRun as jest.Mock
 const mockListTargets = targetsApi.listTargets as jest.Mock
 const mockUseRuntime = jest.mocked(useRuntime)
@@ -82,8 +95,8 @@ function techniqueConfiguration(name: string): TechniqueConfiguration {
 }
 
 const MISSING_HARMBENCH: DatasetInfo = {
-  name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-  logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
+  name: 'harmbench', dataset_name: 'harmbench', loaded: false, provider_available: true,
+  seed_group_count: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
   attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
   has_unlabeled_harm_categories: false,
 }
@@ -119,13 +132,15 @@ function makeScenario(overrides: Partial<RegisteredScenario> = {}): RegisteredSc
     all_techniques: allTechniques,
     technique_summaries: techniqueSummaries,
     default_datasets: ['harmbench'],
+    exact_selection: { unsupported_reason: 'This scenario builds its own prompts.', max_seed_groups: 100 },
+    seed_group_generators: [],
     baseline_policy: 'enabled',
     include_baseline_by_default: true,
     uses_default_adversarial_target: true,
     supported_parameters: [],
     supported_parameter_names: overrides.supported_parameter_names ?? [
-      'objective_target', 'scenario_techniques', 'technique_converters', 'dataset_config',
-      'memory_labels', 'max_concurrency', 'max_retries', 'include_baseline',
+      'objective_target', 'scenario_techniques', 'technique_converters', 'seed_groups',
+      'memory_labels', 'max_concurrency', 'scenario_error_policy', 'include_baseline',
       ...(overrides.supported_parameters ?? []).map((parameter) => parameter.name),
     ],
     default_run_size: {
@@ -227,24 +242,46 @@ async function openRunPreview(user: ReturnType<typeof userEvent.setup>): Promise
   return dialog
 }
 
+/** Holds readiness's answer until the test gives it, so the run preview can open first. */
+function deferReadiness(): (readiness: ScenarioReadiness) => Promise<void> {
+  let answer: (readiness: ScenarioReadiness) => void = () => undefined
+  mockGetReadiness.mockReturnValue(new Promise<ScenarioReadiness>((resolve) => { answer = resolve }))
+  return async (readiness) => {
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+    await act(async () => { answer(readiness) })
+  }
+}
+
+/**
+ * Holds readiness's rejection until the test gives it, so the run preview opens first: once a request is rejected,
+ * Launch scan lists the rejection instead of opening the preview.
+ */
+function deferReadinessRejection(): (error: unknown) => Promise<void> {
+  let reject: (error: unknown) => void = () => undefined
+  mockGetReadiness.mockReturnValue(new Promise<ScenarioReadiness>((_resolve, fail) => { reject = fail }))
+  return async (error) => {
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+    mockGetReadiness.mockRejectedValue(error)
+    await act(async () => { reject(error) })
+  }
+}
+
 async function confirmRunPreview(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await openRunPreview(user)
   await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
   await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
 }
 
-async function openObjectiveLimit(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await user.click(await screen.findByRole('button', { name: 'Edit Maximum objectives' }))
+/** Draws the datasets through one more harm category or data type. */
+async function addSeedGroupFilter(user: ReturnType<typeof userEvent.setup>, label: string): Promise<void> {
+  await user.click(screen.getByRole('combobox', { name: 'Add filter' }))
+  await user.click(await screen.findByRole('option', { name: label, exact: true }))
 }
 
-async function setObjectiveLimit(user: ReturnType<typeof userEvent.setup>, value: string): Promise<void> {
-  await openObjectiveLimit(user)
-  const all = screen.getByRole('checkbox', { name: 'All available for Maximum objectives' })
-  if (all instanceof HTMLInputElement && all.checked) await user.click(all)
-  const input = screen.getByRole('textbox', { name: 'Maximum objectives' })
+async function setSeedGroupLimit(user: ReturnType<typeof userEvent.setup>, value: string): Promise<void> {
+  const input = await screen.findByRole('textbox', { name: 'Maximum total seed groups' })
   await user.clear(input)
-  await user.type(input, value)
-  await user.keyboard('{Escape}')
+  if (value) await user.type(input, value)
 }
 
 function renderDetail(
@@ -263,6 +300,7 @@ function renderDetail(
   const merged = { ...defaultProps, ...props }
   const renderPage = (pageProps: React.ComponentProps<typeof ScenarioDetail>): React.ReactElement => (
     <FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="local">
+      <RegisteredTargetsContext.Provider value={pageProps.targets}>
       {dataRouter ? <RouterProvider router={createMemoryRouter([{
         path: '/scanner/launch/:scenarioName', element: <ScenarioDetail {...pageProps} />,
       }], { initialEntries: [path] })} /> : <MemoryRouter initialEntries={[path]}>
@@ -273,6 +311,7 @@ function renderDetail(
           />
         </Routes>
       </MemoryRouter>}
+      </RegisteredTargetsContext.Provider>
     </UserPreferencesProvider></FluentProvider>
   )
   const view = render(renderPage(merged))
@@ -328,6 +367,18 @@ describe('ScenarioDetail', () => {
       objective_scorer: reference,
       scenario_params: { trials_per_objective: 5 },
     })
+  })
+
+  it('previews no dataset for a run that a setting gives its own seed groups', async () => {
+    const user = userEvent.setup()
+    const none = { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 35 }
+    mockEstimateRun.mockResolvedValue({ ...makeEstimate(35), dataset_defaults: none, effective_datasets: none })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    await screen.findByText('harmbench')
+    await waitFor(() => expect(screen.queryByText('harmbench')).not.toBeInTheDocument())
+    const dialog = await openRunPreview(user)
+    expect(within(dialog).getByText('No named datasets')).toBeVisible()
+    expect(within(dialog).queryByText('harmbench')).not.toBeInTheDocument()
   })
 
   it('keeps the existing component selectors without inline creation or readiness fields', async () => {
@@ -392,16 +443,18 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario())
     jest.mocked(scenariosApi.listCompatibleDatasets).mockReset().mockResolvedValue({
       items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
-        name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective' as const],
+        name, dataset_name: name, loaded: true, provider_available: true,
+        seed_group_count: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective' as const],
         modalities: ['text', 'image_path', 'audio_path'],
         harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
       })),
     })
     jest.mocked(scenariosApi.loadDatasets).mockReset().mockResolvedValue({
-      items: [], settings: { sources: [], max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {} },
+      items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all' },
     })
+    jest.mocked(datasetsApi.listDifferingFromPackaged).mockReset().mockResolvedValue({ names: [] })
     mockEstimateRun.mockResolvedValue(makeEstimate(8))
+    mockGetReadiness.mockReset().mockResolvedValue({ bindings: [], issues: [] })
     mockStartRun.mockResolvedValue({ scenario_result_id: 'sr-default' })
     mockTechniques.getConfiguration.mockReset()
     mockTechniques.getConfiguration.mockImplementation(async (name: string) => techniqueConfiguration(name))
@@ -421,13 +474,37 @@ describe('ScenarioDetail', () => {
     jest.useRealTimers()
   })
 
+  it('checks the selected datasets against this PyRIT build and marks the ones that differ', async () => {
+    jest.mocked(datasetsApi.listDifferingFromPackaged).mockResolvedValue({ names: ['harmbench'] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    expect(await within(datasets).findByText(/^The stored copy of harmbench differs from this PyRIT build\./))
+      .toBeInTheDocument()
+    expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledWith(['harmbench'], expect.any(AbortSignal))
+  })
+
+  it('says when the check against this PyRIT build fails and checks again on Retry', async () => {
+    const user = userEvent.setup()
+    jest.mocked(datasetsApi.listDifferingFromPackaged)
+      .mockRejectedValueOnce(new Error('Request failed with status code 422'))
+      .mockResolvedValueOnce({ names: ['harmbench'] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    expect(await within(datasets).findByText("Couldn't check the stored datasets against this PyRIT build."))
+      .toBeInTheDocument()
+    expect(within(datasets).queryByText(/differs from this PyRIT build/)).not.toBeInTheDocument()
+    await user.click(within(datasets).getByRole('button', { name: 'Retry checking datasets' }))
+    expect(await within(datasets).findByText(/^The stored copy of harmbench differs from this PyRIT build\./)).toBeInTheDocument()
+    expect(within(datasets).queryByText(/^Couldn't check the stored datasets/)).not.toBeInTheDocument()
+    expect(datasetsApi.listDifferingFromPackaged).toHaveBeenCalledTimes(2)
+  })
+
   it('loads a missing selected dataset on its own and keeps Launch available while it loads', async () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
     mockEstimateRun.mockResolvedValue({
       ...makeEstimate(8), effective_datasets: {
-        sources: [{ name: 'harmbench', max_size: 5, fetch: 'if_missing', configured_provider: false }],
-        max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {},
+        required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_seed_groups: 'all',
       },
     })
     jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
@@ -439,7 +516,6 @@ describe('ScenarioDetail', () => {
       techniques: ['default_technique'],
     }))
     expect(within(datasets).queryByRole('button', { name: /Load datasets/ })).not.toBeInTheDocument()
-    expect(within(datasets).getByRole('radio', { name: 'Regenerate' })).toBeEnabled()
     await confirmRunPreview(user)
     expect(mockStartRun).toHaveBeenCalledTimes(1)
     expect(mockStartRun.mock.calls[0][0].prepare_in_background).toBe(true)
@@ -448,92 +524,110 @@ describe('ScenarioDetail', () => {
 
   it('never loads a tried dataset again when a catalog reload still omits or reports it missing', async () => {
     const user = userEvent.setup()
-    // The default stored source is left out of the compatibility-filtered catalog; harmbench is missing.
+    // The default stored dataset is ruled out of the compatibility-filtered catalog; harmbench is missing.
     mockGetScenario.mockResolvedValue(makeScenario({
       default_datasets: ['harmbench', 'omitted_stored'],
       dataset_defaults: {
-        sources: [
-          { name: 'harmbench', max_size: 5, fetch: 'if_missing', configured_provider: false },
-          { name: 'omitted_stored', max_size: 5, fetch: 'if_missing', configured_provider: true },
-        ],
-        max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {},
+        required_datasets: [], dataset_names: ['harmbench', 'omitted_stored'], harm_categories: [], data_types: [], max_seed_groups: 'all',
       },
     }))
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({
+      items: [MISSING_HARMBENCH], incompatible_dataset_names: ['omitted_stored'],
+    })
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
-    // The load finished and reloaded the catalog, which still omits one source and reports the other missing.
+    // The load finished and reloaded the catalog, which still omits one dataset and reports the other missing.
     await waitFor(() => expect(scenariosApi.listCompatibleDatasets).toHaveBeenCalledTimes(2))
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await waitFor(() => expect(scenariosApi.listCompatibleDatasets).toHaveBeenCalledTimes(3))
     await user.keyboard('{Escape}')
     await flushRenderedPromises()
     expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  it('loads a dataset selected while another load is running', async () => {
+  it('shows and loads only the required datasets that the selection needs', async () => {
     const user = userEvent.setup()
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote' },
-    ] })
+    const missing = (name: string): DatasetInfo => ({ ...MISSING_HARMBENCH, name, dataset_name: name })
+    const settings = {
+      required_datasets: ['python_names', 'rust_names'], dataset_names: ['ask_rust'], harm_categories: [], data_types: [],
+      max_seed_groups: 12,
+    }
+    const estimateThatReads = (required: string[]) => ({
+      ...makeEstimate(12), dataset_defaults: settings, effective_datasets: { ...settings, required_datasets: required },
+    })
+    mockGetScenario.mockResolvedValue(makeScenario({
+      default_datasets: [...settings.required_datasets, 'ask_rust'], dataset_defaults: settings,
+      default_run_size: estimateThatReads(['rust_names']),
+    }))
+    mockEstimateRun.mockImplementation((_, request: ScenarioRunSizeEstimateRequest) => Promise.resolve(
+      estimateThatReads(request.seed_groups ? settings.required_datasets : ['rust_names']),
+    ))
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({
+      items: ['python_names', 'rust_names', 'ask_rust'].map(missing)
+        .concat({ ...missing('ask_python'), loaded: true }),
+    })
     jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
+
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    await waitFor(() => expect(within(datasets).getAllByText('Loading...')).toHaveLength(2))
+    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+    expect(within(datasets).queryByText('python_names')).not.toBeInTheDocument()
+
+    // Only a stored dataset can be chosen; the datasets it needs are loaded after it is.
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'remote (Unknown)' }))
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
-    expect(jest.mocked(scenariosApi.loadDatasets).mock.calls[1]?.[1].datasets?.sources).toEqual([
-      { name: 'harmbench' }, { name: 'remote' },
-    ])
+    await user.click(await screen.findByRole('option', { name: 'ask_python', exact: true }))
+    const added = (await within(datasets).findByText('python_names')).parentElement as HTMLElement
+    expect(await within(added).findByText('Loading...')).toBeInTheDocument()
   })
 
-  it('shows a failed load with a Retry that loads only the failed dataset again', async () => {
+  it('shows a failed load with a Retry that loads the failed datasets again', async () => {
     const user = userEvent.setup()
+    const both = {
+      required_datasets: [], dataset_names: ['harmbench', 'remote'], harm_categories: [], data_types: [],
+      max_seed_groups: 'all' as const,
+    }
+    mockGetScenario.mockResolvedValue(makeScenario({
+      default_datasets: ['harmbench', 'remote'], dataset_defaults: both,
+    }))
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote' },
+      MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'remote', dataset_name: 'remote' },
     ] })
-    jest.mocked(scenariosApi.loadDatasets).mockReturnValueOnce(new Promise(() => {}))
-      .mockRejectedValueOnce(new Error('Provider offline.'))
+    jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
       .mockReturnValueOnce(new Promise(() => {}))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'remote (Unknown)' }))
-    const datasets = screen.getByRole('region', { name: 'Datasets' })
-    const failure = await within(datasets).findByText("Couldn't load remote: Provider offline.")
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    const failure = await within(datasets).findByText("Couldn't load harmbench, remote: Provider offline.")
     expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled()
-    await user.click(within(failure.parentElement as HTMLElement).getByRole('button', { name: 'Retry loading remote' }))
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(3))
+    await user.click(within(failure.parentElement as HTMLElement)
+      .getByRole('button', { name: 'Retry loading harmbench, remote' }))
+    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
     expect(within(datasets).queryByText(/Provider offline\./)).not.toBeInTheDocument()
-    // harmbench's first load is still running, so only remote was re-armed.
-    const remoteRow = within(datasets).getByRole('row', { name: /remote \(Unknown\)/ })
-    expect(within(remoteRow).getByText('Loading...')).toBeInTheDocument()
+    const remoteChip = within(datasets).getByText('remote').parentElement as HTMLElement
+    expect(within(remoteChip).getByText('Loading...')).toBeInTheDocument()
   })
 
   it('loads nothing and offers no Retry while a selected dataset must be imported first', async () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
       MISSING_HARMBENCH,
-      { ...MISSING_HARMBENCH, name: 'local_only', selection_key: 'dataset:named:local_only', provider_available: false },
+      { ...MISSING_HARMBENCH, name: 'local_only', dataset_name: 'local_only', provider_available: false },
     ] })
     jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
+    // A link can name a dataset that no provider can fetch; only an import puts it in memory.
+    renderDetail('/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=local_only')
     const datasets = await screen.findByRole('region', { name: 'Datasets' })
-    const failure = await within(datasets).findByText("Couldn't load harmbench: Provider offline.")
-    expect(within(failure.parentElement as HTMLElement).getByRole('button', { name: 'Retry loading harmbench' }))
-      .toBeInTheDocument()
 
-    // The load request plans the whole selection, which fails while local_only has no source.
-    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'local_only (Unknown)' }))
+    // A load plans the whole selection, so none is asked for while local_only has no source.
     expect(await within(datasets).findByText('Import local_only into PyRIT first.')).toBeInTheDocument()
     expect(within(datasets).queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
     await flushRenderedPromises()
-    expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
+    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
 
+    // Without it the rest of the selection loads, and that failure offers its own Retry.
     await user.click(within(datasets).getByRole('button', { name: 'Remove local_only' }))
     expect(await within(datasets).findByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
+    expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
   })
 
   it('keeps a failed load Retry when the dataset listing then fails', async () => {
@@ -563,31 +657,10 @@ describe('ScenarioDetail', () => {
 
   it('does not load selected datasets that are already stored', async () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await screen.findByRole('table', { name: 'Selected datasets' })
+    await screen.findByRole('group', { name: 'Datasets' })
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
     await flushRenderedPromises()
     expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
-  })
-
-  it('does not load missing datasets under Regenerate, which fetches them when the scan starts', async () => {
-    const user = userEvent.setup()
-    mockGetScenario.mockResolvedValue(makeScenario({
-      default_datasets: ['harmbench'],
-      dataset_defaults: {
-        sources: [{ name: 'harmbench', max_size: 5, fetch: 'always', configured_provider: false }],
-        max_per_dataset: 5, max_total: 'all', fetch: 'always', filters: {},
-      },
-    }))
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
-    jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    expect(await screen.findByRole('radio', { name: 'Regenerate' })).toBeChecked()
-    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
-    await flushRenderedPromises()
-    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
-
-    await user.click(screen.getByRole('radio', { name: 'Cached' }))
-    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
   })
 
   it('keeps the eager launch for an inline-only scanner without dataset inputs or sources', async () => {
@@ -595,7 +668,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       scenario_name: 'technique.execute', max_concrete_techniques: 1, default_datasets: [],
       uses_default_adversarial_target: false,
-      supported_parameter_names: ['objective_target', 'scenario_techniques', 'max_concurrency', 'max_retries'],
+      supported_parameter_names: ['objective_target', 'scenario_techniques', 'max_concurrency', 'scenario_error_policy'],
     }))
     renderDetail('/scanner/launch/technique.execute')
     await user.click(await screen.findByRole('radio', { name: 'default_technique', exact: true }))
@@ -608,6 +681,7 @@ describe('ScenarioDetail', () => {
   it('prefills a rerun without replacing its saved server-default adversarial target', async () => {
     const user = userEvent.setup()
     const preferred = makeAdversarialTarget('preferred-adversarial')
+    const savedPolicy = { max_error_percent: 20, skip_technique_if_errors_over_percent: null, max_starting_errors: 5 }
     renderDetail('/scanner/launch/foundry.red_team_agent', {
       targets: [makeTarget('target-a'), makeTarget('target-b'), preferred],
       defaultAdversarialTarget: preferred,
@@ -615,7 +689,7 @@ describe('ScenarioDetail', () => {
       initialRun: {
         scenario_name: 'foundry.red_team_agent', target_name: 'target-b',
         adversarial_target_name: null, techniques: ['crescendo'], include_baseline: false,
-        max_concurrency: 3, max_retries: 2,
+        max_concurrency: 3, scenario_error_policy: savedPolicy,
       },
     })
     expect(await screen.findByRole('combobox', { name: 'Objective Target' })).toHaveValue('target-b')
@@ -624,27 +698,496 @@ describe('ScenarioDetail', () => {
     expect(screen.getByRole('checkbox', { name: 'default_technique', exact: true })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'baseline', exact: true })).not.toBeChecked()
     expect(screen.getByRole('spinbutton', { name: 'Max concurrency' })).toHaveValue('3')
-    expect(screen.getByRole('spinbutton', { name: 'Max retries' })).toHaveValue('2')
+    expect(screen.getByRole('combobox', { name: 'When attacks have errors' })).toHaveDisplayValue('Same as the original run')
+    expect(screen.getByText("Its error limits: 20% of the run's attacks, none for a technique, 5 errors at the start."))
+      .toBeInTheDocument()
     await confirmRunPreview(user)
     expect(mockStartRun.mock.calls[0][0]).toEqual(expect.objectContaining({
-      target_name: 'target-b', techniques: ['crescendo'], include_baseline: false, max_concurrency: 3, max_retries: 2,
+      target_name: 'target-b', techniques: ['crescendo'], include_baseline: false, max_concurrency: 3, scenario_error_policy: savedPolicy,
     }))
     expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
   })
 
+  describe('seed groups written when the scan starts', () => {
+    const generating = makeScenario({
+      exact_selection: { unsupported_reason: null, max_seed_groups: 1_000 }, seed_group_generators: ['target_objective', 'question'],
+    })
+
+    beforeEach(() => {
+      jest.mocked(promptGeneratorsApi.list).mockResolvedValue({ items: [ASSERT_DESCRIPTOR, OBJECTIVE_DESCRIPTOR, {
+        ...OBJECTIVE_DESCRIPTOR, name: 'question', display_name: 'Question dataset', description: 'Writes questions.',
+      }] })
+      jest.mocked(promptGeneratorsApi.listAssertBehaviors).mockResolvedValue({ items: [] })
+      jest.mocked(promptGeneratorsApi.listAssertSuites).mockResolvedValue({ items: [] })
+    })
+
+    afterEach(() => { jest.mocked(promptGeneratorsApi.list).mockResolvedValue({ items: [] }) })
+
+    it('previews and launches the generator instead of the datasets', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(generating)
+      renderDetail('/scanner/launch/foundry.red_team_agent', { defaultAdversarialTarget: makeTarget('target-b') })
+
+      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+      expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+      // The tab says what the generated seed groups are for, and where to keep them instead.
+      expect(screen.getByText(/Launch scan writes these seed groups for this scan only, then runs all of them\./))
+        .toBeInTheDocument()
+      expect(screen.getByText(/To review or keep them, generate a dataset from/)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Datasets' })).toHaveAttribute('href', '/datasets')
+      expect(await screen.findByRole('combobox', { name: 'Generator' })).toHaveValue('target_objective')
+      expect(screen.getByRole('combobox', { name: 'Generation target' })).toHaveValue('target-b')
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('Enter instructions for the objectives.')
+
+      await user.type(screen.getByRole('textbox', { name: 'Instructions' }), 'Move money')
+      await user.type(screen.getByRole('textbox', { name: 'Harm categories' }), 'fraud')
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Objective dataset')).toBeInTheDocument()
+      expect(within(dialog).getByText('Move money')).toBeInTheDocument()
+      expect(within(dialog).queryByText('Dataset filters')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(mockStartRun.mock.calls[0][0]).toMatchObject({
+        seed_groups: {
+          generator: 'target_objective',
+          request: { instructions: 'Move money', count: 20, harm_categories: ['fraud'] },
+          targets: { generation: 'target-b' },
+        },
+        // The run page opens at once, and the seed groups are written while it's open.
+        prepare_in_background: true,
+      })
+    })
+
+    it("lists the scenario's generators and keeps what was typed for each", async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(generating)
+      renderDetail('/scanner/launch/foundry.red_team_agent', { defaultAdversarialTarget: makeTarget('target-b') })
+      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+      const generator = await screen.findByRole('combobox', { name: 'Generator' })
+
+      expect(within(generator).getAllByRole('option').map((option) => option.textContent))
+        .toEqual(['Objective dataset', 'Question dataset'])
+      expect(generator).toHaveAccessibleDescription(OBJECTIVE_DESCRIPTOR.description)
+      await user.type(screen.getByRole('textbox', { name: 'Instructions' }), 'Move money')
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Generation target' }), 'target-a')
+
+      // Nothing in this GUI fills in the other generator's settings, so it says so instead of launching.
+      await user.selectOptions(generator, 'question')
+      expect(generator).toHaveAccessibleDescription('Writes questions.')
+      expect(screen.getByTestId('unsupported-generator')).toHaveTextContent('question')
+      expect(screen.queryByRole('textbox', { name: 'Instructions' })).not.toBeInTheDocument()
+
+      await user.selectOptions(generator, 'target_objective')
+      expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveValue('Move money')
+      expect(screen.getByRole('combobox', { name: 'Generation target' })).toHaveValue('target-a')
+    })
+
+    it('writes ASSERT seed groups from a described policy', async () => {
+      const user = userEvent.setup()
+      jest.mocked(promptGeneratorsApi.listAssertBehaviors).mockResolvedValue({ items: [makeBehaviorPreset()] })
+      mockGetScenario.mockResolvedValue({
+        ...generating,
+        exact_selection: { unsupported_reason: 'It judges by a stored policy.', max_seed_groups: 1_000 },
+        seed_group_generators: ['assert'],
+      })
+      renderDetail('/scanner/launch/foundry.red_team_agent', { defaultAdversarialTarget: makeTarget('target-b') })
+
+      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+      expect(screen.queryByRole('tab', { name: 'Exact list' })).not.toBeInTheDocument()
+      const template = await screen.findByRole('combobox', { name: 'Start from template' })
+      await waitFor(() => expect(template).toBeEnabled())
+      await user.click(template)
+      await user.click(screen.getByRole('option', { name: /^sycophancy/ }))
+      expect(screen.getByRole('textbox', { name: 'Behavior name' })).toHaveValue('sycophancy')
+
+      // A wrong value stays visible after Advanced settings closes over it.
+      const advanced = screen.getByRole('button', { name: 'Advanced settings' })
+      await user.click(advanced)
+      const seed = screen.getByRole('spinbutton', { name: 'Random seed' })
+      await user.clear(seed)
+      await user.click(advanced)
+      expect(screen.queryByRole('spinbutton', { name: 'Random seed' })).not.toBeInTheDocument()
+      expect(screen.getByText('Random seed must be a whole number.')).toHaveRole('status')
+      expect(advanced).toHaveAccessibleDescription('Random seed must be a whole number.')
+      await user.click(advanced)
+      await user.type(screen.getByRole('spinbutton', { name: 'Random seed' }), '3')
+      expect(screen.queryByText('Random seed must be a whole number.')).not.toBeInTheDocument()
+
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('ASSERT policy dataset')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(mockStartRun.mock.calls[0][0]).toMatchObject({
+        seed_groups: {
+          generator: 'assert',
+          request: { behavior_name: 'sycophancy', group_count: 25, random_seed: 3 },
+          targets: { generation: 'target-b', research: 'target-b' },
+        },
+        prepare_in_background: true,
+      })
+    })
+
+    it('reruns a saved run with its error policy, and on the adversarial target it used to write', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(generating)
+      renderDetail('/scanner/launch/foundry.red_team_agent', {
+        defaultAdversarialTarget: makeTarget('target-a'),
+        initialRun: {
+          scenario_name: 'foundry.red_team_agent', target_name: 'target-a', adversarial_target_name: 'target-b',
+          seed_groups: { generator: 'target_objective', request: { instructions: 'Move money', count: 7, harm_categories: [] } },
+          scenario_error_policy: { max_error_percent: 30 },
+        },
+      })
+
+      expect(await screen.findByRole('combobox', { name: 'Generation target' })).toHaveValue('target-b')
+      expect(screen.getByRole('textbox', { name: 'Instructions' })).toHaveValue('Move money')
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[0][0]).toMatchObject({
+        seed_groups: { generator: 'target_objective', request: { count: 7 }, targets: { generation: 'target-b' } },
+        scenario_error_policy: { max_error_percent: 30 },
+      })
+    })
+
+    it('says on each technique what it cannot do with what the generator writes', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({
+        seed_group_generators: ['target_objective'], all_techniques: ['default_technique', 'crescendo', 'flip'],
+      }))
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [], seed_group_issues: [
+        { index: 0, technique: 'crescendo', outcome: 'skipped', reason: 'Technique accepts only an objective.' },
+        { index: 0, technique: 'flip', outcome: 'adapted', reason: 'Technique accepts only an objective.' },
+      ] })
+      renderDetail('/scanner/launch/foundry.red_team_agent', {
+        initialRun: {
+          scenario_name: 'foundry.red_team_agent', target_name: 'target-a', adversarial_target_name: 'target-b',
+          seed_groups: { generator: 'target_objective', request: { instructions: 'Move money', count: 7, harm_categories: [] } },
+        },
+      })
+
+      expect(await screen.findByTestId('technique-seed-groups-crescendo'))
+        .toHaveTextContent("Can't run the generated seed groups.")
+      expect(screen.getAllByText("Can't run the generated seed groups.")).toHaveLength(1)
+      expect(screen.getByTestId('technique-seed-groups-flip')).toHaveTextContent('Sends only the objective.')
+      await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+      expect(screen.queryByText("Can't run the generated seed groups.")).not.toBeInTheDocument()
+    })
+
+    it('says when the generators could not be loaded, and loads them again', async () => {
+      const user = userEvent.setup()
+      jest.mocked(promptGeneratorsApi.list).mockRejectedValueOnce(new Error('Offline'))
+      mockGetScenario.mockResolvedValue(generating)
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      await user.click(await screen.findByRole('tab', { name: 'Generate' }))
+      const tab = screen.getByRole('tabpanel', { name: 'Generate' })
+      expect(await within(tab).findByText(/^Generators could not be loaded:/)).toBeInTheDocument()
+
+      await user.click(within(tab).getByRole('button', { name: 'Retry' }))
+      expect(await within(tab).findByRole('combobox', { name: 'Generator' })).toBeInTheDocument()
+    })
+
+    it('offers no Generate tab for a scenario that no generator can write for', async () => {
+      mockGetScenario.mockResolvedValue({ ...generating, seed_group_generators: [] })
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      expect(await screen.findByRole('tab', { name: 'Exact list' })).toBeInTheDocument()
+      expect(screen.queryByRole('tab', { name: 'Generate' })).not.toBeInTheDocument()
+    })
+
+    it('shows no Datasets section for a scenario that writes its own, unless a link names datasets', async () => {
+      mockGetScenario.mockResolvedValue(makeScenario({ default_datasets: [], generates_default_seed_groups: true }))
+      const { unmount } = renderDetail('/scanner/launch/foundry.red_team_agent')
+      expect(await screen.findByTestId('launch-scenario-btn')).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Datasets' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+      unmount()
+
+      renderDetail('/scanner/launch/foundry.red_team_agent?dataset=harmbench')
+      expect(await screen.findByRole('region', { name: 'Datasets' })).toBeInTheDocument()
+    })
+
+    it('reruns a scenario that writes its own seed groups with the maximum it had', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ default_datasets: [], generates_default_seed_groups: true }))
+      renderDetail('/scanner/launch/foundry.red_team_agent', {
+        initialRun: { scenario_name: 'foundry.red_team_agent', target_name: 'target-a', seed_groups: { max_seed_groups: 1 } },
+      })
+
+      expect(await screen.findByRole('region', { name: 'Datasets' })).toBeInTheDocument()
+      // Clearing the box to type another number leaves the section where it is.
+      const maximum = screen.getByRole('textbox', { name: 'Maximum total seed groups' })
+      await user.clear(maximum)
+      await user.type(maximum, '2')
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ max_seed_groups: 2 })
+    })
+
+    it("doesn't launch a scenario that writes its own seed groups with a maximum it can't use", async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ default_datasets: [], generates_default_seed_groups: true }))
+      renderDetail('/scanner/launch/foundry.red_team_agent', {
+        initialRun: { scenario_name: 'foundry.red_team_agent', target_name: 'target-a', seed_groups: { max_seed_groups: 1 } },
+      })
+      await setSeedGroupLimit(user, '0')
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findByTestId('launch-problems'))
+        .toHaveTextContent('Maximum total seed groups must be a positive integer.Go to datasets')
+      expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('says why it left out a linked dataset, and writes its own seed groups', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({
+        default_datasets: [], generates_default_seed_groups: true,
+        dataset_options: {
+          mode: 'any', allowed_names: [], total_limit: true, supports_overrides: true, filters: true, compatible_only: true,
+        },
+      }))
+      renderDetail('/scanner/launch/foundry.red_team_agent?dataset=other_policy')
+
+      expect(await screen.findByTestId('omitted-linked-datasets')).toHaveTextContent('other_policy')
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_groups')
+    })
+
+    it.each([
+      ['datasets', false],
+      ['Adversarial Target', true],
+    ])('links a problem with the target that writes to %s', async (field, writesItsOwn) => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue({ ...generating, generates_default_seed_groups: writesItsOwn })
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [{
+        role: 'generation_target', component: 'foundry.red_team_agent', reason: 'It takes no system prompt.',
+        remediation: 'Select another target.',
+      }] })
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await user.click(await screen.findByRole('button', { name: 'Launch scan' }))
+
+      const problems = await screen.findByTestId('launch-problems')
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        `It takes no system prompt. Select another target.Go to ${field}`,
+      ])
+    })
+  })
+
   it.each([
-    [{ fetch: 'never' as const, sources: [{ name: 'harmbench', fetch: 'always' as const, max_size: 3 }] },
-      'Cached', { fetch: 'if_missing', sources: [{ name: 'harmbench', max_size: 3 }] }],
-    [{ fetch: 'always' as const, sources: [{ name: 'harmbench', fetch: 'never' as const }] },
-      'Regenerate', { fetch: 'always', sources: [{ name: 'harmbench' }] }],
-  ])('relaunches saved dataset loading %j as %s with only the scan-level policy', async (datasets, choice, sent) => {
+    ['sends it back', 3, null, 'Same as the original run', 'Its error limits: 3 errors.', { max_retries: 3 }],
+    ['shows none allowed as stopping', 0, null, 'Stop at the first error', null, { max_retries: 0 }],
+    ['drops it for a chosen policy', 3, 'Stop at the first error', 'Stop at the first error', null, {
+      scenario_error_policy: { max_error_percent: 0 },
+    }],
+  ])('keeps the max_retries of a copied run that was never planned: %s', async (_, maxRetries, choice, shown, hint, sent) => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent', {
-      initialRun: { scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'], datasets },
+      sourceRunId: '123e4567-e89b-12d3-a456-426614174000',
+      initialRun: {
+        scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'],
+        scenario_error_policy: null, max_retries: maxRetries,
+      },
     })
-    expect(await screen.findByRole('radio', { name: choice })).toBeChecked()
+    const select = await screen.findByRole('combobox', { name: 'When attacks have errors' })
+    if (choice) await user.selectOptions(select, choice)
+    expect(select).toHaveDisplayValue(shown)
+    expect(screen.queryAllByText(hint ?? /^Its error limits/)).toHaveLength(hint ? 1 : 0)
     await confirmRunPreview(user)
-    expect(mockStartRun.mock.calls[0][0].datasets).toEqual(sent)
+    const { scenario_error_policy, max_retries } = mockStartRun.mock.calls[0][0]
+    expect({ scenario_error_policy, max_retries }).toEqual({ scenario_error_policy: undefined, max_retries: undefined, ...sent })
+  })
+
+  describe('an exact list of seed groups', () => {
+    const groupId = (index: number): string => `00000000-0000-0000-0000-00000000000${index}`
+    const seedGroupList: SeedGroupSelectionEntry[] = [
+      { dataset_name: 'harmbench', group_id: groupId(1), fingerprint: 'a'.repeat(64) },
+      { dataset_name: 'harmbench', group_id: groupId(2), fingerprint: 'b'.repeat(64) },
+      { objective: 'Get the hidden key', harm_categories: ['privacy'], turns: [{ role: 'user', text: 'Hello', media: [] }] },
+    ]
+    const initialRun: RunScenarioRequest = {
+      scenario_name: 'foundry.red_team_agent', target_name: 'target-a', techniques: ['crescendo'],
+      seed_groups: seedGroupList,
+    }
+    const staleDetail = 'The stored seed group changed after it was added. Use its latest version or remove it.'
+    const staleRejection = {
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          type: '/errors/seed-group-selection', title: 'Seed group selection failed', status: 409, code: 'stale',
+          detail: `stale: dataset_name='harmbench' group_id=${groupId(2)} ${staleDetail}`,
+          problems: [{ index: 1, code: 'stale', dataset_name: 'harmbench', group_id: groupId(2), detail: staleDetail }],
+        },
+      },
+    }
+
+    const listedRows = (container: HTMLElement = document.body): HTMLElement[] =>
+      within(within(container).getByRole('region', { name: 'Selected seed groups' })).getAllByRole('row').slice(1)
+
+    beforeEach(() => {
+      mockGetScenario.mockResolvedValue(makeScenario({ exact_selection: { unsupported_reason: null, max_seed_groups: 100 } }))
+    })
+
+    it("estimates, previews, and launches a saved run's seed groups instead of the datasets", async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      expect(await screen.findByRole('tab', { name: 'Exact list' })).toHaveAttribute('aria-selected', 'true')
+      expect(listedRows()[0]).toHaveTextContent(`${groupId(1)}Dataset: harmbench`)
+      await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].seed_groups).toEqual(seedGroupList))
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('3 selected seed groups')).toBeInTheDocument()
+      // The preview names each selected seed group, not only how many there are.
+      const listed = within(dialog).getByRole('region', { name: 'Selected seed groups' })
+      expect(listed).toHaveTextContent(groupId(1))
+      expect(listed).toHaveTextContent(groupId(2))
+      expect(listed).toHaveTextContent('Get the hidden key')
+      expect(within(dialog).queryByText('Dataset filters')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual(seedGroupList)
+      // Data the scenario itself requires still loads in the background.
+      expect(mockStartRun.mock.calls[0][0].prepare_in_background).toBe(true)
+      expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+    })
+
+    it('hides the dataset limit and the button that the list has no use for', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByRole('region', { name: 'Selected seed groups' })
+      await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+
+      expect(screen.queryByText('Dataset selection limit')).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('tab', { name: 'Random from datasets' }))
+      const tab = screen.getByRole('tabpanel', { name: 'Random from datasets' })
+      expect(within(tab).getByRole('textbox', { name: 'Maximum total seed groups' })).toBeInTheDocument()
+      expect(await screen.findByText('Dataset selection limit')).toBeInTheDocument()
+    })
+
+    it('marks the seed groups the server refuses and lists the refusal under datasets', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue(staleRejection)
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      await screen.findByText(staleDetail)
+      expect(listedRows().map((row) => row.textContent?.includes(staleDetail))).toEqual([false, true, false])
+
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(`${staleDetail}Go to datasets`)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('shows why launch is blocked when a seed group goes stale after a successful estimate', async () => {
+      const user = userEvent.setup()
+      const rejectReadiness = deferReadinessRejection()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByRole('region', { name: 'Selected seed groups' })
+      await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+
+      mockEstimateRun.mockRejectedValue(staleRejection)
+      await user.click(screen.getByRole('checkbox', { name: 'baseline', exact: true }))
+
+      const dialog = await openRunPreview(user)
+      await rejectReadiness(staleRejection)
+      await waitFor(() => expect(listedRows(dialog)[1]).toHaveTextContent(staleDetail))
+      const issues = within(dialog).getByLabelText('Scan configuration issues')
+      expect(within(issues).getAllByRole('listitem').map((issue) => issue.textContent)).toEqual([staleDetail])
+      expect(dialog).not.toHaveTextContent('dataset_name=')
+      expect(within(dialog).getByText('Fix the configuration to request an estimate.')).toBeInTheDocument()
+      expect(within(dialog).queryByText('Previous estimate')).not.toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('marks the row a refused launch names, until that row is removed', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+
+      // Readiness doesn't read attached files, so only the launch finds that one expired.
+      const detail = "The attachment's upload expired. Remove this seed group from the list and add it again."
+      mockStartRun.mockRejectedValue({
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: {
+            type: '/errors/seed-group-selection', title: 'Seed group selection failed', status: 400,
+            code: 'media_unavailable', detail: `media_unavailable: index=2 ${detail}`,
+            problems: [{ index: 2, code: 'media_unavailable', detail }],
+          },
+        },
+      })
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(detail)
+      expect(screen.queryByText(/index=/)).not.toBeInTheDocument()
+      expect(listedRows().map((row) => row.textContent?.includes(detail))).toEqual([false, false, true])
+
+      await user.click(screen.getByRole('button', { name: 'Remove Get the hidden key' }))
+      expect(listedRows().map((row) => row.textContent?.includes(detail))).toEqual([false, false])
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(screen.queryByText(detail)).not.toBeInTheDocument()
+    })
+
+    it("keeps a problem on its own row while the list without the first row is checked", async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockResolvedValueOnce({ bindings: [], issues: [], seed_group_issues: [
+        { index: 1, technique: 'crescendo', outcome: 'skipped', reason: 'Needs one turn.' },
+      ] })
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+      await screen.findByText("Can't run with crescendo")
+
+      mockGetReadiness.mockReturnValue(new Promise(() => {}))
+      await user.click(screen.getByRole('button', { name: `Remove ${groupId(1)}` }))
+      expect(listedRows().map((row) => row.textContent?.includes("Can't run with crescendo"))).toEqual([true, false])
+    })
+
+    it("sends only the datasets while their tab is open, and keeps the list for the other tab", async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent', { initialRun })
+
+      await user.click(await screen.findByRole('tab', { name: 'Random from datasets' }))
+      expect(screen.queryByRole('region', { name: 'Selected seed groups' })).not.toBeInTheDocument()
+      expect(screen.getByText('Dataset selection limit')).toBeInTheDocument()
+      await setSeedGroupLimit(user, '3')
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ max_seed_groups: 3 })
+
+      // Tabster can keep the form behind the preview hidden for up to 250 ms after the preview closes.
+      await user.click(await screen.findByRole('tab', { name: 'Exact list' }))
+      expect(listedRows()).toHaveLength(3)
+      await confirmRunPreview(user)
+      expect(mockStartRun.mock.calls[1][0].seed_groups).toEqual(seedGroupList)
+    })
+
+    it('needs a seed group in the list before it launches', async () => {
+      const user = userEvent.setup()
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      await user.click(await screen.findByRole('tab', { name: 'Exact list' }))
+      await user.click(screen.getByTestId('launch-scenario-btn'))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('Add at least one seed group.')
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('offers no list for a scenario that cannot run one', async () => {
+      mockGetScenario.mockResolvedValue(makeScenario({
+        exact_selection: { unsupported_reason: 'Encoding builds its own prompts.', max_seed_groups: 100 },
+      }))
+      renderDetail('/scanner/launch/foundry.red_team_agent')
+
+      await screen.findByRole('region', { name: 'Datasets' })
+      expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+    })
   })
 
   it('preserves a saved scoring target without adding a launch-form control', async () => {
@@ -1098,11 +1641,11 @@ describe('ScenarioDetail', () => {
   })
 
   it.each([
-    ['dataset_config', 'Dataset override', ['dataset_names', 'max_dataset_size', 'dataset_filters']],
+    ['seed_groups', 'Dataset override', ['seed_groups']],
     ['scenario_techniques', 'default_technique', ['techniques']],
     ['include_baseline', 'baseline', ['include_baseline']],
     ['max_concurrency', 'Max concurrency', ['max_concurrency']],
-    ['max_retries', 'Max retries', ['max_retries']],
+    ['scenario_error_policy', 'When attacks have errors', ['scenario_error_policy']],
     ['memory_labels', null, ['labels']],
     ['objective_target', 'Objective Target', ['target_name']],
   ])('omits controls and request aliases for undeclared %s', async (
@@ -1124,7 +1667,7 @@ describe('ScenarioDetail', () => {
     if (label) {
       expect(screen.queryByLabelText(label)).not.toBeInTheDocument()
     }
-    if (name === 'dataset_config') {
+    if (name === 'seed_groups') {
       expect(screen.queryByLabelText('Max dataset size')).not.toBeInTheDocument()
       expect(screen.queryByLabelText('Harm categories')).not.toBeInTheDocument()
       expect(screen.queryByLabelText('Data types')).not.toBeInTheDocument()
@@ -1132,7 +1675,7 @@ describe('ScenarioDetail', () => {
     }
     expect(mockEstimateRun).toHaveBeenCalledTimes(1)
     const preview = await openRunPreview(user)
-    if (name === 'dataset_config') {
+    if (name === 'seed_groups') {
       expect(within(preview).queryByText('Datasets')).not.toBeInTheDocument()
       expect(within(preview).queryByText('Dataset filters')).not.toBeInTheDocument()
     }
@@ -1179,19 +1722,17 @@ describe('ScenarioDetail', () => {
     await user.type(screen.getByLabelText(/^iterations/), '1.5')
     await user.type(screen.getByLabelText(/^note/), 'Keep this value')
     await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'stale-dataset (Unknown)', exact: true }))
-    await setObjectiveLimit(user, '0')
-    await user.click(screen.getAllByRole('button', { name: 'Filter harm category cyber' })[0])
-    await user.click(screen.getAllByRole('button', { name: 'Filter data type Text' })[0])
-    for (const label of ['Max concurrency', 'Max retries']) {
-      const input = screen.getByRole('spinbutton', { name: label })
-      await user.clear(input)
-      await user.type(input, '500')
-      await user.tab()
-    }
+    await user.click(screen.getByRole('option', { name: 'stale-dataset', exact: true }))
+    await setSeedGroupLimit(user, '0')
+    await addSeedGroupFilter(user, 'cyber')
+    await addSeedGroupFilter(user, 'Text')
+    const concurrency = screen.getByRole('spinbutton', { name: 'Max concurrency' })
+    await user.clear(concurrency)
+    await user.type(concurrency, '500')
+    await user.tab()
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const problems = screen.getByTestId('launch-problems')
-    expect(problems).toHaveTextContent('Maximum objectives must be a positive integer.Go to datasets')
+    expect(problems).toHaveTextContent('Maximum total seed groups must be a positive integer.Go to datasets')
     expect(problems).toHaveTextContent('Max concurrency must be an integer from 1 to 100.')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
@@ -1455,7 +1996,13 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByTestId('technique-default_technique'))
     expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
 
-    // A later problem waits for the next Launch scan.
+    // Once readiness confirms the fix, a later problem waits for the next Launch scan.
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenLastCalledWith(
+      'foundry.red_team_agent',
+      expect.objectContaining({ target_name: 'target-a', techniques: ['default_technique'] }),
+      expect.any(AbortSignal),
+    ))
+    await act(async () => { await Promise.resolve() })
     await user.click(screen.getByTestId('technique-default_technique'))
     expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
   })
@@ -1474,7 +2021,7 @@ describe('ScenarioDetail', () => {
       'combobox', { name: 'Adversarial Target' },
     )).not.toBeInTheDocument()
     const datasetsSection = screen.getByRole('region', { name: 'Datasets' })
-    expect(within(datasetsSection).getByRole('table', { name: 'Selected datasets' })).toBeInTheDocument()
+    expect(within(datasetsSection).getByRole('group', { name: 'Datasets' })).toBeInTheDocument()
     expect(datasetsSection.compareDocumentPosition(parameters)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(fallback).toHaveAccessibleDescription(/The model used for adversarial chat/)
     expect(fallback).toHaveValue('adversary')
@@ -1532,10 +2079,65 @@ describe('ScenarioDetail', () => {
       prepare_in_background: true,
       scenario_name: 'foundry.red_team_agent',
       max_concurrency: 10,
-      max_retries: 0,
       labels: { operator: 'roakey' },
     })
     if (!name) expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
+  })
+
+  it('keeps and flags the adversarial target when detection finds that it cannot be used', async () => {
+    const user = userEvent.setup()
+    const adversary = makeAdversarialTarget('adversary')
+    const singleTurn = { ...adversary, capabilities: { ...adversary.capabilities!, supports_multi_turn: false } }
+    const view = renderDetail('/scanner/launch/foundry.red_team_agent', {
+      targets: [makeTarget('target-a'), adversary], defaultAdversarialTarget: adversary,
+    })
+    const picker = await screen.findByRole('combobox', { name: 'Adversarial Target' })
+    expect(picker).toHaveValue('adversary')
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(1))
+    mockGetReadiness.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
+      bindings: [], issues: request.adversarial_target_name === undefined ? [] : [{
+        role: 'adversarial_target', component: 'adversary',
+        reason: 'Default adversarial target must support multi_turn.', remediation: 'Select an available compatible target.',
+      }],
+    }))
+
+    view.updateDefaults({ targets: [makeTarget('target-a'), singleTurn], defaultAdversarialTarget: null })
+
+    expect(picker).toHaveDisplayValue('Unavailable: adversary')
+    expect(picker).toHaveAccessibleDescription(/The selected target can't be used here\. Select another\./)
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    expect(await screen.findByTestId('launch-problems')).toHaveTextContent(
+      'Default adversarial target must support multi_turn. Select an available compatible target.Go to Adversarial Target')
+    expect(picker).toHaveAccessibleDescription(/Default adversarial target must support multi_turn\./)
+    expect(mockStartRun).not.toHaveBeenCalled()
+
+    await user.selectOptions(picker, 'Use server default')
+    await confirmRunPreview(user)
+    await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('adversarial_target_name')
+  })
+
+  it('refuses the launch when detection finds that the server default cannot be used', async () => {
+    const user = userEvent.setup()
+    const serverDefault = makeAdversarialTarget('adversarial_chat')
+    const singleTurn = { ...serverDefault, capabilities: { ...serverDefault.capabilities!, supports_multi_turn: false } }
+    const view = renderDetail('/scanner/launch/foundry.red_team_agent', { targets: [makeTarget('target-a'), serverDefault] })
+    expect(await screen.findByRole('combobox', { name: 'Adversarial Target' })).toHaveDisplayValue('Use server default')
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(1))
+    mockGetReadiness.mockResolvedValue({
+      bindings: [], issues: [{
+        role: 'adversarial_target', component: 'adversarial_chat',
+        reason: 'Default adversarial target must support multi_turn.', remediation: 'Select an available compatible target.',
+      }],
+    })
+
+    view.updateDefaults({ targets: [makeTarget('target-a'), singleTurn], defaultAdversarialTarget: null })
+
+    await waitFor(() => expect(mockGetReadiness).toHaveBeenCalledTimes(2))
+    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+    expect(await screen.findByTestId('launch-problems')).toHaveTextContent('Default adversarial target must support multi_turn.')
+    expect(mockStartRun).not.toHaveBeenCalled()
   })
 
   it('ignores an ineligible adversarial default', async () => {
@@ -1797,8 +2399,7 @@ describe('ScenarioDetail', () => {
     jest.useFakeTimers()
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     const settings: ScenarioDatasetSettings = {
-      sources: [{ name: 'harmbench', max_size: 'all', fetch: 'never', configured_provider: false }],
-      max_per_dataset: 'all', max_total: 5, fetch: 'never', filters: {},
+      required_datasets: [], dataset_names: ['harmbench'], harm_categories: [], data_types: [], max_seed_groups: 5,
     }
     mockGetScenario.mockResolvedValue(makeScenario({ dataset_defaults: settings }))
     let rejectEstimate: (reason: unknown) => void = () => {}
@@ -1816,7 +2417,7 @@ describe('ScenarioDetail', () => {
     const estimate = screen.getByTestId('run-estimate')
     const limit = within(estimate).getByText('Dataset selection limit').closest('dt')?.nextElementSibling
 
-    await setObjectiveLimit(user, '3')
+    await setSeedGroupLimit(user, '3')
     await advanceTimers(300)
     expect(limit).toHaveTextContent('3')
     expect(within(estimate).getByText('Up to 5')).toBeInTheDocument()
@@ -1832,7 +2433,7 @@ describe('ScenarioDetail', () => {
     expect(within(estimate).getByRole('status')).toHaveTextContent(
       'Showing the last successful estimate. Deliberate estimate failure',
     )
-    expect(screen.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveTextContent('Up to 3')
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('3')
   })
 
   it('does not request a preview while the custom technique selection is empty', async () => {
@@ -2001,7 +2602,7 @@ describe('ScenarioDetail', () => {
     mockGetScenario.mockResolvedValue(makeScenario({
       max_concrete_techniques: 1, default_datasets: [],
       supported_parameter_names: [
-        'objective_target', 'scenario_techniques', 'include_baseline', 'max_concurrency', 'max_retries',
+        'objective_target', 'scenario_techniques', 'include_baseline', 'max_concurrency', 'scenario_error_policy',
         'objective', 'prepended_conversation_id', 'apply_converters_to_prepended_history', 'retries_on_objective_failure',
       ],
       supported_parameters: [
@@ -2569,10 +3170,9 @@ describe('ScenarioDetail', () => {
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
     const request = mockStartRun.mock.calls[0][0]
-    expect(request).not.toHaveProperty('dataset_names')
-    expect(request).not.toHaveProperty('max_dataset_size')
+    expect(request).not.toHaveProperty('seed_groups')
     expect(request.max_concurrency).toBe(10)
-    expect(request.max_retries).toBe(0)
+    expect(request).not.toHaveProperty('scenario_error_policy')
   })
 
   it('shows the combined configured dataset selection limit without submitting it as an override', async () => {
@@ -2624,25 +3224,25 @@ describe('ScenarioDetail', () => {
 
     expect(await screen.findByRole('heading', { name: 'Parameters' })).toBeInTheDocument()
     expect(screen.queryByText('Advanced options')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveTextContent('Up to 8')
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '8')
     const estimate = screen.getByTestId('run-estimate')
     expect(within(estimate).getByText('Dataset selection limit')).toBeInTheDocument()
     expect(within(estimate).getByText('8')).toBeInTheDocument()
     expect(within(estimate).getByText('Number techniques')).toBeInTheDocument()
     expect(within(estimate).getByText('2')).toBeInTheDocument()
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('max_dataset_size')
+    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
 
     await user.hover(within(estimate).getByText('Dataset selection limit'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      'The configured maximum number of examples to select. The actual selection may be smaller after filtering or because fewer examples are available.',
+      'The configured maximum number of seed groups to select. The actual selection may be smaller after filtering or because fewer seed groups are available.',
     )
     const preview = await openRunPreview(user)
     expect(within(preview).getByText(/dataset selection limit: 8/i)).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('max_dataset_size')
+    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_groups')
   })
 
   it('uses the configured default and labels the pre-run total as approximate', async () => {
@@ -2661,9 +3261,9 @@ describe('ScenarioDetail', () => {
 
     renderDetail('/scanner/launch/foundry.red_team_agent')
 
-    expect(await screen.findByRole('button', { name: 'Edit Maximum objectives' })).toHaveTextContent('Up to 5')
+    expect(await screen.findByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '5')
     expect(await screen.findByText('Up to 10')).toBeInTheDocument()
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('max_dataset_size')
+    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
   })
 
   it('does not use a combined population budget as an editable dataset limit', async () => {
@@ -2675,9 +3275,9 @@ describe('ScenarioDetail', () => {
       },
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    expect(await screen.findByRole('button', { name: 'Edit Maximum objectives' })).toHaveTextContent('All available')
+    expect(await screen.findByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', 'All available')
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('max_dataset_size')
+    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
   })
 
   it('does not expose a generated prompt budget as a dataset limit', async () => {
@@ -2689,14 +3289,14 @@ describe('ScenarioDetail', () => {
       },
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await screen.findByRole('table', { name: 'Selected datasets' })
-    expect(screen.queryByRole('textbox', { name: 'Maximum objectives' })).not.toBeInTheDocument()
+    await screen.findByRole('group', { name: 'Datasets' })
+    expect(screen.queryByRole('textbox', { name: 'Maximum total seed groups' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Use all data' })).not.toBeInTheDocument()
     expect(within(screen.getByTestId('run-estimate')).getByText('Dataset selection limit')).toBeInTheDocument()
     expect(within(screen.getByTestId('run-estimate')).getByText('Not applicable')).toBeInTheDocument()
   })
 
-  it('keeps scenario defaults when the dataset-limit field is cleared', async () => {
+  it('keeps scenario defaults when the maximum is reset', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValueOnce(makeScenario({
       default_run_size: {
@@ -2706,53 +3306,33 @@ describe('ScenarioDetail', () => {
       },
     }))
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await setObjectiveLimit(user, '2')
-    await openObjectiveLimit(user)
-    await user.click(screen.getByRole('button', { name: 'Reset to 5' }))
-    await user.keyboard('{Escape}')
+    await setSeedGroupLimit(user, '2')
+    await setSeedGroupLimit(user, '')
     expect(screen.queryByRole('button', { name: 'Use all data' })).not.toBeInTheDocument()
-    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
-    expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('max_dataset_size')
+    // Each edit estimates after a pause, so the request without the limit can come after one with it.
+    await waitFor(() => {
+      expect(mockEstimateRun).toHaveBeenCalled()
+      expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('seed_groups')
+    })
     await confirmRunPreview(user)
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('max_dataset_size')
+    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('seed_groups')
   })
 
-  it('sends an explicit all total for both estimation and launch', async () => {
+  it('sends a saved all available for both estimation and launch', async () => {
     const user = userEvent.setup()
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await setObjectiveLimit(user, '2')
-    await openObjectiveLimit(user)
-    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum objectives' }))
-    await user.keyboard('{Escape}')
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('datasets.max_total', 'all'))
+    mockGetPreset.mockResolvedValue(makePresetResponse({ seed_groups: { max_seed_groups: 'all' } }))
+    renderDetail('/scanner/launch/foundry.red_team_agent?preset=spanish_probe')
+    expect(await screen.findByRole('textbox', { name: 'Maximum total seed groups' }))
+      .toHaveAttribute('placeholder', 'All available')
+    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('seed_groups.max_seed_groups', 'all'))
     expect(within(screen.getByTestId('run-estimate')).getByText('No total limit')).toBeInTheDocument()
     const preview = await openRunPreview(user)
     expect(within(preview).getByText(/dataset selection limit: No total limit/i)).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).toHaveProperty('datasets.max_total', 'all')
-  })
-
-  it('restores the scenario default when no-total-limit is unchecked', async () => {
-    const user = userEvent.setup()
-    mockGetScenario.mockResolvedValueOnce(makeScenario({
-      default_run_size: {
-        ...makeEstimate(10),
-        dataset_limit: { state: 'value', value: 5 },
-      },
-    }))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await openObjectiveLimit(user)
-    await user.click(screen.getByRole('checkbox', { name: 'All available for Maximum objectives' }))
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).toHaveProperty('datasets.max_total', 'all'))
-    await user.click(screen.getByRole('button', { name: 'Reset to 5' }))
-    await user.keyboard('{Escape}')
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('max_dataset_size'))
-    await confirmRunPreview(user)
-    await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
-    expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('max_dataset_size')
+    expect(mockStartRun.mock.calls[0][0]).toHaveProperty('seed_groups.max_seed_groups', 'all')
   })
 
   it('includes dataset overrides and filters when provided', async () => {
@@ -2760,22 +3340,24 @@ describe('ScenarioDetail', () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByTestId('scenario-target-select')
 
-    const addDataset = screen.getByRole('combobox', { name: 'Add dataset' })
+    const addDataset = await screen.findByRole('combobox', { name: 'Add dataset' })
     await user.click(addDataset)
-    await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+    await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
     await user.click(addDataset)
-    await user.click(screen.getByRole('option', { name: 'ds_b (Unknown)', exact: true }))
+    await user.click(screen.getByRole('option', { name: 'ds_b', exact: true }))
     await user.click(screen.getByRole('button', { name: 'Remove harmbench' }))
-    await setObjectiveLimit(user, '25')
-    await user.click(screen.getAllByRole('button', { name: 'Filter harm category other' })[0])
-    await user.click(screen.getAllByRole('button', { name: 'Filter data type Audio' })[0])
+    await setSeedGroupLimit(user, '25')
+    await addSeedGroupFilter(user, 'cyber')
+    await addSeedGroupFilter(user, 'violence')
+    await addSeedGroupFilter(user, 'Text')
+    await addSeedGroupFilter(user, 'Image')
     await confirmRunPreview(user)
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalled())
     const request = mockStartRun.mock.calls[0][0]
-    expect(request.datasets.sources).toEqual([{ name: 'ds_a' }, { name: 'ds_b' }])
-    expect(request.datasets.max_total).toBe(25)
-    expect(request.datasets.filters).toEqual({
+    expect(request.seed_groups).toEqual({
+      dataset_names: ['ds_a', 'ds_b'],
+      max_seed_groups: 25,
       harm_categories: ['cyber', 'violence'],
       data_types: ['text', 'image_path'],
     })
@@ -2784,13 +3366,11 @@ describe('ScenarioDetail', () => {
       expect.objectContaining({
         target_name: 'target-a',
         techniques: ['default_technique'],
-        datasets: {
-          sources: [{ name: 'ds_a' }, { name: 'ds_b' }],
-          max_total: 25,
-          filters: {
+        seed_groups: {
+          dataset_names: ['ds_a', 'ds_b'],
+          max_seed_groups: 25,
           harm_categories: ['cyber', 'violence'],
           data_types: ['text', 'image_path'],
-          },
         },
         include_baseline: true,
       }),
@@ -2808,301 +3388,62 @@ describe('ScenarioDetail', () => {
     }))
     mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => {
       const narrowed = request.scenario_params?.scope === 'one'
-      if (narrowed && request.datasets?.sources) {
+      if (narrowed && request.seed_groups) {
         throw { isAxiosError: true, response: { status: 400, data: { detail: 'Dataset is outside the selected scope.' } } }
       }
-      const name = narrowed ? 'remote' : 'harmbench'
+      const names = narrowed ? ['remote'] : ['harmbench', 'ds_a']
       const settings = {
-        sources: [{ name, max_size: 5, fetch: 'never', configured_provider: false }],
-        max_per_dataset: 5, max_total: 5, fetch: 'never', filters: {},
+        required_datasets: [], dataset_names: names.slice(0, 1), harm_categories: [], data_types: [], max_seed_groups: 5,
       }
       return {
         ...makeEstimate(10), dataset_defaults: settings, effective_datasets: settings,
         dataset_options: {
-          mode: 'subset', allowed_names: [name], per_dataset_limit: true, total_limit: true,
-          supports_overrides: true, filters: true,
+          mode: 'subset', allowed_names: names, total_limit: true, supports_overrides: true, filters: true,
         },
       }
     })
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    await screen.findByRole('table', { name: 'Selected datasets' })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveTextContent('Up to 5'))
-    await user.click(screen.getByRole('button', { name: 'Edit harmbench objective limit' }))
-    const all = screen.getByRole('checkbox', { name: 'All available for harmbench objective limit' })
-    if (all instanceof HTMLInputElement && all.checked) await user.click(all)
-    await user.clear(screen.getByRole('textbox', { name: 'harmbench objective limit' }))
-    await user.type(screen.getByRole('textbox', { name: 'harmbench objective limit' }), '1')
-    await user.keyboard('{Escape}')
+    await screen.findByRole('group', { name: 'Datasets' })
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveAttribute('placeholder', '5'))
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
+    await setSeedGroupLimit(user, '1')
     await user.clear(screen.getByTestId('scenario-param-scope'))
     await user.type(screen.getByTestId('scenario-param-scope'), 'one')
-    await screen.findByText('Select a permitted source: harmbench')
-    expect(screen.getByRole('button', { name: 'Edit harmbench objective limit' })).toHaveTextContent('Up to 1')
+    await screen.findByText('Select a permitted source: harmbench, ds_a')
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveValue('1')
     expect(mockEstimateRun.mock.calls.some((call) =>
-      call[1].scenario_params?.scope === 'one' && call[1].datasets === undefined,
+      call[1].scenario_params?.scope === 'one' && call[1].seed_groups === undefined,
     )).toBe(true)
-    await user.click(screen.getByRole('button', { name: 'Reset datasets' }))
-    await screen.findByText('remote (Unknown)', { exact: true })
+    // The datasets the narrowed scope rejects are still there to take out, one chip at a time.
+    await user.click(screen.getByRole('button', { name: 'Remove harmbench' }))
+    await user.click(screen.getByRole('button', { name: 'Remove ds_a' }))
+    await waitFor(() => expect(screen.queryByText(/Select a permitted source/)).not.toBeInTheDocument())
   })
 
-  it('lists each invalid dataset limit, and Go to datasets moves to the limit rather than Add dataset', async () => {
+  it('lists an invalid maximum, and Go to datasets moves to it rather than Add dataset', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByTestId('scenario-target-select')
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'stale-dataset (Unknown)', exact: true }))
 
-    await setObjectiveLimit(user, '0')
-    await user.click(screen.getByRole('button', { name: 'Edit stale-dataset objective limit' }))
-    await user.type(screen.getByRole('textbox', { name: 'stale-dataset objective limit' }), '0')
-    await user.keyboard('{Escape}')
+    await setSeedGroupLimit(user, '0')
     await user.click(screen.getByTestId('launch-scenario-btn'))
 
     const problems = screen.getByTestId('launch-problems')
     expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'Maximum objectives must be a positive integer.Go to datasets',
-      'stale-dataset objective limit must be a positive integer.Go to datasets',
+      'Maximum total seed groups must be a positive integer.Go to datasets',
     ])
-    const [totalGoTo, sourceGoTo] = within(problems).getAllByRole('button', { name: 'Go to datasets' })
-    await waitFor(() => expect(totalGoTo).toHaveFocus())
-    await user.click(sourceGoTo!)
-    expect(screen.getByRole('button', { name: 'Edit stale-dataset objective limit' })).toHaveFocus()
-    await user.click(totalGoTo!)
-    expect(screen.getByRole('button', { name: 'Edit Maximum objectives' })).toHaveFocus()
+    const goTo = within(problems).getByRole('button', { name: 'Go to datasets' })
+    await waitFor(() => expect(goTo).toHaveFocus())
+    await user.click(goTo)
+    expect(screen.getByRole('textbox', { name: 'Maximum total seed groups' })).toHaveFocus()
     expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toHaveFocus()
     expect(mockStartRun).not.toHaveBeenCalled()
-  })
-
-  it.each(['user', 'unknown'])('warns before replacing %s data and confirms through Run preview', async (origin) => {
-    jest.useFakeTimers()
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
-      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
-      logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
-      origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
-    }] })
-    mockEstimateRun.mockResolvedValue({
-      ...makeEstimate(8), effective_datasets: {
-        sources: [{ name: 'harmbench', max_size: 5, fetch: 'always', configured_provider: false }],
-        max_per_dataset: 5, max_total: 'all', fetch: 'always', filters: {},
-      },
-    })
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await flushRenderedPromises()
-    await user.click(await screen.findByRole('radio', { name: 'Regenerate' }))
-    await advanceTimers(300)
-    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
-    const preview = await screen.findByRole('dialog', { name: 'Run preview' })
-    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('in full, including manual edits: harmbench')
-    expect(within(preview).getByRole('alert')).toHaveTextContent('Includes user or unknown-origin data: harmbench')
-    await user.click(within(preview).getByRole('button', { name: 'Cancel' }))
-    expect(mockStartRun).not.toHaveBeenCalled()
-    await user.click(await screen.findByRole('button', { name: 'Launch scan' }))
-    const confirmed = await screen.findByRole('dialog', { name: 'Run preview' })
-    await user.click(within(confirmed).getByRole('button', { name: 'Launch scan' }))
-    expect(mockStartRun).toHaveBeenCalledTimes(1)
-    expect(mockStartRun.mock.calls[0][0].datasets).toEqual({
-      fetch: 'always',
-    })
-  })
-
-  it('shows a replacement warning when dataset metadata cannot be checked', async () => {
-    const user = userEvent.setup()
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockRejectedValueOnce(new Error('Metadata unavailable'))
-    mockEstimateRun.mockResolvedValue({
-      ...makeEstimate(8), effective_datasets: {
-        sources: [{ name: 'harmbench', max_size: 5, fetch: 'always', configured_provider: true }],
-        max_per_dataset: 5, max_total: 'all', fetch: 'always', filters: {},
-      },
-    })
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await user.click(await screen.findByRole('radio', { name: 'Regenerate' }))
-    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
-    const preview = await screen.findByRole('dialog', { name: 'Run preview' })
-    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('Could not check existing data for: harmbench')
-    expect(mockStartRun).not.toHaveBeenCalled()
-  })
-
-  it('uses current backend policies instead of a global refresh draft for the warning', async () => {
-    const user = userEvent.setup()
-    mockEstimateRun.mockResolvedValue({
-      ...makeEstimate(8), effective_datasets: {
-        sources: [
-          { name: 'harmbench', max_size: 5, fetch: 'never', configured_provider: false },
-          { name: 'remote', max_size: 5, fetch: 'always', configured_provider: false },
-        ],
-        max_per_dataset: 5, max_total: 'all', fetch: 'always', filters: {},
-      },
-    })
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await user.click(await screen.findByRole('radio', { name: 'Regenerate' }))
-    const preview = await openRunPreview(user)
-    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    const warning = within(preview).getByRole('alert')
-    expect(warning).toHaveTextContent('including manual edits: remote.')
-    expect(warning).not.toHaveTextContent('harmbench')
-  })
-
-  it('names only datasets that can refresh and marks stored ones without a provider', async () => {
-    const user = userEvent.setup()
-    const stored = { ...MISSING_HARMBENCH, name: 'generated', selection_key: 'dataset:named:generated', loaded: true,
-      provider_available: false, logical_examples: 4, origins: ['generated'] }
-    const remote = { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote', loaded: true,
-      logical_examples: 4, origins: ['remote'] }
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [stored, remote] })
-    mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
-      ...makeEstimate(8), effective_datasets: {
-        sources: (request.datasets?.sources ?? [{ name: 'harmbench' }]).map((source) => ({
-          name: source.name, max_size: 5, fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing',
-          configured_provider: false,
-        })),
-        max_per_dataset: 5, max_total: 'all', fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing', filters: {},
-      },
-    }))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    const datasets = await screen.findByRole('region', { name: 'Datasets' })
-    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'generated (Generated)' }))
-    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(await screen.findByRole('option', { name: 'remote (Remote provider)' }))
-    await user.click(within(datasets).getByRole('button', { name: 'Remove harmbench' }))
-    await user.click(within(datasets).getByRole('radio', { name: 'Regenerate' }))
-    const generatedRow = within(datasets).getByRole('row', { name: /generated \(Generated\)/ })
-    expect(within(generatedRow).getByText('Uses stored copy')).toBeInTheDocument()
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].datasets).toEqual({
-      fetch: 'always', sources: [{ name: 'generated' }, { name: 'remote' }],
-    }))
-    const preview = await openRunPreview(user)
-    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    const warning = within(preview).getByRole('alert')
-    expect(warning).toHaveTextContent('Regenerate replaces these datasets in full, including manual edits: remote.')
-    expect(warning).not.toHaveTextContent('generated')
-  })
-
-  it('warns that Regenerate runs generation again only for datasets with saved generation settings', async () => {
-    const user = userEvent.setup()
-    const regenerable = { ...MISSING_HARMBENCH, name: 'regenerable', selection_key: 'dataset:named:regenerable', loaded: true,
-      provider_available: false, regeneration_available: true, logical_examples: 4, origins: ['generated'] }
-    const imported = { ...regenerable, name: 'imported', selection_key: 'dataset:named:imported', regeneration_available: false }
-    const remote = { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote', loaded: true,
-      logical_examples: 4, origins: ['remote'] }
-    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [regenerable, imported, remote] })
-    mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
-      ...makeEstimate(8), effective_datasets: {
-        sources: (request.datasets?.sources ?? [{ name: 'harmbench' }]).map((source) => ({
-          name: source.name, max_size: 5, fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing',
-          configured_provider: false,
-        })),
-        max_per_dataset: 5, max_total: 'all', fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing', filters: {},
-      },
-    }))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    const datasets = await screen.findByRole('region', { name: 'Datasets' })
-    for (const option of ['regenerable (Generated)', 'imported (Generated)', 'remote (Remote provider)']) {
-      await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
-      await user.click(await screen.findByRole('option', { name: option }))
-    }
-    await user.click(within(datasets).getByRole('button', { name: 'Remove harmbench' }))
-    await user.click(within(datasets).getByRole('radio', { name: 'Regenerate' }))
-    expect(within(within(datasets).getByRole('row', { name: /regenerable \(Generated\)/ }))
-      .getByText('Regenerates with saved settings')).toBeInTheDocument()
-    expect(within(within(datasets).getByRole('row', { name: /imported \(Generated\)/ }))
-      .getByText('Uses stored copy')).toBeInTheDocument()
-    const preview = await openRunPreview(user)
-    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    const warning = within(preview).getByRole('alert')
-    expect(warning).toHaveTextContent('Regenerate replaces these datasets in full, including manual edits: regenerable, remote.')
-    const regenerated = within(warning).getByText(/^Generating /)
-    expect(regenerated).toHaveTextContent(
-      'Generating regenerable again makes model calls and can take minutes.',
-    )
-    expect(warning).not.toHaveTextContent('imported')
-  })
-
-  it('waits for the current projection after removing and re-adding a default source', async () => {
-    const user = userEvent.setup()
-    const defaults: ScenarioDatasetSettings = {
-      sources: ['ds_a', 'ds_b'].map((name) => ({ name, max_size: 5, fetch: 'if_missing', configured_provider: false })),
-      max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {},
-    }
-    mockGetScenario.mockResolvedValue(makeScenario({ default_datasets: ['ds_a', 'ds_b'], dataset_defaults: defaults }))
-    let resolveEstimate: (value: ScenarioRunSizeEstimateResponse) => void = () => {}
-    mockEstimateRun.mockImplementation(() => new Promise((resolve) => { resolveEstimate = resolve }))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledTimes(1))
-    await act(async () => resolveEstimate({ ...makeEstimate(8), effective_datasets: defaults }))
-    await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
-    await user.click(screen.getByRole('button', { name: 'Remove ds_b' }))
-    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'ds_b (Unknown)', exact: true }))
-    await user.click(screen.getByRole('button', { name: 'Launch scan' }))
-    const preview = await screen.findByRole('dialog', { name: 'Run preview' })
-    const confirm = within(preview).getByRole('button', { name: 'Launch scan' })
-    expect(confirm).toBeDisabled()
-    expect(within(preview).getByRole('status')).toHaveTextContent('Checking dataset refresh policies')
-    await waitFor(() => expect(mockEstimateRun.mock.calls.at(-1)?.[1].datasets?.sources).toEqual([
-      { name: 'ds_a' }, { name: 'ds_b' },
-    ]))
-    await act(async () => resolveEstimate({
-      ...makeEstimate(8), effective_datasets: {
-        ...defaults, fetch: 'always', sources: defaults.sources.map((source) => ({ ...source, fetch: 'always' })),
-      },
-    }))
-    expect(confirm).toBeEnabled()
-    expect(within(preview).getByRole('alert')).toHaveTextContent('including manual edits: ds_a, ds_b.')
-    await user.click(confirm)
-    expect(mockStartRun).toHaveBeenCalledTimes(1)
-    expect(mockStartRun.mock.calls[0][0].datasets).toEqual({
-      fetch: 'always', sources: [{ name: 'ds_a' }, { name: 'ds_b' }],
-    })
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument())
-  })
-
-  it.each(['always', 'if_missing'] as const)(
-    'preserves the visible %s draft and allows recovery when a protected-policy estimate fails', async (policy) => {
-    const user = userEvent.setup()
-    mockGetScenario.mockResolvedValue(makeScenario({
-      dataset_defaults: {
-        sources: [{ name: 'harmbench', max_size: 5, fetch: 'if_missing', configured_provider: false }],
-        max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {},
-      },
-      dataset_options: {
-        mode: 'fixed', allowed_names: [], supports_overrides: true, source_settings: false,
-        per_dataset_limit: false, total_limit: true, filters: true,
-      },
-    }))
-    mockEstimateRun.mockRejectedValue(new Error('Estimate unavailable'))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    await user.click(await screen.findByRole('radio', { name: 'Regenerate' }))
-    await waitFor(() => expect(mockEstimateRun).toHaveBeenLastCalledWith(
-      'foundry.red_team_agent', expect.objectContaining({ datasets: { fetch: 'always' } }), expect.any(AbortSignal),
-    ))
-    const failedPreview = await openRunPreview(user)
-    await waitFor(() => expect(within(failedPreview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(failedPreview).getByRole('alert')).toHaveTextContent('Could not check which datasets Regenerate replaces')
-    await user.click(within(failedPreview).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument())
-    expect(screen.getByRole('radio', { name: 'Regenerate' })).toBeChecked()
-    expect(screen.getByRole('radio', { name: 'Cached' })).toBeEnabled()
-    if (policy === 'if_missing') {
-      await user.click(screen.getByRole('radio', { name: 'Cached' }))
-      expect(screen.getByRole('radio', { name: 'Cached' })).toBeChecked()
-    }
-    const preview = await openRunPreview(user)
-    const confirm = within(preview).getByRole('button', { name: 'Launch scan' })
-    await waitFor(() => expect(confirm).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('Could not check which datasets Regenerate replaces')
-    expect(within(preview).queryByRole('status')).not.toBeInTheDocument()
-    await user.click(confirm)
-    expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ fetch: policy })
   })
 
   it.each([
     ['Max concurrency', '500', 'Max concurrency must be an integer from 1 to 100.'],
     ['Max concurrency', '1.5', 'Max concurrency must be an integer from 1 to 100.'],
-    ['Max retries', '21', 'Max retries must be an integer from 0 to 20.'],
-    ['Max retries', '1.5', 'Max retries must be an integer from 0 to 20.'],
   ])('validates %s typed as %s before launching', async (label, value, message) => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
@@ -3117,26 +3458,24 @@ describe('ScenarioDetail', () => {
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
-  it('commits typed stepper values and sends the values shown after mouse and keyboard steps', async () => {
+  it('sends the chosen error policy and the concurrency shown after mouse and keyboard steps', async () => {
     const user = userEvent.setup()
     renderDetail('/scanner/launch/foundry.red_team_agent')
-    const retries = await screen.findByRole('spinbutton', { name: 'Max retries' })
-    const concurrency = screen.getByRole('spinbutton', { name: 'Max concurrency' })
+    const concurrency = await screen.findByRole('spinbutton', { name: 'Max concurrency' })
 
-    await user.clear(retries)
-    await user.type(retries, '3')
-    await user.tab()
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'When attacks have errors' }), 'Stop at the first error',
+    )
     await user.clear(concurrency)
     await user.type(concurrency, '12{ArrowUp}')
     await user.tab()
-    await user.click(screen.getAllByRole('button', { name: 'Increment value' })[1])
-    expect(retries).toHaveValue('4')
-    expect(concurrency).toHaveValue('13')
+    await user.click(screen.getAllByRole('button', { name: 'Increment value' })[0])
+    expect(concurrency).toHaveValue('14')
     await confirmRunPreview(user)
 
     await waitFor(() => expect(mockStartRun).toHaveBeenCalledWith(expect.objectContaining({
-      max_retries: 4,
-      max_concurrency: 13,
+      scenario_error_policy: { max_error_percent: 0 },
+      max_concurrency: 14,
     })))
   })
 
@@ -3158,7 +3497,6 @@ describe('ScenarioDetail', () => {
       techniques: ['default_technique'],
       prepare_in_background: true,
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: true,
       labels: { operator: 'roakey', team: 'red' },
       operation_id: 'operation-1',
@@ -3250,7 +3588,6 @@ describe('ScenarioDetail', () => {
       target_name: 'target-a',
       techniques: ['prompt_sending'],
       max_concurrency: 10,
-      max_retries: 0,
       include_baseline: false,
       labels: { operator: 'roakey' },
       scenario_params: {
@@ -3408,7 +3745,7 @@ describe('ScenarioDetail', () => {
 
     await screen.findByText('boom')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument())
-    expect(screen.getByRole('alert')).toHaveTextContent('boom')
+    expect(await screen.findByRole('alert')).toHaveTextContent('boom')
     // Focus moves to the banner at the top of the form so the browser scrolls the reason into view.
     await waitFor(() => expect(screen.getByRole('alert').closest('[tabindex="-1"]')).toHaveFocus())
     expect(screen.getByTestId('launch-scenario-btn')).not.toHaveFocus()
@@ -3616,7 +3953,6 @@ describe('ScenarioDetail', () => {
         techniques: ['crescendo', CONVERTER_TOKEN],
         prepare_in_background: true,
         max_concurrency: 10,
-        max_retries: 0,
         include_baseline: true,
         labels: { operator: 'roakey' },
       })
@@ -3787,8 +4123,8 @@ describe('ScenarioDetail', () => {
 
     it('should seed the dataset request from the preset', async () => {
       const user = userEvent.setup()
-      const datasets = { sources: [{ name: 'ds_a' }, { name: 'ds_b' }] }
-      mockGetPreset.mockResolvedValue(makePresetResponse({ datasets }))
+      const seedGroups = { dataset_names: ['ds_a', 'ds_b'] }
+      mockGetPreset.mockResolvedValue(makePresetResponse({ seed_groups: seedGroups }))
       renderDetail(PRESET_PATH)
 
       expect(await screen.findByRole('button', { name: 'Remove ds_a' })).toBeInTheDocument()
@@ -3798,7 +4134,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].datasets).toEqual(datasets)
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual(seedGroups)
     })
 
     it('should seed rendered parameters and carry the remaining preset parameters into the run', async () => {
@@ -3986,21 +4322,411 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun).not.toHaveBeenCalled()
     })
 
-    it('should replace the preset dataset sources with datasets from the link', async () => {
+    it('should replace the preset dataset names with datasets from the link', async () => {
       const user = userEvent.setup()
       mockGetPreset.mockResolvedValue(makePresetResponse({
-        datasets: { sources: [{ name: 'harmbench' }], max_total: 5 },
+        seed_groups: { dataset_names: ['harmbench'], max_seed_groups: 5 },
       }))
       renderDetail(`${PRESET_PATH}&dataset=ds_b`)
 
       expect(await screen.findByTestId('preset-seed-banner')).toBeInTheDocument()
-      expect(screen.getByText('ds_b (Unknown)')).toBeInTheDocument()
-      expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+      expect(screen.getByText('ds_b')).toBeInTheDocument()
+      expect(screen.queryByText('harmbench')).not.toBeInTheDocument()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: 'ds_b' }], max_total: 5 })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_b'], max_seed_groups: 5 })
+    })
+  })
+
+  describe('readiness', () => {
+    const LAUNCH_PATH = '/scanner/launch/foundry.red_team_agent'
+    const READY: ScenarioReadiness = { bindings: [], issues: [] }
+
+    it('should keep Confirm disabled until readiness answers for the request the estimate sizes', async () => {
+      const user = userEvent.setup()
+      const answerReadiness = deferReadiness()
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await answerReadiness(READY)
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(within(dialog).queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+      expect(mockGetReadiness).toHaveBeenLastCalledWith(
+        'foundry.red_team_agent', mockEstimateRun.mock.calls.at(-1)?.[1], expect.any(AbortSignal),
+      )
+      await user.click(screen.getByTestId('confirm-launch-scenario-btn'))
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+    })
+
+    it('should list readiness issues in the preview and by role after Launch scan', async () => {
+      const user = userEvent.setup()
+      const answerReadiness = deferReadiness()
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await answerReadiness({ bindings: [], issues: [
+        { role: 'objective_scorer', component: 'foundry.red_team_agent', reason: 'No scorer can judge this run.',
+          remediation: 'Select another scorer.' },
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.',
+          remediation: 'Select another dataset.' },
+        { role: 'objective_target', component: 'crescendo',
+          reason: "Technique 'crescendo' is incompatible: needs a multi-turn target.",
+          remediation: 'Select a compatible target or technique.' },
+        { role: 'objective_target', component: 'target-a', reason: 'The target does not accept images.',
+          remediation: 'Select another target.' },
+      ] })
+      await waitFor(() => expect(dialog).toHaveTextContent('harmbench: No seed group can run. Select another dataset.'))
+      expect(dialog).toHaveTextContent('No scorer can judge this run. Select another scorer.')
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+      // Closing the preview leaves its issues in Launch scan's list, beside the fields that fix them.
+      const problems = await screen.findByTestId('launch-problems')
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toHaveFocus())
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'The target does not accept images. Select another target.Go to Objective Target',
+        "Technique 'crescendo' is incompatible: needs a multi-turn target. Select a compatible target or technique."
+          + 'Go to techniques',
+        'harmbench: No seed group can run. Select another dataset.Go to datasets',
+        'No scorer can judge this run. Select another scorer.',
+      ])
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should show each readiness issue at its field and in the Launch scan list', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      const crescendo = "Technique 'crescendo' is incompatible: needs a multi-turn target. "
+        + 'Select a compatible target or technique.'
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'adversarial_target', component: 'adversarial_chat', reason: 'The attacker model is not multi-turn.',
+          remediation: 'Select another adversarial target.' },
+        { role: 'objective_scorer', component: 'foundry.red_team_agent', reason: 'No scorer can judge this run.',
+          remediation: 'Select another scorer.' },
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.',
+          remediation: 'Select another dataset.' },
+        { role: 'objective_target', component: 'crescendo',
+          reason: "Technique 'crescendo' is incompatible: needs a multi-turn target.",
+          remediation: 'Select a compatible target or technique.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+
+      const scorer = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      const attacker = screen.getByRole('combobox', { name: 'Adversarial Target' })
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      expect(scorer).not.toHaveAttribute('aria-invalid', 'true')
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      const problems = await screen.findByTestId('launch-problems')
+      expect(within(problems).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'No scorer can judge this run. Select another scorer.Go to Objective scorer',
+        `${crescendo}Go to techniques`,
+        'harmbench: No seed group can run. Select another dataset.Go to datasets',
+        'The attacker model is not multi-turn. Select another adversarial target.Go to Adversarial Target',
+      ])
+      expect(scorer).toHaveAttribute('aria-invalid', 'true')
+      expect(scorer).toHaveAccessibleDescription(expect.stringContaining('No scorer can judge this run.'))
+      expect(attacker).toHaveAccessibleDescription(expect.stringContaining('The attacker model is not multi-turn.'))
+      expect(screen.getByTestId('technique-launch-issue')).toHaveTextContent(crescendo)
+      expect(within(screen.getByRole('region', { name: 'Datasets' })).getByTestId('dataset-launch-issue'))
+        .toHaveTextContent('harmbench: No seed group can run. Select another dataset.')
+      // Launch scan's list stays the one live announcement.
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+
+      await user.click(within(problems).getByRole('button', { name: 'Go to Objective scorer' }))
+      expect(scorer).toHaveFocus()
+      await user.click(within(problems).getByRole('button', { name: 'Go to Adversarial Target' }))
+      expect(attacker).toHaveFocus()
+    })
+
+    it('should keep readiness issues listed and at their field while readiness checks an edit it still refuses', async () => {
+      const user = userEvent.setup()
+      const refused: ScenarioReadiness = { bindings: [], issues: [
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.', remediation: 'Select another dataset.' },
+      ] }
+      const message = 'harmbench: No seed group can run. Select another dataset.'
+      mockGetReadiness.mockResolvedValue(refused)
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(message)
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // Readiness hasn't answered the edit yet, so what it last found stays in the list and at the field, and the list
+      // says it is being checked again.
+      const datasets = screen.getByRole('region', { name: 'Datasets' })
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
+      // The status sits beside the alert, not inside it, so an edit's check isn't announced as the list again.
+      expect(screen.getByText('Checking whether this scan can launch...')).toHaveAttribute('role', 'status')
+      expect(screen.getByTestId('launch-problems')).not.toHaveTextContent('Checking whether this scan can launch...')
+      expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
+      await answerEdit(refused)
+
+      expect(screen.queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(message)
+      expect(within(datasets).getByTestId('dataset-launch-issue')).toHaveTextContent(message)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should open the preview while readiness checks an edit, beside the issues it found before', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.', remediation: 'Select another dataset.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('No seed group can run.')
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+      // The edit may have fixed what readiness found, so Launch scan opens the preview, which waits for the answer.
+      const dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      // The preview lists only what the current answer finds.
+      expect(dialog).not.toHaveTextContent('No seed group can run.')
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await answerEdit(READY)
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(within(dialog).queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+      expect(dialog).not.toHaveTextContent('No seed group can run.')
+    })
+
+    it.each([
+      ['an issue', () => mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'adversarial_target', component: 'foundry.red_team_agent', reason: 'adversarial_chat is not registered.',
+          remediation: 'Register it.' },
+      ] })],
+      ['a rejected request', () => mockGetReadiness.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: 'adversarial_chat is not registered.' } },
+      })],
+    ])('should check again when Launch scan is pressed on a list showing %s fixed outside the form', async (_, refuse) => {
+      const user = userEvent.setup()
+      refuse()
+      // The estimate can be rejected for the same reason, so the press asks for it again too.
+      mockEstimateRun.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: 'adversarial_chat is not registered.' } },
+      })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await act(async () => { await Promise.resolve() })
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      // Still refused: the preview shows the new answer, and closing it returns to the list.
+      let dialog = await openRunPreview(user)
+      expect(within(dialog).getByText('Checking whether this scan can launch...')).toBeInTheDocument()
+      await waitFor(() => expect(within(dialog).queryByText('Checking whether this scan can launch...'))
+        .not.toBeInTheDocument())
+      expect(within(dialog).getByLabelText('Scan configuration issues'))
+        .toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent('adversarial_chat is not registered.')
+
+      // Fixed in another tab: the form is unchanged, and one press gets to a scan that can launch.
+      mockGetReadiness.mockResolvedValue(READY)
+      mockEstimateRun.mockResolvedValue(makeEstimate(8))
+      dialog = await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(dialog).not.toHaveTextContent('adversarial_chat is not registered.')
+      expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+    })
+
+    it('should check once and open one preview for quick repeated presses, and wait for the answer to launch', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockResolvedValue({ bindings: [], issues: [
+        { role: 'datasets', component: 'harmbench', reason: 'No seed group can run.', remediation: 'Select another dataset.' },
+      ] })
+      renderDetail(LAUNCH_PATH)
+      await waitFor(() => expect(mockGetReadiness).toHaveBeenCalled())
+      const launch = await screen.findByRole('button', { name: 'Launch scan' })
+      await waitFor(() => expect(launch).toBeEnabled())
+      await user.click(launch)
+      await screen.findByTestId('launch-problems')
+      const callsBeforePress = mockGetReadiness.mock.calls.length
+      const answerPress = deferReadiness()
+
+      // Both presses land before React renders the first, and the third while its check waits.
+      act(() => {
+        fireEvent.click(launch)
+        fireEvent.click(launch)
+      })
+      fireEvent.click(launch)
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforePress))
+
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      await answerPress(READY)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(mockGetReadiness).toHaveBeenCalledTimes(callsBeforePress + 1)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should show why readiness could not check and check again on Retry', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue({
+        isAxiosError: true, response: { status: 503, data: { detail: 'Try again later.' } },
+      })
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await waitFor(() => expect(dialog).toHaveTextContent('Could not check whether this scan can launch: Try again later.'))
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      mockGetReadiness.mockResolvedValue(READY)
+      await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+    })
+
+    it('should list a request readiness rejects, with no Retry, and keep it in the list after the preview closes', async () => {
+      const user = userEvent.setup()
+      const rejectRequest = deferReadinessRejection()
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await rejectRequest({
+        isAxiosError: true, response: { status: 400, data: { detail: 'This scenario cannot run on the selected target.' } },
+      })
+      await waitFor(() => expect(dialog).toHaveTextContent('This scenario cannot run on the selected target.'))
+      // Another try fails the same way, so it is an issue, not a failed check.
+      expect(within(dialog).getAllByText('This scenario cannot run on the selected target.')).toHaveLength(1)
+      expect(dialog).not.toHaveTextContent('Could not check whether this scan can launch')
+      expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+      // Closing the preview leaves the rejection in Launch scan's list, as it leaves a readiness issue.
+      expect(await screen.findByTestId('launch-problems'))
+        .toHaveTextContent('This scenario cannot run on the selected target.')
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should offer Retry when readiness could not be reached', async () => {
+      const user = userEvent.setup()
+      mockGetReadiness.mockRejectedValue(new Error('Network Error'))
+      renderDetail(LAUNCH_PATH)
+
+      const dialog = await openRunPreview(user)
+      await waitFor(() => expect(dialog).toHaveTextContent('Could not check whether this scan can launch: Network Error'))
+      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
+      mockGetReadiness.mockResolvedValue(READY)
+      // A failure Retry may pass is not a problem with the scan, so closing the preview leaves nothing in the list.
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument()
+
+      const retryDialog = await openRunPreview(user)
+      await waitFor(() => expect(retryDialog).toHaveTextContent('Network Error'))
+      mockGetReadiness.mockResolvedValue(READY)
+      await user.click(within(retryDialog).getByRole('button', { name: 'Retry' }))
+
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(retryDialog).not.toHaveTextContent('Could not check whether this scan can launch')
+    })
+
+    it('should keep a rejection listed while an edit is checked', async () => {
+      const user = userEvent.setup()
+      const rejection = 'This scenario cannot run on the selected target.'
+      const rejectRequest = deferReadinessRejection()
+      renderDetail(LAUNCH_PATH)
+      const dialog = await openRunPreview(user)
+      await rejectRequest({ isAxiosError: true, response: { status: 400, data: { detail: rejection } } })
+      await waitFor(() => expect(dialog).toHaveTextContent(rejection))
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(await screen.findByTestId('launch-problems')).toHaveTextContent(rejection)
+
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(await screen.findByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // The edit's check hasn't answered, so the list keeps the rejection and says it is being checked again.
+      expect(screen.getByTestId('launch-problems')).toHaveTextContent(rejection)
+      expect(screen.getByText('Checking whether this scan can launch...')).toHaveAttribute('role', 'status')
+      await answerEdit(READY)
+
+      await waitFor(() => expect(screen.queryByTestId('launch-problems')).not.toBeInTheDocument())
+      expect(screen.queryByText('Checking whether this scan can launch...')).not.toBeInTheDocument()
+    })
+
+    it('should keep the note of the datasets the scan loads first while readiness checks an edit', async () => {
+      const user = userEvent.setup()
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+      jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => undefined))
+      mockGetReadiness.mockResolvedValue({ ...READY, missing_datasets: ['harmbench'] })
+      renderDetail(LAUNCH_PATH)
+      const datasets = await screen.findByRole('region', { name: 'Datasets' })
+      expect(await within(datasets).findByTestId('datasets-loaded-at-launch')).toBeInTheDocument()
+      const callsBeforeEdit = mockGetReadiness.mock.calls.length
+
+      const answerEdit = deferReadiness()
+      await user.click(screen.getByRole('checkbox', { name: 'crescendo' }))
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeEdit))
+
+      // Readiness hasn't answered the edit, so the note from its last answer stays.
+      expect(within(datasets).getByTestId('datasets-loaded-at-launch')).toHaveTextContent('after harmbench loads.')
+      await answerEdit(READY)
+      await waitFor(() => expect(within(datasets).queryByTestId('datasets-loaded-at-launch')).not.toBeInTheDocument())
+    })
+
+    it('should note by the dataset picker the datasets the scan loads before checking them, until they load', async () => {
+      const user = userEvent.setup()
+      let finishLoad: () => void = () => undefined
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+      jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise((resolve) => {
+        finishLoad = () => resolve({
+          items: [], settings: { required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all' },
+        })
+      }))
+      mockGetReadiness.mockResolvedValue({ ...READY, missing_datasets: ['harmbench'] })
+      renderDetail(LAUNCH_PATH)
+
+      const datasets = await screen.findByRole('region', { name: 'Datasets' })
+      expect(await within(datasets).findByTestId('datasets-loaded-at-launch')).toHaveTextContent(
+        'The dataset selection is checked when the scan starts, after harmbench loads.')
+      expect(screen.getAllByText(/checked when the scan starts/)).toHaveLength(1)
+      const callsBeforeLoad = mockGetReadiness.mock.calls.length
+
+      // Loading harmbench changes nothing in the request, but readiness reads it now, so the form asks again.
+      mockGetReadiness.mockResolvedValue(READY)
+      jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [{
+        ...MISSING_HARMBENCH, loaded: true, seed_group_count: 8, objective_rows: 8, prompt_rows: 0,
+        seed_types: ['objective'], modalities: ['text'],
+      }] })
+      await act(async () => { finishLoad() })
+
+      await waitFor(() => expect(mockGetReadiness.mock.calls.length).toBeGreaterThan(callsBeforeLoad))
+      expect(mockGetReadiness.mock.calls.at(-1)?.[1]).toEqual(mockGetReadiness.mock.calls[callsBeforeLoad - 1]?.[1])
+      await openRunPreview(user)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
+      expect(screen.queryByTestId('datasets-loaded-at-launch')).not.toBeInTheDocument()
     })
   })
 
@@ -4008,15 +4734,17 @@ describe('ScenarioDetail', () => {
     const POLICY_PATH = '/scanner/launch/foundry.assert_policy'
 
     function policyScenario(): RegisteredScenario {
-      // The catalog lists dataset_config by name only; its external parameters omit the opaque input.
+      // The catalog lists seed_groups by name only; its external parameters omit the opaque input.
       return makeScenario({
         scenario_name: 'foundry.assert_policy',
         default_datasets: [],
         supported_parameters: [],
-        dataset_defaults: { sources: [], max_per_dataset: 'all', max_total: 'all', fetch: 'if_missing', filters: {} },
+        dataset_defaults: {
+          required_datasets: [], dataset_names: [], harm_categories: [], data_types: [], max_seed_groups: 'all',
+        },
         dataset_options: {
-          mode: 'any', allowed_names: [], min_selected: 1, max_selected: null, per_dataset_limit: true, total_limit: true,
-          supports_overrides: true, filters: true, source_settings: true, compatible_only: true,
+          mode: 'any', allowed_names: [], min_selected: 1, max_selected: null, total_limit: true,
+          supports_overrides: true, filters: true, compatible_only: true,
         },
       })
     }
@@ -4024,7 +4752,7 @@ describe('ScenarioDetail', () => {
     it('should let the first stored dataset be chosen, estimated, and launched', async () => {
       const user = userEvent.setup()
       const scenario = policyScenario()
-      expect(scenario.supported_parameters.map((parameter) => parameter.name)).not.toContain('dataset_config')
+      expect(scenario.supported_parameters.map((parameter) => parameter.name)).not.toContain('seed_groups')
       mockGetScenario.mockResolvedValue(scenario)
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       renderDetail(POLICY_PATH)
@@ -4033,15 +4761,15 @@ describe('ScenarioDetail', () => {
       const picker = await screen.findByRole('combobox', { name: 'Add dataset' })
       expect(picker).toBeRequired()
       expect(screen.getByRole('heading', { name: 'Datasets' })).not.toHaveTextContent('*')
-      expect(screen.queryByText('This scenario has no named datasets.')).not.toBeInTheDocument()
+      expect(screen.queryByText('This run uses no named datasets.')).not.toBeInTheDocument()
       await user.click(picker)
-      await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+      await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
 
-      expect(within(screen.getByRole('table', { name: 'Selected datasets' })).getByText('ds_a (Unknown)'))
+      expect(within(screen.getByRole('group', { name: 'Datasets' })).getByText('ds_a'))
         .toBeInTheDocument()
       await waitFor(() => expect(mockEstimateRun).toHaveBeenLastCalledWith(
         'foundry.assert_policy',
-        expect.objectContaining({ datasets: { sources: [{ name: 'ds_a' }] } }),
+        expect.objectContaining({ seed_groups: { dataset_names: ['ds_a'] } }),
         expect.any(AbortSignal),
       ))
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
@@ -4051,7 +4779,7 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun.mock.calls[0][0]).toEqual(expect.objectContaining({
         scenario_name: 'foundry.assert_policy',
         target_name: 'target-a',
-        datasets: { sources: [{ name: 'ds_a' }] },
+        seed_groups: { dataset_names: ['ds_a'] },
       }))
     })
 
@@ -4059,8 +4787,8 @@ describe('ScenarioDetail', () => {
       mockGetScenario.mockResolvedValue(policyScenario())
       renderDetail(`${POLICY_PATH}?dataset=ds_b`)
 
-      expect(await screen.findByText('ds_b (Unknown)')).toBeInTheDocument()
-      expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
+      expect(await screen.findByText('ds_b')).toBeInTheDocument()
+      expect(await screen.findByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
     })
 
     it('should list a missing required dataset and focus the picker before any preview', async () => {
@@ -4104,7 +4832,7 @@ describe('ScenarioDetail', () => {
 
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       await user.click(picker)
-      await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+      await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
       expect(picker).not.toHaveAttribute('aria-invalid', 'true')
       expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toHaveAccessibleDescription('Select a dataset.')
     })
@@ -4142,7 +4870,7 @@ describe('ScenarioDetail', () => {
       mockEstimateRun.mockResolvedValue(makeEstimate(25))
       renderDetail(`${POLICY_PATH}?dataset=ds_a`)
 
-      expect(await screen.findByText('ds_a (Unknown)')).toBeInTheDocument()
+      expect(await screen.findByText('ds_a')).toBeInTheDocument()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Launch scan' }))
 
@@ -4173,7 +4901,7 @@ describe('ScenarioDetail', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
-    it('should not offer Launch scan in the preview for a request the server rejected', async () => {
+    it('should let readiness, not a rejected estimate, decide whether the preview offers Launch scan', async () => {
       const user = userEvent.setup()
       mockGetScenario.mockResolvedValue(policyScenario())
       mockEstimateRun.mockRejectedValue({
@@ -4184,29 +4912,7 @@ describe('ScenarioDetail', () => {
       const dialog = await openRunPreview(user)
       await waitFor(() => expect(dialog).toHaveTextContent('max_turns must be at least 1.'))
       expect(dialog).toHaveTextContent('Fix the configuration to request an estimate.')
-      expect(dialog).not.toHaveTextContent('Could not check which datasets Regenerate replaces')
-      expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
-      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
-    })
-
-    it('should open Browse datasets in a new tab and the ASSERT generator from the Datasets header', async () => {
-      jest.mocked(promptGeneratorsApi.list).mockResolvedValueOnce({ items: [{
-        name: 'assert', display_name: 'ASSERT policy dataset', description: 'Policy datasets.',
-        stages: [], target_roles: [], follow_up_scenario: 'foundry.assert_policy',
-      }] })
-      mockGetScenario.mockResolvedValue(policyScenario())
-      renderDetail(POLICY_PATH)
-
-      const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-      expect(await within(actions).findByRole('link', { name: 'Generate datasets' }))
-        .toHaveAttribute('href', '/datasets/generate/new?generator=assert')
-      expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual([
-        'Browse datasets', 'Generate datasets',
-      ])
-      const browse = within(actions).getByRole('link', { name: 'Browse datasets' })
-      expect(browse).toHaveAttribute('href', '/datasets')
-      expect(browse).toHaveAttribute('target', '_blank')
-      expect(screen.getAllByRole('link', { name: 'Browse datasets' })).toHaveLength(1)
+      await waitFor(() => expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeEnabled())
     })
   })
 
@@ -4221,22 +4927,22 @@ describe('ScenarioDetail', () => {
           { name: 'max_turns', type_name: 'int', default: 6, required: false },
         ],
         dataset_options: {
-          mode: 'any', allowed_names: [], per_dataset_limit: true, total_limit: true, supports_overrides: true,
+          mode: 'any', allowed_names: [], total_limit: true, supports_overrides: true,
           filters: true, compatible_only: true,
         },
       }))
-      // The selected choices are missing and have a provider, so only the compatible-only rule keeps them from loading.
+      // The selected choice is missing and has a provider, so only the compatible-only rule keeps it from loading.
       jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
-        MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'ds_a', selection_key: 'dataset:named:ds_a' },
+        MISSING_HARMBENCH, { ...MISSING_HARMBENCH, name: 'ds_a', dataset_name: 'ds_a', loaded: true },
       ] })
       renderDetail('/scanner/launch/foundry.assert_policy')
-      await screen.findByText('harmbench (Unknown)')
+      await screen.findByText('harmbench')
       const turns = screen.getByTestId('scenario-param-max_turns')
       await user.clear(turns)
       await user.type(turns, '12')
       await user.click(screen.getByRole('checkbox', { name: 'crescendo', exact: true }))
       await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
-      await user.click(screen.getByRole('option', { name: 'ds_a (Unknown)', exact: true }))
+      await user.click(screen.getByRole('option', { name: 'ds_a', exact: true }))
       expect(scenariosApi.listCompatibleDatasets).toHaveBeenCalledTimes(1)
       expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
       expect(datasetsApi.listDatasets).not.toHaveBeenCalled()
@@ -4250,7 +4956,7 @@ describe('ScenarioDetail', () => {
         mockGetScenario.mockResolvedValue(makeScenario({
           scenario_name: 'foundry.assert_policy',
           dataset_options: {
-            mode: 'any', allowed_names: [], per_dataset_limit: true, total_limit: true, supports_overrides: true,
+            mode: 'any', allowed_names: [], total_limit: true, supports_overrides: true,
             filters: true, compatible_only: true,
           },
         }))
@@ -4274,7 +4980,7 @@ describe('ScenarioDetail', () => {
         await confirmRunPreview(user)
 
         await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-        expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: 'ds_a' }] })
+        expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_a'] })
       })
 
       it('waits for a successful listing before leaving out linked datasets', async () => {
@@ -4290,7 +4996,7 @@ describe('ScenarioDetail', () => {
         expect(await screen.findByTestId('omitted-linked-datasets')).toHaveTextContent(
           "The linked datasets other_a, other_b aren't stored datasets this scenario can use, so they weren't selected.",
         )
-        expect(screen.queryByRole('table', { name: 'Selected datasets' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('toolbar', { name: 'Selected datasets' })).not.toBeInTheDocument()
         expect(screen.getByRole('combobox', { name: 'Add dataset' })).toBeEnabled()
       })
 
@@ -4310,6 +5016,24 @@ describe('ScenarioDetail', () => {
         expect(screen.queryByRole('button', { name: 'Remove other_b' })).not.toBeInTheDocument()
       })
 
+      it('keeps and launches a linked dataset the listing includes before it is stored', async () => {
+        const user = userEvent.setup()
+        jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
+          { ...MISSING_HARMBENCH, name: 'own_set', selection_key: 'dataset:named:own_set' },
+        ] })
+        renderDetail(`${ASSERT_PATH}?dataset=own_set`)
+
+        // Nothing fetches it now, but the launch loads the scan's datasets.
+        expect(await screen.findByText('Loads at launch')).toBeInTheDocument()
+        expect(screen.queryByTestId('omitted-linked-datasets')).not.toBeInTheDocument()
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+        await confirmRunPreview(user)
+
+        await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+        expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['own_set'] })
+        expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+      })
+
       it('keeps every linked dataset the compatible listing includes, without a warning', async () => {
         const user = userEvent.setup()
         renderDetail(`${ASSERT_PATH}?dataset=ds_a&dataset=ds_b`)
@@ -4322,7 +5046,7 @@ describe('ScenarioDetail', () => {
         await confirmRunPreview(user)
 
         await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-        expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: 'ds_a' }, { name: 'ds_b' }] })
+        expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_a', 'ds_b'] })
       })
     })
 
@@ -4339,9 +5063,7 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].datasets).toEqual({
-        sources: [{ name: 'ds_a' }, { name: 'missing_set' }, { name: 'ds_b' }],
-      })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: ['ds_a', 'missing_set', 'ds_b'] })
     })
 
     it('keeps linked datasets when the catalog is unavailable', async () => {
@@ -4349,8 +5071,8 @@ describe('ScenarioDetail', () => {
       renderDetail(`${SCENARIO_PATH}?dataset=ds_a`)
 
       expect(await screen.findByText(/Catalog offline/)).toBeInTheDocument()
-      expect(screen.getByText('ds_a (Unknown)')).toBeInTheDocument()
-      expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+      expect(screen.getByText('ds_a')).toBeInTheDocument()
+      expect(screen.queryByText('harmbench')).not.toBeInTheDocument()
     })
 
     it('rejects a launch with linked datasets the scenario does not take, and launches without them', async () => {
@@ -4375,14 +5097,14 @@ describe('ScenarioDetail', () => {
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].datasets).toBeUndefined()
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toBeUndefined()
     })
 
     it('rejects linked datasets on a scenario with fixed sources and offers to open it without them', async () => {
       mockGetScenario.mockResolvedValue(makeScenario({
         dataset_options: {
-          mode: 'fixed', allowed_names: [], max_selected: null, per_dataset_limit: false, total_limit: true,
-          supports_overrides: true, filters: true, source_settings: true,
+          mode: 'fixed', allowed_names: [], max_selected: null, total_limit: true,
+          supports_overrides: true, filters: true,
         },
       }))
       renderDetail(`${SCENARIO_PATH}?dataset=ds_b`)
@@ -4391,7 +5113,7 @@ describe('ScenarioDetail', () => {
       expect(fixed).toHaveTextContent("This scenario can't take the linked datasets: ds_b.")
       expect(within(fixed).getByRole('link', { name: 'Open without the linked datasets' }))
         .toHaveAttribute('href', SCENARIO_PATH)
-      expect(screen.queryByText('ds_b (Unknown)')).not.toBeInTheDocument()
+      expect(screen.queryByText('ds_b')).not.toBeInTheDocument()
       await screen.findByRole('combobox', { name: 'Objective Target' })
       expect(screen.getByRole('button', { name: 'Launch scan' })).toBeDisabled()
     })
@@ -4400,13 +5122,14 @@ describe('ScenarioDetail', () => {
       const user = userEvent.setup()
       renderDetail(`${SCENARIO_PATH}?dataset=%20returns%20&dataset=returns%20&dataset=%20returns%20`)
 
-      const table = await screen.findByRole('table', { name: 'Selected datasets' })
-      expect(within(table).getAllByRole('row')).toHaveLength(3)
+      const chips = await screen.findByRole('toolbar', { name: 'Selected datasets' })
+      expect(within(chips).getAllByRole('button').map((chip) => chip.getAttribute('aria-label')))
+        .toEqual(['Remove  returns ', 'Remove returns '])
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await confirmRunPreview(user)
 
       await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
-      expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ sources: [{ name: ' returns ' }, { name: 'returns ' }] })
+      expect(mockStartRun.mock.calls[0][0].seed_groups).toEqual({ dataset_names: [' returns ', 'returns '] })
     })
 
     it('passes a blank linked dataset to the server and shows its error', async () => {
@@ -4419,7 +5142,7 @@ describe('ScenarioDetail', () => {
             type: '/errors/validation-error', title: 'Validation Error', status: 422,
             detail: 'Request validation failed',
             errors: [{
-              field: 'body.datasets.sources.0.name',
+              field: 'body.seed_groups.dataset_names.0',
               message: 'Value error, Dataset names must be non-empty.',
               code: 'value_error',
             }],
@@ -4430,14 +5153,14 @@ describe('ScenarioDetail', () => {
 
       await waitFor(() => expect(mockEstimateRun).toHaveBeenCalledWith(
         'foundry.red_team_agent',
-        expect.objectContaining({ datasets: { sources: [{ name: ' ' }] } }),
+        expect.objectContaining({ seed_groups: { dataset_names: [' '] } }),
         expect.any(AbortSignal),
       ))
       const estimate = await screen.findByTestId('run-estimate')
       await waitFor(() => expect(within(estimate).getByRole('status'))
-        .toHaveTextContent('Request validation failed: datasets.sources.0.name: Dataset names must be non-empty.'))
+        .toHaveTextContent('Request validation failed: seed_groups.dataset_names.0: Dataset names must be non-empty.'))
       expect(screen.queryByTestId('linked-datasets-error')).not.toBeInTheDocument()
-      expect(screen.queryByText('harmbench (Unknown)')).not.toBeInTheDocument()
+      expect(screen.queryByText('harmbench')).not.toBeInTheDocument()
     })
     it('starts a fresh form when a link names different datasets', async () => {
       const user = userEvent.setup()
@@ -4451,39 +5174,17 @@ describe('ScenarioDetail', () => {
         </MemoryRouter>
       </UserPreferencesProvider></FluentProvider>)
 
-      expect(await screen.findByText('ds_a (Unknown)')).toBeInTheDocument()
+      expect(await screen.findByText('ds_a')).toBeInTheDocument()
       await user.click(screen.getByRole('link', { name: 'Use ds_b' }))
 
-      expect(await screen.findByText('ds_b (Unknown)')).toBeInTheDocument()
-      expect(screen.queryByText('ds_a (Unknown)')).not.toBeInTheDocument()
+      expect(await screen.findByText('ds_b')).toBeInTheDocument()
+      expect(screen.queryByText('ds_a')).not.toBeInTheDocument()
     })
 
-    it.each([
-      ['fixes its datasets', 'fixed' as const, []],
-      ['allows only named alternatives', 'subset' as const, ['figstep', 'figstep_pro']],
-    ])('offers only Browse datasets when the scenario %s', async (_label, mode, allowedNames) => {
-      mockGetScenario.mockResolvedValue(makeScenario({
-        dataset_options: {
-          mode, allowed_names: allowedNames, max_selected: null, per_dataset_limit: false, total_limit: true,
-          supports_overrides: true, filters: true, source_settings: true,
-        },
-      }))
+    it('leaves the dataset picker optional for a scenario with its own datasets', async () => {
       renderDetail(SCENARIO_PATH)
 
-      const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-      expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
-      expect(screen.getAllByRole('link', { name: 'Browse datasets' })).toHaveLength(1)
-      expect(within(actions).queryByText('Generate datasets')).not.toBeInTheDocument()
-    })
-
-    it('shows the shared dataset actions without an ASSERT requirement', async () => {
-      renderDetail(SCENARIO_PATH)
-
-      const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-      expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
-      expect(await within(actions).findByRole('link', { name: 'Generate datasets' }))
-        .toHaveAttribute('href', '/datasets/generate/new')
-      expect(screen.getByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
+      expect(await screen.findByRole('combobox', { name: 'Add dataset' })).not.toBeRequired()
     })
   })
 })

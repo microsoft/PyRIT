@@ -106,7 +106,13 @@ export default defineConfig({
     {
       name: "mock",
       use: { ...devices["Desktop Chrome"] },
-      grepInvert: /@seeded|@live/,
+      grepInvert: /@seeded|@live|@dev-server/,
+    },
+    {
+      // Mock tests that load source files in the browser, which a production build does not serve.
+      name: "dev-server",
+      use: { ...devices["Desktop Chrome"] },
+      grep: /@dev-server/,
     },
     {
       name: "seeded",
@@ -165,9 +171,8 @@ export default defineConfig({
           timeout: 120_000,
         },
         {
-          // Seeded specs reload the app often, and a production bundle loads
-          // about 10x faster than Vite's unbundled dev graph. Mock specs need
-          // the dev server because some import /src modules in the browser.
+          // Specs reload the app often, and a production bundle loads much
+          // faster than Vite's unbundled dev graph.
           command: PRODUCTION_FRONTEND
             ? `npx vite build && npx vite preview ${VITE_SERVER_OPTIONS}`
             : viteDevServerCommand(),
