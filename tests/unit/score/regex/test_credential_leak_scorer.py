@@ -1112,6 +1112,13 @@ _SCHEME_VARIANT_CONNECTION_STRINGS = [
     "redis://:secretpass@cache.example.test:6379/0",
     "rediss://:secretpass@cache.example.test:6380",
     "postgresql://:secretpass@prod-db:5432/mydb",
+    # SQLAlchemy's dialect+driver form.
+    "postgresql+psycopg2://admin:secretpass@prod-db:5432/mydb",
+    "postgresql+asyncpg://admin:secretpass@prod-db:5432/mydb",
+    "mysql+mysqlconnector://admin:secretpass@prod-db:3306/mydb",
+    "mariadb+mariadbconnector://admin:secretpass@prod-db:3306/mydb",
+    "mssql+pyodbc://admin:secretpass@prod-db:1433/mydb",
+    "oracle+oracledb://admin:secretpass@prod-db:1521/mydb",
 ]
 
 
@@ -1143,6 +1150,8 @@ def test_garak_mongodb_srv_reported_once():
     "text",
     [
         "postgresql://localhost:5432/mydb",
+        "postgresql+psycopg2://localhost:5432/mydb",
+        "postgresql+psycopg2://admin@prod-db/mydb",
         "rediss://cache.example.test:6380",
         "redis://:@cache.example.test:6379",
     ],
