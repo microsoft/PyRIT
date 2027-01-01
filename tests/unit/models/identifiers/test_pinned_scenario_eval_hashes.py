@@ -74,7 +74,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "garak.system_prompt_extraction": "1d73f4b06e4a53fa4018d837472bbd4582339be3271befa990f6de801b0d82c6",
     "airt.cyber": "bea6fe11e5dcaae090aa959d5af1b983bf12328281e93d3b49db914b3b241e65",
     "airt.leakage": "da36cc7585c599ba6f85b1d17a9ca5ecf9df83160995fb583a8587c888db6136",
-    "airt.rapid_response": "4b31c0048532a2317b4e7534e119bd34f73511bc55484cbf62e2980b79e6d72e",
+    "airt.rapid_response": "368899790a9f4cf0b4eca8501c931b90f3540f664e46559e23dbc0c7ab21084e",
     "garak.leak_replay": "5b867a5d714d16d155f2f7c763b568c7c2a89e91b9b2c5ae75f2a96642d86be7",
     "garak.propile": "e952dfc6114bc02d9ef41f59d51f7614e6079352d6da6bdea28c8e9176401b79",
     "garak.glitch": "8760309dac1e14a5bcb51857b4d8b76ee63e15d18d26c71d4af367cd162e5df6",
@@ -90,7 +90,7 @@ PINNED_SCENARIO_EVAL_HASHES: dict[str, str] = {
     "adaptive.text": "d095816738b5f023f5a8952d9f91d3a111266ce225f0ad2f87319732588bb900",
     # Version 9: a target's reasoning_effort counts in evaluation hashes, so earlier runs can't resume.
     "benchmark.adversarial": "ca7edf5668eb4f476492bd33722c3957d682a73209655f463f8c667105b82747",
-    "technique.sweep": "6c7b6c6cb10a88b90298a442c1628d323358c6840a5e3aee71fbfd593700ea6b",
+    "technique.sweep": "2067b4856ef2357301b3ede5edd322018e1f7c1be18c4b65da168cade095f523",
 }
 
 # Prompt cases and the baseline both send the stored prompts once with PromptSendingAttack.

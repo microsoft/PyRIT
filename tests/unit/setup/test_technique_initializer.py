@@ -69,6 +69,7 @@ EXTRA_TECHNIQUE_NAMES: list[str] = [
     "code_attack_framed",
     "char_split",
     "context_wrap",
+    "dra",
     "decomposition",
 ]
 
