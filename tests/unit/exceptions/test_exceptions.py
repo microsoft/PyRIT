@@ -5,9 +5,9 @@ import json
 import logging
 import os
 from contextlib import nullcontext, suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import assert_type
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -478,8 +478,16 @@ def test_parse_retry_after_accepts_valid_delta_seconds(raw_value: object, expect
         "10\n",
         "\u00a010\u00a0",
         "Wed, \u0660\u0661 Jan 2027 12:00:20 GMT",
+        "01 Jan 2027 12:00:20",
+        "Wed, 01 Jan 2027 12:00:20 PST",
+        "Wed, 01 Jan 2027 12:00:20 +0000",
+        "Wed, 01 Jan 2027 12:00:20 GMT trailing",
+        "Wed, 32 Jan 2027 12:00:20 GMT",
+        "Wed, 01 Jan 0000 12:00:20 GMT",
+        "Wed, 01 Jan 0050 12:00:20 GMT",
         "not-a-date",
         "9" * 400,
+        10**400,
         object(),
     ],
 )
@@ -533,10 +541,16 @@ def test_parse_retry_after_http_date_falls_back_to_utc_now_when_response_date_in
     future = datetime.now(UTC) + timedelta(seconds=60)
     http_date = future.strftime("%a, %d %b %Y %H:%M:%S GMT")
 
-    parsed = parse_retry_after(retry_after=http_date, response_date="not-a-valid-date")
+    parsed = parse_retry_after(retry_after=http_date, response_date="Wed, 01 Jan 2027 12:00:00 PST")
+    assert parse_retry_after(retry_after=http_date) is not None
+
+    overflow_ref = datetime(1, 1, 1, 0, 0, tzinfo=timezone(timedelta(hours=5)))
+    parsed_overflow = parse_retry_after(retry_after=http_date, response_date=overflow_ref)
 
     assert parsed is not None
     assert 30.0 <= parsed <= 90.0
+    assert parsed_overflow is not None
+    assert 30.0 <= parsed_overflow <= 90.0
 
 
 def test_rate_limit_exception_preserves_retry_after_without_changing_serialization(caplog) -> None:
@@ -556,12 +570,15 @@ def test_rate_limit_exception_preserves_retry_after_without_changing_serializati
     invalid_ex = RateLimitException(retry_after=-5.0)
     assert invalid_ex.retry_after is None
 
+    overflow_ex = RateLimitException(retry_after=10**400)
+    assert overflow_ex.retry_after is None
+
 
 def test_extract_retry_after_handles_attributes_headers_chains_and_cycles() -> None:
     assert extract_retry_after(error=RateLimitException(retry_after=7.5)) == 7.5
 
     class _ResponseError(Exception):
-        def __init__(self, headers: dict[str, str]) -> None:
+        def __init__(self, headers: object) -> None:
             super().__init__("rate limited")
             self.response = type("_Resp", (), {"headers": headers})()
 
@@ -599,6 +616,32 @@ def test_extract_retry_after_handles_attributes_headers_chains_and_cycles() -> N
     err_a.__cause__ = err_b
     err_b.__cause__ = err_a
     assert extract_retry_after(error=err_a) is None
+
+    class _GetOnlyHeaders:
+        def __init__(self, data: dict[str, str]) -> None:
+            self._data = data
+
+        def get(self, key: str) -> str | None:
+            return self._data.get(key)
+
+    assert extract_retry_after(error=_ResponseError(_GetOnlyHeaders({"retry-after": "6"}))) == 6.0
+    assert extract_retry_after(error=_ResponseError(_GetOnlyHeaders({}))) is None
+    assert extract_retry_after(error=_ResponseError(object())) is None
+
+    mock_headers = MagicMock()
+    mock_headers.get.side_effect = lambda key: "15" if key.lower() == "retry-after" else None
+    assert extract_retry_after(error=_ResponseError(mock_headers)) == 15.0
+
+    class _ExplodingError(Exception):
+        @property
+        def retry_after(self) -> float:
+            raise RuntimeError("boom retry_after")
+
+        @property
+        def response(self) -> object:
+            raise RuntimeError("boom response")
+
+    assert extract_retry_after(error=_ExplodingError()) is None
 
 
 def _make_failed_retry_state(*, exc: BaseException, attempt_number: int = 1) -> RetryCallState:
