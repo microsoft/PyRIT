@@ -5,7 +5,12 @@ import os
 from datetime import UTC, datetime
 
 from pyrit.models import AttackResult, ConversationType, Message, Score
-from pyrit.output._markdown_utils import escape_markdown_text, fence_markdown_code, markdown_code_span
+from pyrit.output._markdown_utils import (
+    escape_markdown_table_cell,
+    escape_markdown_text,
+    fence_markdown_code,
+    markdown_code_span,
+)
 from pyrit.output.attack_result.base import AttackResultPrinterBase
 from pyrit.output.conversation.markdown import MarkdownConversationMemoryPrinter, MarkdownConversationPrinter
 from pyrit.output.score.markdown import MarkdownScorePrinter
@@ -182,7 +187,7 @@ class MarkdownAttackResultPrinter(AttackResultPrinterBase):
         markdown_lines.append("### Basic Information\n")
         markdown_lines.append("| Field | Value |")
         markdown_lines.append("|-------|-------|")
-        markdown_lines.append(f"| **Objective** | {escape_markdown_text(result.objective)} |")
+        markdown_lines.append(f"| **Objective** | {escape_markdown_table_cell(result.objective)} |")
 
         _strategy_id = result.get_attack_strategy_identifier()
         attack_type = _strategy_id.class_name if _strategy_id is not None else "Unknown"
