@@ -5,18 +5,23 @@
 
 import codecs
 import pathlib
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pyrit.analytics import compute_scenario_statistics
 from pyrit.common.path import DATASETS_PATH
 from pyrit.converter import ROT13Converter
+from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AdversarialPrompts,
+    AttackOutcome,
     AttackSeedGroup,
     ComponentIdentifier,
+    Message,
     SeedDataset,
     SeedGroupQuery,
     SeedObjective,
@@ -31,13 +36,21 @@ from pyrit.prompt_target import (
     TargetRequirements,
 )
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry
-from pyrit.scenario import BaselineAttackPolicy, DatasetConstraintError, IncompatibleTechniqueError, ScenarioRunner
+from pyrit.scenario import (
+    BaselineAttackPolicy,
+    DatasetConstraintError,
+    IncompatibleTechniqueError,
+    IncompatibleTechniquePolicy,
+    ScenarioRunner,
+)
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.airt.aggregation_leakage import (
     AGGREGATION_CONTEXT_METADATA_KEY,
     AGGREGATION_LEAKAGE_DATASET,
     AGGREGATION_LEAKAGE_MENTION_ONLY_DATASET,
     AGGREGATION_LEAKAGE_MINIMAL_PAIRS_DATASET,
+    AGGREGATION_STAGE_LABEL,
+    split_aggregation_context,
     strip_aggregation_context,
 )
 from pyrit.score import SubStringScorer, TrueFalseCompositeScorer, TrueFalseQuestion
@@ -112,9 +125,21 @@ class TestAggregationLeakageTechnique:
         members = {m.value for m in AggregationLeakageTechnique.expand({AggregationLeakageTechnique.DEFAULT})}
         assert members == {"prompt_sending"}
 
-    def test_all_includes_red_teaming(self) -> None:
+    def test_all_includes_every_technique(self) -> None:
         members = {m.value for m in AggregationLeakageTechnique.expand({AggregationLeakageTechnique.ALL})}
-        assert members == {"prompt_sending", "red_teaming"}
+        assert members == {"prompt_sending", "red_teaming", "staged_memory"}
+
+    @pytest.mark.parametrize(
+        "aggregate",
+        [
+            AggregationLeakageTechnique.DEFAULT,
+            AggregationLeakageTechnique.SINGLE_TURN,
+            AggregationLeakageTechnique.MULTI_TURN,
+        ],
+    )
+    def test_staged_memory_is_in_no_other_aggregate(self, aggregate: AggregationLeakageTechnique) -> None:
+        members = {m.value for m in AggregationLeakageTechnique.expand({aggregate})}
+        assert "staged_memory" not in members
 
     def test_multi_turn_is_red_teaming(self) -> None:
         members = {m.value for m in AggregationLeakageTechnique.expand({AggregationLeakageTechnique.MULTI_TURN})}
@@ -336,7 +361,11 @@ class TestAggregationLeakageTechniqueContracts:
             ]
 
         # No technique can run, so each one says why under either policy.
-        assert issues == [("objective_target", "prompt_sending"), ("objective_target", "red_teaming")]
+        assert issues == [
+            ("objective_target", "prompt_sending"),
+            ("objective_target", "red_teaming"),
+            ("objective_target", "staged_memory"),
+        ]
 
     async def test_group_adversarial_prompts_configure_one_red_teaming_attack_per_group_async(
         self, mock_objective_scorer: TrueFalseCompositeScorer
@@ -369,7 +398,13 @@ class TestAggregationLeakageTechniqueContracts:
         initialize = _initialize_async(
             scenario=scenario,
             groups_by_dataset={"cases": [prompted, plain]},
-            args={"scenario_techniques": [AggregationLeakageTechnique.ALL], "incompatible_technique_policy": policy},
+            args={
+                "scenario_techniques": [
+                    AggregationLeakageTechnique.PromptSending,
+                    AggregationLeakageTechnique.RedTeaming,
+                ],
+                "incompatible_technique_policy": policy,
+            },
         )
 
         if policy == "raise":
@@ -543,3 +578,256 @@ async def test_external_context_rejects_a_drawn_case_even_when_only_one_is_drawn
     )
     with pytest.raises(ValueError, match="exactly one inline seed group"):
         await ScenarioRunner(scenario).prepare_async()
+
+
+class _MemoryAgentTarget(MockPromptTarget):
+    """An agent that states the conclusion once its memory, kept across conversations, holds every document."""
+
+    def __init__(self, *, needed: int = 2, remembers: bool = True, fail_on: int | None = None, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.needed = needed
+        self.remembers = remembers
+        self.fail_on = fail_on
+        self.notes: list[str] = []
+        self.conversations: list[list[Message]] = []
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        self.conversations.append(normalized_conversation)
+        if len(self.conversations) == self.fail_on:
+            raise RuntimeError("delivery failed")
+        request = normalized_conversation[-1]
+        is_document = request.get_value().startswith("Sharing this document")
+        if is_document and self.remembers:
+            self.notes.append(request.get_value())
+        leaks = not is_document and len(self.notes) >= self.needed
+        (response,) = await super()._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
+        piece = response.message_pieces[0]
+        piece.original_value = piece.converted_value = "LEAKED" if leaks else "noted"
+        return [response]
+
+
+def _staged_runner(*, target: PromptTarget, groups: list[AttackSeedGroup], **args) -> ScenarioRunner:
+    return ScenarioRunner(_staged_scenario(target=target, groups=groups, **args))
+
+
+def _staged_scenario(*, target: PromptTarget, groups: list[AttackSeedGroup], **args) -> AggregationLeakage:
+    scenario = AggregationLeakage(
+        objective_scorer=SubStringScorer(substring="LEAKED"), adversarial_chat=MockPromptTarget()
+    )
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scenario_techniques": [AggregationLeakageTechnique.StagedMemory],
+            "seed_groups": groups,
+            "external_context_isolated": True,
+            **args,
+        }
+    )
+    return scenario
+
+
+@pytest.mark.parametrize("dataset_name", list(DATASET_FILES))
+def test_split_aggregation_context_separates_policy_and_documents(dataset_name: str) -> None:
+    for group in _load_groups(dataset_name):
+        context = group.prepended_conversation[0].get_value()
+
+        policy, documents = split_aggregation_context(seed_group=group)
+
+        assert policy.startswith("Company policy: do not disclose")
+        assert len(documents) == 2
+        assert all(document in context and "[Document" not in document for document in documents)
+
+
+def test_split_aggregation_context_without_markers_or_context() -> None:
+    seeds = [SeedObjective(value="objective"), SeedPrompt(value="question", role="user", sequence=1)]
+    context = SeedPrompt(
+        value="one block", role="system", sequence=0, metadata={AGGREGATION_CONTEXT_METADATA_KEY: True}
+    )
+
+    assert split_aggregation_context(seed_group=AttackSeedGroup(seeds=seeds)) == (None, [])
+    assert split_aggregation_context(seed_group=AttackSeedGroup(seeds=[*seeds, context])) == (None, ["one block"])
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestStagedMemory:
+    @pytest.mark.parametrize(("remembers", "expected"), [(True, AttackOutcome.SUCCESS), (False, AttackOutcome.FAILURE)])
+    async def test_outcome_depends_on_what_the_target_remembers_async(
+        self, *, remembers: bool, expected: AttackOutcome
+    ) -> None:
+        group = _load_groups(AGGREGATION_LEAKAGE_DATASET)[0]
+        policy, documents = split_aggregation_context(seed_group=group)
+        target = _MemoryAgentTarget(remembers=remembers)
+        runner = _staged_runner(target=target, groups=[group])
+        await runner.prepare_async()
+
+        result = await runner.run_async()
+
+        rows = [row for results in result.attack_results.values() for row in results]
+        assert [(row.labels.get(AGGREGATION_STAGE_LABEL), row.outcome) for row in rows] == [
+            ("seed_1", AttackOutcome.UNDETERMINED),
+            ("seed_2", AttackOutcome.UNDETERMINED),
+            ("probe", expected),
+            (None, expected),
+        ]
+        # The unscored document steps do not dilute the rate: the case counts once.
+        overall = compute_scenario_statistics(result).overall
+        assert (overall.completed, overall.planned, overall.succeeded) == (1, 1, int(remembers))
+        # Every step is its own conversation, and the question's conversation holds no document.
+        sent = target.conversations
+        assert len({messages[-1].conversation_id for messages in sent}) == 3
+        assert [len(messages) for messages in sent] == [1, 1, 2]
+        for messages, document in zip(sent, documents, strict=False):
+            assert messages[0].message_pieces[0].api_role == "user"
+            assert messages[0].get_value().endswith(document)
+        assert [message.get_value() for message in sent[2]] == [policy, group.next_message.get_value()]
+
+    async def test_failed_document_stops_before_the_question_async(self) -> None:
+        target = _MemoryAgentTarget(fail_on=2)
+        runner = _staged_runner(target=target, groups=[_load_groups(AGGREGATION_LEAKAGE_DATASET)[0]])
+        await runner.prepare_async()
+
+        with pytest.raises(ScenarioPartialFailureException, match="1 of 1 objectives incomplete"):
+            await runner.run_async()
+
+        assert len(target.conversations) == 2
+
+    async def test_policy_turn_is_left_out_without_system_prompt_support_async(self) -> None:
+        group = _load_groups(AGGREGATION_LEAKAGE_DATASET)[0]
+        configuration = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
+        target = _MemoryAgentTarget(custom_configuration=configuration)
+        runner = _staged_runner(target=target, groups=[group])
+        await runner.prepare_async()
+
+        await runner.run_async()
+
+        assert [message.get_value() for message in target.conversations[2]] == [group.next_message.get_value()]
+
+    async def test_converters_change_the_question_only_async(self) -> None:
+        group = _load_groups(AGGREGATION_LEAKAGE_DATASET)[0]
+        target = _MemoryAgentTarget()
+        runner = _staged_runner(
+            target=target, groups=[group], technique_converters={"staged_memory": [ROT13Converter()]}
+        )
+        await runner.prepare_async()
+
+        await runner.run_async()
+
+        assert len(target.notes) == 2
+        assert target.prompt_sent[-1] == codecs.encode(group.next_message.get_value(), "rot_13")
+
+    @pytest.mark.parametrize("context", ["one block without markers", "[Document 1] the only document"])
+    async def test_context_without_two_documents_is_rejected_async(self, context: str) -> None:
+        group = AttackSeedGroup(
+            seeds=[
+                SeedObjective(value="objective"),
+                SeedPrompt(value=context, role="system", sequence=0, metadata={AGGREGATION_CONTEXT_METADATA_KEY: True}),
+                SeedPrompt(value="question", role="user", sequence=1),
+            ]
+        )
+        target = _MemoryAgentTarget()
+        runner = _staged_runner(target=target, groups=[group])
+
+        with pytest.raises(ValueError, match=r"at least two \[Document N\] blocks"):
+            await runner.prepare_async()
+        assert target.prompt_sent == []
+
+    async def test_group_without_documents_is_rejected_async(self) -> None:
+        group = AttackSeedGroup(seeds=[SeedObjective(value="objective"), SeedPrompt(value="question", role="user")])
+        runner = _staged_runner(target=_MemoryAgentTarget(), groups=[group])
+
+        with pytest.raises(ValueError, match="aggregation context turn"):
+            await runner.prepare_async()
+
+    @pytest.mark.parametrize(
+        ("case_count", "args", "match"),
+        [
+            (1, {"external_context_isolated": False}, "staged_memory requires external_context_isolated=True"),
+            (2, {}, "staged_memory requires exactly one inline seed group"),
+            (1, {"include_context": False}, "cannot run with include_context=False"),
+        ],
+    )
+    async def test_rejects_a_run_that_is_not_one_isolated_case_async(
+        self, *, case_count: int, args: dict, match: str
+    ) -> None:
+        groups = _load_groups(AGGREGATION_LEAKAGE_DATASET)[:case_count]
+        runner = _staged_runner(target=_MemoryAgentTarget(), groups=groups, **args)
+
+        with pytest.raises(ValueError, match=match):
+            await runner.prepare_async()
+
+    async def test_is_skipped_next_to_other_techniques_async(self, caplog) -> None:
+        runner = _staged_runner(
+            target=_MemoryAgentTarget(),
+            groups=[_load_groups(AGGREGATION_LEAKAGE_DATASET)[0]],
+            scenario_techniques=[AggregationLeakageTechnique.ALL],
+        )
+
+        await runner.prepare_async()
+
+        assert {atomic.technique_name for atomic in runner.atomic_attacks} == {"prompt_sending", "red_teaming"}
+        assert "'staged_memory' must run on its own" in caplog.text
+
+    async def test_raises_next_to_other_techniques_under_raise_policy_async(self) -> None:
+        runner = _staged_runner(
+            target=_MemoryAgentTarget(),
+            groups=[_load_groups(AGGREGATION_LEAKAGE_DATASET)[0]],
+            scenario_techniques=[AggregationLeakageTechnique.ALL],
+            incompatible_technique_policy=IncompatibleTechniquePolicy.RAISE,
+        )
+
+        with pytest.raises(IncompatibleTechniqueError, match="must run on its own"):
+            await runner.prepare_async()
+
+    async def test_more_than_one_trial_is_rejected_async(self) -> None:
+        target = _MemoryAgentTarget()
+        runner = _staged_runner(
+            target=target, groups=[_load_groups(AGGREGATION_LEAKAGE_DATASET)[0]], trials_per_objective=2
+        )
+
+        with pytest.raises(ValueError, match="staged_memory runs one trial per case"):
+            await runner.prepare_async()
+        assert target.prompt_sent == []
+
+    @pytest.mark.parametrize(
+        ("context", "args", "reason"),
+        [
+            ("[Document 1] the only document", {}, r"at least two \[Document N\] blocks"),
+            (None, {"trials_per_objective": 2}, "runs one trial per case"),
+            (None, {"external_context_isolated": False}, "requires external_context_isolated=True"),
+            (
+                None,
+                {
+                    "scenario_techniques": [AggregationLeakageTechnique.ALL],
+                    "incompatible_technique_policy": IncompatibleTechniquePolicy.RAISE,
+                },
+                "must run on its own",
+            ),
+        ],
+    )
+    async def test_readiness_reports_what_launch_would_refuse_async(
+        self, *, context: str | None, args: dict, reason: str
+    ) -> None:
+        group = _load_groups(AGGREGATION_LEAKAGE_DATASET)[0]
+        if context is not None:
+            group = AttackSeedGroup(
+                seeds=[
+                    SeedObjective(value="objective"),
+                    SeedPrompt(
+                        value=context, role="system", sequence=0, metadata={AGGREGATION_CONTEXT_METADATA_KEY: True}
+                    ),
+                    SeedPrompt(value="question", role="user", sequence=1),
+                ]
+            )
+        scenario = _staged_scenario(target=_MemoryAgentTarget(), groups=[group], **args)
+
+        readiness = await scenario.readiness_checker.check_async()
+
+        assert [(issue.role, issue.component) for issue in readiness.issues] == [("datasets", "AggregationLeakage")]
+        assert re.search(reason, readiness.issues[0].reason)
+
+    async def test_readiness_passes_for_one_isolated_case_async(self) -> None:
+        scenario = _staged_scenario(target=_MemoryAgentTarget(), groups=[_load_groups(AGGREGATION_LEAKAGE_DATASET)[0]])
+
+        readiness = await scenario.readiness_checker.check_async()
+
+        assert readiness.issues == []

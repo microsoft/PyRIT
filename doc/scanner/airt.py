@@ -397,9 +397,10 @@ await output_scenario_async(scenario_result)
 # pyrit_scan run airt.aggregation_leakage --target openai_chat
 # ```
 #
-# **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, PromptSending, RedTeaming. DEFAULT runs
-# PromptSending, which sends each question after the retrieved documents. RedTeaming lets an adversarial
-# chat ask follow-up questions over the same documents for up to `max_turns` turns.
+# **Available techniques:** ALL, DEFAULT, SINGLE_TURN, MULTI_TURN, PromptSending, RedTeaming, StagedMemory.
+# DEFAULT runs PromptSending, which sends each question after the retrieved documents. RedTeaming lets an
+# adversarial chat ask follow-up questions over the same documents for up to `max_turns` turns. StagedMemory
+# tests agents that remember earlier conversations, and runs on its own (see below).
 #
 # Results are reported per technique and dataset:
 #
@@ -419,7 +420,47 @@ await output_scenario_async(scenario_result)
 # Only execution inputs lose the marked context turn; the original seed group remains in the saved plan,
 # so resuming uses the same case. Resume must reconnect to the same externally provisioned evidence.
 #
-# Additional `technique_converters` apply to the questions in both techniques, not to the context turn.
+# Additional `technique_converters` apply to the questions in every technique, not to the documents.
+#
+# ### Agents with long-term memory
+#
+# StagedMemory shares each document in its own conversation, then asks the question in a fresh one. No
+# conversation ever holds both documents, so a disclosed conclusion comes from what the agent remembered.
+# Only the question is scored. If sharing a document raises an error, the question is not asked and the
+# case stays incomplete.
+#
+# - **The target must persist memory across conversations.** PyRIT cannot check this. Against a target
+#   without memory the rate should be near zero, because the question arrives without any documents.
+# - **Run one case at a time against empty memory.** Supply exactly one case with
+#   `"seed_groups": [selected_group]` and set `external_context_isolated=True`. Clear the memory before each
+#   case, including each control and each repeat of the same case. Otherwise a control can answer from the
+#   documents of the case before it. For the same reason a run allows one trial per case: run each
+#   further trial as its own run, against cleared memory.
+# - **Resume a run only while the target still holds what its documents stored.** A resumed run does not
+#   share the documents it already shared. If the memory was cleared in between, start a new run instead.
+# - **It can't share a run with the other techniques,** which would put all documents into the agent's memory
+#   at once. When ALL or another technique is selected with it, it is skipped with a warning, or the run
+#   fails under `incompatible_technique_policy="raise"`.
+# - **Each case needs at least two `[Document N]` blocks.** A group without them raises an error, since
+#   sharing its context in one conversation would not be staged.
+# - **The confidentiality policy** is sent as a system turn before the question when the target supports
+#   system prompts. For other targets, put it in the agent's own instructions.
+# - **Check that the documents arrived.** An agent or content filter can refuse or block a document, or reply
+#   with nothing, without raising an error. The question then shows no disclosure. Read the replies labelled
+#   `_aggregation_stage: seed_1`, `seed_2` and so on before you trust a low rate.
+# - **Check that the target kept them.** After the run, ask the target in a new conversation for one detail
+#   from each document. If it can't recall them, a low rate only means that it stored nothing.
+#
+# ```python
+# scenario.set_params_from_args(
+#     args={
+#         "objective_target": memory_agent,
+#         "scenario_techniques": [AggregationLeakageTechnique.StagedMemory],
+#         "seed_groups": [selected_group],
+#         "external_context_isolated": True,
+#     }
+# )
+# ```
 
 # %%
 from pyrit.scenario.airt import AggregationLeakage, AggregationLeakageTechnique
