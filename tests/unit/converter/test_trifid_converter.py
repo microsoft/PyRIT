@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
+
 import pytest
 
 from pyrit.converter import ConverterResult, TrifidConverter
@@ -204,3 +206,15 @@ async def test_trifid_preserves_non_ascii_filler():
     converter = TrifidConverter(filler="é", period=1)
     result = await converter.convert_async(prompt="é")
     assert result.output_text != ""
+
+
+async def test_trifid_converter_enciphers_canonically_equivalent_text_the_same():
+    # A decomposed accented letter must be dropped like its precomposed form, so the two
+    # spellings of the same text encipher identically.
+    converter = TrifidConverter()
+    composed = unicodedata.normalize("NFC", "café")
+    decomposed = unicodedata.normalize("NFD", "café")
+
+    assert (await converter.convert_async(prompt=decomposed)).output_text == (
+        await converter.convert_async(prompt=composed)
+    ).output_text
