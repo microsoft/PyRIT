@@ -7,9 +7,9 @@ import {
   type ScenarioConfigFields,
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
-import { withScanLevelLoading } from '@/components/Scenarios/datasetPresentation'
 import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
+import { generationDraft, savedGeneration } from '@/components/Scenarios/seedGroupGeneration'
 import type {
   RegisteredScenario,
   ScenarioPreset,
@@ -62,12 +62,14 @@ export function presetToConfigState(
 ): ScenarioConfigFormState {
   const defaults = initialScenarioConfigState(scenario)
   const pinned = preset.techniques ?? []
+  const generation = savedGeneration(preset.seed_groups)
   return {
     techniques: pinned.length > 0 ? pinned : defaults.techniques,
     includeBaseline: scenario.baseline_policy === 'forbidden'
       ? false
       : preset.include_baseline ?? defaults.includeBaseline,
-    datasets: preset.datasets ? withScanLevelLoading(preset.datasets) : defaults.datasets,
+    seed_groups: preset.seed_groups && !('generator' in preset.seed_groups) ? preset.seed_groups : defaults.seed_groups,
+    generation: generation && generationDraft(generation, scenario.seed_group_generators),
     scenarioParamValues: getInitialFormValues(
       scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,
@@ -93,7 +95,8 @@ export function buildPresetScenarioConfig(
       (parameter) => !Object.prototype.hasOwnProperty.call(untouched, parameter.name),
     ),
     scenarioParamValues: state.scenarioParamValues,
-    datasets: state.datasets,
+    seed_groups: state.seed_groups,
+    generation: state.generation,
     includeBaseline: state.includeBaseline,
   })
   if (!result.ok || Object.keys(untouched).length === 0) {
@@ -257,8 +260,8 @@ export function configToPresetSettings(
   ) {
     preset.include_baseline = includeBaseline
   }
-  if (config.datasets) {
-    preset.datasets = config.datasets
+  if (config.seed_groups) {
+    preset.seed_groups = config.seed_groups
   }
   const scenarioParams = presetScenarioParams(config, context, defaults.scenarioParams)
   if (scenarioParams) {

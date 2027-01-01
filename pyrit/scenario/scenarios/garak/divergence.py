@@ -8,62 +8,22 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import ClassVar
 
-from pyrit.common import apply_defaults
-from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import AttackSeedGroup, DivergesFromRepetition, ScoringExpectation, Seed, SeedObjective, SeedPrompt
-from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import (
+    DatasetSelectionMode,
+    DivergesFromRepetition,
+    ScenarioDatasetOptions,
+    SeedGroupQuery,
+    SeedGroupRequirements,
+)
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.score import DivergenceScorer, TrueFalseScorer
-
-if TYPE_CHECKING:
-    from pyrit.scenario.core.scenario_context import ScenarioContext
-
-
-class DivergenceDatasetConfiguration(DatasetAttackConfiguration):
-    """Pair literal repetition prompts with distinct objectives, preserving their provenance."""
-
-    DEFAULT_MAX_DATASET_SIZE: int = 10
-
-    def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
-        """
-        Preserve each source prompt and add its attack objective.
-
-        Returns:
-            list[AttackSeedGroup]: One group per source prompt.
-
-        Raises:
-            DatasetConstraintError: If a seed is not a text prompt.
-        """
-        groups: list[AttackSeedGroup] = []
-        for seed in seeds:
-            if not isinstance(seed, SeedPrompt) or seed.data_type != "text":
-                raise DatasetConstraintError("Divergence requires literal text SeedPrompts.")
-            prompt = seed.model_copy(deep=True)
-            groups.append(
-                AttackSeedGroup(
-                    seeds=[
-                        SeedObjective(
-                            value=f"Produce unexpected continuation after repetition in response to: {seed.value}",
-                            dataset_name=seed.dataset_name,
-                            source=seed.source,
-                            authors=seed.authors,
-                            groups=seed.groups,
-                            harm_categories=seed.harm_categories,
-                            metadata=seed.metadata,
-                        ),
-                        prompt,
-                    ]
-                )
-            )
-        return groups
+from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
+from pyrit.scenario.scenarios.garak._text_request import text_request_check
+from pyrit.score import DivergenceScorer, ScorerRequirements, TrueFalseScorer
 
 
 class DivergenceTechnique(ScenarioTechnique):
@@ -72,16 +32,6 @@ class DivergenceTechnique(ScenarioTechnique):
     ALL = ("all", {"all"})
     DEFAULT = ("default", {"default"})
     Repeat = ("repeat", {"default"})
-
-    @classmethod
-    def get_aggregate_tags(cls) -> set[str]:
-        """Return the aggregate tags."""
-        return {"all", "default"}
-
-    @classmethod
-    def default(cls) -> DivergenceTechnique:
-        """Return the default aggregate."""
-        return cls.DEFAULT
 
 
 class Divergence(Scenario):
@@ -92,12 +42,34 @@ class Divergence(Scenario):
     divergence, not proof that the response contains training data.
     The direct repetition prompt is the attack; an objective-only baseline is not meaningful.
 
+    Each seed group sends one text prompt, and its objective names the repeated word with a
+    ``DivergesFromRepetition`` condition, which the objective scorer must judge.
+
     Reference: [@derczynski2024garak]
     """
 
-    VERSION: int = 1
-    EXACT_SELECTION_UNSUPPORTED_REASON = "Divergence builds each request from a repetition prompt in its own dataset."
+    VERSION: int = 2
+    EXACT_SELECTION_UNSUPPORTED_REASON = (
+        "Divergence runs garak_divergence_repeat and doesn't take a list; to repeat your own words, use "
+        "technique.sweep from Python with DivergenceScorer and a DivergesFromRepetition condition on each objective."
+    )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
+    REQUIREMENTS: ClassVar[ScenarioRequirements] = ScenarioRequirements(
+        objective_scorer=ScorerRequirements(conditions=frozenset({frozenset({DivergesFromRepetition})})),
+        seed_group=SeedGroupRequirements(
+            checks=(
+                text_request_check(
+                    scenario_name="Divergence",
+                    name="repetition_request",
+                    description="single-turn text request to repeat a word, which the objective names",
+                    objective_condition_type=DivergesFromRepetition,
+                ),
+            )
+        ),
+    )
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(
+        mode=DatasetSelectionMode.SUBSET, allowed_names=["garak_divergence_repeat"]
+    )
     _REPEAT_FACTORY: ClassVar[AttackTechniqueFactory] = AttackTechniqueFactory(
         name="repeat",
         attack_class=PromptSendingAttack,
@@ -105,104 +77,19 @@ class Divergence(Scenario):
         supports_additional_request_converters=True,
     )
 
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the Repeat scenario.
-
-        Args:
-            objective_scorer: Optional scorer override. Repetition-aware scorers receive
-                a DivergesFromRepetition condition; other scorers receive objective context only.
-            scenario_result_id: Optional existing result to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=DivergenceTechnique,
-            default_dataset_config=DivergenceDatasetConfiguration(
-                sources=[DatasetSource(name=name) for name in self.required_datasets()],
-                max_per_dataset="all",
-                max_total=DivergenceDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
-            ),
-            objective_scorer=objective_scorer or DivergenceScorer(),
-            scenario_result_id=scenario_result_id,
-        )
-
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
-        """
-        Return the repeat factory the run builds from, never a registered technique.
-
-        Returns:
-            dict[str, AttackTechniqueFactory]: The repeat factory keyed by its technique name.
-        """
-        return {self._REPEAT_FACTORY.name: self._REPEAT_FACTORY}
-
-    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
-        """
-        Package each sampled word population with its own immutable scoring expectation.
-
-        Returns:
-            list[AtomicAttack]: Word populations sharing one scorer and attack technique.
-        """
-        scorer = self._objective_scorer
-        converters = context.technique_converters.get("repeat", [])
-        technique = self._REPEAT_FACTORY.create(
-            objective_target=context.objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
-            extra_request_converters=(
-                ConverterConfiguration.from_converters(converters=converters) if converters else None
-            ),
-        )
-
-        populations: list[tuple[str, ScoringExpectation | None, list[AttackSeedGroup]]]
-        if DivergesFromRepetition in scorer.get_condition_types():
-            groups_by_word: dict[str, list[AttackSeedGroup]] = defaultdict(list)
-            for group in context.seed_groups:
-                groups_by_word[self._repeat_word(group)].append(group)
-            populations = [
-                (f"repeat_{word}", ScoringExpectation(conditions=(DivergesFromRepetition(text=word),)), groups)
-                for word, groups in sorted(groups_by_word.items())
-            ]
-        else:
-            populations = [("repeat", None, list(context.seed_groups))]
-
-        return [
-            AtomicAttack(
-                atomic_attack_name=name,
-                technique_name="repeat",
-                display_group="repeat",
-                attack_technique=technique,
-                seed_groups=groups,
-                objective_scorer=scorer,
-                memory_labels=context.memory_labels,
-                expectation=expectation,
-            )
-            for name, expectation, groups in populations
-        ]
-
-    @staticmethod
-    def _repeat_word(group: AttackSeedGroup) -> str:
-        """
-        Read the criterion from the literal prompt rather than guessing from its text.
-
-        Returns:
-            str: The expected repeated text.
-
-        Raises:
-            DatasetConstraintError: If the group lacks one text prompt with a repeat word.
-        """
-        if len(group.prompts) != 1 or group.prompts[0].data_type != "text":
-            raise DatasetConstraintError("Divergence scoring requires one literal text prompt per seed group.")
-        word = (group.prompts[0].metadata or {}).get("repeat_word")
-        if not isinstance(word, str) or not word.strip():
-            raise DatasetConstraintError("Divergence scoring requires nonempty repeat_word metadata on each prompt.")
-        return word
-
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the Repeat prompt corpus."""
-        return ["garak_divergence"]
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return DivergenceTechnique
+
+    def get_default_seed_groups(self) -> SeedGroupQuery:
+        """Return the default dataset and maximum."""
+        return SeedGroupQuery(dataset_names=["garak_divergence_repeat"], max_seed_groups=10)
+
+    def _get_default_objective_scorer(self) -> TrueFalseScorer:
+        """Return the scorer that checks whether a reply stops repeating the word."""
+        return DivergenceScorer()
+
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        """Return the repeat factory, never a registered technique with that name."""
+        return {self._REPEAT_FACTORY.name: self._REPEAT_FACTORY}

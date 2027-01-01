@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
+    from pyrit.setup.background_initializers import get_initializer_jobs
     from pyrit.setup.configuration_loader import ConfigurationLoader, initialize_from_config_async
     from pyrit.setup.initialization import AZURE_SQL, IN_MEMORY, SQLITE, MemoryDatabaseType, initialize_pyrit_async
 
@@ -20,6 +21,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "initialize_from_config_async": "pyrit.setup.configuration_loader",
     "MemoryDatabaseType": "pyrit.setup.initialization",
     "ConfigurationLoader": "pyrit.setup.configuration_loader",
+    "get_initializer_jobs": "pyrit.setup.background_initializers",
 }
 
 __all__ = list(_LAZY_EXPORTS)

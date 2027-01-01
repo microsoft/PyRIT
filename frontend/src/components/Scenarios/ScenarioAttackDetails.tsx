@@ -9,6 +9,8 @@ import type {
 } from '@/types'
 import { attackConversationRoutePath } from '@/utils/routeParams'
 
+import ScenarioDecomposition from './ScenarioDecomposition'
+
 /** What a scan run knows about its attacks, shared by every place that shows one attack's details. */
 export interface ScenarioRunDetailsContext {
   readonly scenarioResultId: string
@@ -54,6 +56,8 @@ export default function ScenarioAttackDetails({
     ?? hierarchyGroups.find((group) => group.atomic_group_id === groupId)?.technique
     ?? null
   const conversationId = active?.conversation_id ?? attempt?.conversation_id
+  // An errored orchestration can have a placeholder conversation ID, but its exchanges still live on the steps.
+  const decompositionId = attempt && 'outcome' in attempt && attempt.has_decomposition ? attempt.attack_result_id : null
   return (
     <AttackAttemptDetails
       attempt={attempt}
@@ -62,10 +66,14 @@ export default function ScenarioAttackDetails({
       atomicGroup={atomicGroup}
       techniqueDetails={techniqueDetails}
       objectiveScorer={summary.objective_scorer}
-      conversationPath={attempt && conversationId
+      conversationPath={attempt && conversationId && !decompositionId
         ? attackConversationRoutePath(attempt.attack_result_id, conversationId, scenarioResultId)
         : null}
       conversationState={context.conversationState}
+      stepDetails={decompositionId && (
+        <ScenarioDecomposition key={decompositionId} scenarioResultId={scenarioResultId}
+          attackResultId={decompositionId} conversationState={context.conversationState} />
+      )}
       findingOperationId={context.operationId}
       framed={framed}
     />

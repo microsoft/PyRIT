@@ -20,7 +20,8 @@
 # When `initialize_pyrit_async` is called:
 # 1. Environment files are loaded (`.env`, `.env.local`)
 # 2. Memory database is configured
-# 3. Initializers execute in the order they are passed
+# 3. Initializers execute in the order they are passed, with any whose class sets `runs_last = True` after the others
+# 4. Initializers whose class sets `background = True`, such as LoadDatasets, start, and the call returns without waiting for them
 #
 # ## Creating an Initializer
 

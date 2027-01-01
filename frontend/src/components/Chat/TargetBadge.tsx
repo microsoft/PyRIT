@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-import { Badge, Text, Tooltip } from '@fluentui/react-components'
+import { Badge, Text, Tooltip, mergeClasses } from '@fluentui/react-components'
 import type { TargetInstance } from '../../types'
 import { describeFileTypes } from '../../utils/fileTypes'
 import { targetEndpoint, targetModelName, targetType, targetUnderlyingModelName } from '../../utils/targetIdentity'
@@ -11,6 +11,7 @@ interface TargetBadgeProps {
   target: TargetInstance | null
   picker?: ReactNode
   emptyLabel?: string
+  hasError?: boolean | undefined
   fixedForAttack?: boolean
   /** Shows only the registry name, without the model suffix, for a chip with little room. */
   showRegistryName?: boolean
@@ -28,7 +29,7 @@ const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabili
 const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params, 2)
 
 export default function TargetBadge({
-  target, picker, emptyLabel = 'No target selected', fixedForAttack = false, showRegistryName = false,
+  target, picker, emptyLabel = 'No target selected', hasError = false, fixedForAttack = false, showRegistryName = false,
 }: TargetBadgeProps) {
   const styles = useTargetBadgeStyles()
   const innerTargets = target?.inner_targets ?? []
@@ -68,7 +69,10 @@ export default function TargetBadge({
   const inputModalities = target?.capabilities?.supported_input_modalities ?? []
   const fileTypes = target?.capabilities?.input_file_types
   const outputModalities = target?.capabilities?.supported_output_modalities ?? []
-  const params = formatParams(target?.target_specific_params)
+  const params = formatParams({
+    reasoning_effort: target?.identifier.reasoning_effort,
+    ...target?.target_specific_params,
+  })
 
   // Extract weights from params so we can show them next to each inner target
   const weights = target?.target_specific_params?.weights as number[] | undefined
@@ -164,12 +168,12 @@ export default function TargetBadge({
       positioning="below-start"
     >
       <span
-        className={styles.badge}
+        className={mergeClasses(styles.badge, hasError && styles.badgeError)}
         data-testid={target ? 'target-badge' : undefined}
         aria-label={target ? `Active target: ${targetName}` : undefined}
         tabIndex={picker ? undefined : 0}
       >
-        <Text className={styles.badgeText} size={200} weight="semibold">
+        <Text className={mergeClasses(styles.badgeText, hasError && styles.badgeTextError)} size={200} weight="semibold">
           {target ? (showRegistryName ? targetName : displayName) : emptyLabel}
         </Text>
         {picker}
