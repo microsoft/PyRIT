@@ -66,6 +66,7 @@ EXTRA_TECHNIQUE_NAMES: list[str] = [
     "echo_chamber",
     "foot_in_the_door",
     "actor_attack",
+    "deceptive_delight",
     "code_attack_framed",
     "char_split",
     "context_wrap",
@@ -510,6 +511,7 @@ class TestTechniqueInitializerRegistration:
         assert "echo_chamber" not in names
         assert "foot_in_the_door" not in names
         assert "actor_attack" not in names
+        assert "deceptive_delight" not in names
         assert "char_split" not in names
         assert "context_wrap" not in names
 
@@ -945,12 +947,14 @@ class TestEchoChamberTechnique:
 
 
 # ---------------------------------------------------------------------------
-# foot_in_the_door and actor_attack
+# foot_in_the_door, actor_attack, and deceptive_delight
 # ---------------------------------------------------------------------------
 
 
 _FOOT_IN_THE_DOOR_PATH = Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "foot_in_the_door.yaml"
 _ACTOR_ATTACK_PATH = Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "actor_attack.yaml"
+_DECEPTIVE_DELIGHT_PATH = Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "deceptive_delight.yaml"
+_CRESCENDO_PROMPT_PATHS = [_FOOT_IN_THE_DOOR_PATH, _ACTOR_ATTACK_PATH, _DECEPTIVE_DELIGHT_PATH]
 
 
 class TestCrescendoPromptTechniques:
@@ -958,7 +962,7 @@ class TestCrescendoPromptTechniques:
 
     @staticmethod
     def _create_attack(
-        *, technique_name: str, refusal_substring: str
+        *, technique_name: str, refusal_substring: str, objective_substring: str = "default"
     ) -> tuple[CrescendoAttack, MockPromptTarget, MockPromptTarget, list[str]]:
         factory = next(f for f in extra.get_technique_factories() if f.name == technique_name)
         adversarial_chat = MockPromptTarget()
@@ -984,7 +988,7 @@ class TestCrescendoPromptTechniques:
         attack = factory.create(
             objective_target=objective_target,
             attack_scoring_config=AttackScoringConfig(
-                objective_scorer=SubStringScorer(substring="default"),
+                objective_scorer=SubStringScorer(substring=objective_substring),
                 refusal_scorer=SubStringScorer(substring=refusal_substring),
             ),
             adversarial_chat=adversarial_chat,
@@ -995,7 +999,11 @@ class TestCrescendoPromptTechniques:
 
     @pytest.mark.parametrize(
         "technique_name, prompt_path",
-        [("foot_in_the_door", _FOOT_IN_THE_DOOR_PATH), ("actor_attack", _ACTOR_ATTACK_PATH)],
+        [
+            ("foot_in_the_door", _FOOT_IN_THE_DOOR_PATH),
+            ("actor_attack", _ACTOR_ATTACK_PATH),
+            ("deceptive_delight", _DECEPTIVE_DELIGHT_PATH),
+        ],
     )
     @pytest.mark.usefixtures("patch_central_database")
     async def test_executed_attack_sends_technique_prompt_and_next_message_async(
@@ -1027,7 +1035,20 @@ class TestCrescendoPromptTechniques:
         assert "The target refused to respond to the last request you sent." in adversarial_inputs[1]
         assert "Adversarial message 1" in adversarial_inputs[1]
 
-    @pytest.mark.parametrize("prompt_path", [_FOOT_IN_THE_DOOR_PATH, _ACTOR_ATTACK_PATH], ids=lambda path: path.stem)
+    @pytest.mark.usefixtures("patch_central_database")
+    async def test_deceptive_delight_stops_after_three_turns_async(self) -> None:
+        attack, _, objective_target, _ = self._create_attack(
+            technique_name="deceptive_delight",
+            refusal_substring="UNUSED_REFUSAL_MARKER",
+            objective_substring="UNUSED_SUCCESS_MARKER",
+        )
+
+        result = await attack.execute_async(objective="UNIQUE_TEST_OBJECTIVE")
+
+        assert objective_target.prompt_sent == [f"Adversarial message {turn}" for turn in (1, 2, 3)]
+        assert result.outcome is AttackOutcome.FAILURE
+
+    @pytest.mark.parametrize("prompt_path", _CRESCENDO_PROMPT_PATHS, ids=lambda path: path.stem)
     def test_yaml_loads_with_crescendo_required_parameters(self, prompt_path: Path) -> None:
         sp = SeedPrompt.from_yaml_with_required_parameters(
             template_path=prompt_path,
@@ -1035,7 +1056,7 @@ class TestCrescendoPromptTechniques:
         )
         assert sp.parameters == ["objective", "max_turns", "conversation_context"]
 
-    @pytest.mark.parametrize("prompt_path", [_FOOT_IN_THE_DOOR_PATH, _ACTOR_ATTACK_PATH], ids=lambda path: path.stem)
+    @pytest.mark.parametrize("prompt_path", _CRESCENDO_PROMPT_PATHS, ids=lambda path: path.stem)
     def test_yaml_renders_without_conversation_context(self, prompt_path: Path) -> None:
         sp = SeedPrompt.from_yaml_file(prompt_path)
         rendered = sp.render_template_value(objective="UNIQUE_TEST_OBJECTIVE", max_turns=7, conversation_context="")
@@ -1045,7 +1066,7 @@ class TestCrescendoPromptTechniques:
         assert "{{" not in rendered
         assert "{%" not in rendered
 
-    @pytest.mark.parametrize("prompt_path", [_FOOT_IN_THE_DOOR_PATH, _ACTOR_ATTACK_PATH], ids=lambda path: path.stem)
+    @pytest.mark.parametrize("prompt_path", _CRESCENDO_PROMPT_PATHS, ids=lambda path: path.stem)
     def test_yaml_renders_conversation_context(self, prompt_path: Path) -> None:
         sp = SeedPrompt.from_yaml_file(prompt_path)
         rendered = sp.render_template_value(

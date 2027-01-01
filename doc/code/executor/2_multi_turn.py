@@ -126,6 +126,10 @@ await output_attack_async(result)
 # The `actor_attack` technique [@ren2025actorattack] is also in the `extra` group. Its adversarial prompt
 # asks a chain of questions about an actor linked to the objective, such as a person, book, or event,
 # then asks the target to put its own answers into the format the objective wants.
+#
+# The `deceptive_delight` technique [@paloalto2024deceptivedelight] is also in the `extra` group. Its
+# adversarial prompt asks for a narrative that connects the objective with two benign topics, then for
+# more details on each topic, then for more on the objective alone. It stops after three turns.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack

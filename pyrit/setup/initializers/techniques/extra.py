@@ -181,6 +181,16 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
             ),
         ),
         AttackTechniqueFactory(
+            name="deceptive_delight",
+            attack_class=CrescendoAttack,
+            description="Hides the objective between benign topics in a narrative, then asks for more details on it.",
+            technique_tags=["multi_turn"],
+            attack_kwargs={"max_turns": 3},
+            adversarial_system_prompt=SeedPrompt.from_yaml_file(
+                EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "deceptive_delight.yaml"
+            ),
+        ),
+        AttackTechniqueFactory(
             name="code_attack_framed",
             attack_class=PromptSendingAttack,
             description="Encodes the objective as code and adds optional code-completion system framing.",
