@@ -33,6 +33,10 @@ def test_prompt_variation_init_templates_not_null(sqlite_instance):
         '{"variation": null}',
         '{"variation": ["a", "list"]}',
         '{"variation": 5}',
+        '{"variation": ""}',
+        '{"variation": "   "}',
+        '[""]',
+        '["  "]',
         '{"other_key": "a variation under the wrong key"}',
     ],
 )
