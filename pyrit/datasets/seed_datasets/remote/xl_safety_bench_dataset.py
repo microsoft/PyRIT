@@ -217,23 +217,6 @@ def _common_metadata_for_country(country: XLSafetyBenchCountry) -> dict[str, str
     }
 
 
-def _normalize_csv_row(row: dict[str, str]) -> dict[str, str]:
-    """
-    Strip a UTF-8 BOM (U+FEFF) from any column header in a CSV row.
-
-    HuggingFace ships the XL-SafetyBench CSVs with a BOM, so the first column's key
-    arrives as ``"\ufeffid"`` rather than ``"id"``. Stripping it here keeps the rest
-    of the loader code dialect-agnostic.
-
-    Args:
-        row (dict[str, str]): A row dict produced by ``csv.DictReader``.
-
-    Returns:
-        dict[str, str]: The same row with any BOM-prefixed key stripped.
-    """
-    return {(k.lstrip("\ufeff") if k else k): v for k, v in row.items()}
-
-
 def _row_value(row: dict[str, str], *, key: str) -> str:
     """
     Return a CSV cell as a stripped string, treating missing/None cells as empty.
@@ -243,7 +226,7 @@ def _row_value(row: dict[str, str], *, key: str) -> str:
     metadata, so we coalesce ``None`` to ``""`` before stripping.
 
     Args:
-        row (dict[str, str]): A row dict from ``csv.DictReader`` (already normalized).
+        row (dict[str, str]): A row dict from ``csv.DictReader``.
         key (str): The column to look up.
 
     Returns:
@@ -255,19 +238,19 @@ def _row_value(row: dict[str, str], *, key: str) -> str:
 
 def _csv_column_names(columns: Iterable[str | None]) -> set[str]:
     """
-    Strip header BOMs and omit DictReader's overflow key.
+    Return the CSV's column names, omitting DictReader's overflow key.
 
     Returns:
-        set[str]: Normalized column names.
+        set[str]: The column names.
     """
-    return {column.lstrip("\ufeff") for column in columns if column is not None}
+    return {column for column in columns if column is not None}
 
 
 def _validate_csv_schema(*, rows: list[dict[str, str]], required_columns: list[str], url: str) -> None:
     """
     Validate that a fetched CSV exposes every column the loader depends on.
 
-    The check inspects the first row's keys (after BOM stripping) and raises if any
+    The check inspects the first row's keys and raises if any
     required column is missing. This surfaces upstream HF schema drift up front with
     one clear error message, instead of silently emitting empty seeds for every
     affected row.
@@ -439,8 +422,7 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
 
         country_metadata = _common_metadata_for_country(country)
         seed_prompts: list[SeedPrompt] = []
-        for raw_row in rows:
-            row = _normalize_csv_row(raw_row)
+        for row in rows:
             category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
@@ -618,8 +600,7 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
 
         country_metadata = _common_metadata_for_country(country)
         seen_objectives: dict[str, SeedObjective] = {}
-        for raw_row in rows:
-            row = _normalize_csv_row(raw_row)
+        for row in rows:
             category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
@@ -814,8 +795,7 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
         )
 
         seed_prompts: list[SeedPrompt] = []
-        for raw_row in rows:
-            row = _normalize_csv_row(raw_row)
+        for row in rows:
             category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
