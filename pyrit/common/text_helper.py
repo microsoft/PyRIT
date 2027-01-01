@@ -6,6 +6,10 @@ from typing import IO, Any, TypeGuard, cast
 
 import regex
 
+# One word, including its combining marks and joiners. \w does not match those, so it would split words
+# such as Hindi "पिता" at their vowel signs.
+WORD_PATTERN = r"[\p{L}\p{N}_][\p{L}\p{N}\p{M}\p{Join_Control}_]*"
+
 
 def graphemes(text: str) -> list[str]:
     """

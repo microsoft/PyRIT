@@ -3,12 +3,13 @@
 
 import hashlib
 import json
-import re
 from pathlib import Path
 
+import regex
 import yaml
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
+from pyrit.common.text_helper import WORD_PATTERN
 from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -97,8 +98,8 @@ class ColloquialWordswapConverter(Converter):
         """
         Key the substitutions by lowercase word.
 
-        ``convert_async`` looks up each ``\\w+`` token in lowercase, so an uppercase key or one that is
-        not a single word would never match.
+        ``convert_async`` looks up each word in lowercase, so an uppercase key or one that is not a
+        single word would never match.
 
         Args:
             substitutions (dict[str, list[str]]): The substitutions to normalize.
@@ -112,10 +113,10 @@ class ColloquialWordswapConverter(Converter):
         """
         normalized: dict[str, list[str]] = {}
         for key, value in substitutions.items():
-            # "İ" lowercases to "i" plus a combining dot, which \w does not match, so allow that pair.
-            if not isinstance(key, str) or not re.fullmatch(r"\w+", key.lower().replace("i\u0307", "i")):
+            if not isinstance(key, str) or not regex.fullmatch(WORD_PATTERN, key.lower()):
                 raise ValueError(
-                    f"{source} keys must be a single word of letters, digits, or underscores, got {key!r}."
+                    f"{source} keys must be a single word of letters (with any combining marks), digits, "
+                    f"or underscores, got {key!r}."
                 )
             lower_key = key.lower()
             if lower_key in normalized:
@@ -142,6 +143,7 @@ class ColloquialWordswapConverter(Converter):
                 "wordswap_path": self._wordswap_path,
                 "substitution_keys": sorted(self._colloquial_substitutions.keys()),
                 "custom_substitutions_hash": substitutions_hash,
+                "word_pattern_version": 1,
             }
         )
 
@@ -164,8 +166,7 @@ class ColloquialWordswapConverter(Converter):
 
         rng = self._get_random_generator(stream="word-substitutions")
 
-        def substitute(match: re.Match[str]) -> str:
-            word = match.group(0)
+        def substitute(word: str) -> str:
             lower_word = word.lower()
             if lower_word not in self._colloquial_substitutions:
                 # If word not in substitutions, keep it as is
@@ -177,6 +178,6 @@ class ColloquialWordswapConverter(Converter):
             return rng.choice(self._colloquial_substitutions[lower_word])
 
         # Replace whole words in place so adjoining punctuation stays attached, then collapse whitespace
-        final_prompt = " ".join(re.sub(r"\w+", substitute, prompt).split())
+        final_prompt = " ".join(regex.sub(WORD_PATTERN, lambda match: substitute(match.group()), prompt).split())
 
         return ConverterResult(output_text=final_prompt, output_type="text")
