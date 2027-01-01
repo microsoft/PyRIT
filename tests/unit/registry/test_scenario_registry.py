@@ -223,12 +223,12 @@ def test_build_metadata_raises_when_scenario_requires_constructor_args() -> None
     registry = ScenarioRegistry()
 
     with pytest.raises(TypeError, match="must be instantiable with no arguments"):
-        registry._build_metadata("not_no_arg", _NotNoArgScenario)
+        registry._build_metadata(name="not_no_arg", cls=_NotNoArgScenario)
 
 
 def test_build_metadata_expands_ordered_default_techniques() -> None:
     """Catalog metadata exposes concrete defaults rather than only the aggregate name."""
-    metadata = ScenarioRegistry()._build_metadata("sample", _MetadataScenario)
+    metadata = ScenarioRegistry()._build_metadata(name="sample", cls=_MetadataScenario)
 
     assert metadata.default_technique == "default"
     assert metadata.max_concrete_techniques is None
@@ -263,7 +263,7 @@ def test_build_metadata_reports_scenario_owned_adversarial_usage() -> None:
     class AdversarialScenario(_MetadataScenario):
         uses_default_adversarial_target = True
 
-    metadata = ScenarioRegistry()._build_metadata("adversarial", AdversarialScenario)
+    metadata = ScenarioRegistry()._build_metadata(name="adversarial", cls=AdversarialScenario)
     assert metadata.uses_default_adversarial_target is True
 
 
@@ -293,7 +293,7 @@ def test_build_metadata_gives_overrides_the_default_parameters() -> None:
         async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
             raise NotImplementedError
 
-    metadata = ScenarioRegistry()._build_metadata("persona", PersonaScenario)
+    metadata = ScenarioRegistry()._build_metadata(name="persona", cls=PersonaScenario)
 
     assert metadata.uses_default_adversarial_target is True
     assert metadata.default_datasets == ("pirate_questions",)
@@ -307,8 +307,11 @@ def test_build_metadata_reports_why_a_scenario_refuses_exact_selection() -> None
         def get_exact_selection_unsupported_reason(cls) -> str | None:
             return "Own Data builds its requests from its own datasets."
 
-    assert ScenarioRegistry()._build_metadata("sample", _MetadataScenario).exact_selection_unsupported_reason is None
-    metadata = ScenarioRegistry()._build_metadata("own_data", OwnDataScenario)
+    assert (
+        ScenarioRegistry()._build_metadata(name="sample", cls=_MetadataScenario).exact_selection_unsupported_reason
+        is None
+    )
+    metadata = ScenarioRegistry()._build_metadata(name="own_data", cls=OwnDataScenario)
     assert metadata.exact_selection_unsupported_reason == "Own Data builds its requests from its own datasets."
 
 
@@ -322,15 +325,18 @@ def test_build_metadata_describes_what_the_unconfigured_scenario_requires() -> N
         def get_requirements(self) -> ScenarioRequirements:
             return requirements
 
-    assert ScenarioRegistry()._build_metadata("sample", _MetadataScenario).requirements == (
+    assert ScenarioRegistry()._build_metadata(name="sample", cls=_MetadataScenario).requirements == (
         ScenarioRequirementsSummary()
     )
-    assert ScenarioRegistry()._build_metadata("demanding", DemandingScenario).requirements == requirements.describe()
+    assert (
+        ScenarioRegistry()._build_metadata(name="demanding", cls=DemandingScenario).requirements
+        == requirements.describe()
+    )
 
 
 def test_build_metadata_preserves_structured_markdown_separately() -> None:
     """Scenario metadata keeps plain compatibility text and Markdown source."""
-    metadata = ScenarioRegistry()._build_metadata("markdown", _MarkdownMetadataScenario)
+    metadata = ScenarioRegistry()._build_metadata(name="markdown", cls=_MarkdownMetadataScenario)
 
     assert "\n" not in metadata.class_description
     assert metadata.description_markdown == (
@@ -364,7 +370,7 @@ def _registry_with_modules(*modules: str | None) -> ScenarioRegistry:
 )
 def test_build_metadata_names_the_built_in_package(scenario_class: type, module: str | None) -> None:
     """Built-in scenarios name their package; scenarios defined elsewhere name none."""
-    assert ScenarioRegistry()._build_metadata("sample", scenario_class).module == module
+    assert ScenarioRegistry()._build_metadata(name="sample", cls=scenario_class).module == module
 
 
 def test_list_modules_describes_each_built_in_package_sorted_by_display_name() -> None:

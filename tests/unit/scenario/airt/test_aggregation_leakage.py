@@ -193,7 +193,7 @@ class TestAggregationLeakageInitialization:
             "_get_default_objective_scorer",
             side_effect=AssertionError("catalog discovery must not create a provider-backed scorer"),
         ):
-            metadata = ScenarioRegistry()._build_metadata("airt.aggregation_leakage", AggregationLeakage)
+            metadata = ScenarioRegistry()._build_metadata(name="airt.aggregation_leakage", cls=AggregationLeakage)
 
         assert metadata.default_objective_scorer_identifier is None
         assert metadata.uses_default_adversarial_target is True

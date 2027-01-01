@@ -1209,7 +1209,7 @@ class TestJailbreakTechniqueModel:
         assert available == {_PROMPT_SENDING, _JAILBREAK_SYSTEM_PROMPT, _JAILBREAK_MULTI_TURN}
 
     def test_registry_metadata_lists_only_scenario_deliveries(self):
-        metadata = ScenarioRegistry()._build_metadata("airt.jailbreak", Jailbreak)
+        metadata = ScenarioRegistry()._build_metadata(name="airt.jailbreak", cls=Jailbreak)
         assert set(metadata.all_techniques) == {_PROMPT_SENDING, _JAILBREAK_SYSTEM_PROMPT, _JAILBREAK_MULTI_TURN}
 
     def test_scenario_version_is_five(self):

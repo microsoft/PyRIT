@@ -110,13 +110,13 @@ class CoordinatedWidgetRegistry(WidgetRegistry):
         self.metadata_build_calls = 0
         super().__init__()
 
-    def _build_metadata(self, name: str, cls: type[object]) -> RegistryMetadata:
+    def _build_metadata(self, *, name: str, cls: type[object]) -> RegistryMetadata:
         self.metadata_build_calls += 1
         if self.metadata_build_calls == 1:
             self.metadata_started.set()
             if not self.metadata_release.wait(timeout=5):
                 raise TimeoutError("Metadata test release was not signaled.")
-        return super()._build_metadata(name, cls)
+        return super()._build_metadata(name=name, cls=cls)
 
 
 class SlowConstructingRegistry(WidgetRegistry):
