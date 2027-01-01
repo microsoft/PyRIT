@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import uuid
 import warnings
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -17,16 +18,20 @@ from pyrit.analytics import (
 from pyrit.analytics.result_analysis import (
     _objective_target_eval_hash_for,
 )
-from pyrit.memory import MemoryInterface
+from pyrit.memory import AttackResultEntry, MemoryInterface
 from pyrit.models import (
+    AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackSeedGroup,
     ComponentIdentifier,
     IdentifierFilter,
     IdentifierType,
     ObjectiveTargetEvaluationIdentifier,
     OutcomeStatistics,
+    SeedObjective,
+    SeedPrompt,
 )
 
 
@@ -233,20 +238,28 @@ def _make_attack_with_target(
     *,
     outcome: AttackOutcome = AttackOutcome.SUCCESS,
     timestamp: datetime | None = None,
+    seed_group: AttackSeedGroup | None = None,
+    attributed_seed_group_id: str | None = None,
 ) -> AttackResult:
     attack = ComponentIdentifier(
         class_name="PromptSendingAttack",
         class_module="pyrit.executor.attack.single_turn.prompt_sending",
         children={"objective_target": target},
     )
-    atomic = AtomicAttackIdentifier.build(attack_identifier=attack)
+    atomic = AtomicAttackIdentifier.build(attack_identifier=attack, seed_group=seed_group)
     return AttackResult(
         conversation_id="conv-1",
         objective="test objective",
-        atomic_attack_identifier=atomic,
+        # Memory stamps the technique hash on the results it loads.
+        atomic_attack_identifier=AtomicAttackIdentifier.from_component_identifier(atomic.with_eval_hash("tech-hash")),
         outcome=outcome,
         timestamp=timestamp or datetime.now(UTC),
+        attribution_data={"seed_group_id": attributed_seed_group_id} if attributed_seed_group_id else None,
     )
+
+
+def _make_seed_group(prompt: str) -> AttackSeedGroup:
+    return AttackSeedGroup(seeds=[SeedObjective(value="test objective"), SeedPrompt(value=prompt)])
 
 
 async def test_get_cached_results_for_technique_returns_matching():
@@ -288,6 +301,95 @@ async def test_get_cached_results_for_technique_filters_out_target_mismatches():
 
     assert len(results) == 1
     assert results[0].atomic_attack_identifier == _make_attack_with_target(target_match).atomic_attack_identifier
+
+
+async def test_get_cached_results_for_technique_matches_the_seed_group_that_ran():
+    """Same objective, different prompt: only the result that ran the requested group is returned."""
+    target = _make_target_component()
+    current, changed = _make_seed_group("current prompt"), _make_seed_group("changed prompt")
+    match = _make_attack_with_target(target, seed_group=current)
+    memory = MagicMock(spec=MemoryInterface)
+    memory.get_attack_results_async = AsyncMock(
+        return_value=[
+            _make_attack_with_target(target, seed_group=changed),
+            # A copy credited to the current group still ran the changed one.
+            _make_attack_with_target(target, seed_group=changed, attributed_seed_group_id=current.logical_id),
+            # Attribution alone does not show what ran.
+            _make_attack_with_target(target, attributed_seed_group_id=current.logical_id),
+            match,
+        ]
+    )
+
+    results = await get_cached_results_for_technique_async(
+        memory,
+        technique_eval_hash="tech-hash",
+        objective_target_eval_hash=ObjectiveTargetEvaluationIdentifier(target).eval_hash,
+        seed_group_ids={current.logical_id},
+    )
+
+    assert results == [match]
+
+
+async def test_get_cached_results_for_technique_returns_every_seed_group_by_default():
+    target = _make_target_component()
+    candidates = [_make_attack_with_target(target, seed_group=_make_seed_group(prompt)) for prompt in ("one", "two")]
+    memory = MagicMock(spec=MemoryInterface)
+    memory.get_attack_results_async = AsyncMock(return_value=candidates)
+
+    results = await get_cached_results_for_technique_async(
+        memory,
+        technique_eval_hash="tech-hash",
+        objective_target_eval_hash=ObjectiveTargetEvaluationIdentifier(target).eval_hash,
+    )
+
+    assert {id(result) for result in results} == {id(candidate) for candidate in candidates}
+
+
+async def test_get_cached_results_for_technique_skips_a_result_saved_under_older_hash_rules(
+    sqlite_instance: MemoryInterface,
+):
+    """An older version stored a high-effort chat's result under the hash of the same chat with no effort."""
+    objective_target = _make_target_component()
+
+    def technique(**params: str) -> AtomicAttackIdentifier:
+        chat = ComponentIdentifier(
+            class_name="OpenAIResponseTarget",
+            class_module="pyrit.prompt_target.openai.openai_response_target",
+            params={"model_name": "gpt-5", **params},
+        )
+        return AtomicAttackIdentifier.build(
+            attack_identifier=ComponentIdentifier(
+                class_name="RedTeamingAttack",
+                class_module="pyrit.executor.attack.multi_turn.red_teaming",
+                children={"objective_target": objective_target, "adversarial_chat": chat},
+            )
+        )
+
+    def saved(identifier: AtomicAttackIdentifier) -> AttackResult:
+        return AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective="test objective",
+            atomic_attack_identifier=identifier,
+            outcome=AttackOutcome.SUCCESS,
+        )
+
+    no_effort_hash = AtomicAttackEvaluationIdentifier(technique()).eval_hash
+    no_effort, high_effort = saved(technique()), saved(technique(reasoning_effort="high"))
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[no_effort, high_effort])
+    async with sqlite_instance._get_async_engine().begin() as connection:
+        await connection.execute(
+            AttackResultEntry.__table__.update()
+            .where(AttackResultEntry.id == uuid.UUID(high_effort.attack_result_id))
+            .values(atomic_attack_eval_hash=no_effort_hash)
+        )
+
+    results = await get_cached_results_for_technique_async(
+        sqlite_instance,
+        technique_eval_hash=no_effort_hash,
+        objective_target_eval_hash=ObjectiveTargetEvaluationIdentifier(objective_target).eval_hash,
+    )
+
+    assert [result.conversation_id for result in results] == [no_effort.conversation_id]
 
 
 async def test_get_cached_results_for_technique_returns_empty_when_no_candidates():

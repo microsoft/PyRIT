@@ -446,9 +446,8 @@ async def _persist_dataset_async(
             release_failed = True
     return DatasetUploadResponse(
         name=manifest.name,
-        selection_key=f"dataset:named:{manifest.name}",
         seed_pieces=len(seeds),
-        logical_examples=len({seed.prompt_group_id or seed.id for seed in seeds}),
+        seed_group_count=len({seed.prompt_group_id or seed.id for seed in seeds}),
         cleanup=DatasetDeletionResponse(
             deletion_id=upload_id,
             status="pending",
@@ -647,7 +646,6 @@ async def _persist_mutation_async(
         )
     return DatasetMutationResponse(
         name=manifest.name,
-        selection_key=f"dataset:named:{manifest.name}",
         **result,
         cleanup=cleanup_status,
         cleanup_location=f"/api/datasets/deletions/{upload_id}",

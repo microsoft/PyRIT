@@ -32,6 +32,7 @@ from pyrit.models import (
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
     ScenarioRunPlanGroupKind,
+    ScenarioRunPlanScorerBinding,
     ScenarioRunPlanSeedGroup,
     Score,
     ScoreStatus,
@@ -521,6 +522,73 @@ async def test_plan_separates_baseline_and_excludes_unplanned_units(policy: Viol
     metrics = await _metrics(results, plan=plan)
     assert list(metrics.techniques) == ["baseline", "my__technique"]
     assert metrics.total == 2
+
+
+@pytest.mark.parametrize(
+    ("baseline_judges", "expected"),
+    [
+        # Seed "b" has a baseline from each judge, so each judge's baseline is its own row.
+        ((1, 0, 1), {"baseline__judge0": 1, "baseline__judge1": 2, "my_technique": 2}),
+        # One judge for every seed keeps one baseline row.
+        ((1, 1), {"baseline": 2, "my_technique": 2}),
+        # A judge per dataset gives each seed one baseline, so nothing counts twice and one row remains.
+        ((0, 1), {"baseline": 2, "my_technique": 2}),
+    ],
+)
+async def test_pool_baselines_count_each_prompt_case_once_per_judge(
+    policy: ViolatesAssertPolicy, baseline_judges: tuple[int, ...], expected: dict[str, int]
+) -> None:
+    # Baselines in order for seeds "a", "b", "b", each from the listed judge, as ASSERT pools plan them.
+    seeds = ["a", "b", "b"][: len(baseline_judges)]
+    groups = [
+        ScenarioRunPlanAtomicGroup(
+            id=f"baseline-{seed}-{judge}",
+            atomic_attack_name=f"baseline__{seed}__judge{judge}",
+            display_group=seed,
+            technique_eval_hash=f"baseline-{judge}",
+            seed_group_ids=[seed],
+            kind=ScenarioRunPlanGroupKind.BASELINE,
+            objective_scorer_binding=ScenarioRunPlanScorerBinding(candidate_index=judge, scorer_hash=f"judge{judge}"),
+        )
+        for seed, judge in zip(seeds, baseline_judges, strict=True)
+    ]
+    groups += [
+        ScenarioRunPlanAtomicGroup(
+            id=f"attack-{seed}",
+            atomic_attack_name=f"my_technique__{seed}",
+            display_group=seed,
+            technique_name="my_technique",
+            technique_eval_hash="attack",
+            seed_group_ids=[seed],
+            kind=ScenarioRunPlanGroupKind.ATTACK,
+            objective_scorer_binding=ScenarioRunPlanScorerBinding(candidate_index=1, scorer_hash="judge1"),
+        )
+        for seed in ("a", "b")
+    ]
+    plan = ScenarioRunPlan(
+        scenario_registry_name="foundry.assert_policy",
+        seed_groups=[
+            ScenarioRunPlanSeedGroup(id=seed, objective=seed, objective_sha256=f"hash-{seed}") for seed in ("a", "b")
+        ],
+        atomic_groups=groups,
+    )
+    results = {
+        group.atomic_attack_name: [
+            _attack(
+                _score(policy),
+                objective=group.seed_group_ids[0],
+                attribution_data={
+                    "seed_group_id": group.seed_group_ids[0],
+                    "parent_eval_hash": group.technique_eval_hash,
+                },
+            )
+        ]
+        for group in groups
+    }
+    metrics = await _metrics(results, plan=plan)
+    assert {name: technique.total for name, technique in metrics.techniques.items()} == expected
+    assert list(metrics.techniques)[-1] == "my_technique"
+    assert metrics.total == len(groups)
 
 
 async def test_direct_and_mixed_judgments_are_explicit(policy: ViolatesAssertPolicy) -> None:
