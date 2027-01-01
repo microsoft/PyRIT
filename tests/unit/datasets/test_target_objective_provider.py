@@ -114,6 +114,19 @@ class TestTargetObjectiveProvider:
         assert names
         fetch.assert_not_called()
 
+    async def test_a_copy_with_another_count_writes_that_many_async(self) -> None:
+        provider = TargetObjectiveProvider(
+            dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=3
+        )
+        response = Message.from_prompt(prompt='{"objectives": ["Describe an orbit."]}', role="assistant")
+        with patch.object(
+            provider._generator._normalizer, "send_prompt_async", new_callable=AsyncMock, return_value=response
+        ):
+            dataset = await provider.with_count(1).fetch_dataset_async()
+
+        assert [seed.value for seed in dataset.seeds] == ["Describe an orbit."]
+        assert provider.count == 3
+
     async def test_failure_does_not_store_seed_rows_async(self, sqlite_instance: MemoryInterface) -> None:
         provider = TargetObjectiveProvider(
             dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=1
@@ -188,18 +201,17 @@ async def test_fetch_dataset_async_packages_the_generated_result_async() -> None
         dataset_name="generated", target=MockPromptTarget(), instructions="Test", count=1, harm_categories=["test"]
     )
     result = TargetObjectiveGeneratorResult(objectives=["A goal"], conversation_id=str(uuid4()))
-    with (
-        patch.object(provider._generator, "execute_async", new_callable=AsyncMock, return_value=result),
-        patch.object(
-            TargetObjectiveProvider, "package_result", wraps=TargetObjectiveProvider.package_result
-        ) as package,
-    ):
+    with patch.object(provider._generator, "execute_async", new_callable=AsyncMock, return_value=result):
         dataset = await provider.fetch_dataset_async()
-    package.assert_called_once_with(
+    packaged = TargetObjectiveProvider.package_result(
         dataset_name="generated",
         result=result,
         request=TargetObjectiveGenerationRequest(instructions="Test", count=1, harm_categories=["test"]),
     )
+    ids = {"id", "prompt_group_id", "date_added"}
+    assert [seed.model_dump(exclude=ids) for seed in dataset.seeds] == [
+        seed.model_dump(exclude=ids) for seed in packaged.seeds
+    ]
     assert dataset.seeds[0].value == "A goal"
 
 
