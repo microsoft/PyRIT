@@ -3,21 +3,30 @@
 
 import os
 import tempfile
+import threading
 from collections.abc import Sequence
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import String, event, select
+from sqlalchemy import String, event, select, text
 from sqlalchemy.dialects import mssql, sqlite
 from sqlalchemy.exc import SQLAlchemyError
 
 from pyrit.memory import MemoryInterface, SeedEntry
-from pyrit.models import AnswerMatches, MessagePiece, SeedDataset, SeedGroup, SeedObjective, SeedPrompt
+from pyrit.models import (
+    AnswerMatches,
+    MessagePiece,
+    SeedDataset,
+    SeedGroup,
+    SeedObjective,
+    SeedPrompt,
+    SeedSimulatedConversation,
+)
 
 
 @pytest.mark.parametrize("replace", [False, True])
@@ -86,6 +95,100 @@ async def test_prepared_media_keeps_the_validated_path_hash_and_metadata_async(
     assert await asyncio.to_thread(Path(stored.value).read_bytes) == content
     assert source.value == str(path) and source.value_sha256 is None
     assert not source.metadata.get("format")
+
+
+@pytest.mark.parametrize("replace", [False, True])
+async def test_large_dataset_is_saved_in_one_transaction_with_many_rows_per_statement_async(
+    *, sqlite_instance: MemoryInterface, replace: bool
+) -> None:
+    """Every row in its own statement keeps SQLite locked until other writers time out."""
+    seeds = [SeedPrompt(value=f"package-{index}", data_type="text", dataset_name="large") for index in range(2500)]
+    statements: list[str] = []
+    async with await sqlite_instance.get_session_async() as session:
+        connection = await (await session.connection()).get_raw_connection()
+        await connection.driver_connection.set_trace_callback(statements.append)
+    if replace:
+        await sqlite_instance.replace_seeds_for_dataset_async(dataset_name="large", seeds=seeds, added_by="test")
+    else:
+        await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="test")
+
+    # SQLite reports each statement it runs, so one per row would be 2,500.
+    inserts = [index for index, statement in enumerate(statements) if statement.startswith("INSERT INTO")]
+    assert 1 <= len(inserts) <= 10
+    assert "COMMIT" not in statements[inserts[0] : inserts[-1]]
+    stored = await sqlite_instance.get_seeds_async(dataset_name="large")
+    assert {seed.value for seed in stored} == {seed.value for seed in seeds}
+
+
+async def test_seeds_are_saved_through_the_insert_that_other_backends_inherit_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """Azure SQL uses the base insert, which attaches the rows to a session that the save commits and closes."""
+    first = SeedPrompt(value="package", data_type="text", dataset_name="first")
+
+    def base_insert(**kwargs: Any) -> None:
+        MemoryInterface._insert_seed_entries(sqlite_instance, **kwargs)
+
+    with patch.object(sqlite_instance, "_insert_seed_entries", side_effect=base_insert) as insert:
+        await sqlite_instance.add_seeds_to_memory_async(seeds=[first], added_by="test")
+        copy = first.model_copy(update={"dataset_name": "second"})
+        await sqlite_instance.add_seeds_to_memory_async(seeds=[copy], added_by="test")
+
+    assert insert.call_count == 2
+    [stored] = await sqlite_instance.get_seeds_async(dataset_name="second")
+    assert (copy.id, copy.prompt_group_id) == (stored.id, stored.prompt_group_id)
+    assert copy.id != first.id
+
+
+async def test_seed_rows_are_built_off_the_event_loop_async(sqlite_instance: MemoryInterface) -> None:
+    """Building the rows of a large dataset on the event loop freezes everything else the server does."""
+    threads: set[int] = set()
+
+    def record(seed: SeedPrompt) -> str:
+        threads.add(threading.get_ident())
+        return seed.value
+
+    with patch.object(sqlite_instance, "_seed_standalone_key", side_effect=record):
+        await sqlite_instance.add_seeds_to_memory_async(
+            seeds=[SeedPrompt(value="package", data_type="text", dataset_name="large")], added_by="test"
+        )
+    assert threads and threading.get_ident() not in threads
+
+
+async def test_saved_seed_rows_match_rows_added_through_the_session_async(sqlite_instance: MemoryInterface) -> None:
+    seeds = [
+        SeedPrompt(value="plain", data_type="text", dataset_name="rows"),
+        SeedPrompt(
+            value="Say {{ word }}",
+            data_type="text",
+            dataset_name="rows",
+            name="full",
+            harm_categories=[],
+            authors=["A", "B"],
+            groups=["G"],
+            source="source",
+            description="description",
+            metadata={"key": 1},
+            parameters=["word"],
+            prompt_group_id=uuid4(),
+            sequence=2,
+            role="user",
+        ),
+        SeedObjective(value="objective", dataset_name="rows", conditions=[AnswerMatches(correct_answer="Paris")]),
+        SeedSimulatedConversation(
+            dataset_name="rows", sequence=1, adversarial_chat_system_prompt=SeedPrompt(value="Write a history.")
+        ),
+    ]
+    columns = ", ".join(f'"{column.name}"' for column in SeedEntry.__table__.columns if column.name != "id")
+    query = text(f'SELECT {columns} FROM "SeedPromptEntries" ORDER BY value')
+    await sqlite_instance.add_seeds_to_memory_async(seeds=seeds, added_by="test")
+    async with await sqlite_instance.get_session_async() as session:
+        saved = (await session.execute(query)).all()
+        await session.run_sync(lambda sync_session: sync_session.query(SeedEntry).delete())
+        session.add_all(SeedEntry(entry=seed) for seed in seeds)
+        await session.flush()
+        assert (await session.execute(query)).all() == saved
+    assert len(saved) == len(seeds)
 
 
 async def test_replacement_rejects_invalid_group_without_deleting_old_rows_async(

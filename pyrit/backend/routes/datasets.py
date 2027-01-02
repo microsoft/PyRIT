@@ -23,11 +23,13 @@ from pyrit.backend.models.common import (
     MAX_ITEMS,
     MAX_LABEL_VALUE_LENGTH,
     CursorStr,
+    IdentifierStr,
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
     DatasetLoadRequest,
     DatasetMutationResponse,
+    DatasetsDifferingFromPackagedResponse,
     DatasetUploadResponse,
     SeedGroupDetailResponse,
     SeedGroupListResponse,
@@ -215,6 +217,21 @@ async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
         DatasetInfo: The dataset with its stored facts.
     """
     return await get_dataset_service().load_dataset_async(dataset_name=request.dataset_name, reload=request.reload)
+
+
+@router.get("/differing-from-packaged", response_model=DatasetsDifferingFromPackagedResponse)
+async def get_dataset_names_differing_from_packaged_async(
+    name: list[IdentifierStr] = Query(..., max_length=MAX_ITEMS, description="Dataset names to check"),
+) -> DatasetsDifferingFromPackagedResponse:
+    """
+    Check which of the named stored datasets differ from the version this PyRIT build installs.
+
+    Reloading a dataset (``POST /api/datasets/load`` with ``reload``) replaces its stored copy with that version.
+
+    Returns:
+        DatasetsDifferingFromPackagedResponse: The named datasets whose stored copy differs.
+    """
+    return await get_dataset_service().get_dataset_names_differing_from_packaged_async(dataset_names=name)
 
 
 @router.get(

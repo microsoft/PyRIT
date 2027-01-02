@@ -7,13 +7,14 @@ import abc
 import asyncio
 import base64
 import hashlib
+import re
 import tempfile
 import uuid
 import wave
 from mimetypes import guess_type
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiofiles
 
@@ -57,6 +58,39 @@ def _validate_category(category: object) -> None:
         raise ValueError(
             f"The 'category' argument is mandatory and must be one of the following: {get_args(AllowedCategories)}."
         )
+
+
+def _resolve_local_path(path: Path) -> Path:
+    """
+    Resolve a local path for containment checks.
+
+    Returns:
+        Path: The resolved path without the Windows extended-length prefix.
+    """
+    resolved = path.resolve()
+    # Concurrent directory creation can leave the extended prefix on only one of the two paths.
+    if not resolved.drive.startswith("\\\\?\\"):
+        return resolved
+    name = str(resolved).removeprefix("\\\\?\\")
+    return Path("\\\\" + name.removeprefix("UNC\\") if name.startswith("UNC\\") else name)
+
+
+def _validate_file_name(*, file_name: str | None, extension: str) -> None:
+    """
+    Require a single portable filename, regardless of the host or storage backend.
+
+    Raises:
+        ValueError: If the name or extension is not a safe file component.
+    """
+    for part in (file_name, extension):
+        if part is not None and (not part or part.endswith((" ", ".")) or re.search(r'[<>:"/\\|?*\x00-\x1f]', part)):
+            raise ValueError("Expected a single file name and extension without path or reserved characters.")
+
+    # Windows device names are reserved even when followed by an extension.
+    if file_name and re.fullmatch(
+        r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", file_name.partition(".")[0].rstrip().upper()
+    ):
+        raise ValueError("A reserved device name cannot be used as a file name.")
 
 
 def data_serializer_factory(
@@ -354,7 +388,7 @@ class DataTypeSerializer(abc.ABC):
         Generate or retrieve a unique filename for the data file.
 
         Args:
-            file_name (str | None): Optional file name override.
+            file_name (str | None): Single file name, optionally including the extension. Defaults to a UUID.
 
         Returns:
             Path | str: Full storage path for the generated data file.
@@ -362,39 +396,57 @@ class DataTypeSerializer(abc.ABC):
         Raises:
             TypeError: If the serializer is not configured for on-disk data.
             RuntimeError: If required data subdirectory information is missing.
+            ValueError: If the name or extension is unsafe or a local path leaves its storage directory.
 
         """
-        if self._file_path:
-            return self._file_path
-
         if not self.data_on_disk():
             raise TypeError("Data is not stored on disk")
 
         if not self.data_sub_directory:
             raise RuntimeError("Data sub directory not set")
 
+        _validate_file_name(file_name=file_name, extension=self.file_extension)
         if self._memory.results_path:
             results_path = str(self._memory.results_path)
         else:
             from pyrit.common.path import DB_DATA_PATH
 
             results_path = str(DB_DATA_PATH)
-        file_name = file_name if file_name else str(uuid.uuid4())
-        file_suffix = Path(file_name).suffix
-        if file_suffix.casefold() == f".{self.file_extension}".casefold():
-            file_name = file_name[: -len(file_suffix)]
+        path = self._file_path
+        if path is None:
+            file_name = file_name or str(uuid.uuid4())
+            file_suffix = Path(file_name).suffix
+            if file_suffix.casefold() == f".{self.file_extension}".casefold():
+                file_name = file_name[: -len(file_suffix)]
+            filename = f"{file_name}.{self.file_extension}"
+            if self._is_azure_storage_url(results_path):
+                path = f"{results_path}{self.data_sub_directory}/{quote(filename, safe='')}"
+            else:
+                path = Path(results_path + self.data_sub_directory, filename)
 
-        if self._is_azure_storage_url(results_path):
-            full_data_directory_path = results_path + self.data_sub_directory
-            self._file_path = full_data_directory_path + f"/{file_name}.{self.file_extension}"
-        else:
-            full_data_directory_path = results_path + self.data_sub_directory
-            if self._memory.results_storage_io is None:
-                raise RuntimeError("self._memory.results_storage_io is not initialized")
-            await self._memory.results_storage_io.create_directory_if_not_exists_async(Path(full_data_directory_path))
-            self._file_path = Path(full_data_directory_path, f"{file_name}.{self.file_extension}")
+        if isinstance(path, Path):
+            # Recheck reservations: a link may have changed since the cache lookup.
+            await asyncio.to_thread(self._validate_local_path, results_path=results_path, path=path)
+            if self._file_path is None:
+                storage = self._memory.results_storage_io
+                if storage is None:
+                    raise RuntimeError("self._memory.results_storage_io is not initialized")
+                await storage.create_directory_if_not_exists_async(path.parent)
 
-        return self._file_path
+        self._file_path = path
+        return path
+
+    def _validate_local_path(self, *, results_path: str, path: Path) -> None:
+        """
+        Resolve only the trusted root when defining the intended category and media directory.
+
+        Raises:
+            ValueError: If a file or directory link redirects the path outside that directory.
+        """
+        root = _resolve_local_path(Path(results_path))
+        directory = root / self.data_sub_directory.lstrip("/")
+        if not directory.is_relative_to(root) or _resolve_local_path(path).parent != directory:
+            raise ValueError("The file must resolve inside its results storage directory.")
 
     @staticmethod
     def get_extension(file_path: str) -> str | None:

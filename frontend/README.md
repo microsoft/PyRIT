@@ -431,14 +431,11 @@ cannot collide with presets saved by earlier attempts.
 
 The journeys cover keyboard preset creation, scenario and target selection,
 dataset search and limit editing, saved-preset reloads, estimates without a
-target, target-required launch, inherited and per-source caps, and the persisted
-launch configuration. Configured budgets
+target, target-required launch, and the persisted launch configuration. Configured budgets
 remain approximate, not selected population counts. An unlimited configuration
 is genuinely unavailable before initialization; the production benchmark's
 cached-results policy supplies the tested conditional range. Exact counts are
 checked only on the initialized run plan.
-An additional real-handler launch removes the combined cap and verifies source
-overrides and the inherited per-dataset cap against locally delivered objectives.
 
 Loading and error evidence uses explicitly labeled, one-shot backend holds and
 failures. Dataset checking has a visible status outside the table's responsive
@@ -524,7 +521,7 @@ UI state stays retained until you explicitly reload; failed mutations are not re
 
 Wheel/sdist builds prepare matching bundled assets automatically. A standalone
 `npm run build` is a local build, not approval to publish dirty sources. See the
-[release gate](../doc/contributing/10_release_process.md#coordinated-api-release-gate).
+[compatibility rules](../pyrit/backend/README.md#strict-lockstep-compatibility).
 
 The backend uses `pyrit_backend` CLI which supports initializers:
 

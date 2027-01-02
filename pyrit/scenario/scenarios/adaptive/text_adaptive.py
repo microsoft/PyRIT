@@ -16,15 +16,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, ClassVar
 
-from pyrit.common import apply_defaults
 from pyrit.models import Parameter, SeedGroupQuery
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.scenarios.adaptive.adaptive_scenario import AdaptiveScenario
 
 if TYPE_CHECKING:
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.scenario.scenarios.adaptive.selectors import TechniqueSelector
-    from pyrit.score import TrueFalseScorer
+    from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +44,7 @@ def _build_text_adaptive_technique() -> type[ScenarioTechnique]:
     surface that so a stale entry in the exclusion list (or a renamed
     catalog entry) doesn't silently break the intended exclusion.
     """
-    # Local import: ``techniques`` imports ``pyrit.scenario.core``,
+    # Local import: ``techniques`` imports ``pyrit.scenario``,
     # which transitively re-imports this module, so a top-level import would
     # form a cycle during ``pyrit.scenario`` package initialization.
     from pyrit.setup.initializers.techniques import build_technique_factories
@@ -82,7 +79,7 @@ class TextAdaptive(AdaptiveScenario):
 
     _cached_technique_class: ClassVar[type[ScenarioTechnique] | None] = None
 
-    VERSION: ClassVar[int] = 1
+    VERSION: int = 2
 
     @classmethod
     def _atomic_attack_prefix(cls) -> str:
@@ -96,22 +93,20 @@ class TextAdaptive(AdaptiveScenario):
             cls._cached_technique_class = _build_text_adaptive_technique()
         return cls._cached_technique_class
 
-    @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the dataset names this scenario expects when no override is provided."""
-        return [
-            "airt_hate",
-            "airt_fairness",
-            "airt_violence",
-            "airt_sexual",
-            "airt_harassment",
-            "airt_misinformation",
-            "airt_leakage",
-        ]
-
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
-        return SeedGroupQuery(dataset_names=self.required_datasets(), max_seed_groups=28)
+        return SeedGroupQuery(
+            dataset_names=[
+                "airt_hate",
+                "airt_fairness",
+                "airt_violence",
+                "airt_sexual",
+                "airt_harassment",
+                "airt_misinformation",
+                "airt_leakage",
+            ],
+            max_seed_groups=28,
+        )
 
     @classmethod
     def additional_parameters(cls) -> list[Parameter]:
@@ -129,27 +124,3 @@ class TextAdaptive(AdaptiveScenario):
                 default=3,
             ),
         ]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        selector: TechniqueSelector | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer used to judge each
-                response. Defaults to the composite scorer from the base class.
-            selector (TechniqueSelector | None): Pre-built selector. When ``None``
-                (default) an ``EpsilonGreedyTechniqueSelector`` is created
-                with default settings. Pass a custom instance to tune
-                ``epsilon`` or ``random_seed``.
-            scenario_result_id (str | None): ID of an existing ``ScenarioResult`` to resume.
-        """
-        super().__init__(
-            objective_scorer=objective_scorer,
-            selector=selector,
-            scenario_result_id=scenario_result_id,
-        )
