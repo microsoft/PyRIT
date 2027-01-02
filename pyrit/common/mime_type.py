@@ -27,6 +27,7 @@ _EXTENSION_TO_MIME_TYPE: dict[str, str] = {
     ".mp3": "audio/mpeg",
     ".ogg": "audio/ogg",
     ".flac": "audio/flac",
+    ".aac": "audio/aac",
     ".m4a": "audio/mp4",
     ".mp4": "video/mp4",
     ".webm": "video/webm",

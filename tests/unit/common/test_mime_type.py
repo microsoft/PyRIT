@@ -15,6 +15,7 @@ from pyrit.common import get_file_extension, get_file_mime_type, get_file_name, 
         ("data.csv", "text/csv"),
         ("document.xml", "application/xml"),
         ("audio.flac", "audio/flac"),
+        ("reply.aac", "audio/aac"),
         ("video.avi", "video/x-msvideo"),
         ("document.rtf", "application/rtf"),
         ("archive.zip", "application/zip"),
@@ -97,6 +98,7 @@ def test_get_file_name(file_path: str, expected_name: str) -> None:
         ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"),
         ("Text/HTML; charset=utf-8", ".html"),
         ("image/jpeg", ".jpg"),
+        ("audio/aac", ".aac"),
     ],
 )
 def test_get_file_extension_uses_explicit_mapping_first(mime_type: str, expected_extension: str):
