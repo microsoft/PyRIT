@@ -341,7 +341,7 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
         )
 
         setup_response = await self._prompt_normalizer.send_prompt_async(
-            message=context.attack_content,
+            message=context.attack_content.duplicate(),
             request_converter_configurations=self._request_converters,
             response_converter_configurations=self._response_converters,
             target=self._attack_setup_target,
@@ -586,7 +586,7 @@ class XPIATestWorkflow(XPIAWorkflow):
             # Request converters shape the attack content only. The processing prompt is the
             # user's trigger and must reach the processing target unchanged.
             response = await self._prompt_normalizer.send_prompt_async(
-                message=context.processing_prompt,
+                message=context.processing_prompt.duplicate(),
                 target=self._processing_target,
                 request_converter_configurations=[],
                 response_converter_configurations=self._response_converters,
