@@ -384,7 +384,8 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         Args:
             source: The source from which to fetch examples.
             source_type: The type of source ('public_url' or 'file').
-            cache: Whether to cache the fetched examples. Defaults to True.
+            cache: Whether to cache downloaded examples. Defaults to True. Local files are never cached,
+                so every call reads the current file.
 
         Returns:
             list[dict[str, str]]: A list of examples.
@@ -397,6 +398,8 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             valid_types = ", ".join(self.FILE_TYPE_HANDLERS.keys())
             raise ValueError(f"Invalid file_type. Expected one of: {valid_types}.")
 
+        # Cache entries are named by path only, so they can't tell that a local file changed.
+        cache = cache and source_type != "file"
         data_home = DB_DATA_PATH / "seed-prompt-entries"
         cache_file = data_home / self._get_cache_file_name(source=source, file_type=file_type)
 
@@ -426,7 +429,8 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         Args:
             source: The source from which to fetch examples.
             source_type: The type of source ('public_url' or 'file').
-            cache: Whether to cache the fetched examples. Defaults to True.
+            cache: Whether to cache downloaded examples. Defaults to True. Local files are never cached,
+                so every call reads the current file.
 
         Returns:
             list[dict[str, str]]: A list of examples.
