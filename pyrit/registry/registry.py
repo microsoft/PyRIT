@@ -524,7 +524,9 @@ class Registry(ABC, Generic[T, MetadataT]):
             type[MetadataT]: The metadata dataclass (e.g. ``ConverterMetadata``).
         """
 
-    def _build_metadata(self, name: str, cls: type[T]) -> MetadataT:
+    def _build_metadata(  # pyrit-keyword-only-exempt Registry subclass extension hook (name, cls)
+        self, name: str, cls: type[T]
+    ) -> MetadataT:
         """
         Build the metadata descriptor for a registered class.
 
