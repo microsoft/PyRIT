@@ -133,3 +133,11 @@ def test_text_image_converter_input_supported():
     converter = AddTextImageConverter(text_to_add="Sample text")
     assert converter.input_supported("image_path") is True
     assert converter.input_supported("text") is False
+
+
+@pytest.mark.parametrize("size", [(8, 8), (12, 12)])
+def test_add_text_image_converter_rejects_bounding_box_without_room(size):
+    converter = AddTextImageConverter(text_to_add="Sample text")
+    image = Image.new("RGB", size, color=(255, 255, 255))
+    with pytest.raises(ValueError, match="must have positive width and height"):
+        converter._add_text_to_image(image)

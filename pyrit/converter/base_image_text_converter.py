@@ -89,6 +89,24 @@ class _BaseImageTextConverter(Converter):
             self._font_size_max = font_size
             self._auto_font_size = False
 
+    @staticmethod
+    def _validate_bounding_box(*, bounding_box: tuple[int, int, int, int], image_size: tuple[int, int]) -> None:
+        """
+        Reject a bounding box that leaves no width or height to draw text in.
+
+        Args:
+            bounding_box (tuple[int, int, int, int]): The (x1, y1, x2, y2) region.
+            image_size (tuple[int, int]): The (width, height) of the image.
+
+        Raises:
+            ValueError: If the box has a non-positive width or height.
+        """
+        x1, y1, x2, y2 = bounding_box
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError(
+                f"Bounding box {bounding_box} must have positive width and height for an image of size {image_size}"
+            )
+
     def _load_font_at_size(self, size: int) -> FreeTypeFont:
         """
         Load the configured font at a specific size.

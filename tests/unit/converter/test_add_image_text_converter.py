@@ -314,3 +314,12 @@ def test_image_text_converters_composite_transparent_image_onto_white(
     # Transparent background is flattened to white, so the black text stays visible.
     assert (255, 255, 255) in colors
     assert (0, 0, 0) in colors
+
+
+@pytest.mark.parametrize("font_size", [15, (10, 20)])
+def test_add_image_text_converter_rejects_bounding_box_without_room(tmp_path: Path, font_size) -> None:
+    img_path = tmp_path / "tiny.png"
+    Image.new("RGB", (12, 12), color=(255, 255, 255)).save(img_path)
+    converter = AddImageTextConverter(img_to_add=img_path, font_size=font_size)
+    with pytest.raises(ValueError, match="must have positive width and height"):
+        converter._add_text_to_image("Sample text")

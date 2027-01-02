@@ -108,6 +108,7 @@ class AddTextImageConverter(_BaseImageTextConverter):
         """
         margin = self._DEFAULT_MARGIN
         bounding_box = (self._x_pos, self._y_pos, image.width - margin, image.height - margin)
+        self._validate_bounding_box(bounding_box=bounding_box, image_size=image.size)
 
         return self._render_text_on_image(
             image=image,
