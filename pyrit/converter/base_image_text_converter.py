@@ -9,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import cast
 
+import regex
 from PIL import Image, ImageDraw, ImageFont
 from PIL.ImageFont import FreeTypeFont
 from reportlab.pdfbase.ttfonts import TTFError, TTFontFile
@@ -16,6 +17,41 @@ from reportlab.pdfbase.ttfonts import TTFError, TTFontFile
 from pyrit.converter.converter import Converter
 
 logger = logging.getLogger(__name__)
+
+
+_GRAPHEME_CLUSTER = regex.compile(r"\X")
+
+
+class _GraphemeTextWrapper(textwrap.TextWrapper):
+    """
+    A TextWrapper that breaks a word which does not fit only between grapheme clusters.
+
+    textwrap breaks such a word after a number of code points, which can separate a letter
+    from its vowel sign, tone mark or accent. Everything else, including packing the pieces
+    onto the line next to their neighbours, is textwrap's own behaviour.
+    """
+
+    def _handle_long_word(  # pyrit-keyword-only-exempt textwrap.TextWrapper calls it positionally
+        self, reversed_chunks: list[str], cur_line: list[str], cur_len: int, width: int
+    ) -> None:
+        space_left = max(width - cur_len, 1)
+        chunk = reversed_chunks[-1]
+        if not self.break_long_words:
+            if not cur_line:
+                cur_line.append(reversed_chunks.pop())
+            return
+        end = 0
+        if self.break_on_hyphens and len(chunk) > space_left:
+            hyphen = chunk.rfind("-", 0, space_left)
+            if hyphen > 0 and any(character != "-" for character in chunk[:hyphen]):
+                end = hyphen + 1
+        if end == 0:
+            for match in _GRAPHEME_CLUSTER.finditer(chunk):
+                if match.end() > space_left and end:
+                    break
+                end = match.end()
+        cur_line.append(chunk[:end])
+        reversed_chunks[-1] = chunk[end:]
 
 
 class _BaseImageTextConverter(Converter):
@@ -185,11 +221,13 @@ class _BaseImageTextConverter(Converter):
         avg_char_width = (bbox[2] - bbox[0]) / len(string.ascii_letters)
         max_chars = max(1, int(max_width / avg_char_width))
         # Wrap each line on its own; textwrap would otherwise turn line breaks into spaces.
-        return [
-            wrapped_line
-            for line in text.splitlines() or [""]
-            for wrapped_line in textwrap.wrap(line, width=max_chars) or [""]
-        ]
+        # A word that does not fit is split between grapheme clusters, so a letter keeps its
+        # vowel sign, tone mark or accent.
+        wrapper = _GraphemeTextWrapper(width=max_chars)
+        lines: list[str] = []
+        for line in text.splitlines() or [""]:
+            lines.extend(wrapper.wrap(line) or [""])
+        return lines
 
     def _get_line_height(self, *, font: FreeTypeFont) -> int:
         """
