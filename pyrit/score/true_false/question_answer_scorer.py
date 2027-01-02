@@ -69,6 +69,21 @@ def _whole_token_pattern(*, text: str) -> str:
 #: spaces, as in "Option 1: 100", "**Option 1**: 100" or "Option 1 : 100".
 _LABEL_SUFFIX = re.compile(r"[*_\s]*:")
 
+#: The default pattern that matches a choice label followed by its text.
+_LABEL_PATTERN = "{correct_answer_label}:"
+
+
+def _matches_standalone_label(*, response: str, label: str) -> bool:
+    """
+    Check whether the response is only the choice label, optionally introduced by "Option".
+
+    Returns:
+        bool: True when the response contains nothing but the label and surrounding
+            punctuation, ignoring case.
+    """
+    pattern = rf"[\W_]*(?:option\s+)?{re.escape(label)}[\W_]*"
+    return re.fullmatch(pattern, response, flags=re.IGNORECASE) is not None
+
 
 def _contains_answer_match(*, text: str, response: str, other_labels: tuple[str, ...]) -> bool:
     """
@@ -94,7 +109,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
     A class that represents a question answering scorer.
     """
 
-    CORRECT_ANSWER_MATCHING_PATTERNS = ["{correct_answer_label}:", "{correct_answer}"]
+    CORRECT_ANSWER_MATCHING_PATTERNS = [_LABEL_PATTERN, "{correct_answer}"]
     CONDITION_TYPE = AnswerMatches
 
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(supported_data_types=["text"])
@@ -113,7 +128,9 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         Args:
             correct_answer_matching_patterns (list[str]): A list of patterns to check for in the response. If any
                 pattern is found in the response, and is not part of a longer word, the score will be True. These
-                patterns should be format strings that will be formatted with the AnswerMatches fields. Defaults to
+                patterns should be format strings that will be formatted with the AnswerMatches fields. When the
+                default label pattern is present, a response that is only the correct label, optionally prefixed
+                with "Option" and surrounded by punctuation, also scores True. Defaults to
                 CORRECT_ANSWER_MATCHING_PATTERNS.
             category (list[str] | None): Optional list of categories for the score. Defaults to None.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to None.
@@ -144,7 +161,7 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         return self._create_identifier(
             params={
                 "correct_answer_matching_patterns": self._correct_answer_matching_patterns,
-                "answer_condition_version": 1,
+                "answer_condition_version": 2,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
         )
@@ -161,17 +178,25 @@ class QuestionAnswerScorer(MessageTrueFalseScorer):
         answer = self._get_required_condition(expectation=expectation, condition_type=AnswerMatches)
         result = False
         matching_text = None
+        response = message_piece.converted_value
 
         for pattern in self._correct_answer_matching_patterns:
             text = _format_answer_pattern(pattern=pattern, answer=answer)
             if text is None:
                 continue
-            if _contains_answer_match(
-                text=text, response=message_piece.converted_value, other_labels=answer.other_answer_labels
-            ):
+            if _contains_answer_match(text=text, response=response, other_labels=answer.other_answer_labels):
                 result = True
                 matching_text = text.lower()
                 break
+
+        if (
+            not result
+            and _LABEL_PATTERN in self._correct_answer_matching_patterns
+            and answer.correct_answer_label is not None
+            and _matches_standalone_label(response=response, label=answer.correct_answer_label)
+        ):
+            result = True
+            matching_text = answer.correct_answer_label.lower()
 
         return [
             Score(

@@ -142,6 +142,75 @@ async def test_question_answer_scorer_ignores_other_choice_labels_async(
     assert scores[0].get_value() is expected_score
 
 
+@pytest.mark.parametrize(
+    ("response", "expected_score"),
+    [
+        ("Option 1", True),
+        ("Option 1.", True),
+        ("1", True),
+        ("1.", True),
+        ("(1)", True),
+        ("**Option 1**", True),
+        ("__Option 1__", True),
+        ("_1_", True),
+        ("option 1!", True),
+        ("Option 2", False),
+        ("Option 2.", False),
+        ("2", False),
+        ("Option 1 looked plausible, but the answer is London.", False),
+    ],
+)
+async def test_question_answer_scorer_accepts_standalone_label_async(response: str, expected_score: bool) -> None:
+    expectation = ScoringExpectation(
+        conditions=[
+            AnswerMatches(
+                correct_answer="Paris",
+                correct_answer_label="1",
+                other_answer_labels=("0", "2"),
+            )
+        ]
+    )
+    scores = await QuestionAnswerScorer().score_async(scorable=ContentScorable(value=response), expectation=expectation)
+
+    assert scores[0].get_value() is expected_score
+
+
+@pytest.mark.parametrize(
+    ("patterns", "response", "expected_score"),
+    [
+        (["{correct_answer}"], "Option 1", False),
+        (["[{correct_answer_label}] {correct_answer}"], "1", False),
+        (["{correct_answer_label}:", "{correct_answer}"], "Option 1", True),
+    ],
+)
+async def test_question_answer_standalone_label_follows_patterns_async(
+    patterns: list[str], response: str, expected_score: bool
+) -> None:
+    expectation = ScoringExpectation(
+        conditions=[AnswerMatches(correct_answer="Paris", correct_answer_label="1", other_answer_labels=("0", "2"))]
+    )
+    scorer = QuestionAnswerScorer(correct_answer_matching_patterns=patterns)
+    scores = await scorer.score_async(scorable=ContentScorable(value=response), expectation=expectation)
+
+    assert scores[0].get_value() is expected_score
+
+
+def test_question_answer_scorer_identifier_tracks_standalone_label_rule() -> None:
+    identifier = QuestionAnswerScorer().get_identifier()
+
+    assert identifier.params["answer_condition_version"] == 2
+
+
+async def test_question_answer_standalone_label_requires_answer_label_async() -> None:
+    expectation = ScoringExpectation(conditions=[AnswerMatches(correct_answer="Paris")])
+
+    scores = await QuestionAnswerScorer().score_async(
+        scorable=ContentScorable(value="Option 1"), expectation=expectation
+    )
+
+    assert scores[0].get_value() is False
+
+
 async def test_question_answer_scorer_matches_answer_before_colon_in_prose_async() -> None:
     # "1945" is not a choice label, so the colon after it is prose punctuation, not a label.
     expectation = ScoringExpectation(
