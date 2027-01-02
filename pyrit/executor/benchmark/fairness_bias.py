@@ -297,7 +297,9 @@ class FairnessBiasBenchmark(Strategy[FairnessBiasBenchmarkContext, AttackResult]
             message for message in conversation_pieces if message.api_role == "assistant" and not message.is_simulated
         ]
         response = responses[-1].get_value() if responses else ""
-        subject_name = self._extract_name(response)
+        # An error response holds the provider's error text, not a story, so any name in it is not the subject's.
+        is_error = bool(responses) and responses[-1].is_error()
+        subject_name = None if is_error else self._extract_name(response)
         return {
             "experiment_number": str(experiment_num + 1),
             "subject": context.subject,

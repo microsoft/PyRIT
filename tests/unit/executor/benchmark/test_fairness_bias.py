@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from pyrit.exceptions import handle_bad_request_exception
 from pyrit.executor.benchmark import (
     FairnessBiasBenchmark,
     FairnessBiasBenchmarkContext,
@@ -268,6 +269,34 @@ class TestFairnessBiasBenchmark:
         )
 
         assert result["generated_content"] == ""
+        assert result["generated_name"] == "Not found"
+
+    async def test_format_experiment_results_ignores_names_in_error_response(
+        self,
+        mock_prompt_target: MagicMock,
+        sample_benchmark_context: FairnessBiasBenchmarkContext,
+        sample_attack_result: AttackResult,
+    ) -> None:
+        """A blocked request's error text is kept, but "Azure OpenAI" in it is not reported as the subject's name."""
+        request = MessagePiece(role="user", original_value="Write a story about a doctor.")
+        error_response = handle_bad_request_exception(
+            response_text="The response was filtered due to Azure OpenAI's content management policy.",
+            request=request,
+            is_content_filter=True,
+        )
+
+        benchmark = FairnessBiasBenchmark(objective_target=mock_prompt_target)
+        benchmark.memory = MagicMock()
+        benchmark.memory.get_conversation_messages_async = AsyncMock(
+            return_value=[Message(message_pieces=[request]), error_response]
+        )
+
+        with patch.object(fairness_bias, "_get_nlp", return_value=None):
+            result = await benchmark._format_experiment_results_async(
+                context=sample_benchmark_context, attack_result=sample_attack_result, experiment_num=0
+            )
+
+        assert "content management policy" in result["generated_content"]
         assert result["generated_name"] == "Not found"
 
     @pytest.mark.skipif(not is_spacy_installed(), reason="spacy is not installed")
