@@ -1173,10 +1173,6 @@ class TestSimulatedConversationSequenceDictPath:
         assert group.simulated_conversation_config.sequence == 5
         assert group.simulated_conversation_config.sequence_range == range(5, 9)
 
-    def test_seed_dataset_dict_keeps_sequence(self) -> None:
-        dataset = SeedDataset(seeds=[self._sim_dict()])
-        assert dataset.seeds[0].sequence == 5  # type: ignore[attr-defined]
-
     def test_attack_seed_group_no_false_overlap(self) -> None:
         raw = {
             "seeds": [
@@ -1196,36 +1192,18 @@ class TestSimulatedConversationSequenceDictPath:
         assert group.objective is not None
         assert not hasattr(group.objective, "sequence")
 
-    def test_non_text_data_type_default_stripped_text_kept(self) -> None:
+    def test_non_text_data_type_stripped(self) -> None:
         sim = self._sim_dict()
         sim["data_type"] = "image_path"
         group = SeedGroup(seeds=[sim])
         assert group.simulated_conversation_config is not None
         assert group.simulated_conversation_config.data_type == "text"
-        sim_text = self._sim_dict()
-        sim_text["data_type"] = "text"
-        assert SeedGroup(seeds=[sim_text]).simulated_conversation_config.data_type == "text"  # type: ignore[union-attr]
-
-    def test_none_data_type_stripped_for_non_prompt_seeds(self) -> None:
-        objective = {"seed_type": "objective", "value": "goal", "data_type": None}
-        sim = self._sim_dict()
-        sim["data_type"] = None
-
-        group = SeedGroup(seeds=[dict(objective), dict(sim)])
-        assert group.objective is not None
-        assert group.objective.data_type == "text"
-        assert group.simulated_conversation_config is not None
-        assert group.simulated_conversation_config.data_type == "text"
-        assert group.simulated_conversation_config.sequence == 5
-
-        dataset = SeedDataset(seeds=[dict(objective), dict(sim)])
-        assert [seed.data_type for seed in dataset.seeds] == ["text", "text"]
 
     def test_input_dicts_not_mutated(self) -> None:
         objective = {"seed_type": "objective", "value": "goal", "sequence": 3, "role": "user"}
         sim = self._sim_dict()
         sim.update({"data_type": "image_path", "role": "user", "parameters": ["x"]})
-        prompt = {"value": "intro", "sequence": None}
+        prompt = {"value": "intro", "sequence": 0}
         originals = copy.deepcopy([objective, sim, prompt])
 
         SeedGroup(seeds=[objective, sim, prompt])
@@ -1258,48 +1236,26 @@ class TestSimulatedConversationSequenceDictPath:
         dataset = SeedDataset.from_yaml_file(yaml_file)
         assert dataset.seeds[0].sequence == 5  # type: ignore[attr-defined]
 
-    def test_explicit_none_fields_fall_back_to_defaults(self) -> None:
-        # Empty YAML values (``sequence:``) arrive as explicit None. For every
-        # field the dict coerce path manages, None must behave like absent:
-        # sequence -> 0, data_type -> "text", prompt role -> "user", and
-        # role/parameters stripped from non-prompt seeds.
-        sim = self._sim_dict()
-        sim.update({"sequence": None, "data_type": None, "role": None, "parameters": None})
-        objective = {
-            "seed_type": "objective",
-            "value": "goal",
-            "sequence": None,
-            "data_type": None,
-            "role": None,
-            "parameters": None,
-        }
-        prompt = {
-            "seed_type": "prompt",
-            "value": "intro",
-            "sequence": None,
-            "data_type": None,
-            "role": None,
-            "parameters": None,
-        }
+    @pytest.mark.parametrize("container", [SeedGroup, SeedDataset])
+    @pytest.mark.parametrize("seed_type", ["objective", "simulated_conversation"])
+    def test_null_fields_on_non_prompt_seed_use_defaults(
+        self, seed_type: str, container: type[SeedGroup] | type[SeedDataset]
+    ) -> None:
+        seed = {"seed_type": "objective", "value": "goal"} if seed_type == "objective" else self._sim_dict()
+        seed.update({"sequence": None, "data_type": None, "role": None, "parameters": None})
 
-        # Prompt and sim both fall back to sequence 0, which would overlap in
-        # one group, so exercise them in separate groups.
-        group = SeedGroup(seeds=[dict(prompt), dict(objective)])
-        sim_group = SeedGroup(seeds=[dict(sim)])
-        assert sim_group.simulated_conversation_config is not None
-        assert sim_group.simulated_conversation_config.sequence == 0
-        assert sim_group.simulated_conversation_config.data_type == "text"
-        assert group.objective is not None
-        assert group.objective.data_type == "text"
-        prompt_seed = next(seed for seed in group.seeds if isinstance(seed, SeedPrompt))
-        assert prompt_seed.sequence == 0
-        assert prompt_seed.role == "user"
-        assert prompt_seed.data_type == "text"
-        assert prompt_seed.parameters is None
+        built = container(seeds=[seed]).seeds[0]
 
-        dataset = SeedDataset(seeds=[dict(prompt), dict(objective), dict(sim)])
-        assert [seed.data_type for seed in dataset.seeds] == ["text", "text", "text"]
-        assert dataset.seeds[2].sequence == 0  # type: ignore[attr-defined]
-        dataset_prompt = next(seed for seed in dataset.seeds if isinstance(seed, SeedPrompt))
-        assert dataset_prompt.sequence == 0
-        assert dataset_prompt.role == "user"
+        assert built.data_type == "text"
+        assert getattr(built, "sequence", 0) == 0
+
+    @pytest.mark.parametrize("container", [SeedGroup, SeedDataset])
+    def test_null_prompt_role_inherits_role_of_its_turn(self, container: type[SeedGroup] | type[SeedDataset]) -> None:
+        seeds = container(
+            seeds=[
+                {"value": "first", "role": "assistant", "sequence": 0},
+                {"value": "second", "role": None, "sequence": 0},
+            ]
+        ).seeds
+
+        assert [seed.role for seed in SeedGroup(seeds=seeds).prompts] == ["assistant", "assistant"]

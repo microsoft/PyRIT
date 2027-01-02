@@ -113,9 +113,8 @@ class SeedDataset(BaseModel):
           order-preserving dedup (dataset values first, then seed-only additions).
           Bare empty strings are treated as missing metadata.
         - For prompts: ``data_type`` falls back to the dataset's; ``role`` defaults to ``"user"``.
-        - For objective/simulated_conversation: prompt-only ``role``/``parameters`` are
-          stripped; ``sequence`` is kept for simulated conversations and stripped for
-          objectives; a non-text ``data_type`` dataset default is stripped.
+        - For objective/simulated_conversation: ``data_type``/``role``/``sequence``/
+          ``parameters`` are stripped, except a ``sequence`` set on a simulated conversation.
 
         Returns:
             The data with normalized ``seeds`` (passes through unchanged if not a dict).
@@ -162,10 +161,7 @@ class SeedDataset(BaseModel):
             if seed_type == "prompt":
                 if not p.get("data_type"):
                     p["data_type"] = default_data_type
-                if p.get("sequence") is None:
-                    p.pop("sequence", None)
-                if not p.get("role"):
-                    p["role"] = "user"
+                p.setdefault("role", "user")
             else:
                 strip_prompt_only_keys(p)
 

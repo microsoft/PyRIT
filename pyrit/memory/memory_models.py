@@ -3280,7 +3280,5 @@ class ScenarioPlanSeedGroupEntry(Base):
                 ):
                     if (prompt := seed.get(field)) is not None:
                         seed[field] = {**prompt, "is_jinja_template": False}
-                # Group validation strips prompt-only keys such as ``sequence`` from dicts, so pass an instance.
-                seed = SeedSimulatedConversation.model_validate(seed)
             seeds.append(seed)
         return AttackSeedGroup.model_validate({**self.seed_group, "seeds": seeds})
