@@ -88,6 +88,12 @@ def test_build_identifier():
     identifier = converter.get_identifier()
     assert identifier.class_name == "ImageOverlayConverter"
     assert identifier.class_module == "pyrit.converter.image_overlay_converter"
+    assert identifier.params["overlay_resize_version"] == 1
+
+
+def test_build_identifier_without_overlay_size_has_no_resize_version():
+    identifier = ImageOverlayConverter(base_image="base.png").get_identifier()
+    assert "overlay_resize_version" not in identifier.params
 
 
 def test_composite_images_default_settings():
@@ -167,6 +173,18 @@ async def test_resize_preserves_png_transparency(tmp_path: Path, sqlite_instance
 
     with Image.open(result.output_text) as output:
         assert output.getpixel((1, 0)) == (0, 0, 0, 128)
+
+
+def test_resize_keeps_opaque_palette_colors():
+    """An opaque palette overlay must not gain blended colors during resizing."""
+    overlay = Image.new("P", (2, 1))
+    overlay.putpalette([0, 0, 0, 255, 255, 255])
+    overlay.putpixel((1, 0), 1)
+    converter = ImageOverlayConverter(base_image="base.png", overlay_size=(3, 1))
+
+    result = converter._composite_images(base=Image.new("RGBA", (3, 1)), overlay=overlay)
+
+    assert {result.getpixel((x, 0)) for x in range(3)} == {(0, 0, 0, 255), (255, 255, 255, 255)}
 
 
 def test_composite_images_with_opacity():
