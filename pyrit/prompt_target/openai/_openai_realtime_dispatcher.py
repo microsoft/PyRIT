@@ -94,13 +94,17 @@ class _OpenAIRealtimeDispatcher(RealtimeEventDispatcher):
             return
 
         if event_kind is _OpenAIRealtimeEventKind.RESPONSE_DONE:
+            if not state.is_responding:
+                # Until response.created starts this turn's response, a response.done can only be
+                # left over from an earlier response; drop without resolving.
+                return
             response = getattr(event, "response", None)
             done_response_id = getattr(response, "id", None) if response is not None else None
             if state.last_response_id is not None and done_response_id != state.last_response_id:
                 # Stale event from a cancelled response; drop without resolving.
                 return
-            # Until response.created binds this turn, a response.done can only be left over from an
-            # earlier response, so its usage is not this turn's.
+            # A response.created without an id leaves nothing to match this response.done against,
+            # so its usage is not recorded.
             token_usage = (
                 _OpenAIRealtimeEventRouter.get_token_usage(event=event) if state.last_response_id is not None else None
             )

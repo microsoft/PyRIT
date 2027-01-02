@@ -2465,8 +2465,8 @@ async def test_route_event_response_done_resolves_with_token_usage():
     assert result.token_usage.output_tokens == 310
 
 
-async def test_route_event_response_done_before_response_created_reports_no_token_usage():
-    """Until response.created binds the turn, a response.done can only be left over from an earlier response."""
+async def test_route_event_response_done_before_response_created_is_dropped_async() -> None:
+    """Until response.created starts this turn's response, a response.done is left over from an earlier response."""
     dispatcher = _make_dispatcher(AsyncMock())
     state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
 
@@ -2474,4 +2474,27 @@ async def test_route_event_response_done_before_response_created_reports_no_toke
         event=_response_done(response_id="r0", usage=_reported_usage(output_tokens=999)), state=state
     )
 
+    assert not state.completion.done()
+
+    await dispatcher._route_event_async(event=_scripted_event("response.created", **{"response.id": "r1"}), state=state)
+    await dispatcher._route_event_async(
+        event=_scripted_event("response.audio_transcript.delta", delta="real reply"), state=state
+    )
+    await dispatcher._route_event_async(event=_response_done(usage=_reported_usage()), state=state)
+
+    result = state.completion.result()
+    assert result.transcripts == ["real reply"]
+    assert result.token_usage is not None
+    assert result.token_usage.output_tokens == 310
+
+
+async def test_route_event_response_done_ends_a_turn_whose_response_created_had_no_id_async() -> None:
+    """A response.created without an id still starts the response, so the turn ends on response.done."""
+    dispatcher = _make_dispatcher(AsyncMock())
+    state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
+
+    await dispatcher._route_event_async(event=_scripted_event("response.created", response=None), state=state)
+    await dispatcher._route_event_async(event=_response_done(usage=_reported_usage()), state=state)
+
+    assert state.completion.done()
     assert state.completion.result().token_usage is None
