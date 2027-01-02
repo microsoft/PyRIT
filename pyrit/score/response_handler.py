@@ -491,8 +491,9 @@ class JsonSchemaResponseHandler(ResponseHandler):
                 the policy is ``REJECT_CONFLICT``), or the selected configured category is not a
                 string or a sequence of strings.
             InvalidJsonException: If the response is invalid JSON, is not a top-level JSON object,
-                is missing a required key, the selected response category is invalid, or (when this
-                handler is numeric) the score value is not parsable as a finite float.
+                is missing a required key, has a rationale or description that is neither a string nor
+                null, the selected response category is invalid, or (when this handler is numeric) the
+                score value is not parsable as a finite float.
         """
         response_json = remove_markdown_json(response_text)
         try:
@@ -879,7 +880,8 @@ class CallableResponseHandler(ResponseHandler):
         Raises:
             ValueError: If a category is present in both the response and the argument.
             InvalidJsonException: If the parser raises it, fails, or its output is missing a
-                required key.
+                required key or has a rationale or description that is not null, ``str``, ``bytes``,
+                or ``bytearray``.
         """
         try:
             parsed_response = self._parser(response_text)
