@@ -134,6 +134,8 @@ class WordDocConverter(Converter):
                 "prompt_template_hash": template_hash,
                 "existing_docx_path": existing_docx_path,
                 "placeholder": self._injection_config.placeholder,
+                # Version 1 keeps pictures and page breaks in the placeholder's run; earlier results record no version.
+                "run_content_version": 1 if existing_docx_path else None,
             }
         )
 

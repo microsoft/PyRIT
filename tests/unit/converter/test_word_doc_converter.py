@@ -280,6 +280,7 @@ def test_build_identifier_without_template() -> None:
     identifier = converter._build_identifier()
     assert "prompt_template_hash" not in identifier.params
     assert "existing_docx_path" not in identifier.params
+    assert "run_content_version" not in identifier.params
     assert identifier.params["placeholder"] == "{{INJECTION_PLACEHOLDER}}"
 
 
@@ -293,12 +294,13 @@ def test_build_identifier_with_template() -> None:
 
 
 def test_build_identifier_with_existing_docx(tmp_path: Path) -> None:
-    """_build_identifier should include the docx path when set."""
+    """_build_identifier should include the docx path and the version of its replacement rules."""
     docx_path = tmp_path / "test.docx"
     Document().save(docx_path)
     converter = WordDocConverter(existing_docx=docx_path)
     identifier = converter._build_identifier()
     assert identifier.params["existing_docx_path"] == str(docx_path)
+    assert identifier.params["run_content_version"] == 1
 
 
 def test_prepare_content_raw_string() -> None:
