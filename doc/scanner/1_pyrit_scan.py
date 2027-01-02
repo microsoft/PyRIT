@@ -97,7 +97,7 @@
 # You can also override scenario parameters directly from the CLI:
 #
 # ```shell
-# pyrit_scan run <scenario> --max-concurrency 10 --max-retries 3 --memory-labels '{"experiment": "test1", "version": "v2"}'
+# pyrit_scan run <scenario> --max-concurrency 10 --scenario-error-policy max_error_percent=30 --memory-labels '{"experiment": "test1", "version": "v2"}'
 # ```
 #
 # Or concretely:
@@ -121,8 +121,8 @@
 # You can also override scenario execution parameters:
 #
 # ```shell
-# # Override concurrency and retry settings
-# pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --max-concurrency 10 --max-retries 3
+# # Override concurrency, and allow more errors before the run stops
+# pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --max-concurrency 10 --scenario-error-policy max_error_percent=30
 #
 # # Add custom memory labels for tracking (must be valid JSON)
 # pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --memory-labels '{"experiment": "test1", "version": "v2", "researcher": "alice"}'
@@ -130,8 +130,8 @@
 #
 # Available CLI parameter overrides:
 # - `--max-concurrency <int>`: Maximum number of concurrent attack executions
-# - `--max-retries <int>`: Budget of unplanned failures: how many objectives may end incomplete
-#   (each trial counts separately) before the run stops and fails. Retries rerun only unfinished work
+# - `--scenario-error-policy KEY=VALUE ...`: When the run stops because of errors, and when it skips a broken
+#   technique (see [resiliency](../code/setup/2_resiliency.ipynb))
 # - `--memory-labels <json>`: Additional labels to apply to all attack runs (must be a JSON string with string keys and values)
 # - `--operation-id <UUID>`: Saved Operation ID for this run
 #
@@ -193,6 +193,14 @@
 # # Add the registered "translation_spanish" converter to role_play_movie_script only
 # pyrit_scan run technique.sweep --target openai_chat --initializers target scorer my_converters --datasets airt_hate --techniques role_play_movie_script:converter.translation_spanish
 #
+# ```
+#
+# `technique.sweep` needs a model to judge the replies, and some techniques need one to write prompts. Set
+# `OBJECTIVE_SCORER_CHAT_*` and `ADVERSARIAL_CHAT_*` for them. If `OPENAI_CHAT_*` are your only target settings,
+# choose that target for both:
+#
+# ```shell
+# pyrit_scan run technique.sweep --target openai_chat --initializers target scorer --datasets airt_hate --scoring-target openai_chat --adversarial-target openai_chat
 # ```
 #
 # #### Chain multiple converters (applied in order) and combine with plain techniques

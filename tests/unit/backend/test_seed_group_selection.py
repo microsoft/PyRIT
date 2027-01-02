@@ -56,7 +56,6 @@ from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioContext,
     ScenarioRequirements,
@@ -387,7 +386,7 @@ async def test_unnamed_selection_does_not_include_named_rows(sqlite_instance: Me
 
 
 def test_request_and_references_reject_bad_lists() -> None:
-    for references in ([], [_reference() for _ in range(101)]):
+    for references in ([], [_reference() for _ in range(1_001)]):
         with pytest.raises(ValidationError):
             ScenarioRunSizeEstimateRequest(seed_groups=references)
     with pytest.raises(ValidationError):
@@ -634,12 +633,7 @@ async def test_estimate_counts_six_without_providers_writes_or_seed_rebuild(
         patch.object(SeedDatasetProvider, "fetch_datasets_async", new_callable=AsyncMock) as fetch_many,
         patch.object(MemoryInterface, "add_seeds_to_memory_async", new_callable=AsyncMock) as add_seeds,
         patch.object(SeedEntry, "get_seed", side_effect=AssertionError("get_seed")),
-        patch.object(
-            DatasetAttackConfiguration,
-            "get_attack_seed_groups_async",
-            new_callable=AsyncMock,
-            side_effect=AssertionError("groups"),
-        ),
+        patch.object(MemoryInterface, "draw_seed_group_keys_async", side_effect=AssertionError("draw")),
     ):
         estimate = scenario.get_run_size_estimate()
     prepare.assert_not_called()
@@ -1267,7 +1261,7 @@ async def test_continuation_reads_only_the_saved_selection() -> None:
             )
         for saved in ({"seed_groups": ["not-an-entry"]}, {"seed_group_selection": {"seed_groups": "not-a-list"}}):
             stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: saved}
-            with pytest.raises(ScenarioRunConflictError, match="saved list of seed groups is invalid"):
+            with pytest.raises(ScenarioRunConflictError, match="saved seed groups are invalid"):
                 await service._get_seed_groups_for_run_async(request=request)
 
 

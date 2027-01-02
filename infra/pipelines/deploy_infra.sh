@@ -32,12 +32,11 @@ validate_infra_topology() {
     deployment_error "Infrastructure deployment requires an existing app revision"
   fi
   validate_immutable_image "$current_image"
-  existing_pip_ip_tags=$(az network public-ip show \
-    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME-egress-pip" \
-    --query 'ipTags || `[]`' -o json | jq -c .)
-  existing_sql_subnet_prefix=$(az network vnet show --ids "$expected_vnet_id" \
-    --query "subnets[?name=='$PYRIT_APP_NAME-sql-subnet'].addressPrefix | [0]" -o tsv)
-  [[ "$existing_sql_subnet_prefix" != None && "$existing_sql_subnet_prefix" != null ]] || existing_sql_subnet_prefix=""
+  # A stopped revision still reports Healthy, so serving also requires an active revision with a replica.
+  app_was_serving=$(az containerapp revision show \
+    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME" --revision "$current_revision" \
+    --query '{active:properties.active,health:properties.healthState,replicas:properties.replicas}' -o json |
+    jq -r '.active == true and .health == "Healthy" and (.replicas // 0) > 0')
 }
 
 build_infra_parameters() {
@@ -53,8 +52,8 @@ build_infra_parameters() {
     "frontDoorPrivateLinkRequestMessage=$private_link_request_message"
     "vnetAddressPrefix=$PYRIT_VNET_ADDRESS_PREFIX"
     "infrastructureSubnetAddressPrefix=$PYRIT_INFRASTRUCTURE_SUBNET_ADDRESS_PREFIX"
-    "sqlSubnetAddressPrefix=${existing_sql_subnet_prefix:-}"
-    "egressPublicIpTags=$existing_pip_ip_tags"
+    "useExistingVnet=true"
+    "useExistingEgressPublicIp=true"
     "protectEgressPublicIp=true"
     "tags=$deployment_tags"
   )
@@ -214,21 +213,42 @@ main() {
   read_existing_topology
   validate_infra_topology
   build_infra_parameters
+  local starting_access
+  starting_access=$(jq -r '.publicNetworkAccess' <<< "$existing_environment")
+  # Health checks can't show whether infrastructure broke an app that wasn't serving, and failing them would
+  # stop the app stage from deploying a fix.
+  if [[ "$app_was_serving" != true ]]; then
+    if [[ "$starting_access" == "Enabled" ]]; then
+      echo "##vso[task.logissue type=warning]Revision $current_revision isn't serving, so a switch to Front Door Private Link couldn't be verified; skipping infrastructure until a run starts with a serving app"
+      return 0
+    fi
+    echo "##vso[task.logissue type=warning]Revision $current_revision isn't serving; reconciling infrastructure without the app health checks, which the app stage runs after it deploys"
+  fi
   echo "Reconciling infrastructure only; leaving the running application unchanged"
   preview_deployment infra "$template_file" "${parameters[@]}"
   cutover_in_progress=false
   trap rollback_public_origin EXIT
   trap 'exit 143' TERM
   trap 'exit 130' INT
-  cutover_in_progress=true
+  # Falling back to public access only undoes a switch from it; a slot that was already private stays private.
+  if [[ "$starting_access" == "Enabled" ]]; then
+    echo "Switching ACA from public access to Front Door Private Link; a failure restores public access"
+    cutover_in_progress=true
+  else
+    echo "ACA public access is already disabled; a failure leaves Front Door Private Link in place"
+  fi
   az deployment group create \
     --name "$deployment_name" --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
     --template-file "$template_file" --mode Incremental --parameters "${parameters[@]}"
   approve_private_link
-  verify_readiness 1800 Disabled "$immutable_image" "$current_revision"
+  verify_readiness 3600 Disabled "$immutable_image" "$current_revision" "$app_was_serving"
   cutover_in_progress=false
   trap - EXIT TERM INT
-  echo "Infrastructure healthy; app revision unchanged: $revision; verified $health_url; egress IPv4: $egress_ip"
+  if [[ "$app_was_serving" == true ]]; then
+    echo "Infrastructure healthy; app revision unchanged: $revision; verified $health_url; egress IPv4: $egress_ip"
+  else
+    echo "Infrastructure reconciled; app revision unchanged: $revision; egress IPv4: $egress_ip"
+  fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

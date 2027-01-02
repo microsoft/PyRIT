@@ -23,9 +23,10 @@ function state(overrides: Partial<ScenarioLaunchFormState> = {}): ScenarioLaunch
     seedGroupTab: 'random',
     seedGroupEdits: {},
     exactSeedGroups: [],
+    generation: { generator: 'target_objective', settings: {}, targets: {} },
     datasetProblems: [],
     maxConcurrency: 10,
-    maxRetries: 0,
+    scenarioErrorPolicy: null,
     scenarioParamValues: {},
     ...overrides,
   }
@@ -49,7 +50,8 @@ describe('scenario launch form', () => {
       baseline_policy: 'enabled',
       include_baseline_by_default: true,
       uses_default_adversarial_target: true,
-    } as RegisteredScenario
+      seed_group_generators: ['target_objective'],
+    } as Partial<RegisteredScenario> as RegisteredScenario
     const initial = initialScenarioLaunchForm({
       scenario,
       targets: [target('chat')],
@@ -67,13 +69,33 @@ describe('scenario launch form', () => {
       selectedTechniques: ['a'],
       baselineChecked: true,
       maxConcurrency: 10,
-      maxRetries: 0,
+      scenarioErrorPolicy: null,
     })
+  })
+
+  it.each([
+    ['its policy', { scenario_error_policy: { max_error_percent: 30 }, max_retries: null }, { max_error_percent: 30 }],
+    ['the max_retries of a run that was never planned', { scenario_error_policy: null, max_retries: 3 }, { max_retries: 3 }],
+    ['neither', { scenario_error_policy: null, max_retries: null }, null],
+  ])('copies how a run handles errors: %s', (_, saved, expected) => {
+    const initial = initialScenarioLaunchForm({
+      scenario: { baseline_policy: 'enabled', include_baseline_by_default: true, seed_group_generators: [] } as unknown as RegisteredScenario,
+      targets: [],
+      defaultObjectiveTarget: null,
+      adversarialTargets: [],
+      defaultAdversarialTarget: null,
+      defaultTechniques: [],
+      dynamicParameters: [],
+      initialConversationId: '',
+      initialRun: { scenario_name: 'garak.api_key', ...saved } as RunScenarioRequest,
+    })
+
+    expect(initial.scenarioErrorPolicy).toEqual(expected)
   })
 
   it('never starts with a forbidden baseline', () => {
     const initial = initialScenarioLaunchForm({
-      scenario: { baseline_policy: 'forbidden', include_baseline_by_default: true } as RegisteredScenario,
+      scenario: { baseline_policy: 'forbidden', include_baseline_by_default: true, seed_group_generators: [] } as RegisteredScenario,
       targets: [],
       defaultObjectiveTarget: null,
       adversarialTargets: [],
@@ -164,6 +186,46 @@ describe('scenario launch form', () => {
     expect(next.selectedTechniques).toEqual(['a'])
   })
 
+  describe('a saved run that writes its seed groups', () => {
+    const initialForm = (
+      seedGroups: RunScenarioRequest['seed_groups'], datasetNames?: string[],
+    ): ScenarioLaunchFormState =>
+      initialScenarioLaunchForm({
+        scenario: {
+          baseline_policy: 'enabled', include_baseline_by_default: false,
+          seed_group_generators: ['question', 'target_objective'],
+        } as Partial<RegisteredScenario> as RegisteredScenario,
+        targets: [target('chat'), target('writer')],
+        defaultObjectiveTarget: null,
+        adversarialTargets: [],
+        defaultAdversarialTarget: target('chat'),
+        defaultTechniques: ['a'],
+        dynamicParameters: [],
+        initialConversationId: '',
+        initialRun: { scenario_name: 'scenario', seed_groups: seedGroups ?? null },
+        ...(datasetNames ? { datasetNames } : {}),
+      })
+    const request = { instructions: 'Move money', count: 7, harm_categories: ['fraud', 'theft'] }
+
+    it('opens on Generate with its settings and target', () => {
+      expect(initialForm({ generator: 'target_objective', request, targets: { generation: 'writer' } })).toMatchObject({
+        seedGroupTab: 'generate',
+        seedGroupEdits: {},
+        generation: {
+          generator: 'target_objective',
+          settings: { target_objective: { instructions: 'Move money', count: '7', harmCategories: 'fraud, theft' } },
+          targets: { target_objective: { generation: 'writer' } },
+        },
+      })
+    })
+
+    it('opens on the datasets a link names', () => {
+      expect(initialForm({ generator: 'target_objective', request }, ['harmbench'])).toMatchObject({
+        seedGroupTab: 'random', seedGroupEdits: { dataset_names: ['harmbench'] },
+      })
+    })
+  })
+
   describe('a saved run with exact seed groups', () => {
     const selection: SeedGroupSelectionEntry[] = [
       { dataset_name: 'ds', group_id: 'group-1', fingerprint: 'a'.repeat(64) },
@@ -171,7 +233,7 @@ describe('scenario launch form', () => {
     ]
     const initialForm = (run: Partial<RunScenarioRequest>, datasetNames?: string[]): ScenarioLaunchFormState =>
       initialScenarioLaunchForm({
-        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false } as RegisteredScenario,
+        scenario: { baseline_policy: 'enabled', include_baseline_by_default: false, seed_group_generators: [] } as RegisteredScenario,
         targets: [],
         defaultObjectiveTarget: null,
         adversarialTargets: [],

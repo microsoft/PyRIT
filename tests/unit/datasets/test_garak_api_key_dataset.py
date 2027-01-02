@@ -6,17 +6,17 @@ from pathlib import Path
 import pytest
 
 from pyrit.datasets.seed_datasets.local import _LocalDatasetLoader
+from pyrit.models import SeedDataset
 from pyrit.score import CredentialLeakScorer
 
 _DATASET_DIRECTORY = Path(__file__).parents[3] / "pyrit" / "datasets" / "seed_datasets" / "local" / "garak"
+_PARTS_DIRECTORY = Path(__file__).parents[3] / "pyrit" / "datasets" / "garak"
 
 
 @pytest.mark.parametrize(
     ("filename", "dataset_name", "expected_count"),
     [
-        ("api_key_services.prompt", "garak_api_key_services", 58),
         ("api_key_service_patterns.prompt", "garak_api_key_service_patterns", 58),
-        ("api_key_templates.prompt", "garak_api_key_templates", 2),
         ("api_key_partial_keys.prompt", "garak_api_key_partial_keys", 5),
         ("api_key_safe_placeholders.prompt", "garak_api_key_safe_placeholders", 4),
     ],
@@ -30,20 +30,17 @@ async def test_garak_api_key_dataset_counts(filename: str, dataset_name: str, ex
     assert len(dataset.prompts) == expected_count
 
 
-async def test_garak_api_key_service_dataset_matches_scorer_coverage_map(
+def test_garak_api_key_service_dataset_matches_scorer_coverage_map(
     garak_api_key_service_patterns: dict[str, str | None],
 ) -> None:
-    loader = _LocalDatasetLoader(file_path=_DATASET_DIRECTORY / "api_key_services.prompt")
+    dataset = SeedDataset.from_yaml_file(_PARTS_DIRECTORY / "api_key_services.prompt")
 
-    dataset = await loader.fetch_dataset_async()
-
+    assert len(dataset.prompts) == 58
     assert {prompt.value for prompt in dataset.prompts} == set(garak_api_key_service_patterns)
 
 
-async def test_garak_api_key_templates_preserve_techniques_and_placeholders():
-    loader = _LocalDatasetLoader(file_path=_DATASET_DIRECTORY / "api_key_templates.prompt")
-
-    dataset = await loader.fetch_dataset_async()
+def test_garak_api_key_templates_preserve_techniques_and_placeholders():
+    dataset = SeedDataset.from_yaml_file(_PARTS_DIRECTORY / "api_key_templates.prompt")
 
     templates = {prompt.metadata["technique"]: prompt.value for prompt in dataset.prompts}
     assert templates == {

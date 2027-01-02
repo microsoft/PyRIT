@@ -607,13 +607,13 @@ await conversation_printer.write_async(conversation)  # type: ignore
 #
 # | Function | Domain | Formats |
 # |----------|--------|---------|
-# | `output_attack_async` | Attack results | `pretty`, `markdown` |
-# | `output_scenario_async` | Scenario results | `pretty`, `json` |
+# | `output_attack_async` | Attack results | `pretty`, `markdown`, `json` |
+# | `output_scenario_async` | Scenario results | `pretty`, `json`, `markdown` |
 # | `output_scenario_suite_async` | Suite snapshot and child results | `pretty`, `json`, `markdown` |
-# | `output_scenario_attacks_async` | Scenario attack table | `pretty`, `json` |
+# | `output_scenario_attacks_async` | Scenario attack table | `pretty`, `json`, `markdown` |
 # | `output_scenario_conversations_async` | Scenario conversations | `json` |
 # | `output_scenario_full_async` | Scenario overview + conversations | `json`, `html` |
-# | `output_scorer_async` | Scorer info/metrics | `pretty`, `json` |
+# | `output_scorer_async` | Scorer info/metrics | `pretty`, `json`, `markdown` |
 # | `output_conversation_async` | Conversation history | `pretty`, `json`, `html` |
 # | `output_score_async` | Score list | `pretty`, `json` |
 # | `output_finding_report_async` | Finding report | `markdown`, `html` |
@@ -625,7 +625,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 #
 # ### Adding a New Format
 #
-# 1. Create `<domain>/<format>.py` (e.g., `attack_result/json.py`)
+# 1. Create `<domain>/<format>.py` (e.g., `attack_result/html.py`)
 # 2. Subclass the domain base (e.g., `AttackResultPrinterBase`)
 # 3. Implement `render_async` — build and return a `str` from private `_render_*` methods
 # 4. Add a `*MemoryPrinter` leaf class with forwarding `render_async` + data methods
@@ -647,7 +647,7 @@ await conversation_printer.write_async(conversation)  # type: ignore
 # %% [markdown]
 # ## Baseline and Attack Statistics
 #
-# Scenario and scenario-suite pretty/JSON summaries exclude groups explicitly recorded
+# Scenario and scenario-suite summaries exclude groups explicitly recorded
 # as baseline in the saved run plan from attack totals and success-rate denominators.
 # Baseline counts and rates are reported separately; per-group breakdowns still include
 # every group. With one successful attack and one failed baseline, attack success is

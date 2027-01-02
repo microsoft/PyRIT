@@ -10,8 +10,8 @@ from collections.abc import AsyncGenerator, Callable, Collection, MutableSequenc
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any, TypeVar
+from unittest.mock import MagicMock, patch
 
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -23,7 +23,6 @@ from pyrit.models import (
     AttackOutcome,
     AttackResult,
     AttackResultRole,
-    AttackSeedGroup,
     ComponentIdentifier,
     CoPyRITAgentConversation,
     Message,
@@ -63,61 +62,15 @@ from pyrit.prompt_target.common.tool_loop import (
 )
 from pyrit.scenario import (
     AtomicAttack,
-    DatasetAttackConfiguration,
-    DatasetSource,
-    DatasetSourceKind,
     ObjectiveScorerSelector,
     ScenarioContext,
     ScenarioRequirements,
     ScenarioTechnique,
     TechniqueRequirements,
 )
-from pyrit.scenario.datasets.dataset_configuration import _ResolvedAttackGroups
 from pyrit.score import CompatibleScorers, SubStringScorer, TrueFalseScorer
 
-if TYPE_CHECKING:
-    from unittest.mock import _patch
-
 T = TypeVar("T")
-
-
-def _resolve_attack_groups(
-    *, configuration: DatasetAttackConfiguration, groups_by_dataset: dict[str, list[AttackSeedGroup]]
-) -> _ResolvedAttackGroups:
-    if configuration.source_kind is not DatasetSourceKind.INLINE:
-        sources = {source.name: source for source in configuration.sources}
-        configuration = configuration.with_overrides(
-            sources=[sources.get(name, DatasetSource(name=name)) for name in groups_by_dataset]
-        )
-    # Each read builds new lists, as a stored read does.
-    groups = {name: list(values) for name, values in groups_by_dataset.items()}
-    return _ResolvedAttackGroups(configuration=configuration, groups=groups)
-
-
-def patch_resolved_attack_groups(
-    groups_by_dataset: dict[str, list[AttackSeedGroup]],
-) -> "_patch[MagicMock | AsyncMock]":
-    """
-    Resolve every ``DatasetAttackConfiguration`` to these groups, as if they were its stored datasets.
-
-    Launch checks and samples what the configuration resolves, so its limits still apply. A named
-    configuration samples these datasets as its sources, keeping a configured source's own limit.
-    """
-
-    async def resolve_async(configuration: DatasetAttackConfiguration) -> _ResolvedAttackGroups:
-        return _resolve_attack_groups(configuration=configuration, groups_by_dataset=groups_by_dataset)
-
-    return patch.object(
-        DatasetAttackConfiguration, "_resolve_attack_groups_async", autospec=True, side_effect=resolve_async
-    )
-
-
-def mock_resolved_attack_groups(groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> AsyncMock:
-    """Stand in for a mock configuration's dataset read: these groups, as named datasets with no limits."""
-    configuration = DatasetAttackConfiguration(sources=[DatasetSource(name=name) for name in groups_by_dataset])
-    return AsyncMock(
-        side_effect=lambda: _resolve_attack_groups(configuration=configuration, groups_by_dataset=groups_by_dataset)
-    )
 
 
 async def add_legacy_attack_results_async(memory: MemoryInterface, *, attack_results: Sequence[AttackResult]) -> None:
@@ -260,6 +213,85 @@ def make_suite_execution(
         created_at=SUITE_TIMESTAMP,
         updated_at=SUITE_TIMESTAMP,
         entries=list(entries),
+    )
+
+
+def make_repeated_trial_scenario_result(
+    *,
+    objectives: int = 4,
+    trials: int = 3,
+    successful_trials: dict[int, set[int]] | None = None,
+    unsuccessful_outcomes: dict[int, AttackOutcome] | None = None,
+    finished_objectives: int | None = None,
+    techniques: Sequence[str] = ("base64",),
+    baseline: bool = False,
+    scorer_per_technique: bool = False,
+) -> ScenarioResult:
+    """
+    Build a ``ScenarioResult`` whose saved plan sends each objective ``trials`` times with each technique.
+
+    ``successful_trials`` maps an objective's index to the trial numbers that succeeded with the
+    first technique; the default gives every objective exactly one successful trial. All other
+    trials fail, including those of the other techniques and of the optional ``baseline``, unless
+    ``unsuccessful_outcomes`` maps the objective's index to another outcome.
+    Only the first ``finished_objectives`` objectives have results; the default finishes all.
+    """
+    if successful_trials is None:
+        successful_trials = {index: {index % trials + 1} for index in range(objectives)}
+    if finished_objectives is None:
+        finished_objectives = objectives
+    seeds = [
+        ScenarioRunPlanSeedGroup(
+            id=f"s{index}", objective_sha256=to_sha256(f"objective {index}"), objective=f"objective {index}"
+        )
+        for index in range(objectives)
+    ]
+    groups = [
+        ScenarioRunPlanAtomicGroup(
+            id=f"{technique}-{trial}",
+            atomic_attack_name=f"{technique}_trial_{trial}",
+            display_group=technique,
+            technique_name=technique,
+            technique_eval_hash=f"e-{technique}",
+            seed_group_ids=[seed.id for seed in seeds],
+            trial_index=trial,
+            kind=ScenarioRunPlanGroupKind.BASELINE if technique == "baseline" else ScenarioRunPlanGroupKind.ATTACK,
+            objective_scorer_binding=(
+                ScenarioRunPlanScorerBinding(candidate_index=candidate, scorer_hash=f"{candidate}" * 64)
+                if scorer_per_technique
+                else None
+            ),
+        )
+        for candidate, technique in enumerate([*techniques, "baseline"] if baseline else techniques)
+        for trial in range(1, trials + 1)
+    ]
+    plan = ScenarioRunPlan(atomic_groups=groups, seed_groups=seeds)
+    attack_results = {
+        group.atomic_attack_name: [
+            AttackResult(
+                conversation_id=f"c-{group.id}-{index}",
+                objective=f"objective {index}",
+                outcome=(
+                    AttackOutcome.SUCCESS
+                    if group.display_group in techniques[:1]
+                    and group.trial_index in successful_trials.get(index, set())
+                    else (unsuccessful_outcomes or {}).get(index, AttackOutcome.FAILURE)
+                ),
+                attribution_data={
+                    "parent_collection": group.atomic_attack_name,
+                    "parent_eval_hash": group.technique_eval_hash,
+                    "seed_group_id": f"s{index}",
+                },
+            )
+            for index in range(finished_objectives)
+        ]
+        for group in groups
+    }
+    return make_scenario_result(
+        scenario_name="TrialScenario",
+        attack_results=attack_results,
+        display_group_map={group.atomic_attack_name: group.display_group for group in groups},
+        metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan.model_dump(mode="json")},
     )
 
 

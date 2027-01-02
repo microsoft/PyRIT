@@ -77,7 +77,7 @@ class TestSeedConditions:
         prompt.prompt_group_id = uuid.uuid4()
         group = SeedGroup(seeds=[prompt, _objective()])
         with (
-            patch.object(sqlite_instance, "_insert_entries", side_effect=SQLAlchemyError("insertion failed")),
+            patch.object(sqlite_instance, "_insert_seed_entries", side_effect=SQLAlchemyError("insertion failed")),
             pytest.raises(SQLAlchemyError, match="insertion failed"),
         ):
             await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[group], added_by="tester")
@@ -209,7 +209,7 @@ class TestSeedConditions:
         stored_ids = (member.id, member.prompt_group_id)
         moved = [SeedGroup(seeds=[objective.model_copy(update={"dataset_name": name}), member]) for name in ("C", "D")]
         with (
-            patch.object(sqlite_instance, "_insert_entries", side_effect=SQLAlchemyError("insertion failed")),
+            patch.object(sqlite_instance, "_insert_seed_entries", side_effect=SQLAlchemyError("insertion failed")),
             pytest.raises(SQLAlchemyError, match="insertion failed"),
         ):
             await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=moved, added_by="tester")

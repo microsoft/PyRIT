@@ -23,8 +23,6 @@ from pyrit.models import (
     SeedGroupQuery,
     SeedGroupRequirements,
 )
-from pyrit.scenario import DatasetAttackConfiguration
-from pyrit.scenario.core.dataset_configuration_scenario import _ConfiguredDatasets
 from pyrit.scenario.core.scenario_settings import ScenarioSettings
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
 
@@ -50,6 +48,7 @@ def _arguments(query: SeedGroupQuery, *profiles: SeedDatasetGroupProfile) -> dic
     memory.get_seed_dataset_group_profiles_async = AsyncMock(return_value=list(profiles))
     return {
         "settings": ScenarioSettings(seed_groups=query),
+        "required_datasets": [],
         "defaults": ScenarioDatasetSettings(),
         "options": ScenarioDatasetOptions(),
         "requirements": SeedGroupRequirements(required_user_prompt=True),
@@ -76,19 +75,9 @@ async def test_a_filtered_query_offers_every_dataset_because_facts_describe_whol
     assert await _is_listed_async(ScenarioDatasets(**_arguments(query, _WITHOUT_PROMPT))) is listed
 
 
-async def test_one_usable_structure_is_enough_for_a_draw_but_not_for_a_configuration_async() -> None:
+async def test_one_usable_structure_is_enough_to_offer_a_dataset_async() -> None:
     mixed = _arguments(SeedGroupQuery(), _WITH_PROMPT, _WITHOUT_PROMPT)
     assert await _is_listed_async(ScenarioDatasets(**mixed))
-    # A scenario that reads its datasets whole refuses the run for the one seed group that can't comply.
-    assert not await _is_listed_async(_ConfiguredDatasets(DatasetAttackConfiguration(), **mixed))
-
-
-async def test_a_configuration_that_makes_its_own_seed_groups_offers_every_dataset_async() -> None:
-    class _Regrouping(DatasetAttackConfiguration):
-        """The stored seeds are only its ingredients."""
-
-    datasets = _ConfiguredDatasets(_Regrouping(), **_arguments(SeedGroupQuery(), _WITHOUT_PROMPT))
-    assert await _is_listed_async(datasets)
 
 
 def test_a_list_is_searched_for_in_datasets_with_objectives_that_the_scenario_does_not_always_read() -> None:
@@ -127,6 +116,7 @@ def _pre_2358_fairness() -> SeedDataset:
 async def _load_fairness_for_a_run_async(*, memory: MemoryInterface, caplog: pytest.LogCaptureFixture) -> None:
     datasets = ScenarioDatasets(
         settings=ScenarioSettings(seed_groups=SeedGroupQuery(dataset_names=["airt_fairness"])),
+        required_datasets=[],
         defaults=ScenarioDatasetSettings(),
         options=ScenarioDatasetOptions(),
         requirements=SeedGroupRequirements(),

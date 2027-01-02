@@ -310,7 +310,7 @@ async def test_readiness_previews_the_population_the_run_would_use(
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_oversized_selection_is_rejected_before_resolution(client: AsyncClient) -> None:
-    seed_groups = [{"dataset_name": DATASET, "group_id": str(uuid4()), "fingerprint": "ab" * 32} for _ in range(101)]
+    seed_groups = [{"dataset_name": DATASET, "group_id": str(uuid4()), "fingerprint": "ab" * 32} for _ in range(1_001)]
     with patch(
         "pyrit.backend.services.scenario_configuration_resolver.ScenarioConfigurationResolver.resolve_configuration_async",
         new_callable=AsyncMock,

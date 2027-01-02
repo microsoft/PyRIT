@@ -220,13 +220,17 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
-        Build the red teaming identifier with its turn limit and last-turn scoring mode.
+        Build the red teaming identifier with its media rule version, turn limit, and last-turn scoring mode.
 
         Returns:
             ComponentIdentifier: The red teaming identifier.
         """
+        settings = self._non_default_params(max_turns=self._max_turns, score_last_turn_only=self._score_last_turn_only)
         return self._create_identifier(
-            params=self._non_default_params(max_turns=self._max_turns, score_last_turn_only=self._score_last_turn_only)
+            params={
+                "objective_media_rule_version": _ModalityFeedbackRouter.OBJECTIVE_MEDIA_RULE_VERSION,
+                **(settings or {}),
+            }
         )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:

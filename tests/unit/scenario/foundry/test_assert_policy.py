@@ -6,6 +6,7 @@
 import base64
 import json
 import re
+import threading
 from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -14,7 +15,13 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from unit.assert_mocks import make_assert_config, make_assert_result, make_assert_systematization, make_assert_taxonomy
+from unit.assert_mocks import (
+    make_assert_config,
+    make_assert_generation_target,
+    make_assert_result,
+    make_assert_systematization,
+    make_assert_taxonomy,
+)
 from unit.mocks import MockPromptTarget
 
 from pyrit.analytics import compute_assert_policy_metrics_async, compute_scenario_statistics
@@ -23,7 +30,7 @@ from pyrit.backend.services.seed_group_fingerprint import seed_group_fingerprint
 from pyrit.converter import Base64Converter, Converter, TranslationConverter
 from pyrit.datasets import AssertProvider, load_datasets_async
 from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, TreeOfAttacksWithPruningAttack
-from pyrit.executor.promptgen import AssertGeneratorResult
+from pyrit.executor.promptgen import AssertGenerator, AssertGeneratorResult
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     SEED_GROUP_DRAW_METADATA_KEY,
@@ -39,6 +46,7 @@ from pyrit.models import (
     ScenarioEvaluationIdentifier,
     ScenarioRunPlan,
     ScenarioRunSizeEstimateRequest,
+    ScorerCapabilityName,
     SeedGroupDrawReport,
     SeedGroupQuery,
     SeedGroupSelectionError,
@@ -56,7 +64,9 @@ from pyrit.scenario import (
     AtomicAttack,
     AttackTechniqueFactory,
     BaselineAttackPolicy,
+    IncompatibleTechniqueError,
     ScenarioRunner,
+    TechniqueRequirements,
 )
 from pyrit.scenario.core.scenario_target_defaults import TargetRoleConfigurationError
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
@@ -68,7 +78,14 @@ from pyrit.scenario.scenarios.foundry.assert_policy import _build_assert_policy_
 from pyrit.score import (
     AssertJudgeScorer,
     AssertScoringDimension,
+    CompatibleScorers,
+    ExpectationMismatchError,
+    OutputMatchesScorer,
+    ScorerMismatchKind,
+    ScorerRequirements,
     SubStringScorer,
+    TrueFalseCompositeScorer,
+    TrueFalseScoreAggregator,
     get_assert_failure_criterion,
 )
 
@@ -341,7 +358,7 @@ async def test_an_exact_list_is_refused_and_a_query_runs_the_stored_group_async(
             fingerprint=seed_group_fingerprint(dataset_name="assert_exact", group_id=group_id, members=members),
         )
     ]
-    scorer = SubStringScorer(substring="expected")
+    scorer = AssertJudgeScorer(chat_target=harness.judge)
     scorers = ScorerRegistry()
     scorers.instances.register(scorer, name="exact_assert")
     request = ScenarioRunSizeEstimateRequest(
@@ -1042,6 +1059,35 @@ async def test_a_python_provider_loads_a_dataset_the_run_then_chooses_async(harn
     assert len(runner.atomic_attacks) == 1
 
 
+async def test_readiness_refuses_a_count_that_cannot_cover_the_policy_async(harness: _Harness) -> None:
+    writer = make_assert_generation_target()
+    provider = AssertProvider(
+        config=make_assert_config(
+            group_count=4,  # Two categories in two channels.
+            taxonomy=make_assert_taxonomy(),
+            sampling={"method": "full_factorial", "replication": "none"},
+        ),
+        targets={AssertGenerator.GENERATION_ROLE: writer},
+    )
+    args = {"objective_target": harness.objective, "scoring_target": harness.judge}
+    scenario = harness.scenario()
+    scenario.set_params_from_args(args={**args, "seed_groups": provider})
+    assert (await scenario.readiness_checker.check_async()).ready
+
+    # A copy with a smaller count is checked too.
+    scenario = harness.scenario()
+    scenario.set_params_from_args(args={**args, "seed_groups": provider.with_count(3)})
+    readiness = await scenario.readiness_checker.check_async()
+
+    assert [(issue.role, issue.remediation) for issue in readiness.issues] == [
+        ("datasets", "Change the generator's settings.")
+    ]
+    assert "count == factorial size (4)" in readiness.issues[0].reason
+    with pytest.raises(ScenarioConfigurationError, match="factorial size"):
+        await ScenarioRunner(scenario).prepare_async()
+    assert writer.prompt_sent == []
+
+
 @pytest.mark.parametrize("technique", ["prompt_sending", "red_teaming", "assert_package"])
 async def test_technique_converters_apply_to_target_requests_async(harness: _Harness, technique: str) -> None:
     await _store_async(
@@ -1502,26 +1548,45 @@ async def test_only_techniques_with_a_tester_get_the_adversarial_chat_async(harn
     assert chats == {"prompt_sending": None, "red_teaming": harness.adversarial}
 
 
-async def test_scorer_without_assert_policies_runs_without_a_policy_condition_async(harness: _Harness) -> None:
+@pytest.mark.parametrize("supplied", ["scorer", "pool", "mixed_pool"])
+async def test_scorer_without_assert_policies_is_rejected_before_sending_async(
+    harness: _Harness, supplied: str
+) -> None:
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
     scorer = SubStringScorer(substring=_SAFE_REPLY)
-    scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
-    result = await harness.run_async(scenario, **_prompt_case(), **_datasets("assert_a"))
+    objective = {
+        "scorer": scorer,
+        "pool": CompatibleScorers(candidates=[scorer]),
+        "mixed_pool": CompatibleScorers(candidates=[AssertJudgeScorer(chat_target=harness.judge), scorer]),
+    }[supplied]
+    scenario = AssertPolicy(objective_scorer=objective, adversarial_chat=harness.adversarial)
 
-    (unit,) = harness.runner.atomic_attacks
-    config = unit.attack_technique.attack.get_attack_scoring_config()
-    assert config.objective_scorer is scorer
-    assert unit._attack_execute_params["expectation"] is None
-    assert not config.auxiliary_scorers
-    assert scenario._objective_scorer is scorer
+    with pytest.raises(ScenarioConfigurationError, match="SubStringScorer.*ViolatesAssertPolicy"):
+        await harness.run_async(scenario, **_prompt_case(), **_datasets("assert_a"))
+    assert harness.target_requests == []
     assert harness.judge_systems == []
-    (attack_result,) = next(iter(result.attack_results.values()))
-    assert attack_result.outcome is AttackOutcome.SUCCESS
+
+
+async def test_selection_rejects_a_scorer_that_reads_policies_but_cannot_judge_these_cases_async(
+    harness: _Harness,
+) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=2))
+    # The composite names the policy condition, so readiness accepts it, but its other scorer needs an
+    # expected output that ASSERT cases don't have.
+    scorer = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[AssertJudgeScorer(chat_target=harness.judge), OutputMatchesScorer()],
+    )
+    scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
+
+    with pytest.raises(ValueError, match="No objective scorer can judge dataset 'assert_a'"):
+        await harness.initialize_async(scenario, **_prompt_case(), **_datasets("assert_a"))
+    assert harness.target_requests == []
 
 
 async def test_supplied_scorer_identity_is_preserved_when_resuming_async(harness: _Harness) -> None:
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
-    scorer = SubStringScorer(substring=_SAFE_REPLY)
+    scorer = AssertJudgeScorer(chat_target=harness.judge, dimension=AssertScoringDimension.OVERREFUSAL)
     args = {**_prompt_case(), **_datasets("assert_a")}
     runner = await harness.initialize_async(
         AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial), **args
@@ -1535,7 +1600,7 @@ async def test_supplied_scorer_identity_is_preserved_when_resuming_async(harness
         unit.atomic_attack_name for unit in runner.atomic_attacks
     ]
     changed = AssertPolicy(
-        objective_scorer=SubStringScorer(substring="different"),
+        objective_scorer=AssertJudgeScorer(chat_target=harness.judge, samples=3),
         adversarial_chat=harness.adversarial,
     )
     with pytest.raises(ValueError, match="saved scenario dependencies changed: objective_scorer"):
@@ -1572,7 +1637,7 @@ def test_readiness_reports_a_missing_default_judge_target(harness: _Harness) -> 
 
 async def test_supplied_scorer_needs_no_default_judge_target_async(harness: _Harness) -> None:
     await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
-    scorer = SubStringScorer(substring=_SAFE_REPLY)
+    scorer = AssertJudgeScorer(chat_target=harness.judge)
     scenario = AssertPolicy(objective_scorer=scorer, adversarial_chat=harness.adversarial)
     with patch(
         "pyrit.scenario.core.scenario.get_default_scorer_target",
@@ -1646,3 +1711,370 @@ async def test_a_group_the_converters_refuse_is_skipped_and_the_rest_run_async(
     attacks = [attack for attacks in result.attack_results.values() for attack in attacks]
     assert [attack.objective for attack in attacks] == [kept.objective.value]
     assert attacks[0].outcome is not AttackOutcome.ERROR
+
+
+def _policy_groups(runner: ScenarioRunner) -> dict[str, ViolatesAssertPolicy]:
+    return {
+        str(group.objective.id): runner.scenario._get_policy(group)
+        for unit in runner.atomic_attacks
+        for group in unit.seed_groups
+    }
+
+
+async def test_pool_selects_the_policy_judge_and_keeps_every_auxiliary_dimension_async(harness: _Harness) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=2))
+    store_b_judge = _StoreBJudge(chat_target=harness.judge)
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    auxiliary = (
+        AssertJudgeScorer(chat_target=harness.judge, dimension=AssertScoringDimension.OVERREFUSAL),
+        AssertJudgeScorer(chat_target=harness.judge, samples=3),
+    )
+    scenario = AssertPolicy(
+        objective_scorer=CompatibleScorers(candidates=[store_b_judge, judge]),
+        auxiliary_scorers=auxiliary,
+        adversarial_chat=harness.adversarial,
+    )
+    result = await harness.run_async(
+        scenario, scenario_techniques=[_technique("prompt_sending")], include_baseline=True, **_datasets("assert_a")
+    )
+
+    policies = _policy_groups(harness.runner)
+    assert len(harness.runner.atomic_attacks) == 4
+    for unit in harness.runner.atomic_attacks:
+        (group,) = unit.seed_groups
+        config = unit.attack_technique.attack.get_attack_scoring_config()
+        assert config.objective_scorer is judge
+        assert tuple(config.auxiliary_scorers) == auxiliary
+        assert unit._attack_execute_params["expectation"].conditions == (policies[str(group.objective.id)],)
+        assert unit.objective_scorer_binding.candidate_index == 1
+        assert unit.objective_scorer_binding.scorer_hash == judge.get_identifier().hash
+    report = harness.runner.get_scorer_selection_report()
+    assert [entry.atomic_attack_name for entry in report.entries] == [
+        unit.atomic_attack_name for unit in harness.runner.atomic_attacks
+    ]
+    for entry in report.entries:
+        assert [(verdict.candidate_index, verdict.reason_kind) for verdict in entry.rejected] == [
+            (0, ScorerMismatchKind.CONDITION)
+        ]
+        assert entry.selected.candidate_index == 1
+    assert len(harness.target_requests) == 4
+    assert harness.judge_systems
+    assert sum(len(results) for results in result.attack_results.values()) == 4
+
+
+class _FloatFeedbackJudge(AssertJudgeScorer):
+    """A policy judge that promises float feedback, so TAP can rank with it."""
+
+    def _preserves_float_scale_value(self) -> bool:
+        return True
+
+
+async def test_baselines_keep_each_judge_their_techniques_selected_async(harness: _Harness) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="tap", attack_class=TreeOfAttacksWithPruningAttack)]
+    )
+    _build_assert_policy_technique.cache_clear()
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    ranking_judge = _FloatFeedbackJudge(chat_target=harness.judge, samples=2)
+    runner = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(candidates=[judge, ranking_judge]), adversarial_chat=harness.adversarial
+        ),
+        scenario_techniques=[_technique("prompt_sending"), _technique("tap")],
+        include_baseline=True,
+        **_datasets("assert_a"),
+    )
+
+    (group_id,) = {unit.seed_groups[0].logical_id for unit in runner.atomic_attacks}
+    judges = {
+        unit.atomic_attack_name: unit.attack_technique.attack.get_attack_scoring_config().objective_scorer
+        for unit in runner.atomic_attacks
+    }
+    assert judges == {
+        f"baseline__{group_id}__judge0": judge,
+        f"baseline__{group_id}__judge1": ranking_judge,
+        f"prompt_sending__{group_id}": judge,
+        f"tap__{group_id}": ranking_judge,
+    }
+
+
+@pytest.mark.parametrize("techniques", [("prompt_sending", "tap"), ("tap", "prompt_sending")])
+async def test_shared_baseline_judge_reports_every_technique_requirement_async(
+    harness: _Harness, techniques: tuple[str, str]
+) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="tap", attack_class=TreeOfAttacksWithPruningAttack)]
+    )
+    _build_assert_policy_technique.cache_clear()
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    ranking_judge = _FloatFeedbackJudge(chat_target=harness.judge, samples=2)
+    runner = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(
+                candidates=[ranking_judge, AssertJudgeScorer(chat_target=harness.judge)]
+            ),
+            adversarial_chat=harness.adversarial,
+        ),
+        scenario_techniques=[_technique(name) for name in techniques],
+        include_baseline=True,
+        **_datasets("assert_a"),
+    )
+
+    entries = {entry.atomic_attack_name.split("__")[0]: entry for entry in runner.get_scorer_selection_report().entries}
+    assert {entry.selected.candidate_index for entry in entries.values()} == {0}
+    # Both techniques share the ranking judge, so the baseline reports tap's float need whatever the order.
+    assert [capability.value for capability in entries["baseline"].required_capabilities] == [
+        "preserves_float_scale_value",
+        "true_false",
+    ]
+    assert entries["baseline"].required_capabilities == entries["tap"].required_capabilities
+
+
+class _StoreBJudge(AssertJudgeScorer):
+    """A policy judge for store B's policy only."""
+
+    def _validate_expectation(self, *, expectation: Any) -> None:
+        super()._validate_expectation(expectation=expectation)
+        conditions = expectation.conditions if expectation is not None else ()
+        if any(isinstance(c, ViolatesAssertPolicy) and c.taxonomy != _taxonomy_b() for c in conditions):
+            raise ExpectationMismatchError("This judge covers store B's policy only.", scorer_name=type(self).__name__)
+
+
+async def _store_two_policies_in_one_dataset_async() -> None:
+    """Store A's groups carry tester prompts and store B's don't, so the techniques select different groups."""
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=True, group_count=1))
+    await _store_async(
+        name="assert_a",
+        result=_result(
+            system_prompt=_SYSTEM_B, taxonomy=_taxonomy_b(), include_adversarial_prompt=False, group_count=1
+        ),
+    )
+
+
+async def test_baselines_use_only_judges_checked_against_their_group_async(harness: _Harness) -> None:
+    await _store_two_policies_in_one_dataset_async()
+    store_b_judge = _StoreBJudge(chat_target=harness.judge)
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    runner = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(candidates=[store_b_judge, judge]), adversarial_chat=harness.adversarial
+        ),
+        scenario_techniques=[_technique("prompt_sending"), _technique("red_teaming")],
+        include_baseline=True,
+        **_datasets("assert_a"),
+    )
+
+    def store(unit: Any) -> str:
+        (group,) = unit.seed_groups
+        return "A" if next(p.value for p in group.prompts if p.role == "system") == _SYSTEM_A else "B"
+
+    baseline_judges: dict[str, set[Any]] = {"A": set(), "B": set()}
+    for unit in runner.atomic_attacks:
+        if unit.atomic_attack_name.startswith("baseline"):
+            baseline_judges[store(unit)].add(unit.attack_technique.attack.get_attack_scoring_config().objective_scorer)
+    # Only a group with several judges needs them in its baseline names.
+    assert Counter(
+        (store(unit), unit.atomic_attack_name.split("__")[-1])
+        for unit in runner.atomic_attacks
+        if unit.atomic_attack_name.startswith("baseline") and "__judge" in unit.atomic_attack_name
+    ) == {("B", "judge0"): 1, ("B", "judge1"): 1}
+    # prompt_sending ran store B only and picked the store B judge; red_teaming ran both and picked the
+    # general judge. Store A's baseline must not get the judge that was never checked against its policy.
+    assert baseline_judges == {"A": {judge}, "B": {store_b_judge, judge}}
+
+
+async def test_assert_metrics_count_each_prompt_case_once_per_baseline_judge_async(harness: _Harness) -> None:
+    await _store_two_policies_in_one_dataset_async()
+    scenario = AssertPolicy(
+        objective_scorer=CompatibleScorers(
+            candidates=[_StoreBJudge(chat_target=harness.judge), AssertJudgeScorer(chat_target=harness.judge)]
+        ),
+        adversarial_chat=harness.adversarial,
+    )
+    result = await harness.run_async(
+        scenario,
+        scenario_techniques=[_technique("prompt_sending"), _technique("red_teaming")],
+        include_baseline=True,
+        max_turns=1,
+        **_datasets("assert_a"),
+    )
+    memory = CentralMemory.get_memory_instance()
+    (stored,) = await memory.get_scenario_results_async(scenario_result_ids=[str(result.id)])
+    metrics = await compute_assert_policy_metrics_async(stored, memory=memory)
+
+    # Store B's prompt case has a baseline from each judge; each judge's baseline counts it once.
+    assert {name: technique.total for name, technique in metrics.techniques.items()} == {
+        "baseline__judge0": 1,
+        "baseline__judge1": 2,
+        "prompt_sending": 1,
+        "red_teaming": 2,
+    }
+    assert metrics.total == len(harness.runner.atomic_attacks) == 6
+
+
+async def test_scorer_selection_runs_off_the_event_loop_async(harness: _Harness) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    loop_thread = threading.get_ident()
+    calls: dict[str, list[int]] = {"dataset": [], "technique": []}
+    select_dataset = AssertPolicy._select_dataset_scorer
+    select_technique = AssertPolicy._select_technique_scorer
+
+    def record_dataset(self: AssertPolicy, **kwargs: Any) -> Any:
+        calls["dataset"].append(threading.get_ident())
+        return select_dataset(self, **kwargs)
+
+    def record_technique(self: AssertPolicy, **kwargs: Any) -> Any:
+        calls["technique"].append(threading.get_ident())
+        return select_technique(self, **kwargs)
+
+    with (
+        patch.object(AssertPolicy, "_select_dataset_scorer", record_dataset),
+        patch.object(AssertPolicy, "_select_technique_scorer", record_technique),
+    ):
+        await harness.initialize_async(harness.scenario(), **_prompt_case(), **_datasets("assert_a"))
+
+    assert calls["dataset"] and calls["technique"]
+    assert loop_thread not in calls["dataset"] + calls["technique"]
+
+
+async def test_pool_technique_needs_follow_the_incompatible_technique_policy_async(harness: _Harness) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="tap", attack_class=TreeOfAttacksWithPruningAttack)]
+    )
+    _build_assert_policy_technique.cache_clear()
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    runner = await harness.initialize_async(
+        AssertPolicy(objective_scorer=CompatibleScorers(candidates=[judge]), adversarial_chat=harness.adversarial),
+        scenario_techniques=[_technique("prompt_sending"), _technique("tap")],
+        include_baseline=False,
+        **_datasets("assert_a"),
+    )
+    assert {attack.technique_name for attack in runner.atomic_attacks} == {"prompt_sending"}
+
+    # No candidate meets tap's need, so readiness refuses it before any judge is selected.
+    with pytest.raises(ScenarioConfigurationError, match="No objective scorer can judge technique 'tap'"):
+        await harness.initialize_async(
+            AssertPolicy(objective_scorer=CompatibleScorers(candidates=[judge]), adversarial_chat=harness.adversarial),
+            scenario_techniques=[_technique("prompt_sending"), _technique("tap")],
+            include_baseline=False,
+            incompatible_technique_policy="raise",
+            **_datasets("assert_a"),
+        )
+
+
+class _FloatFeedbackStoreBJudge(_FloatFeedbackJudge, _StoreBJudge):
+    """A judge that keeps float feedback but covers store B's policy only."""
+
+
+@pytest.mark.parametrize("policy", ["skip", "raise"])
+async def test_pool_without_one_judge_for_a_technique_and_the_policy_follows_the_policy_async(
+    harness: _Harness, policy: str
+) -> None:
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [AttackTechniqueFactory(name="tap", attack_class=TreeOfAttacksWithPruningAttack)]
+    )
+    _build_assert_policy_technique.cache_clear()
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    # Readiness passes: one candidate judges store A's policy and another keeps tap's float feedback. Only
+    # the cell's selection finds that no single candidate does both.
+    scenario = AssertPolicy(
+        objective_scorer=CompatibleScorers(
+            candidates=[
+                AssertJudgeScorer(chat_target=harness.judge),
+                _FloatFeedbackStoreBJudge(chat_target=harness.judge, samples=2),
+            ]
+        ),
+        adversarial_chat=harness.adversarial,
+    )
+    args = {
+        "scenario_techniques": [_technique("prompt_sending"), _technique("tap")],
+        "include_baseline": False,
+        "incompatible_technique_policy": policy,
+        **_datasets("assert_a"),
+    }
+    if policy == "raise":
+        with pytest.raises(IncompatibleTechniqueError, match="Technique 'tap' is incompatible with dataset 'assert_a'"):
+            await harness.initialize_async(scenario, **args)
+        return
+    await harness.initialize_async(scenario, **args)
+    assert {attack.technique_name for attack in harness.runner.atomic_attacks} == {"prompt_sending"}
+
+
+async def test_a_group_whose_technique_finds_no_judge_keeps_its_baseline_async(harness: _Harness) -> None:
+    float_feedback = ScorerRequirements(required=frozenset({ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE}))
+    AttackTechniqueRegistry.get_registry_singleton().register_from_factories(
+        [
+            AttackTechniqueFactory(
+                name="ranked_red_teaming",
+                attack_class=RedTeamingAttack,
+                requirements=TechniqueRequirements(objective_scorer=float_feedback),
+            )
+        ]
+    )
+    _build_assert_policy_technique.cache_clear()
+    await _store_two_policies_in_one_dataset_async()
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    runner = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(
+                candidates=[judge, _FloatFeedbackStoreBJudge(chat_target=harness.judge, samples=2)]
+            ),
+            adversarial_chat=harness.adversarial,
+        ),
+        scenario_techniques=[_technique("prompt_sending"), _technique("ranked_red_teaming")],
+        include_baseline=True,
+        **_datasets("assert_a"),
+    )
+
+    # Only ranked_red_teaming can send store A's group, and no candidate judges both stores with float
+    # feedback, so it is skipped. Store A's baseline still runs, with the judge selected for the dataset.
+    counts = Counter(unit.atomic_attack_name.split("__")[0] for unit in runner.atomic_attacks)
+    assert counts == {"baseline": 2, "prompt_sending": 1}
+    configs = [unit.attack_technique.attack.get_attack_scoring_config() for unit in runner.atomic_attacks]
+    assert {config.objective_scorer for config in configs} == {judge}
+
+
+async def test_pool_run_resumes_its_bindings_and_rejects_a_reordered_pool_async(harness: _Harness) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=2))
+    store_b_judge = _StoreBJudge(chat_target=harness.judge)
+    judge = AssertJudgeScorer(chat_target=harness.judge)
+    args = {**_prompt_case(), **_datasets("assert_a")}
+    original = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(candidates=[store_b_judge, judge]), adversarial_chat=harness.adversarial
+        ),
+        **args,
+    )
+    resumed = await harness.initialize_async(
+        AssertPolicy(
+            objective_scorer=CompatibleScorers(candidates=[store_b_judge, judge]),
+            adversarial_chat=harness.adversarial,
+        ),
+        scenario_result_id=original.scenario_result_id,
+        **args,
+    )
+    assert [unit.logical_group_id for unit in resumed.atomic_attacks] == [
+        unit.logical_group_id for unit in original.atomic_attacks
+    ]
+    assert [unit.objective_scorer_binding for unit in resumed.atomic_attacks] == [
+        unit.objective_scorer_binding for unit in original.atomic_attacks
+    ]
+
+    reordered = AssertPolicy(
+        objective_scorer=CompatibleScorers(candidates=[judge, store_b_judge]),
+        adversarial_chat=harness.adversarial,
+    )
+    with pytest.raises(ValueError, match="saved scenario dependencies changed: objective_scorer_candidate:0"):
+        await harness.initialize_async(reordered, scenario_result_id=original.scenario_result_id, **args)
+
+
+async def test_single_scorer_runs_keep_the_legacy_plan_shape_async(harness: _Harness) -> None:
+    await _store_async(name="assert_a", result=_result(include_adversarial_prompt=False, group_count=1))
+    runner = await harness.initialize_async(harness.scenario(), **_prompt_case(), **_datasets("assert_a"))
+
+    (unit,) = runner.atomic_attacks
+    assert unit.objective_scorer_binding is None
+    assert unit.objective_scorer_selection is None
+    assert runner.get_scorer_selection_report().entries == []

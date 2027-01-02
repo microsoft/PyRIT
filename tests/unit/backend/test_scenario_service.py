@@ -32,7 +32,7 @@ from pyrit.backend.services.scenario_service import (
 )
 from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
     AssertGroupMetadata,
     AttackSeedGroup,
@@ -59,7 +59,6 @@ from pyrit.prompt_target import TargetCapabilities
 from pyrit.registry import AttackTechniqueRegistry, ScenarioMetadata, ScenarioRegistry, TargetRegistry, owner_metadata
 from pyrit.scenario import (
     AttackTechniqueFactory,
-    DatasetAttackConfiguration,
     Scenario,
     ScenarioRequirements,
     ScenarioTechnique,
@@ -71,7 +70,6 @@ from pyrit.scenario.scenarios.garak import (
     ApiKey,
     AudioAchillesHeel,
     Divergence,
-    Exploitation,
     FigStep,
     Glitch,
     LeakReplay,
@@ -239,8 +237,12 @@ def test_catalog_technique_identity_comes_from_factory_without_constructing_an_a
         assert _EstimateTechnique.PROMPT_SENDING.identifier is None
 
 
+class _ScamWithoutSeedGroups(Scam):
+    UNSUPPORTED_PARAMETERS = Scam.UNSUPPORTED_PARAMETERS | {"seed_groups"}
+
+
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("scenario_class", [Scam, Exploitation])
+@pytest.mark.parametrize("scenario_class", [Scam, _ScamWithoutSeedGroups])
 def test_catalog_support_names_match_real_scenario_declarations(scenario_class: type[Scenario]) -> None:
     with (
         patch.object(ScenarioRegistry, "_discover"),
@@ -539,13 +541,8 @@ class TestAdversarialEstimateScope:
         [
             (
                 "garak.prompt_inject",
-                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(max_seed_groups=1)),
-                "must be at least the number of goal_texts",
-            ),
-            (
-                "garak.exploitation",
-                ScenarioRunSizeEstimateRequest(scenario_params={"prompt_cap": 0}),
-                "prompt_cap must be greater than zero",
+                ScenarioRunSizeEstimateRequest(seed_groups=SeedGroupQuery(dataset_names=["harmbench"])),
+                "Select datasets from: garak_prompt_inject_",
             ),
         ],
     )
@@ -556,8 +553,8 @@ class TestAdversarialEstimateScope:
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
             patch.object(
-                DatasetAttackConfiguration,
-                "_collect_named_seeds_async",
+                MemoryInterface,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Preview queried datasets"),
             ),
         ):
@@ -570,8 +567,8 @@ class TestAdversarialEstimateScope:
         with (
             patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
             patch.object(
-                DatasetAttackConfiguration,
-                "_collect_named_seeds_async",
+                MemoryInterface,
+                "draw_seed_group_keys_async",
                 side_effect=AssertionError("Preview queried datasets"),
             ),
         ):

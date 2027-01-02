@@ -1,6 +1,8 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Generic, TypeVar, assert_type
 
@@ -195,6 +197,134 @@ class TestStrategyExecutionContext:
             await strategy.execute_with_context_async(context=MockContext())
 
         assert exc_info.value.__cause__ is original_error
+
+    async def test_teardown_observer_failure_is_logged(self, caplog: pytest.LogCaptureFixture):
+        """Best-effort observer failures are logged instead of disappearing."""
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=StrategyEvent.ON_POST_TEARDOWN))
+
+        with caplog.at_level(logging.ERROR):
+            result = await strategy.execute_with_context_async(context=MockContext())
+
+        assert result == "success"
+        assert "on_post_teardown observer failed" in caplog.text
+        assert "RaisingEventHandler" in caplog.text
+        assert f"[MockStrategy (ID: {str(strategy._id)[:8]})]" in caplog.text
+        [record] = [record for record in caplog.records if record.exc_info]
+        assert isinstance(record.exc_info[1], RuntimeError)
+
+    @pytest.mark.parametrize("event", [StrategyEvent.ON_PRE_VALIDATE, StrategyEvent.ON_POST_VALIDATE])
+    async def test_validation_observer_failure_fails_validation(self, event: StrategyEvent):
+        """A validation observer failure surfaces as a validation error."""
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=event))
+
+        with pytest.raises(ValueError, match="Strategy context validation failed") as exc_info:
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
+        assert str(exc_info.value.__cause__) == f"{event.value} observer failed"
+        assert strategy.teardown_calls == 0
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            StrategyEvent.ON_PRE_SETUP,
+            StrategyEvent.ON_POST_SETUP,
+            StrategyEvent.ON_PRE_EXECUTE,
+            StrategyEvent.ON_POST_EXECUTE,
+        ],
+    )
+    async def test_execution_observer_failure_fails_execution(self, event: StrategyEvent):
+        """An execution observer failure fails the run, and teardown still happens."""
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=event))
+
+        with pytest.raises(RuntimeError, match=f"{event.value} observer failed") as exc_info:
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert str(exc_info.value.__cause__) == f"{event.value} observer failed"
+        assert strategy.teardown_calls == 1
+
+    async def test_every_observer_runs_and_all_failures_are_raised(self):
+        """All observers run, and several failures are raised together."""
+        calls: list[str] = []
+
+        class FirstFailingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_VALIDATE:
+                    calls.append("first")
+                    raise RuntimeError("first failed")
+
+        class SecondFailingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_VALIDATE:
+                    calls.append("second")
+                    raise KeyError("second failed")
+
+        strategy = MockStrategy(event_handler=FirstFailingHandler())
+        strategy._register_event_handler(SecondFailingHandler())
+
+        with pytest.raises(ValueError, match="Strategy context validation failed") as exc_info:
+            await strategy.execute_with_context_async(context=MockContext())
+
+        group = exc_info.value.__cause__
+        assert isinstance(group, ExceptionGroup)
+        assert {type(error) for error in group.exceptions} == {RuntimeError, KeyError}
+        assert sorted(calls) == ["first", "second"]
+
+    async def test_pre_teardown_observer_cancellation_still_runs_teardown(self):
+        """Cancellation from a pre-teardown observer propagates after teardown has run."""
+
+        class CancellingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_TEARDOWN:
+                    raise asyncio.CancelledError
+
+        strategy = MockStrategy(event_handler=CancellingHandler())
+
+        with pytest.raises(asyncio.CancelledError):
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert strategy.teardown_calls == 1
+
+    async def test_cancellation_is_raised_after_later_failures_are_logged(self, caplog: pytest.LogCaptureFixture):
+        """A cancelled observer does not hide a later observer's failure from the log."""
+
+        class CancellingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_VALIDATE:
+                    raise asyncio.CancelledError
+
+        strategy = MockStrategy(event_handler=CancellingHandler())
+        strategy._register_event_handler(RaisingEventHandler(event=StrategyEvent.ON_PRE_VALIDATE))
+
+        with caplog.at_level(logging.ERROR), pytest.raises(asyncio.CancelledError):
+            await strategy.execute_with_context_async(context=MockContext())
+
+        assert "on_pre_validate observer failed" in caplog.text
+        assert "RaisingEventHandler" in caplog.text
+
+    async def test_handler_failure_is_logged_when_run_is_cancelled(self, caplog: pytest.LogCaptureFixture):
+        """Cancelling the run while a handler is running does not hide another handler's failure from the log."""
+        handler_waiting = asyncio.Event()
+
+        class WaitingHandler(StrategyEventHandler[MockContext, str]):
+            async def on_event_async(self, event_data: StrategyEventData[MockContext, str]) -> None:
+                if event_data.event is StrategyEvent.ON_PRE_EXECUTE:
+                    handler_waiting.set()
+                    await asyncio.Event().wait()
+
+        # The failing handler is registered first, so it has already failed when the waiting one starts.
+        strategy = MockStrategy(event_handler=RaisingEventHandler(event=StrategyEvent.ON_PRE_EXECUTE))
+        strategy._register_event_handler(WaitingHandler())
+
+        with caplog.at_level(logging.ERROR):
+            run = asyncio.create_task(strategy.execute_with_context_async(context=MockContext()))
+            await handler_waiting.wait()
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+
+        assert "on_pre_execute observer failed" in caplog.text
+        assert strategy.teardown_calls == 1
 
     async def test_execute_with_context_extracts_root_cause(self):
         """Test that chained exceptions show root cause in error message."""

@@ -37,7 +37,14 @@ class TestScorerEvaluationIdentifierConstants:
         """Test that prompt_target has the expected included params and fallbacks."""
         rule = ScorerEvaluationIdentifier.CHILD_EVAL_RULES["prompt_target"]
         assert rule.included_params == frozenset(
-            {"underlying_model_name", "temperature", "top_p", "http_request_fingerprint"}
+            {
+                "underlying_model_name",
+                "temperature",
+                "top_p",
+                "reasoning_effort",
+                "http_request_fingerprint",
+                "error_status_version",
+            }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}
 

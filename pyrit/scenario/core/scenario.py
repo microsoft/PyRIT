@@ -19,6 +19,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pyrit.common import apply_defaults, print_deprecation_message
+from pyrit.datasets import SeedGroupGenerator
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     AttackSeedGroup,
@@ -52,13 +53,17 @@ from pyrit.scenario.core.default_objective_scorer import (
     get_registered_default_objective_scorer,
 )
 from pyrit.scenario.core.objective_scorer_selector import ObjectiveScorerSelector
-from pyrit.scenario.core.scenario_parameters import _resolve_objective_target, get_common_parameters
+from pyrit.scenario.core.scenario_parameters import (
+    _resolve_objective_target,
+    _resolve_scenario_error_policy,
+    get_common_parameters,
+)
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
 from pyrit.scenario.core.scenario_settings import ScenarioSettings, _describe_seed_groups, _resolve_seed_groups
 from pyrit.scenario.core.scenario_target_defaults import get_default_scorer_target
 from pyrit.scenario.datasets._attack_seed_group_checker import _AttackSeedGroupChecker
 from pyrit.scenario.datasets._attack_seed_group_selector import _AttackSeedGroupSelector
-from pyrit.scenario.datasets.dataset_configuration import MissingDatasetError
+from pyrit.scenario.datasets.dataset_errors import MissingDatasetError
 from pyrit.scenario.datasets.scenario_datasets import ScenarioDatasets
 from pyrit.scenario.run._run_size_estimate import estimate_run_size
 from pyrit.scenario.run.scenario_readiness_checker import ScenarioReadinessChecker
@@ -75,6 +80,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
     from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.scenario.core.scenario_settings import ScenarioSeedGroups
     from pyrit.scenario.run.scenario_runner import ScenarioRunner
 
 logger = logging.getLogger(__name__)
@@ -127,7 +133,8 @@ class Scenario(ABC):
     - Other attacks, or results grouped another way: ``_build_atomic_attacks_async``. When it needs to, the scenario
       says beforehand what that build will do: ``_estimate_one_trial`` how many attacks it makes for one trial,
       ``_describe_technique`` what it sends, and ``_get_objective_scorers_for_dataset`` who judges it.
-    - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it.
+    - Data that every run reads in full: ``REQUIRED_DATASETS``, with ``_read_required_seeds_async`` to read it, and
+      ``get_required_datasets`` when a run can do without some, or when a parameter names one.
     - Changes to the chosen seed groups: ``_prepare_seed_groups_async``.
     - Targets and scorers besides the run's: ``_add_target_and_scorer_checks``.
 
@@ -158,8 +165,9 @@ class Scenario(ABC):
     #: Datasets every run reads in full to build its attacks, besides the ones it draws seed groups from.
     REQUIRED_DATASETS: ClassVar[Sequence[str]] = ()
 
-    #: Why the scenario can't run a list of seed groups the user picked, in one short sentence. None when it can,
-    #: and then it must accept some seed group the user types.
+    #: Why the scenario can't run seed groups the user picked, or has a generator write, in one short sentence. None
+    #: when it can, and then it must accept some seed group the user types. Override
+    #: ``get_generator_unsupported_reason`` to take a generator anyway.
     EXACT_SELECTION_UNSUPPORTED_REASON: ClassVar[str | None] = None
 
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
@@ -295,13 +303,15 @@ class Scenario(ABC):
         """
 
     @abstractmethod
-    def get_default_seed_groups(self) -> SeedGroupQuery | list[AttackSeedGroup]:
+    def get_default_seed_groups(self) -> SeedGroupQuery | SeedGroupGenerator | list[AttackSeedGroup]:
         """
         Return what a run attacks when it doesn't say. A run's own query falls back on it for what it leaves out.
 
         Returns:
-            SeedGroupQuery | list[AttackSeedGroup]: The datasets to draw from and the maximum, or seed groups that the
-                scenario builds itself. A query without datasets makes the user choose one.
+            SeedGroupQuery | SeedGroupGenerator | list[AttackSeedGroup]: The datasets to draw from and the maximum, a
+                generator that writes new seed groups for each run, or seed groups that the scenario builds itself. A
+                query without datasets makes the user choose one. An empty list means that
+                ``_prepare_seed_groups_async`` builds them, from a dataset that the run reads.
         """
 
     @classmethod
@@ -425,6 +435,17 @@ class Scenario(ABC):
         """
         return self.REQUIREMENTS
 
+    def get_required_datasets(self) -> Sequence[str]:
+        """
+        Return ``REQUIRED_DATASETS`` for this run. Override it to leave out what the run's settings make unnecessary.
+
+        It can add only a dataset that a parameter names.
+
+        Returns:
+            Sequence[str]: The datasets.
+        """
+        return self.REQUIRED_DATASETS
+
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
         Return ``DATASET_OPTIONS`` for this run. Override it when they depend on the run's parameters.
@@ -471,6 +492,8 @@ class Scenario(ABC):
 
         Don't replace them: the user chose them, and the estimate counts them. A scenario that builds its requests in
         code stores them as a dataset, with a ``SeedDatasetProvider``, and names it in ``get_default_seed_groups``.
+        Build them here only from a dataset that the user chose for that, when ``get_default_seed_groups`` returned an
+        empty list.
 
         Readiness calls it too, so don't save anything. A resumed run doesn't: it has its seed groups already.
 
@@ -526,9 +549,9 @@ class Scenario(ABC):
         return scorer
 
     @_objective_scorer.setter
-    def _objective_scorer(self, scorer: TrueFalseScorer) -> None:
+    def _objective_scorer(self, scorer: TrueFalseScorer | CompatibleScorers) -> None:
         """
-        Replace the default scorer while building the attacks, when it depends on data the run reads.
+        Replace the default scorer or pool while building the attacks, when it depends on data the run reads.
 
         Readiness checks the scorer from ``_get_default_objective_scorer``, so this one must judge the same seed groups.
         """
@@ -551,8 +574,8 @@ class Scenario(ABC):
             ValueError: If the scenario doesn't require that dataset.
             MissingDatasetError: If it isn't stored any more.
         """
-        if dataset_name not in self.REQUIRED_DATASETS:
-            raise ValueError(f"'{dataset_name}' is not in {type(self).__name__}.REQUIRED_DATASETS.")
+        if dataset_name not in self.get_required_datasets():
+            raise ValueError(f"This {type(self).__name__} run doesn't require the dataset '{dataset_name}'.")
         seeds = await self._memory.get_seeds_async(dataset_name=dataset_name)
         if not seeds:
             raise MissingDatasetError(f"Dataset '{dataset_name}' isn't stored.", dataset_name=dataset_name)
@@ -589,7 +612,7 @@ class Scenario(ABC):
         Raises:
             ValueError: If a parameter is unknown, missing, or can't be converted to its type, or the scenario already
                 has a runner.
-            SeedGroupSelectionError: If the scenario can't run a list of seed groups.
+            SeedGroupSelectionError: If the scenario can't run a list of seed groups or a generator.
         """
         self._require_no_runner()
         reason = self.get_exact_selection_unsupported_reason()
@@ -600,7 +623,10 @@ class Scenario(ABC):
                     "SeedGroupQuery(dataset_names=['airt_hate'], harm_categories=['hate'], max_seed_groups=20)"
                     + (", or a list of AttackSeedGroup." if reason is None else f". {reason}")
                 )
-        if isinstance(args.get("seed_groups"), (list, tuple)) and reason is not None:
+        seed_groups = args.get("seed_groups")
+        if isinstance(seed_groups, SeedGroupGenerator):
+            reason = self.get_generator_unsupported_reason()
+        if isinstance(seed_groups, (list, tuple, SeedGroupGenerator)) and reason is not None:
             raise SeedGroupSelectionError(code="unsupported", detail=reason)
         declared = self.supported_parameters()
         if any(parameter.name == "version" for parameter in declared):
@@ -632,7 +658,7 @@ class Scenario(ABC):
         if self.settings.objective_target is not None:
             await asyncio.to_thread(components.readiness_checker.require_targets_and_scorers)
         await components.datasets.load_missing_async()
-        return _describe_seed_groups(self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS)
+        return self._describe_effective_datasets()
 
     @property
     def readiness_checker(self) -> ScenarioReadinessChecker:
@@ -657,15 +683,14 @@ class Scenario(ABC):
         estimate = estimate_run_size(
             settings=self.settings,
             options=options,
+            required_datasets=self.get_required_datasets(),
             estimate_one_trial=lambda count: self._estimate_one_trial(seed_group_count=count),
         )
         return estimate.model_copy(
             update={
                 "dataset_options": options,
                 "dataset_defaults": self.get_default_dataset_settings(),
-                "effective_datasets": _describe_seed_groups(
-                    self.settings.seed_groups, required_datasets=self.REQUIRED_DATASETS
-                ),
+                "effective_datasets": self._describe_effective_datasets(),
             }
         )
 
@@ -705,6 +730,16 @@ class Scenario(ABC):
             return f"{cls.__name__} doesn't take seed groups."
         return cls.EXACT_SELECTION_UNSUPPORTED_REASON
 
+    @classmethod
+    def get_generator_unsupported_reason(cls) -> str | None:
+        """
+        Say why the scenario can't have a generator write its seed groups. By default, for the same reason as a list.
+
+        Returns:
+            str | None: The reason, or None when it can.
+        """
+        return cls.get_exact_selection_unsupported_reason()
+
     @property
     def uses_default_adversarial_target(self) -> bool:
         """Whether any technique a run can select uses the registered adversarial chat."""
@@ -726,7 +761,10 @@ class Scenario(ABC):
             ScenarioDatasetSettings: The description. It can depend on the parameters.
         """
         scenario = self if self._params_resolved else self._with_default_params()
-        return _describe_seed_groups(scenario.get_default_seed_groups(), required_datasets=self.REQUIRED_DATASETS)
+        default = scenario.get_default_seed_groups()
+        # A generator's count isn't a maximum for a query, which draws all of its datasets unless it says less.
+        described = SeedGroupQuery() if isinstance(default, SeedGroupGenerator) else default
+        return _describe_seed_groups(ScenarioSettings(seed_groups=described), required_datasets=self.REQUIRED_DATASETS)
 
     # ===== How the parts work together =====
 
@@ -785,9 +823,18 @@ class Scenario(ABC):
 
         Returns:
             _ScenarioComponents: The parts, for the current parameters.
+
+        Raises:
+            ValueError: If ``get_required_datasets`` returns one that isn't in ``REQUIRED_DATASETS`` or a parameter.
         """
+        from pyrit.registry import ScenarioRegistry
+
         settings = self._resolve_settings()
         requirements = self.get_requirements()
+        required_datasets = self.get_required_datasets()
+        named = {value for value in self.params.values() if isinstance(value, str)}
+        if unknown := set(required_datasets) - set(self.REQUIRED_DATASETS) - named:
+            raise ValueError(f"{type(self).__name__}.REQUIRED_DATASETS doesn't have {sorted(unknown)}.")
         scorer_selector = ObjectiveScorerSelector(
             lambda: self._objective_scorer_input,
             requirements=requirements.objective_scorer,
@@ -820,6 +867,7 @@ class Scenario(ABC):
         )
         datasets = ScenarioDatasets(
             settings=settings,
+            required_datasets=required_datasets,
             defaults=self.get_default_dataset_settings(),
             options=self.get_dataset_options(),
             requirements=requirements.seed_group,
@@ -832,6 +880,7 @@ class Scenario(ABC):
             technique_checker=technique_checker,
             scorer_selector=scorer_selector,
             uses_default_build=self._uses_default_build,
+            takes_objective_scorer=ScenarioRegistry.supports_objective_scorer(type(self)),
             add_target_and_scorer_checks=self._check_own_targets_and_scorers,
             datasets=datasets,
             seed_group_selector=seed_group_selector,
@@ -881,10 +930,13 @@ class Scenario(ABC):
             stop_on_success=params.get("stop_on_success", False),
             trials_per_objective=params.get("trials_per_objective", self.TRIALS_PER_OBJECTIVE),
             max_concurrency=params.get("max_concurrency", 4),
-            max_retries=params.get("max_retries", 0),
+            scenario_error_policy=_resolve_scenario_error_policy(params, scenario_class=type(self)),
         )
         # The scenario's default and its options may depend on the settings above.
-        self.settings = replace(self.settings, seed_groups=self._resolve_seed_groups(params.get("seed_groups")))
+        requested = params.get("seed_groups")
+        self.settings = replace(self.settings, seed_groups=self._resolve_seed_groups(requested))
+        if isinstance(requested, SeedGroupQuery) and isinstance(requested.max_seed_groups, int):
+            self.settings = replace(self.settings, max_built_seed_groups=requested.max_seed_groups)
         self._validate_runtime_configuration()
         return self.settings
 
@@ -908,13 +960,16 @@ class Scenario(ABC):
             )
         return False
 
-    def _resolve_seed_groups(self, requested: Any) -> SeedGroupQuery | Sequence[AttackSeedGroup]:
+    def _resolve_seed_groups(self, requested: Any) -> ScenarioSeedGroups:
         return _resolve_seed_groups(
             requested,
             default=self.get_default_seed_groups(),
             options=self.get_dataset_options(),
-            required_datasets=self.REQUIRED_DATASETS,
+            required_datasets=[*self.REQUIRED_DATASETS, *self.get_required_datasets()],
         )
+
+    def _describe_effective_datasets(self) -> ScenarioDatasetSettings:
+        return _describe_seed_groups(self.settings, required_datasets=self.get_required_datasets())
 
     def _check_own_targets_and_scorers(
         self, readiness: ScenarioReadiness, *, techniques: Sequence[ResolvedTechnique]
@@ -936,7 +991,8 @@ class Scenario(ABC):
             allow_missing_required=True,
         )
         scenario._params_resolved = True
-        scenario.settings = ScenarioSettings()
+        # For get_required_datasets, which can depend on the datasets the run draws from.
+        scenario.settings = ScenarioSettings(seed_groups=scenario.get_default_seed_groups())
         return scenario
 
     def _reset_defaults(self) -> None:

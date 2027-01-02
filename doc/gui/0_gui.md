@@ -162,10 +162,11 @@ Each scenario defines a test workflow with its techniques, data, and scoring.
 Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
 
-**Browse datasets** in the Datasets section header opens the dataset catalog in a
-new tab. **Reset datasets** returns the datasets and the per-dataset limit to the
-scenario's defaults, and appears once you change them, except for a scenario
-that offers only the datasets it can use. To open a scanner with
+Each dataset the scan draws from is a chip with how many seed groups it holds, and
+**Add dataset** offers the scenario's default datasets and any others it can use that
+are in memory. Load another one from Datasets first; a dataset you remove can be added
+again from the same picker.
+To open a scanner with
 datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
@@ -177,15 +178,23 @@ in the Datasets section. The check before launch and the launch itself read the 
 rest. A selected dataset whose stored copy differs from this PyRIT build says **Differs from
 this PyRIT build**; see [scanner dataset loading](../code/datasets/0_dataset.md#scanner-dataset-loading).
 
-The Datasets section has two tabs, and the scan uses the one that is open.
+The Datasets section has up to three tabs, and the scan uses the one that is open.
 **Random from datasets** draws seed groups from the datasets you choose. **Exact list** runs
-every seed group you put in it, up to 100. **Add from datasets** searches the stored
+every seed group you put in it, up to 1,000. **Add from datasets** searches the stored
 datasets the scenario can use, and says when a technique can't run a seed group; you can
-still add it. **New seed group** takes an objective, and turns with text or media files if
-you want them. It is saved with the run, not in Datasets. If the scan can't run a seed group
-in the list, its row says why and the scan won't launch until you fix or remove it. If a
-stored seed group changed after you added it, use its latest version or remove it. You can
-collapse a list of more than 10. A scenario that can't run a list shows no tabs.
+still add it. Seed groups that the scan can't run at all are hidden; **Show rows this scan can't run**
+lists them with their reasons. **New seed group** takes an objective, and turns with text or media files if
+you want them. It is saved with the run, not in Datasets. Each row says where its seed group
+came from, how many turns it has and what it sends besides text, and opens on those turns.
+A row some techniques leave out says which ones, and opening it gives their reasons. If the
+scan can't run a seed group at all, its row says why and the scan won't launch until you fix
+or remove it. If a stored seed group changed after you added it, use its latest version or
+remove it. You can collapse a list of more than 10. **Generate** has a target write new seed groups each time you
+launch: objectives from your instructions, or, in `foundry.assert_policy`, tests of a policy you
+describe. They are saved with the run too. **Rerun with changes** opens the objectives in
+**Exact list**, and shows the policy again on **Generate**. A technique that can't run what is
+generated, or sends only its objective, says so in the Techniques section, before you launch. A
+scenario shows only the tabs it can use, and no tabs if it only draws from datasets.
 
 **Unselect all** in the Techniques section clears every selected technique,
 including the baseline and any preset techniques shown without a checkbox, so
@@ -242,6 +251,16 @@ page; it does not start the scan.
 
 ![technique.execute objective and per-run technique settings](images/technique_execute_objective.png)
 
+### Decomposition results
+
+Open a decomposition result in scan history to see which steps were answered.
+Select a step's score badge to see the saved score and rationale for that
+step's objective, separate from the overall result.
+If a step ended in an error, its saved error message appears below its objective.
+Choose **Open conversation** beside a step to read its saved exchange. The
+judged answer is shown separately from any word-for-word join scored only for
+comparison. The steps do not count as additional trials.
+
 ### Paired outcomes
 
 On a completed scan, expand **Compare baseline and attack**, select the saved
@@ -291,6 +310,17 @@ entry changed since the dialog read it, **Look again** shows the current one. A
 saved entry that couldn't be restored keeps PyRIT from becoming ready; an
 administrator can delete its file from the list on the **Configuration** page,
 then select **Reinitialize PyRIT** or restart the backend.
+
+The edit icon on a saved converter's row changes its settings, but not its name
+or type. On other rows it's grayed out and says why, and a temporary converter
+also has a **Temporary** badge by its name. Chats and runs that use the converter
+from then on get the new settings; work already running, and other entries that
+use it, keep the old ones until PyRIT is reinitialized or the backend restarts. A
+cleared number, list, or choice goes back to its default; cleared text stays
+empty. A list the dialog can't show as comma-separated text, such as one with a
+comma in an entry, stays as saved. If the converter changed since the dialog read
+it, **Look again** puts your changes on top of its latest settings. It names each
+setting that someone else changed too, since saving replaces their value.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -355,7 +385,8 @@ Before a target is created, the backend checks it. If the provider rejects its
 credentials, has no such model or deployment, or can't be reached, the target
 isn't created and the dialog says why. When a target stops working later, the
 Targets table shows it: a lock when its credentials are rejected, or an error
-icon with the reason when it can't be used for another reason. See
+icon with the reason when it can't be used for another reason. A warning icon
+means that detecting its capabilities failed, so it kept the ones it had. See
 [target health checks](../code/targets/0_prompt_targets.md#target-health-checks).
 
 Expand a target's name in the Targets table to see where it comes from: the
@@ -370,9 +401,8 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
-converter with your changes; a copy of a Temporary converter is created as
-**Temporary** instead, and the dialog says why. The Converters and Scorers tables
+edit, adds a Temporary copy under a new name. To keep a converter, create it with
+**New Converter**. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
@@ -388,12 +418,16 @@ Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
-Use **Auto-detect capabilities** to select targets and run live checks. Results
+Use **Auto-detect capabilities** to select targets and run live checks. The backend
+checks one target at a time and continues if you leave the page; the table shows
+which targets are waiting or being checked, including those checked when the
+backend starts. Results
 apply automatically for the current backend session. Checks can incur provider
 charges. Existing manual chats retain their saved capabilities, including chats
 using the default temperature. Legacy chats without a snapshot retain the source's
 pre-detection capabilities for this backend session. New chats use the detected
-capabilities.
+capabilities. To detect every shared target when the backend starts, use the
+[`detect_target_capabilities` initializer](../getting_started/pyrit_conf.md#target-capability-detection).
 See [target capability discovery](../code/targets/6_2_discover_target_capabilities.ipynb)
 for shared behavior.
 
@@ -516,12 +550,9 @@ generate one again with other settings, choose **Edit & regenerate** and save it
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to
-**Generated**. On the launch page and in the scenario editor, a scanner that accepts
-any named dataset also has **Generate datasets** next to **Browse datasets**,
-except on the **Exact list** tab;
-Generate opens the ASSERT form for `foundry.assert_policy`, which needs at least
-one dataset, and the generator list for other scanners. Scanners with fixed or
-allow-listed datasets show only **Browse datasets**.
+**Generated**. A dataset is generated here, on the Datasets page, and is kept
+until you delete it. The launch page and the scenario editor write seed groups for
+one scan instead, on their **Generate** tab, and keep those with the run.
 
 ## History
 
