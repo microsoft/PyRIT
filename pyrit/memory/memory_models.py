@@ -1170,7 +1170,7 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     row here via ``target_identifier_hash``. The promoted scalar columns (``endpoint`` /
     ``model_name`` / ``underlying_model_name`` / ``temperature`` / ``top_p`` /
     ``reasoning_effort`` / ``max_requests_per_minute`` / ``http_request_fingerprint`` /
-    ``error_status_version`` / ``supported_auth_modes``)
+    ``error_status_version`` / ``content_filter_version`` / ``supported_auth_modes``)
     are surfaced for querying; ``identifier_json`` remains the source of truth on reload.
     Inner targets of a
     multi-target are linked via ``TargetIdentifierChildren`` (and also live inline in
@@ -1198,6 +1198,7 @@ class TargetIdentifierEntry(ComponentIdentifierEntry[TargetIdentifier]):
     max_requests_per_minute: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     http_request_fingerprint: Mapped[str | None] = mapped_column(String, nullable=True)
     error_status_version: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
+    content_filter_version: Mapped[int | None] = mapped_column(INTEGER, nullable=True)
     supported_auth_modes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
     #: Ordered child-edge rows (``parent_hash -> child_hash``) for this target.

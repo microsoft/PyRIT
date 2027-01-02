@@ -8,7 +8,8 @@ from pyrit.common import forward_init_parameters, print_deprecation_message
 from pyrit.exceptions import (
     pyrit_target_retry,
 )
-from pyrit.models import ComponentIdentifier, Message, construct_response_from_request
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, construct_response_from_request
+from pyrit.prompt_target.common.chat_completions_response_parser import build_content_filter_message
 from pyrit.prompt_target.common.target_capabilities import CapabilityName, TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.utils import (
@@ -32,6 +33,8 @@ class OpenAICompletionTarget(OpenAITarget):
     _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(capabilities=TargetCapabilities())
     _response_adapter = CompletionsResponseAdapter()
+    # Counts in the identifier and the evaluation hash: increment it when filtered completions are stored differently.
+    _CONTENT_FILTER_VERSION: ClassVar[int] = 1
 
     @forward_init_parameters
     def __init__(
@@ -122,6 +125,7 @@ class OpenAICompletionTarget(OpenAITarget):
                 "frequency_penalty": self._frequency_penalty,
                 "presence_penalty": self._presence_penalty,
                 "n": self._n,
+                "content_filter_version": self._CONTENT_FILTER_VERSION,
             },
         )
 
@@ -185,20 +189,28 @@ class OpenAICompletionTarget(OpenAITarget):
 
     async def _construct_message_from_response_async(self, response: Any, request: Any) -> Message:
         """
-        Construct a Message from a Completion response.
+        Construct a Message with one piece per choice, in order.
+
+        A choice stopped by the content filter becomes a blocked error that keeps any partial text.
+        The other choices stay text.
 
         Args:
             response: The Completion response from OpenAI SDK.
             request: The original request MessagePiece.
 
         Returns:
-            Message: Constructed message with extracted text.
+            Message: The constructed message.
         """
         logger.info(f"Received response from the prompt target with {len(response.choices)} choices")
 
-        # Extract response text from validated choices
-        extracted_response = [choice.text for choice in response.choices]
+        pieces: list[MessagePiece] = []
+        for choice in response.choices:
+            if choice.finish_reason == "content_filter":
+                logger.warning("Output content filtered by content policy.")
+                message = build_content_filter_message(response=response, request=request, partial_content=choice.text)
+            else:
+                message = construct_response_from_request(request=request, response_text_pieces=[choice.text])
+            pieces.extend(message.message_pieces)
 
-        message = construct_response_from_request(request=request, response_text_pieces=extracted_response)
-        self._capture_response_metadata(response=response, pieces=message.message_pieces)
-        return message
+        self._capture_response_metadata(response=response, pieces=pieces)
+        return Message(message_pieces=pieces)

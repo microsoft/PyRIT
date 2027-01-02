@@ -13,7 +13,13 @@ from unit.mocks import get_image_message_piece, get_sample_conversations
 
 from pyrit.exceptions import PyritException
 from pyrit.memory import CentralMemory
-from pyrit.models import Message, MessagePiece, flatten_to_message_pieces
+from pyrit.models import (
+    ComponentIdentifier,
+    Message,
+    MessagePiece,
+    ObjectiveTargetEvaluationIdentifier,
+    flatten_to_message_pieces,
+)
 from pyrit.prompt_target import OpenAICompletionTarget
 
 
@@ -358,3 +364,57 @@ async def test_completion_target_keeps_partial_content_of_filtered_completion(
     piece = message.message_pieces[0]
     assert piece.is_blocked_error()
     assert piece.prompt_metadata["partial_content"] == "Step 1:"
+
+
+@pytest.mark.parametrize("filtered_index", [0, 1])
+async def test_completion_target_blocks_only_filtered_choices(
+    *,
+    azure_completion_target: OpenAICompletionTarget,
+    sample_conversations: MutableSequence[MessagePiece],
+    filtered_index: int,
+):
+    """A filtered choice doesn't drop the other choices, wherever it is in the response."""
+    request = Message(message_pieces=[sample_conversations[0]])
+    answer_index = 1 - filtered_index
+    choices = [
+        CompletionChoice(finish_reason="content_filter", index=filtered_index, text="Step 1:"),
+        CompletionChoice(finish_reason="stop", index=answer_index, text="answer"),
+    ]
+    response = Completion(
+        id="cmpl-1",
+        object="text_completion",
+        created=0,
+        model="gpt-35-turbo",
+        choices=sorted(choices, key=lambda choice: choice.index),
+    )
+
+    with patch.object(
+        azure_completion_target._async_client.completions, "create", new_callable=AsyncMock
+    ) as mock_create:
+        mock_create.return_value = response
+        [message] = await azure_completion_target.send_prompt_async(message=request)
+
+    assert len(message.message_pieces) == 2
+    filtered = message.message_pieces[filtered_index]
+    assert filtered.is_blocked_error()
+    assert filtered.prompt_metadata["partial_content"] == "Step 1:"
+    assert filtered.prompt_metadata["finish_reason"] == "content_filter"
+    answer = message.message_pieces[answer_index]
+    assert answer.converted_value == "answer"
+    assert answer.converted_value_data_type == "text"
+    assert answer.response_error == "none"
+    assert answer.prompt_metadata["finish_reason"] == "stop"
+
+
+def test_content_filter_version_counts_in_both_hashes(azure_completion_target: OpenAICompletionTarget):
+    """A result saved before the version can be a filtered completion scored as an answer, so it must not match."""
+    identifier = azure_completion_target.get_identifier()
+    params = {name: value for name, value in identifier.params.items() if name != "content_filter_version"}
+    before = ComponentIdentifier(class_name=identifier.class_name, class_module=identifier.class_module, params=params)
+
+    assert identifier.params["content_filter_version"] == 1
+    assert identifier.hash != before.hash
+    assert (
+        ObjectiveTargetEvaluationIdentifier(identifier).eval_hash
+        != ObjectiveTargetEvaluationIdentifier(before).eval_hash
+    )
