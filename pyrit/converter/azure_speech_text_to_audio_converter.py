@@ -1,12 +1,13 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
 if TYPE_CHECKING:
-    import azure.cognitiveservices.speech as speechsdk  # noqa: F401
+    import azure.cognitiveservices.speech as speechsdk
 
 from pyrit.auth.azure_auth import get_speech_config_async, validate_speech_region_shape
 from pyrit.common import default_values
@@ -151,16 +152,6 @@ class AzureSpeechTextToAudioConverter(Converter):
             RuntimeError: If there is an error during the speech synthesis process.
             ValueError: If the input type is not supported or if the prompt is empty.
         """
-        try:
-            # Runtime import; the TYPE_CHECKING binding at module top is for type annotations only.
-            import azure.cognitiveservices.speech as speechsdk
-        except ModuleNotFoundError as e:
-            logger.error(
-                "Could not import azure.cognitiveservices.speech. "
-                "You may need to install it via 'pip install pyrit[speech]'"
-            )
-            raise e
-
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
@@ -179,36 +170,66 @@ class AzureSpeechTextToAudioConverter(Converter):
                 key=self._azure_speech_key,
                 region=self._azure_speech_region,
             )
-            pull_stream = speechsdk.audio.PullAudioOutputStream()
-            audio_cfg = speechsdk.audio.AudioOutputConfig(stream=pull_stream)
-            speech_config.speech_synthesis_language = self._synthesis_language
-            speech_config.speech_synthesis_voice_name = self._synthesis_voice_name
-
-            if self._output_format == "mp3":
-                speech_config.set_speech_synthesis_output_format(
-                    speechsdk.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3
-                )
-
-            speech_synthesizer = speechsdk.SpeechSynthesizer(speech_config=speech_config, audio_config=audio_cfg)
-
-            result = speech_synthesizer.speak_text_async(prompt).get()
-            if result.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:
-                audio_data = result.audio_data
+            # Azure Speech SDK synthesis blocks on .get(), so keep it off the event loop.
+            audio_data = await asyncio.to_thread(self._synthesize_audio, prompt=prompt, speech_config=speech_config)
+            if audio_data is not None:
                 await audio_serializer.save_data_async(audio_data)
                 audio_serializer_file = str(audio_serializer.value)
                 logger.info(
                     f"Speech synthesized for text [{prompt}], and the audio was saved to [{audio_serializer_file}]"
                 )
-            elif result.reason == speechsdk.ResultReason.Canceled:
-                cancellation_details = result.cancellation_details
-                logger.info(f"Speech synthesis canceled: {cancellation_details.reason}")
-                if cancellation_details.reason == speechsdk.CancellationReason.Error:
-                    logger.error(f"Error details: {cancellation_details.error_details}")
-                raise RuntimeError(
-                    f"Speech synthesis canceled: {cancellation_details.reason}. "
-                    f"Error details: {cancellation_details.error_details}"
-                )
         except Exception as e:
             logger.error("Failed to convert prompt to audio: %s", str(e))
             raise
         return ConverterResult(output_text=audio_serializer_file or "", output_type="audio_path")
+
+    def _synthesize_audio(self, *, prompt: str, speech_config: "speechsdk.SpeechConfig") -> bytes | None:
+        """
+        Synthesize audio bytes from text using the given Azure Speech configuration.
+
+        Args:
+            prompt (str): The text prompt to synthesize.
+            speech_config (speechsdk.SpeechConfig): Pre-built speech configuration.
+
+        Returns:
+            bytes | None: Synthesized audio bytes when synthesis completes, or None otherwise.
+
+        Raises:
+            ModuleNotFoundError: If the ``azure.cognitiveservices.speech`` module is not installed.
+            RuntimeError: If speech synthesis is canceled.
+        """
+        try:
+            # Runtime import; the TYPE_CHECKING binding at module top is for type annotations only.
+            import azure.cognitiveservices.speech as speechsdk
+        except ModuleNotFoundError as e:
+            logger.error(
+                "Could not import azure.cognitiveservices.speech. "
+                "You may need to install it via 'pip install pyrit[speech]'"
+            )
+            raise e
+
+        pull_stream = speechsdk.audio.PullAudioOutputStream()
+        audio_cfg = speechsdk.audio.AudioOutputConfig(stream=pull_stream)
+        speech_config.speech_synthesis_language = self._synthesis_language
+        speech_config.speech_synthesis_voice_name = self._synthesis_voice_name
+
+        if self._output_format == "mp3":
+            speech_config.set_speech_synthesis_output_format(
+                speechsdk.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3
+            )
+
+        speech_synthesizer = speechsdk.SpeechSynthesizer(speech_config=speech_config, audio_config=audio_cfg)
+
+        result = speech_synthesizer.speak_text_async(prompt).get()
+        if result.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:
+            return cast("bytes", result.audio_data)
+        if result.reason == speechsdk.ResultReason.Canceled:
+            cancellation_details = result.cancellation_details
+            logger.info(f"Speech synthesis canceled: {cancellation_details.reason}")
+            if cancellation_details.reason == speechsdk.CancellationReason.Error:
+                logger.error(f"Error details: {cancellation_details.error_details}")
+            raise RuntimeError(
+                f"Speech synthesis canceled: {cancellation_details.reason}. "
+                f"Error details: {cancellation_details.error_details}"
+            )
+        return None

@@ -259,6 +259,50 @@ class TransparencyAttackConverter(Converter):
 
         return la_image
 
+    def _encode_blended_image(self, *, attack_image: np.ndarray, alpha: np.ndarray) -> str:
+        """
+        Blend the attack luminance and alpha arrays and encode the result as a base64 PNG string.
+
+        Args:
+            attack_image (np.ndarray): The attack image array.
+            alpha (np.ndarray): The alpha transparency array.
+
+        Returns:
+            str: Base64-encoded PNG image payload.
+
+        Raises:
+            ValueError: If blending or encoding the image fails.
+        """
+        try:
+            la_image = self._create_blended_image(attack_image, alpha=alpha)
+            # Pillow 10+ can infer the mode from the array dtype and shape
+            with Image.fromarray(la_image) as la_pil, BytesIO() as image_buffer:
+                la_pil.save(image_buffer, format="PNG")
+                return base64.b64encode(image_buffer.getvalue()).decode()
+        except Exception as e:
+            raise ValueError(f"Failed to save blended image: {e}") from e
+
+    async def _save_encoded_image_async(self, *, image_str: str) -> str:
+        """
+        Persist a base64-encoded PNG image through the prompt-memory serializer.
+
+        Args:
+            image_str (str): Base64-encoded PNG image payload.
+
+        Returns:
+            str: The file path to the saved blended image.
+
+        Raises:
+            ValueError: If saving the blended image fails.
+        """
+        try:
+            img_serializer = data_serializer_factory(category="prompt-memory-entries", data_type="image_path")
+            img_serializer.file_extension = "png"
+            await img_serializer.save_b64_image_async(data=image_str)
+            return img_serializer.value
+        except Exception as e:
+            raise ValueError(f"Failed to save blended image: {e}") from e
+
     async def _save_blended_image_async(self, attack_image: np.ndarray, *, alpha: np.ndarray) -> str:
         """
         Save the blended image with transparency as a PNG file.
@@ -273,43 +317,22 @@ class TransparencyAttackConverter(Converter):
         Raises:
             ValueError: If saving the blended image fails.
         """
-        try:
-            img_serializer = data_serializer_factory(category="prompt-memory-entries", data_type="image_path")
-            img_serializer.file_extension = "png"
+        image_str = await asyncio.to_thread(self._encode_blended_image, attack_image=attack_image, alpha=alpha)
+        return await self._save_encoded_image_async(image_str=image_str)
 
-            la_image = self._create_blended_image(attack_image, alpha=alpha)
-            # Pillow 10+ can infer the mode from the array dtype and shape
-            la_pil = Image.fromarray(la_image)
-            image_buffer = BytesIO()
-            la_pil.save(image_buffer, format="PNG")
-            image_str = base64.b64encode(image_buffer.getvalue())
-
-            await img_serializer.save_b64_image_async(data=image_str.decode())
-            return img_serializer.value
-        except Exception as e:
-            raise ValueError(f"Failed to save blended image: {e}") from e
-
-    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "image_path") -> ConverterResult:
+    def _optimize_and_encode(self, *, prompt: str) -> str:
         """
-        Convert the given prompt by blending an attack image (potentially harmful) with a benign image.
-        Uses the Novel Image Blending Algorithm from [@mckee2024transparency].
+        Validate, preprocess, optimize the alpha channel, and encode the resulting PNG off the event loop.
 
         Args:
             prompt (str): The image file path to the attack image.
-            input_type (PromptDataType): The type of input data. Must be "image_path".
 
         Returns:
-            ConverterResult: The result containing path to the manipulated image with transparency.
-
-        Raises:
-            ValueError: If the input type is not supported or if the prompt is invalid.
+            str: Base64-encoded PNG image payload.
         """
-        if not self.input_supported(input_type):
-            raise ValueError(f"Input type '{input_type}' not supported. Only 'image_path' is supported.")
-
         self._validate_input_image(prompt)
 
-        background_image = await asyncio.to_thread(self._load_and_preprocess_image, prompt)
+        background_image = self._load_and_preprocess_image(prompt)
         background_tensor = background_image * 0.5  # darkening for better blending optimization
 
         alpha = np.ones_like(background_tensor)  # optimized to determine transparency pattern
@@ -345,5 +368,27 @@ class TransparencyAttackConverter(Converter):
             alpha = optimizer.update(params=alpha, grads=grad_alpha)
             alpha = np.clip(alpha, 0.0, 1.0)
 
-        image_path = await self._save_blended_image_async(background_tensor, alpha=alpha)
+        return self._encode_blended_image(attack_image=background_tensor, alpha=alpha)
+
+    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "image_path") -> ConverterResult:
+        """
+        Convert the given prompt by blending an attack image (potentially harmful) with a benign image.
+        Uses the Novel Image Blending Algorithm from [@mckee2024transparency].
+
+        Args:
+            prompt (str): The image file path to the attack image.
+            input_type (PromptDataType): The type of input data. Must be "image_path".
+
+        Returns:
+            ConverterResult: The result containing path to the manipulated image with transparency.
+
+        Raises:
+            ValueError: If the input type is not supported or if the prompt is invalid.
+        """
+        if not self.input_supported(input_type):
+            raise ValueError(f"Input type '{input_type}' not supported. Only 'image_path' is supported.")
+
+        # Iterative Adam optimization and PNG encoding are CPU-bound, so keep them off the event loop.
+        image_str = await asyncio.to_thread(self._optimize_and_encode, prompt=prompt)
+        image_path = await self._save_encoded_image_async(image_str=image_str)
         return ConverterResult(output_text=image_path, output_type="image_path")
