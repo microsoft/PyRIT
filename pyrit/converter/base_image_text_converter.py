@@ -184,12 +184,22 @@ class _BaseImageTextConverter(Converter):
         bbox = draw.textbbox((0, 0), string.ascii_letters, font=font)
         avg_char_width = (bbox[2] - bbox[0]) / len(string.ascii_letters)
         max_chars = max(1, int(max_width / avg_char_width))
+        wrapped_lines: list[str] = []
         # Wrap each line on its own; textwrap would otherwise turn line breaks into spaces.
-        return [
-            wrapped_line
-            for line in text.splitlines() or [""]
-            for wrapped_line in textwrap.wrap(line, width=max_chars) or [""]
-        ]
+        for line in text.splitlines() or [""]:
+            # max_chars is an estimate, so use fewer characters per line while wide glyphs overflow.
+            width = max_chars
+            parts = textwrap.wrap(line, width=width)
+            while width > 1:
+                part_widths = (draw.textbbox((0, 0), part, font=font)[2] for part in parts)
+                too_wide = next((part_width for part_width in part_widths if part_width > max_width), None)
+                if too_wide is None:
+                    break
+                # Scale by the measured overflow so long text needs only a few passes.
+                width = max(1, min(width - 1, int(width * max_width / too_wide)))
+                parts = textwrap.wrap(line, width=width)
+            wrapped_lines.extend(parts or [""])
+        return wrapped_lines
 
     def _get_line_height(self, *, font: FreeTypeFont) -> int:
         """
