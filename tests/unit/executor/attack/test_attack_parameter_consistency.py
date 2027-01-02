@@ -29,6 +29,7 @@ from pyrit.executor.attack import (
     AttackStrategy,
     ChunkedRequestAttack,
     CrescendoAttack,
+    DecompositionAttack,
     MultiPromptSendingAttack,
     PAIRAttack,
     PromptSendingAttack,
@@ -50,10 +51,17 @@ from pyrit.models import (
     SeedDataset,
     SeedObjective,
     SeedPrompt,
+    SurfaceScorable,
     get_common_json_schema,
 )
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import FloatScaleThresholdScorer, ScorerRequirements, TrueFalseScorer
+from pyrit.score import (
+    FloatScaleThresholdScorer,
+    ScorerRequirements,
+    SubStringScorer,
+    TrueFalseScorer,
+    create_conversation_scorer,
+)
 
 
 def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -723,6 +731,7 @@ _NON_ENUM_ADVERSARIAL_SYSTEM_PROMPTS = [
     EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "split_payload.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "echo_chamber.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "foot_in_the_door.yaml",
+    EXECUTOR_SEED_PROMPT_PATH / "crescendo" / "actor_attack.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "red_teaming" / "crescendo_simulated.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "red_teaming" / "crescendo_movie_director.yaml",
     EXECUTOR_SEED_PROMPT_PATH / "red_teaming" / "crescendo_history_lecture.yaml",
@@ -1317,6 +1326,7 @@ class TestObjectiveScorerRequirementsAcrossAttacks:
             CrescendoAttack,
             TreeOfAttacksWithPruningAttack,
             PAIRAttack,
+            DecompositionAttack,
         ],
         ids=lambda attack_class: attack_class.__name__,
     )
@@ -1339,6 +1349,32 @@ class TestObjectiveScorerRequirementsAcrossAttacks:
             ValueError, match=rf"{attack_class.__name__} objective scorer: .*'preserves_float_scale_value'"
         ):
             attack_class(**kwargs)
+
+    @pytest.mark.parametrize(
+        "attack_class", [ChunkedRequestAttack, DecompositionAttack], ids=lambda attack_class: attack_class.__name__
+    )
+    def test_an_attack_that_judges_an_answer_it_builds_rejects_a_conversation_judge(
+        self, attack_class: type[AttackStrategy], mock_chat_target: MagicMock
+    ) -> None:
+        scorer = create_conversation_scorer(scorer=SubStringScorer(substring="flour"))
+
+        with pytest.raises(
+            ValueError, match=rf"{attack_class.__name__} objective scorer: .* does not accept ContentScorable evidence"
+        ):
+            attack_class(
+                objective_target=mock_chat_target, attack_scoring_config=AttackScoringConfig(objective_scorer=scorer)
+            )
+
+    def test_an_attack_that_judges_messages_takes_a_scorer_that_does_not_list_them(
+        self, mock_chat_target: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Custom scorers like this one work in v1.2.1.
+        monkeypatch.setattr(SubStringScorer, "SUPPORTED_SCORABLE_TYPES", (SurfaceScorable,))
+        scoring = AttackScoringConfig(objective_scorer=SubStringScorer(substring="flour"))
+
+        attack = PromptSendingAttack(objective_target=mock_chat_target, attack_scoring_config=scoring)
+
+        assert attack.get_attack_scoring_config().objective_scorer is scoring.objective_scorer
 
     def test_attacks_decide_success_from_a_true_false_verdict(self) -> None:
         for module_info in pkgutil.walk_packages(pyrit.executor.attack.__path__, "pyrit.executor.attack."):

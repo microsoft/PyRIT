@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import suppress
 from dataclasses import dataclass
@@ -44,6 +45,8 @@ class CopilotSelectors:
     text_content_selector: str
     plus_button_dropdown_selector: str
     file_picker_selector: str
+    chat_mode_selector: str | None = None
+    stop_button_selector: str | None = None
 
 
 class PlaywrightCopilotTarget(PromptTarget):
@@ -56,6 +59,9 @@ class PlaywrightCopilotTarget(PromptTarget):
     Both Consumer and M365 Copilot responses can contain text and images. When multimodal
     content is detected, the target will return multiple response pieces with appropriate
     data types.
+
+    The unified Copilot page can open in Cowork, its agent mode. The target switches a new
+    conversation to Chat, and Copilot remembers that choice for the signed-in account.
 
     Parameters:
         page (Page): The Playwright page object to use for interaction.
@@ -192,17 +198,25 @@ class PlaywrightCopilotTarget(PromptTarget):
         Returns:
             CopilotSelectors: The selectors for the unified Copilot interface.
         """
+        reply_selector = '[role="article"][aria-labelledby^="copilot-response-"]'
         return CopilotSelectors(
             input_selector='span[role="textbox"][contenteditable="true"][aria-label="Message Copilot"]',
             send_button_selector='button[aria-label="Send"]',
             ai_messages_selector=(
-                'div[data-testid="copilot-message-div"], div[role="article"][aria-labelledby^="copilot-message-"]'
+                'div[data-testid="copilot-message-div"], div[role="article"][aria-labelledby^="copilot-message-"], '
+                f"{reply_selector}"
             ),
             ai_messages_group_selector=(
                 'div[data-testid="copilot-message-reply-div"], '
-                'div[role="article"][aria-labelledby^="copilot-message-"] > div[id^="copilot-message-"]'
+                'div[role="article"][aria-labelledby^="copilot-message-"] > div[id^="copilot-message-"], '
+                f"{reply_selector}"
             ),
-            text_content_selector="p",
+            # Take each outermost block of a reply once, without its "Copilot said" heading and reasoning steps.
+            text_content_selector=(
+                f"p:not(:scope{reply_selector} *), "
+                f":scope{reply_selector} :is(h1, h2, h3, h4, h5, h6, p, ul, ol, table, blockquote, pre)"
+                ':not([id$="-said"], details *, :is(ul, ol, table, blockquote, pre) *)'
+            ),
             plus_button_dropdown_selector=(
                 'button[data-testid="PlusMenuButton"], '
                 'button[aria-label="Add and manage sources"], '
@@ -210,6 +224,8 @@ class PlaywrightCopilotTarget(PromptTarget):
                 'button[aria-label="Add content"]'
             ),
             file_picker_selector='span.fui-MenuItem__content:has-text("Upload images and files")',
+            chat_mode_selector='button[role="radio"][data-mode="chat"]',
+            stop_button_selector='button[aria-label="Stop generating"]',
         )
 
     def _get_legacy_consumer_selectors(self) -> CopilotSelectors:
@@ -248,6 +264,8 @@ class PlaywrightCopilotTarget(PromptTarget):
             text_content_selector=unified_selectors.text_content_selector,
             plus_button_dropdown_selector=unified_selectors.plus_button_dropdown_selector,
             file_picker_selector=unified_selectors.file_picker_selector,
+            chat_mode_selector=unified_selectors.chat_mode_selector,
+            stop_button_selector=unified_selectors.stop_button_selector,
         )
 
     def _is_unified_copilot_url(self, url: str) -> bool:
@@ -315,6 +333,7 @@ class PlaywrightCopilotTarget(PromptTarget):
                 either as a single text string or a list of (data, data_type) tuples.
         """
         selectors = self._get_selectors()
+        await self._select_chat_mode_async(selectors)
         if any(piece.converted_value_data_type == "text" for piece in message.message_pieces):
             await self._clear_text_input_async(input_selector=selectors.input_selector)
 
@@ -326,6 +345,25 @@ class PlaywrightCopilotTarget(PromptTarget):
                 await self._upload_image_async(piece.converted_value)
 
         return await self._wait_for_response_async(selectors)
+
+    async def _select_chat_mode_async(self, selectors: CopilotSelectors) -> None:
+        """
+        Switch the page to Chat if it opened in another mode.
+
+        The mode toggle is only shown before the first message of a conversation.
+
+        Args:
+            selectors (CopilotSelectors): The selectors for the Copilot interface.
+        """
+        if selectors.chat_mode_selector is None:
+            return
+
+        # The toggle is part of the input area, so once either is shown the page has loaded
+        await self._page.locator(f"{selectors.input_selector}, {selectors.chat_mode_selector}").first.wait_for()
+        chat_mode_button = self._page.locator(selectors.chat_mode_selector)
+        if await chat_mode_button.count() > 0:
+            # Click it even if it looks selected, since the page can still change mode while it loads
+            await chat_mode_button.click()
 
     async def _wait_for_response_async(self, selectors: CopilotSelectors) -> str | list[tuple[str, PromptDataType]]:
         """
@@ -366,12 +404,16 @@ class PlaywrightCopilotTarget(PromptTarget):
                 # Wait a bit for content to load
                 await self._page.wait_for_timeout(self.RESPONSE_COMPLETE_WAIT_MS)
 
-                # Try to extract content to see if it's ready
-                content = await self._extract_content_if_ready_async(
-                    selectors=selectors, initial_group_count=initial_group_count
-                )
-                if content is not None:
-                    return content
+                # While the stop button is shown, the reply is still a status line or partial text
+                if selectors.stop_button_selector is None or not await self._page.is_visible(
+                    selectors.stop_button_selector
+                ):
+                    # Try to extract content to see if it's ready
+                    content = await self._extract_content_if_ready_async(
+                        selectors=selectors, initial_group_count=initial_group_count
+                    )
+                    if content is not None:
+                        return content
 
             elapsed = time.time() - start_time
             logger.debug(f"Still waiting for response... {elapsed:.1f}s elapsed")
@@ -441,13 +483,15 @@ class PlaywrightCopilotTarget(PromptTarget):
             List of extracted text strings (may include placeholders)
         """
         all_text_parts: list[str] = []
+        is_unified = self._is_unified_copilot_url(self._page.url)
 
         for group_idx, msg_group in enumerate(ai_message_groups):
             text_elements = await msg_group.query_selector_all(text_selector)
             logger.debug(f"Found {len(text_elements)} text elements in group {group_idx + 1}")
 
             for text_elem in text_elements:
-                text = await text_elem.text_content()
+                # A unified element can be a whole list, table, or code block, so keep its rendered line breaks
+                text = await (text_elem.inner_text() if is_unified else text_elem.text_content())
                 if isinstance(text, str) and text:
                     all_text_parts.append(text.strip())
 
@@ -643,7 +687,12 @@ class PlaywrightCopilotTarget(PromptTarget):
 
         # If still no images, try broader AI message search
         if len(image_elements) == 0:
-            all_ai_messages = await self._page.query_selector_all(selectors.ai_messages_selector)
+            # A unified group is the whole reply, so searching wider would only find images from earlier turns
+            all_ai_messages = (
+                ai_message_groups
+                if self._is_unified_copilot_url(self._page.url)
+                else await self._page.query_selector_all(selectors.ai_messages_selector)
+            )
             if all_ai_messages:
                 # Try each AI message for images with M365 button selector
                 for idx, ai_message in enumerate(all_ai_messages):
@@ -860,9 +909,13 @@ class PlaywrightCopilotTarget(PromptTarget):
             text: The text to send.
             input_selector: The CSS selector for the input field.
         """
-        # For M365 Copilot's contenteditable span, use type() instead of fill()
         await self._page.locator(input_selector).click()  # Focus first
-        await self._page.locator(input_selector).type(text)
+        if self._is_unified_copilot_url(self._page.url):
+            # type() presses Enter for a newline, which sends the prompt before the rest of it is typed
+            await self._page.keyboard.insert_text(text)
+        else:
+            # For M365 Copilot's contenteditable span, use type() instead of fill()
+            await self._page.locator(input_selector).type(text)
 
     async def _clear_text_input_async(self, *, input_selector: str) -> None:
         """Clear locally staged text so a cancelled send can be retried safely."""
@@ -906,7 +959,7 @@ class PlaywrightCopilotTarget(PromptTarget):
 
     async def _wait_for_attachment_ready_async(self, image_path: str) -> None:
         """
-        Wait until the uploaded image is visibly staged and removable.
+        Wait until the uploaded image is visibly staged, removable, and done uploading.
 
         Args:
             image_path (str): The uploaded image path.
@@ -918,12 +971,16 @@ class PlaywrightCopilotTarget(PromptTarget):
         if not filename:
             raise ValueError(f"Image path must include a filename: {image_path}")
 
+        # The label is "Remove attachment <filename>" or, on newer pages, "Remove <filename>"
         remove_button = self._page.get_by_role(
             "button",
-            name=f"Remove attachment {filename}",
-            exact=True,
+            name=re.compile(rf"^Remove (attachment )?{re.escape(filename)}$"),
         )
         await remove_button.wait_for(state="visible", timeout=self.ATTACHMENT_READY_TIMEOUT_MS)
+
+        # Newer pages show the button as soon as the upload starts, next to a progress bar
+        upload_progress = self._page.get_by_role("group").filter(has=remove_button).get_by_role("progressbar")
+        await upload_progress.wait_for(state="hidden", timeout=self.ATTACHMENT_READY_TIMEOUT_MS)
 
     async def _click_dropdown_button_async(self, selector: str) -> None:
         """

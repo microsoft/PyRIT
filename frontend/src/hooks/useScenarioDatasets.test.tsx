@@ -46,9 +46,46 @@ describe('useScenarioDatasets', () => {
     await waitFor(() => expect(view.result.current.items[0]?.name).toBe('new'))
     await act(async () => { completeOld([NAMED]) })
     expect(view.result.current.items[0]?.name).toBe('new')
+  })
+
+  it('keeps the listing when the read for a returning tab fails, and reports a read that was asked for', async () => {
+    list.mockRejectedValueOnce(new Error('offline'))
+    const view = renderHook(() => useScenarioDatasets('test'))
+    await waitFor(() => expect(view.result.current.error).not.toBeNull())
+
+    list.mockResolvedValueOnce({ items: [NAMED] })
+    act(() => { view.result.current.reload() })
+    await waitFor(() => expect(view.result.current.items).toEqual([NAMED]))
+
+    let fail: (error: Error) => void = () => {}
+    list.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
+    await act(async () => { fail(new Error('offline')) })
+    expect(view.result.current.items).toEqual([NAMED])
+    expect(view.result.current.error).toBeNull()
+
     list.mockRejectedValueOnce(new Error('offline'))
     act(() => { view.result.current.reload() })
     await waitFor(() => expect(view.result.current.error).not.toBeNull())
+  })
+
+  it('reads the listing again without a loading state, and when the tab comes back', async () => {
+    list.mockResolvedValueOnce({ items: [NAMED] })
+    const view = renderHook(() => useScenarioDatasets('test'))
+    await waitFor(() => expect(view.result.current.items).toEqual([NAMED]))
+
+    // A read while a listing is on screen shows nothing: the form keeps its rows and stays usable.
+    list.mockReturnValueOnce(new Promise(() => {}))
+    act(() => { view.result.current.reload() })
+    expect(view.result.current.loading).toBe(false)
+    expect(view.result.current.items).toEqual([NAMED])
+
+    list.mockResolvedValueOnce({ items: [NAMED] })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
+    expect(view.result.current.loading).toBe(false)
+    view.unmount()
   })
 
   it('hides loaded metadata immediately when the runtime changes', async () => {

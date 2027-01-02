@@ -11,6 +11,9 @@ import {
 } from '@fluentui/react-components'
 
 import type { ParameterFormValue } from '@/components/Parameters/parameterForm'
+import type { PreviewLine } from '@/components/PromptGeneration/generatorUi'
+import type { ExactSeedGroup, ExactSeedGroupProblem } from '@/components/Datasets/exactSeedGroups'
+import SelectedSeedGroupsList from '@/components/Datasets/SelectedSeedGroupsList'
 import type { ReadinessFailure } from '@/hooks/useReadinessCheck'
 import type { Parameter, ScenarioRunEstimateState, TechniqueOverride } from '@/types'
 
@@ -55,6 +58,10 @@ interface ScenarioRunPreviewDialogProps {
   techniques: { baseline: boolean, names: string[] } | null
   techniqueOverride?: TechniqueOverride | undefined
   datasets: DatasetSelectionPreview | null
+  /** The exact list and what the server says about its rows, or null when the run draws from datasets. */
+  exactList?: { seedGroups: readonly ExactSeedGroup[], problems: ReadonlyMap<string, readonly ExactSeedGroupProblem[]> } | null
+  /** What the run writes when it starts, as labels and values, or null when it doesn't generate. */
+  generation?: readonly PreviewLine[] | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
   /** Preset parameters sent verbatim that have no rendered field, already formatted. */
@@ -77,6 +84,8 @@ export default function ScenarioRunPreviewDialog({
   techniques,
   techniqueOverride,
   datasets,
+  exactList = null,
+  generation = null,
   dynamicParameters,
   scenarioParamValues,
   carriedParameters = [],
@@ -134,6 +143,32 @@ export default function ScenarioRunPreviewDialog({
                   <pre className={styles.techniquePreview} aria-label="Technique edit preview">{JSON.stringify(techniqueOverride.changes, null, 2)}</pre>
                 </dd>
               </div>}
+              {exactList !== null && <div className={styles.previewGroup}>
+                <dt>Datasets</dt>
+                <dd>
+                  <div className={styles.previewStack}>
+                    <Text>
+                      {exactList.seedGroups.length === 1
+                        ? '1 selected seed group'
+                        : `${exactList.seedGroups.length} selected seed groups`}
+                    </Text>
+                    <SelectedSeedGroupsList {...exactList} />
+                  </div>
+                </dd>
+              </div>}
+              {generation && <div className={styles.previewGroup}>
+                <dt>Datasets</dt>
+                <dd>
+                  <dl className={styles.parameterPreview}>
+                    {generation.map(([label, value]) => (
+                      <div className={styles.parameterPreviewRow} key={label}>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </dd>
+              </div>}
               {datasets && <>
               <div className={styles.previewGroup}>
                 <dt>Datasets</dt>
@@ -142,7 +177,7 @@ export default function ScenarioRunPreviewDialog({
                     <Text>
                       {datasets.names.length > 0
                         ? datasets.names.join(', ')
-                        : 'No datasets declared'}
+                        : 'No named datasets'}
                     </Text>
                     <Text size={200} className={styles.hint}>
                       {datasets.custom ? 'Custom override' : 'Scenario defaults'}

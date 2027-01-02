@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse
 
-from sqlalchemy import literal, or_, select
+from sqlalchemy import func, literal, or_, select
 from sqlalchemy.util.concurrency import await_only
 
 from pyrit.memory.dataset_upload_lease import try_upload_lease_async
@@ -176,6 +176,23 @@ def lock_dataset_lifecycle(session: Session) -> None:
         if session.scalar(statement) is None:
             raise RuntimeError("Dataset lifecycle lock is missing; apply memory schema migrations.")
     session.info["dataset_lifecycle_locked"] = True
+
+
+def get_next_seed_position(session: Session) -> int:
+    """
+    Get the position of the next new seed, which goes after every stored one.
+
+    Hold ``lock_dataset_lifecycle`` in the same transaction, so that no other save counts from the same position.
+
+    Args:
+        session (Session): The session whose transaction adds the seed.
+
+    Returns:
+        int: The position.
+    """
+    with session.no_autoflush:
+        last = session.scalar(select(func.max(SeedEntry.position)))
+    return 0 if last is None else last + 1
 
 
 def entry_references_dataset_assets(entry: object) -> bool:
