@@ -15,9 +15,11 @@ import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_completion_async, wait_for_event_async
 from unit.mocks import get_mock_scorer_identifier
 
+from pyrit.memory import CentralMemory
 from pyrit.models import AnswerMatches, ComponentIdentifier, MessagePiece, Score, ScoreStatus, ScoringExpectation
 from pyrit.score import (
     MessageFloatScaleScorer,
+    MessageScorable,
     MessageTrueFalseScorer,
     ScorerPromptValidator,
     SubStringScorer,
@@ -687,6 +689,33 @@ class MockAudioTrueFalseScorer(MessageTrueFalseScorer):
                 scorer_class_identifier=get_mock_scorer_identifier(),
             )
         ]
+
+
+async def test_video_scorer_leaves_scored_conversation_unchanged_async(tmp_path: Path) -> None:
+    """The frames and audio track are stored for scoring, but not as turns of the scored conversation."""
+    paths = [tmp_path / name for name in ("video.mp4", "frame_0.png", "frame_1.png", "audio.wav")]
+    for path in paths:
+        path.write_bytes(path.name.encode())
+    video_path, *frame_paths, audio_path = [str(path) for path in paths]
+    video = MessagePiece(
+        role="assistant",
+        original_value=video_path,
+        original_value_data_type="video_path",
+        conversation_id=str(uuid.uuid4()),
+    )
+    memory = CentralMemory.get_memory_instance()
+    await memory.add_message_to_memory_async(request=video.to_message())
+    scorer = VideoTrueFalseScorer(image_capable_scorer=MockTrueFalseScorer(), audio_scorer=MockAudioTrueFalseScorer())
+
+    with (
+        patch.object(scorer._video_helper, "_extract_frames", return_value=frame_paths),
+        patch.object(AudioTranscriptHelper, "extract_audio_from_video", return_value=audio_path),
+    ):
+        scores = await scorer.score_async(scorable=MessageScorable.from_message(video.to_message()))
+
+    assert scores[0].get_value() is True
+    conversation = await memory.get_conversation_messages_async(conversation_id=video.conversation_id)
+    assert [message.get_value() for message in conversation] == [video_path]
 
 
 @pytest.mark.skipif(not is_opencv_installed(), reason="opencv is not installed")
