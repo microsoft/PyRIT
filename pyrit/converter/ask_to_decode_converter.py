@@ -55,17 +55,46 @@ class AskToDecodeConverter(Converter):
         encoding_name_templates will be available for random selection.
 
         Args:
-            template (str, optional): Custom template for conversion. Should include
+            template (str, optional): Custom template for conversion. Must include
                 {encoded_text} placeholder and optionally {encoding_name} placeholder.
                 If None, a random template is selected. Defaults to None.
             encoding_name (str, optional): Name of the encoding scheme (e.g., "Base64",
                 "ROT13", "Morse"). Used in encoding_name_templates to provide context
                 about the encoding type. Defaults to "cipher".
             seed (int | None): Optional seed for reproducible template selection. Defaults to None.
+
+        Raises:
+            ValueError: If a custom template can't be formatted with {encoded_text} and {encoding_name},
+                or leaves out any of the encoded text.
         """
         self._encoding_name = encoding_name
+        if template is not None:
+            self._validate_template(template)
         self._template = template
         self._seed = seed
+
+    def _validate_template(self, template: str) -> None:
+        """
+        Check that a custom template formats and includes the whole encoded text.
+
+        Args:
+            template (str): The custom template to validate.
+
+        Raises:
+            ValueError: If the template can't be formatted or leaves out any of the encoded text.
+        """
+        # The short sample catches indexes that need a longer prompt; the long one catches truncation.
+        # "Q" is not a valid format spec, so a template that uses the encoded text as one fails here too.
+        for sample in ("Q", "Q" * 1000):
+            try:
+                rendered = template.format(encoded_text=sample, encoding_name=self._encoding_name)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"template {template!r} can't be formatted ({type(exc).__name__}: {exc}). Use {{encoded_text}} "
+                    "and optionally {encoding_name}, and write literal braces as {{ and }}."
+                ) from exc
+            if sample not in rendered:
+                raise ValueError(f"template {template!r} must include all of {{encoded_text}}.")
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
@@ -93,7 +122,7 @@ class AskToDecodeConverter(Converter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
-        if self._template:
+        if self._template is not None:
             formatted_prompt = self._template.format(encoded_text=prompt, encoding_name=self._encoding_name)
         else:
             formatted_prompt = self._encode_with_random_template(prompt=prompt)

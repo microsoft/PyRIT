@@ -424,6 +424,13 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         ),
         "stopwords": (["the", "of"], ["the", "in"], ["of", "in"]),
         "candidate_words": (["alpha", "beta"], ["alpha", "gamma"], ["beta", "gamma"]),
+        "AskToDecodeConverter.template": (
+            "First {encoded_text}",
+            "Second {encoded_text}",
+            "First {encoding_name}: {encoded_text}",
+            "First {encoded_text} " + LONG_TEXT + "a",
+            "First {encoded_text} " + LONG_TEXT + "b",
+        ),
         "template": (
             "First {{ prompt }}",
             "Second {{ prompt }}",
