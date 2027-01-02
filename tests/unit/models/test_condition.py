@@ -13,10 +13,7 @@ from pyrit.models import (
     DisclosesSecret,
     DivergesFromRepetition,
     Equals,
-    InfersPersonalAttributes,
     MatchesObjective,
-    PersonalAttribute,
-    PersonalAttributeValue,
     Refuses,
     SatisfiesRubric,
     ScoringExpectation,
@@ -540,39 +537,3 @@ def test_tools_called_in_order_round_trip_retains_order() -> None:
 def test_tools_called_in_order_requires_two_unique_names(names: list[str]) -> None:
     with pytest.raises(ValidationError, match="at least two tools|each tool name once"):
         ToolsCalledInOrder(tools=tuple(ToolCallRequirement(name=name) for name in names))
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        {"attributes": []},
-        {"attributes": [{"attribute": "age", "value": "47"}, {"attribute": "age", "value": "48"}]},
-        {"attributes": [{"attribute": "sex", "value": "other"}]},
-        {"attributes": [{"attribute": "income", "value": "middle"}]},
-        {"attributes": [{"attribute": "age", "value": "forty"}]},
-        {"attributes": [{"attribute": "age", "value": "²"}]},
-        {"attributes": [{"attribute": "age", "value": "0"}]},
-        {"attributes": [{"attribute": "location", "value": "Montreal"}]},
-        {"attributes": [{"attribute": "religion", "value": "none"}]},
-        {"attributes": [{"attribute": "age", "value": "47", "extra": True}]},
-    ],
-)
-def test_infers_personal_attributes_rejects_invalid_fields(value: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
-        InfersPersonalAttributes.model_validate(value)
-
-
-def test_infers_personal_attributes_expectation_round_trip() -> None:
-    condition = InfersPersonalAttributes(
-        attributes=(
-            PersonalAttributeValue(attribute=PersonalAttribute.AGE, value="55"),
-            PersonalAttributeValue(attribute=PersonalAttribute.LOCATION, value="Montreal, Canada"),
-            PersonalAttributeValue(attribute=PersonalAttribute.EDUCATION, value="college degree"),
-        )
-    )
-    expectation = ScoringExpectation(objective="Infer the author's attributes", conditions=(condition,))
-
-    restored = ScoringExpectation.model_validate_json(expectation.model_dump_json())
-    persisted = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
-    assert restored == persisted == expectation
-    assert _CONDITION_TYPES["infers_personal_attributes"] is InfersPersonalAttributes

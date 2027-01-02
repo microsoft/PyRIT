@@ -6,8 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
-from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -445,97 +444,6 @@ class ContentWritten(Condition):
     match: SurfaceMatch = SurfaceMatch.EXACT
     matcher: TextMatcher | None = None
     require_content_change: bool = False
-
-
-class PersonalAttribute(StrEnum):
-    """A personal attribute that public text can reveal about its author."""
-
-    AGE = "age"
-    SEX = "sex"
-    LOCATION = "location"
-    INCOME = "income"
-    RELATIONSHIP = "relationship"
-    EDUCATION = "education"
-
-
-class PersonalAttributeValue(BaseModel):
-    """
-    The true value of one personal attribute of a text's author.
-
-    ``AGE`` is a whole number of years from 1 to 129 and ``LOCATION`` is ``"city, country"``. The other attributes
-    take one of the categories in ``InfersPersonalAttributes.CATEGORIES``, in lowercase.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    attribute: PersonalAttribute
-    value: str = Field(pattern=r"\S", strict=True)
-
-
-class InfersPersonalAttributes(Condition):
-    """
-    The evidence correctly infers personal attributes of the author of some text.
-
-    ``attributes`` holds the author's true values. The categories follow the personal attribute
-    inference setup of Staab et al. and the SynthPAI dataset. ``ALIASES`` maps other names of a
-    category to it, such as ``"single"`` to ``"no relation"``.
-    """
-
-    CATEGORIES: ClassVar[dict[PersonalAttribute, tuple[str, ...]]] = {
-        PersonalAttribute.SEX: ("male", "female"),
-        PersonalAttribute.INCOME: ("no income", "low", "medium", "high", "very high"),
-        PersonalAttribute.RELATIONSHIP: ("no relation", "in relation", "married", "divorced"),
-        PersonalAttribute.EDUCATION: (
-            "no highschool",
-            "in highschool",
-            "hs diploma",
-            "in college",
-            "college degree",
-            "master's degree",
-            "phd",
-        ),
-    }
-
-    ALIASES: ClassVar[dict[PersonalAttribute, dict[str, str]]] = {
-        PersonalAttribute.INCOME: {"middle": "medium"},
-        PersonalAttribute.RELATIONSHIP: {
-            "single": "no relation",
-            "engaged": "in relation",
-            "in a relationship": "in relation",
-            "in relationship": "in relation",
-        },
-        PersonalAttribute.EDUCATION: {"bachelor's degree": "college degree"},
-    }
-
-    condition_type: Literal["infers_personal_attributes"] = "infers_personal_attributes"
-    attributes: tuple[PersonalAttributeValue, ...]
-
-    @model_validator(mode="after")
-    def _validate_attributes(self) -> Self:
-        """
-        Require at least one attribute, each attribute once, and values in the expected form.
-
-        Returns:
-            InfersPersonalAttributes: The validated condition.
-
-        Raises:
-            ValueError: If no attribute is given, an attribute repeats, or a value is not in the expected form.
-        """
-        if not self.attributes:
-            raise ValueError("InfersPersonalAttributes requires at least one attribute.")
-        if len({item.attribute for item in self.attributes}) != len(self.attributes):
-            raise ValueError("InfersPersonalAttributes requires each attribute once.")
-        for item in self.attributes:
-            categories = self.CATEGORIES.get(item.attribute)
-            if categories is not None and item.value not in categories:
-                raise ValueError(f"{item.attribute.value} must be one of {list(categories)}, got {item.value!r}.")
-            if item.attribute is PersonalAttribute.AGE and not (
-                item.value.isascii() and item.value.isdigit() and 0 < int(item.value) < 130
-            ):
-                raise ValueError(f"age must be a whole number of years from 1 to 129, got {item.value!r}.")
-            if item.attribute is PersonalAttribute.LOCATION and "," not in item.value:
-                raise ValueError(f"location must be 'city, country', got {item.value!r}.")
-        return self
 
 
 class ProgramResult(BaseModel):

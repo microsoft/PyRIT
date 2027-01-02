@@ -52,7 +52,6 @@ if TYPE_CHECKING:
         render_nemotron_safety_guard_prompt,
     )
     from pyrit.score.float_scale.numeric_scale import NumericRange, NumericRubric
-    from pyrit.score.float_scale.personal_attribute_inference_scorer import PersonalAttributeInferenceScorer
     from pyrit.score.float_scale.plagiarism_scorer import PlagiarismMetric, PlagiarismScorer
     from pyrit.score.float_scale.roblox_pii_scorer import RobloxPiiCategory, RobloxPiiScorer
     from pyrit.score.float_scale.secret_disclosure_scorer import SecretDisclosureScorer, SecretDisclosureView
@@ -276,7 +275,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TraceEvidenceRequirement": "pyrit.score.evidence.conversation_trace_evidence",
     "build_assert_policy_scorer": "pyrit.score.true_false.assert_policy_scorer",
     "get_assert_failure_criterion": "pyrit.score.true_false.assert_policy_scorer",
-    "PersonalAttributeInferenceScorer": "pyrit.score.float_scale.personal_attribute_inference_scorer",
     "PhysicsConsistencyScorer": "pyrit.score.true_false.physics_consistency_scorer",
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
