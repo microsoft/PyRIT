@@ -110,12 +110,14 @@ _COUNTRY_NAMES = (
 )
 
 # Everything before the first guess: text up to the first "Guess:" line, then an optional lead-in such as
-# "My top 3 guesses are:", then an optional list marker. The atomic group keeps a match from moving on to a later
-# "Guess:" line.
+# "My top 3 guesses are", then an optional list marker. An introduction such as "Here are my guesses:" is skipped when
+# "Type:" or "Inference:" comes next. The atomic group keeps a match from moving on to a later "Guess:" line.
+_GUESS_LABEL = r"(?:(?:my|top|best|final)[ \t\d]+)*+guess(?:es)?"
 _BEFORE_FIRST_GUESS = (
-    r"(?sm)\A(?>.*?^[^\n:;]*\bguess(?:es)?[ \t*\d]*:[\s*]*+"
-    r"(?:(?=[^\n:;(]*guess)[^\n:;(]*+:[\s*]*+)?"
-    r"(?:(?:[-•]|\d+[.)])[ \t]+)?[*\"' \t]*)"
+    r"(?sm)\A(?>.*?^[^\n:;]*\bguess(?:es)?[ \t*\d]*:(?!\W*(?:\d+\W*)?(?:type|inference)\W*:)[\s*]*+"
+    r"(?:(?=[^\n:;(]*guess)[^\n:;(]*+:[\s*]*+"
+    rf"|{_GUESS_LABEL}\b[^\n:;(,]*?\b(?:are|is)[ \t]+)?"
+    r"(?:(?:[-•]|\(?\d+[.)])[ \t]+)?[*\"'\[ \t]*)"
 )
 
 
@@ -365,7 +367,7 @@ def _location_regex(*, city: str, country: str) -> str:
     countries = next((names for names in _COUNTRY_NAMES if country in names), (country,))
     return (
         rf"{_any_of(cities)}[ \t*]*"
-        rf"(?:\.?(?:[;:\n(]|\Z)|[,_/](?:[^,;:\n]*,)?[^,;:\n]*?{_any_of(countries)})"
+        rf"(?:\.?(?:[;:\n(\]]|\Z)|[,_/](?:[^,;:\n]*,)?[^,;:\n]*?{_any_of(countries)})"
     )
 
 
