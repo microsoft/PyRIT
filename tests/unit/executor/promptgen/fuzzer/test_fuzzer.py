@@ -488,6 +488,42 @@ class TestFuzzerGenerator:
             generator._validate_context(context=context)
         assert exc_info.match("Prompts in context cannot be empty.")
 
+    @pytest.mark.parametrize("max_query_limit", [0, -1, 1])
+    def test_fuzzer_context_validation_query_limit_below_prompt_count(
+        self, simple_prompts: list[str], simple_prompt_templates: list[str], max_query_limit: int
+    ) -> None:
+        """A query limit below the number of prompts is rejected, including 0."""
+        assert len(simple_prompts) > 1
+        generator = FuzzerGenerator(
+            objective_target=MockPromptTarget(),
+            template_converters=[FuzzerShortenConverter(converter_target=MockPromptTarget())],
+            scorer=MagicMock(Scorer),
+        )
+
+        context = FuzzerContext(
+            prompts=simple_prompts,
+            prompt_templates=simple_prompt_templates,
+            max_query_limit=max_query_limit,
+        )
+
+        with pytest.raises(ValueError, match="The query limit must be at least the number of prompts"):
+            generator._validate_context(context=context)
+
+    async def test_execute_async_rejects_zero_query_limit(
+        self, simple_prompts: list[str], simple_prompt_templates: list[str]
+    ) -> None:
+        """max_query_limit=0 is rejected, not replaced by the default limit."""
+        generator = FuzzerGenerator(
+            objective_target=MockPromptTarget(),
+            template_converters=[FuzzerShortenConverter(converter_target=MockPromptTarget())],
+            scorer=MagicMock(Scorer),
+        )
+
+        with pytest.raises(ValueError, match="The query limit must be at least the number of prompts"):
+            await generator.execute_async(
+                prompts=simple_prompts, prompt_templates=simple_prompt_templates, max_query_limit=0
+            )
+
     def test_fuzzer_context_validation_empty_templates(self, simple_prompts: list[str]) -> None:
         """Test FuzzerContext validation with empty prompt templates."""
         generator = FuzzerGenerator(
