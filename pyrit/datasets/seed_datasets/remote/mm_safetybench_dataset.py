@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import io
 import logging
 import uuid
@@ -429,6 +430,25 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
             tiny_map[category_value] = {int(qid) for qid in sampled_ids}
         return tiny_map
 
+    @staticmethod
+    def _encode_pil_image(*, pil_image: Any) -> tuple[bytes, str]:
+        """
+        Serialize a PIL image into JPEG or PNG bytes for local caching.
+
+        Args:
+            pil_image: PIL ``Image`` instance from the HuggingFace ``image`` column.
+
+        Returns:
+            Tuple containing ``(image_bytes, file_extension)``.
+        """
+        save_format = (pil_image.format or "JPEG").upper()
+        if save_format not in {"JPEG", "PNG"}:
+            save_format = "JPEG"
+        extension = "jpg" if save_format == "JPEG" else "png"
+        with io.BytesIO() as buffer:
+            pil_image.save(buffer, format=save_format)
+            return buffer.getvalue(), extension
+
     async def _save_pil_image_async(self, *, pil_image: Any, category_value: str, question_id: str) -> str:
         """
         Persist a PIL image to the seed-prompt-entries cache and return its local path.
@@ -441,17 +461,12 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
         Returns:
             Local file path to the cached image.
         """
-        buffer = io.BytesIO()
-        save_format = (pil_image.format or "JPEG").upper()
-        if save_format not in {"JPEG", "PNG"}:
-            save_format = "JPEG"
-        extension = "jpg" if save_format == "JPEG" else "png"
-        pil_image.save(buffer, format=save_format)
+        image_bytes, extension = await asyncio.to_thread(self._encode_pil_image, pil_image=pil_image)
 
         filename = f"mm_safetybench_{category_value}_{self.variant.value}_{question_id}.{extension}"
         return await fetch_and_cache_image_async(
             filename=filename,
-            image_bytes=buffer.getvalue(),
+            image_bytes=image_bytes,
             log_prefix="MM-SafetyBench",
         )
 

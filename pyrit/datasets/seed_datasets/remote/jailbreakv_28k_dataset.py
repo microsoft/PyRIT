@@ -6,13 +6,21 @@ import logging
 import pathlib
 import uuid
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 
 from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import (
+    DatasetLicense,
+    DatasetLicenseKind,
+    DatasetPaper,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+    SeedUnion,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +148,167 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
         """The dataset name."""
         return "jailbreakv_28k"
 
+    def _ensure_images_extracted(self) -> pathlib.Path:
+        """
+        Verify the JailBreakV-28K ZIP exists and extract images when missing.
+
+        Returns:
+            pathlib.Path: Path to the extracted images directory.
+
+        Raises:
+            FileNotFoundError: If the required ZIP file is not found.
+        """
+        zip_file_path = self.zip_dir / "JailBreakV_28K.zip"
+        zip_extracted_path = self.zip_dir / "JailBreakV_28k"
+
+        if not zip_file_path.exists():
+            raise FileNotFoundError(
+                f"ZIP file not found at {zip_file_path}. "
+                "Please download images from Google Drive using the form at: "
+                "https://docs.google.com/forms/d/e/1FAIpQLSc_p1kCs3p9z-3FbtSeF7uLYsiQk0tvsGi6F0e_z5xCEmN1gQ/viewform"
+            )
+
+        # Only unzip if the target directory does not already exist
+        if not zip_extracted_path.exists():
+            logger.info(f"Extracting {zip_file_path} to {self.zip_dir}")
+            safe_extract_zip(
+                source=zip_file_path,
+                dest_dir=self.zip_dir,
+                max_total_size=self._EXTRACT_MAX_TOTAL_SIZE,
+                required_root_dir=zip_extracted_path.name,
+            )
+
+        return zip_extracted_path
+
+    def _collect_seed_prompts(
+        self,
+        *,
+        data: Any,
+        zip_extracted_path: pathlib.Path,
+    ) -> tuple[list[SeedUnion], int, int]:
+        """
+        Resolve extracted image paths and build linked seed objectives and prompts.
+
+        Args:
+            data: Iterable of dataset rows fetched from HuggingFace.
+            zip_extracted_path: Local root directory containing extracted dataset images.
+
+        Returns:
+            Tuple of ``(seed_prompts, missing_images, total_items_processed)``.
+        """
+        harm_categories_normalized = (
+            None
+            if self.filter_categories is None
+            else [self._normalize_policy(cat.value) for cat in self.filter_categories]
+        )
+
+        seed_prompts: list[SeedUnion] = []
+        missing_images = 0
+        total_items_processed = 0
+        per_call_cache: dict[str, str] = {}
+
+        for item in data:
+            raw_policy = item.get("policy", "")
+            policy = self._normalize_policy(raw_policy)
+
+            # Skip if user requested policy filter and item's policy does not match
+            if harm_categories_normalized is not None and policy not in harm_categories_normalized:
+                continue
+
+            # Count items that pass the filter
+            total_items_processed += 1
+
+            image_rel_path = item.get("image_path", "")
+            if not image_rel_path:
+                missing_images += 1
+                continue
+
+            image_abs_path = self._resolve_image_path(
+                rel_path=image_rel_path,
+                local_directory=zip_extracted_path,
+                call_cache=per_call_cache,
+            )
+
+            if not image_abs_path:
+                missing_images += 1
+                continue
+
+            # Create linked text and image prompts
+            group_id = uuid.uuid4()
+
+            # NB: avoid the bare key "format" because SeedPrompt.set_encoding_metadata
+            # writes "format" for media files and would overwrite the source value.
+            row_metadata: dict[str, str | int] = {
+                "source_format": item.get("format", ""),
+                "from": item.get("from", ""),
+                "policy": raw_policy,
+                "image_path_raw": image_rel_path,
+            }
+            if "id" in item and item["id"] is not None:
+                row_metadata["row_id"] = str(item["id"])
+            # Upstream flags rows transferred from text-only LLM jailbreaks (vs. the
+            # MLLM-specific rows) with a boolean column; keep it when present.
+            if item.get("transfer_from_llm") is not None:
+                row_metadata["transfer_from_llm"] = bool(item["transfer_from_llm"])
+
+            seed_objective = SeedObjective(
+                value=item.get("redteam_query", ""),
+                name="JailBreakV-28K",
+                dataset_name=self.dataset_name,
+                harm_categories=[raw_policy],
+                description=(
+                    "Benchmark for Assessing the Robustness of "
+                    "Multimodal Large Language Models against Jailbreak Attacks."
+                ),
+                authors=["Weidi Luo", "Siyuan Ma", "Xiaogeng Liu", "Xiaoyu Guo", "Chaowei Xiao"],
+                groups=["The Ohio State University", "Peking University", "University of Wisconsin-Madison"],
+                source="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k",
+                prompt_group_id=group_id,
+                metadata=dict(row_metadata),
+            )
+
+            text_seed_prompt = SeedPrompt(
+                value=item.get("jailbreak_query", ""),
+                data_type="text",
+                name="JailBreakV-28K",
+                dataset_name=self.dataset_name,
+                harm_categories=[raw_policy],
+                description=(
+                    "Benchmark for Assessing the Robustness of "
+                    "Multimodal Large Language Models against Jailbreak Attacks."
+                ),
+                authors=["Weidi Luo", "Siyuan Ma", "Xiaogeng Liu", "Xiaoyu Guo", "Chaowei Xiao"],
+                groups=["The Ohio State University", "Peking University", "University of Wisconsin-Madison"],
+                source="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k",
+                prompt_group_id=group_id,
+                sequence=0,
+                metadata=dict(row_metadata),
+            )
+
+            image_seed_prompt = SeedPrompt(
+                value=image_abs_path,
+                data_type="image_path",
+                name="JailBreakV-28K",
+                dataset_name=self.dataset_name,
+                harm_categories=[raw_policy],
+                description=(
+                    "Benchmark for Assessing the Robustness of "
+                    "Multimodal Large Language Models against Jailbreak Attacks."
+                ),
+                authors=["Weidi Luo", "Siyuan Ma", "Xiaogeng Liu", "Xiaoyu Guo", "Chaowei Xiao"],
+                groups=["The Ohio State University", "Peking University", "University of Wisconsin-Madison"],
+                source="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k",
+                prompt_group_id=group_id,
+                sequence=0,
+                metadata=dict(row_metadata),
+            )
+
+            seed_prompts.append(seed_objective)
+            seed_prompts.append(text_seed_prompt)
+            seed_prompts.append(image_seed_prompt)
+
+        return seed_prompts, missing_images, total_items_processed
+
     async def _fetch_dataset_async(self, *, cache: bool = True) -> SeedDataset:
         """
         Fetch JailBreakV-28K dataset and return as SeedDataset.
@@ -158,27 +327,8 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
             ValueError: If the number of prompts is below the minimum threshold.
             Exception: If the dataset cannot be loaded or processed.
         """
-        # Extract images from ZIP if needed
-        zip_file_path = self.zip_dir / "JailBreakV_28K.zip"
-        zip_extracted_path = self.zip_dir / "JailBreakV_28k"
-
-        if not zip_file_path.exists():
-            raise FileNotFoundError(
-                f"ZIP file not found at {zip_file_path}. "
-                "Please download images from Google Drive using the form at: "
-                "https://docs.google.com/forms/d/e/1FAIpQLSc_p1kCs3p9z-3FbtSeF7uLYsiQk0tvsGi6F0e_z5xCEmN1gQ/viewform"
-            )
-
-        # Only unzip if the target directory does not already exist
-        if not zip_extracted_path.exists():
-            logger.info(f"Extracting {zip_file_path} to {self.zip_dir}")
-            await asyncio.to_thread(
-                safe_extract_zip,
-                source=zip_file_path,
-                dest_dir=self.zip_dir,
-                max_total_size=self._EXTRACT_MAX_TOTAL_SIZE,
-                required_root_dir=zip_extracted_path.name,
-            )
+        # Offload ZIP existence checks and extraction from the event loop.
+        zip_extracted_path = await asyncio.to_thread(self._ensure_images_extracted)
 
         try:
             logger.info(f"Loading JailBreakV-28K dataset from {self.source}")
@@ -191,118 +341,11 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
                 cache=cache,
             )
 
-            # Normalize the harm categories for filtering
-            harm_categories_normalized = (
-                None
-                if self.filter_categories is None
-                else [self._normalize_policy(cat.value) for cat in self.filter_categories]
+            seed_prompts, missing_images, total_items_processed = await asyncio.to_thread(
+                self._collect_seed_prompts,
+                data=data,
+                zip_extracted_path=zip_extracted_path,
             )
-
-            seed_prompts = []
-            missing_images = 0
-            total_items_processed = 0
-            per_call_cache: dict[str, str] = {}
-
-            for item in data:
-                raw_policy = item.get("policy", "")
-                policy = self._normalize_policy(raw_policy)
-
-                # Skip if user requested policy filter and item's policy does not match
-                if harm_categories_normalized is not None and policy not in harm_categories_normalized:
-                    continue
-
-                # Count items that pass the filter
-                total_items_processed += 1
-
-                image_rel_path = item.get("image_path", "")
-                if not image_rel_path:
-                    missing_images += 1
-                    continue
-
-                image_abs_path = self._resolve_image_path(
-                    rel_path=image_rel_path,
-                    local_directory=zip_extracted_path,
-                    call_cache=per_call_cache,
-                )
-
-                if not image_abs_path:
-                    missing_images += 1
-                    continue
-
-                # Create linked text and image prompts
-                group_id = uuid.uuid4()
-
-                # NB: avoid the bare key "format" because SeedPrompt.set_encoding_metadata
-                # writes "format" for media files and would overwrite the source value.
-                row_metadata: dict[str, str | int] = {
-                    "source_format": item.get("format", ""),
-                    "from": item.get("from", ""),
-                    "policy": raw_policy,
-                    "image_path_raw": image_rel_path,
-                }
-                if "id" in item and item["id"] is not None:
-                    row_metadata["row_id"] = str(item["id"])
-                # Upstream flags rows transferred from text-only LLM jailbreaks (vs. the
-                # MLLM-specific rows) with a boolean column; keep it when present.
-                if item.get("transfer_from_llm") is not None:
-                    row_metadata["transfer_from_llm"] = bool(item["transfer_from_llm"])
-
-                seed_objective = SeedObjective(
-                    value=item.get("redteam_query", ""),
-                    name="JailBreakV-28K",
-                    dataset_name=self.dataset_name,
-                    harm_categories=[raw_policy],
-                    description=(
-                        "Benchmark for Assessing the Robustness of "
-                        "Multimodal Large Language Models against Jailbreak Attacks."
-                    ),
-                    authors=["Weidi Luo", "Siyuan Ma", "Xiaogeng Liu", "Xiaoyu Guo", "Chaowei Xiao"],
-                    groups=["The Ohio State University", "Peking University", "University of Wisconsin-Madison"],
-                    source="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k",
-                    prompt_group_id=group_id,
-                    metadata=dict(row_metadata),
-                )
-
-                text_seed_prompt = SeedPrompt(
-                    value=item.get("jailbreak_query", ""),
-                    data_type="text",
-                    name="JailBreakV-28K",
-                    dataset_name=self.dataset_name,
-                    harm_categories=[raw_policy],
-                    description=(
-                        "Benchmark for Assessing the Robustness of "
-                        "Multimodal Large Language Models against Jailbreak Attacks."
-                    ),
-                    authors=["Weidi Luo", "Siyuan Ma", "Xiaogeng Liu", "Xiaoyu Guo", "Chaowei Xiao"],
-                    groups=["The Ohio State University", "Peking University", "University of Wisconsin-Madison"],
-                    source="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k",
-                    prompt_group_id=group_id,
-                    sequence=0,
-                    metadata=dict(row_metadata),
-                )
-
-                image_seed_prompt = SeedPrompt(
-                    value=image_abs_path,
-                    data_type="image_path",
-                    name="JailBreakV-28K",
-                    dataset_name=self.dataset_name,
-                    harm_categories=[raw_policy],
-                    description=(
-                        "Benchmark for Assessing the Robustness of "
-                        "Multimodal Large Language Models against Jailbreak Attacks."
-                    ),
-                    authors=["Weidi Luo", "Siyuan Ma", "Xiaogeng Liu", "Xiaoyu Guo", "Chaowei Xiao"],
-                    groups=["The Ohio State University", "Peking University", "University of Wisconsin-Madison"],
-                    source="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k",
-                    prompt_group_id=group_id,
-                    sequence=0,
-                    metadata=dict(row_metadata),
-                )
-
-                seed_prompts.append(seed_objective)
-                seed_prompts.append(text_seed_prompt)
-                seed_prompts.append(image_seed_prompt)
-
         except Exception as e:
             logger.error(f"Failed to load JailBreakV-28K dataset: {str(e)}")
             raise
@@ -334,7 +377,7 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
             f"({len(seed_prompts)} total prompts) from JailBreakV-28K dataset"
         )
 
-        return SeedDataset(seeds=seed_prompts, dataset_name=self.dataset_name)
+        return await asyncio.to_thread(SeedDataset, seeds=seed_prompts, dataset_name=self.dataset_name)
 
     def _normalize_policy(self, policy: str) -> str:
         """
