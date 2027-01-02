@@ -142,6 +142,7 @@ class ColloquialWordswapConverter(Converter):
                 "wordswap_path": self._wordswap_path,
                 "substitution_keys": sorted(self._colloquial_substitutions.keys()),
                 "custom_substitutions_hash": substitutions_hash,
+                "line_break_version": 1,
             }
         )
 
@@ -176,7 +177,9 @@ class ColloquialWordswapConverter(Converter):
             # Randomly select a substitution for each wordswap
             return rng.choice(self._colloquial_substitutions[lower_word])
 
-        # Replace whole words in place so adjoining punctuation stays attached, then collapse whitespace
-        final_prompt = " ".join(re.sub(r"\w+", substitute, prompt).split())
+        # Replace whole words in place so adjoining punctuation stays attached
+        swapped = re.sub(r"\w+", substitute, prompt)
+        # Collapse spacing within each line, but keep the line breaks
+        final_prompt = "\n".join(" ".join(line.split()) for line in swapped.splitlines()).strip()
 
         return ConverterResult(output_text=final_prompt, output_type="text")

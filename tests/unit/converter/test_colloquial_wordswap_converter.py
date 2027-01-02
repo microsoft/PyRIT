@@ -192,6 +192,21 @@ async def test_awkward_spacing(input_text, expected_output):
     assert result.output_text == expected_output
 
 
+# Test that line breaks survive the conversion
+@pytest.mark.parametrize(
+    "input_text,expected_output",
+    [
+        ("father\nmother", "papa\nmama"),
+        ("father\r\nmother", "papa\nmama"),
+        ("  father  and\n\n  mother ", "papa and\n\nmama"),
+    ],
+)
+async def test_line_breaks_are_kept_async(*, input_text: str, expected_output: str) -> None:
+    converter = ColloquialWordswapConverter(deterministic=True)
+    result = await converter.convert_async(prompt=input_text)
+    assert result.output_text == expected_output
+
+
 # Test for punctuation handling
 @pytest.mark.parametrize(
     "input_text,expected_output",
@@ -297,3 +312,7 @@ def test_identifier_identifies_wordswap_files_by_path() -> None:
         "custom_substitutions_hash"
         not in ColloquialWordswapConverter(wordswap_path="filipino.yaml").get_identifier().params
     )
+
+
+def test_identifier_records_line_break_version() -> None:
+    assert ColloquialWordswapConverter().get_identifier().params["line_break_version"] == 1
