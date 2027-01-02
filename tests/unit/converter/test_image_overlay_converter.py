@@ -3,6 +3,7 @@
 
 import base64
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -87,6 +88,12 @@ def test_build_identifier():
     identifier = converter.get_identifier()
     assert identifier.class_name == "ImageOverlayConverter"
     assert identifier.class_module == "pyrit.converter.image_overlay_converter"
+    assert identifier.params["overlay_resize_version"] == 1
+
+
+def test_build_identifier_without_overlay_size_has_no_resize_version():
+    identifier = ImageOverlayConverter(base_image="base.png").get_identifier()
+    assert "overlay_resize_version" not in identifier.params
 
 
 def test_composite_images_default_settings():
@@ -147,6 +154,37 @@ def test_composite_images_with_resize():
     # Pixel at (150, 150) should remain base color
     pixel_outside = result.getpixel((150, 150))
     assert pixel_outside[:3] == (255, 255, 255)
+
+
+@pytest.mark.parametrize("mode", ["RGB", "L", "P"])
+async def test_resize_preserves_png_transparency(tmp_path: Path, sqlite_instance, mode: str) -> None:
+    """A transparent color must not bleed into the visible edge during resizing."""
+    base = tmp_path / "base.png"
+    overlay = tmp_path / "overlay.png"
+    Image.new("RGBA", (3, 1)).save(base)
+    image = Image.new(mode, (2, 1))
+    if mode == "P":
+        image.putpalette([0, 0, 0, 255, 255, 255])
+    image.putpixel((1, 0), {"RGB": (255, 255, 255), "L": 255, "P": 1}[mode])
+    image.save(overlay, transparency=image.getpixel((1, 0)))
+
+    converter = ImageOverlayConverter(base_image=base, overlay_size=(3, 1))
+    result = await converter.convert_async(prompt=str(overlay))
+
+    with Image.open(result.output_text) as output:
+        assert output.getpixel((1, 0)) == (0, 0, 0, 128)
+
+
+def test_resize_keeps_opaque_palette_colors():
+    """An opaque palette overlay must not gain blended colors during resizing."""
+    overlay = Image.new("P", (2, 1))
+    overlay.putpalette([0, 0, 0, 255, 255, 255])
+    overlay.putpixel((1, 0), 1)
+    converter = ImageOverlayConverter(base_image="base.png", overlay_size=(3, 1))
+
+    result = converter._composite_images(base=Image.new("RGBA", (3, 1)), overlay=overlay)
+
+    assert {result.getpixel((x, 0)) for x in range(3)} == {(0, 0, 0, 255), (255, 255, 255, 255)}
 
 
 def test_composite_images_with_opacity():
