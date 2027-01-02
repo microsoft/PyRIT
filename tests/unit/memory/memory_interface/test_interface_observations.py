@@ -1725,3 +1725,29 @@ async def test_explicit_delete_serializes_with_score_link_insertion_async(
     )
     counts = await _row_counts_async(file_memory)
     assert counts["ScoreEntries"] == counts["ScoreObservationEntries"] == int(not delete_first)
+
+
+async def test_score_anchors_to_the_piece_when_its_original_was_never_stored(*, file_memory: SQLiteMemory) -> None:
+    piece = MessagePiece(role="assistant", original_value="response", conversation_id=str(uuid.uuid4()), sequence=0)
+    (await file_memory.add_message_pieces_to_memory_async(message_pieces=[piece]))
+    missing_original = uuid.uuid4()
+    with file_memory._get_session() as session:
+        session.execute(
+            text('UPDATE "PromptMemoryEntries" SET original_prompt_id = :original WHERE id = :id'),
+            {"original": str(missing_original), "id": str(piece.id)},
+        )
+        session.commit()
+
+    score = Score(
+        score_value="true",
+        score_type="true_false",
+        scorable=MessageScorable(message_piece_ids=(piece.id,)),
+        observation_ids=[],
+        message_piece_id=piece.id,
+    )
+
+    with file_memory._get_session() as session:
+        resolved = MemoryInterface._resolve_score_message_anchors(session=session, scores=[score])
+
+    assert resolved[0].message_piece_id == piece.id
+    assert resolved[0].scorable == MessageScorable(message_piece_ids=(piece.id,))

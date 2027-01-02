@@ -4315,6 +4315,18 @@ class MemoryInterface(abc.ABC):
         )
         pieces_by_id = cls._load_score_message_pieces(session=session, piece_ids=sorted(referenced_piece_ids))
         original_ids = {str(piece.id): piece.original_prompt_id or piece.id for piece in pieces_by_id.values()}
+        # A piece can name an original that was never stored, for example when the caller duplicated
+        # the message before sending it. Anchoring a score to that id breaks the foreign key on
+        # databases that enforce it, so a piece with a missing original anchors to itself.
+        anchor_ids = {str(anchor_id) for anchor_id in original_ids.values()}
+        stored_anchor_ids = {
+            str(stored_id)
+            for stored_id in cls._load_score_message_pieces(session=session, piece_ids=sorted(anchor_ids))
+        }
+        original_ids = {
+            piece_id: anchor_id if str(anchor_id) in stored_anchor_ids else uuid.UUID(piece_id)
+            for piece_id, anchor_id in original_ids.items()
+        }
         canonical_scores: list[Score] = []
         for score in scores:
             canonical = score.model_copy()
