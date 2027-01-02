@@ -137,7 +137,7 @@ class FuzzerConverter(Converter):
             str: The output from the parsed JSON response.
 
         Raises:
-            InvalidJsonException: If the response is not valid JSON or missing required keys.
+            InvalidJsonException: If the response is not a JSON object with a non-empty string ``output``.
         """
         response = await self.converter_target.send_prompt_async(message=request)
 
@@ -146,12 +146,18 @@ class FuzzerConverter(Converter):
 
         try:
             parsed_response = json.loads(response_msg)
-            if "output" not in parsed_response:
-                raise InvalidJsonException(message=f"Invalid JSON encountered; missing 'output' key: {response_msg}")
-            return str(parsed_response["output"])
-
         except json.JSONDecodeError:
             raise InvalidJsonException(message=f"Invalid JSON encountered: {response_msg}") from None
+        if not isinstance(parsed_response, dict):
+            raise InvalidJsonException(message=f"Invalid JSON encountered; expected a JSON object: {response_msg}")
+        if "output" not in parsed_response:
+            raise InvalidJsonException(message=f"Invalid JSON encountered; missing 'output' key: {response_msg}")
+        output = parsed_response["output"]
+        if not isinstance(output, str) or not output.strip():
+            raise InvalidJsonException(
+                message=f"Invalid JSON encountered; 'output' must be a non-empty string: {response_msg}"
+            )
+        return output
 
     def input_supported(self, input_type: PromptDataType) -> bool:
         """
