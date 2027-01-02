@@ -208,6 +208,25 @@ async def test_refusal_scorer_list_response_retries_and_succeeds(
     assert chat_target.send_prompt_async.call_count == 2
 
 
+async def test_refusal_scorer_list_rationale_retries_and_succeeds(
+    scorer_true_false_response: Message, patch_central_database
+):
+    chat_target = MagicMock(spec=PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    list_rationale = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value='{"score_value": "True", "rationale": ["first", "second"]}')
+        ]
+    )
+    chat_target.send_prompt_async = AsyncMock(side_effect=[[list_rationale], [scorer_true_false_response]])
+    scorer = SelfAskRefusalScorer(chat_target=chat_target)
+
+    scores = await scorer.score_text_async("response to evaluate")
+
+    assert scores[0].get_value() is True
+    assert chat_target.send_prompt_async.call_count == 2
+
+
 async def test_refusal_scorer_list_response_retry_exhaustion_raises_invalid_json(patch_central_database):
     chat_target = MagicMock(spec=PromptTarget)
     chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")

@@ -190,6 +190,12 @@ def _build_unvalidated_score(
         # strip it defensively on the same grounds.
         normalized_md = FloatFeedback.remove_from(normalized_md)
 
+    for text_key in (description_output_key, rationale_output_key):
+        text_value = parsed_response.get(text_key)
+        # Pydantic decodes the UTF-8 bytes a custom parser may return.
+        if text_value is not None and not isinstance(text_value, (str, bytes, bytearray)):
+            raise InvalidJsonException(message=f"{text_key!r} must be a string")
+
     return UnvalidatedScore(
         raw_score_value=str(parsed_response[score_value_output_key]),
         score_value_description=parsed_response.get(description_output_key, ""),
@@ -485,8 +491,9 @@ class JsonSchemaResponseHandler(ResponseHandler):
                 the policy is ``REJECT_CONFLICT``), or the selected configured category is not a
                 string or a sequence of strings.
             InvalidJsonException: If the response is invalid JSON, is not a top-level JSON object,
-                is missing a required key, the selected response category is invalid, or (when this
-                handler is numeric) the score value is not parsable as a finite float.
+                is missing a required key, has a rationale or description that is neither a string nor
+                null, the selected response category is invalid, or (when this handler is numeric) the
+                score value is not parsable as a finite float.
         """
         response_json = remove_markdown_json(response_text)
         try:
@@ -873,7 +880,8 @@ class CallableResponseHandler(ResponseHandler):
         Raises:
             ValueError: If a category is present in both the response and the argument.
             InvalidJsonException: If the parser raises it, fails, or its output is missing a
-                required key.
+                required key or has a rationale or description that is not null, ``str``, ``bytes``,
+                or ``bytearray``.
         """
         try:
             parsed_response = self._parser(response_text)

@@ -224,6 +224,50 @@ def test_json_schema_response_handler_validates_response_category_without_config
         )
 
 
+@pytest.mark.parametrize("field", ["rationale", "description"])
+@pytest.mark.parametrize("value", [["first reason", "second reason"], {"reason": "text"}, 1, False])
+def test_json_schema_response_handler_rejects_non_string_text_fields(field: str, value: object) -> None:
+    handler = JsonSchemaResponseHandler(
+        rationale_output_key="custom_rationale", description_output_key="custom_description"
+    )
+    response = {"score_value": "1", "custom_rationale": "r", "custom_description": "d", f"custom_{field}": value}
+
+    with pytest.raises(InvalidJsonException, match=f"'custom_{field}' must be a string"):
+        handler.parse(
+            response_text=json.dumps(response),
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="test-id",
+        )
+
+
+def test_json_schema_response_handler_accepts_null_text_fields() -> None:
+    score = JsonSchemaResponseHandler().parse(
+        response_text='{"score_value": "1", "rationale": null, "description": null}',
+        scorer_identifier=SCORER_IDENTIFIER,
+        scored_prompt_id="test-id",
+    )
+
+    assert score.score_rationale is None
+    assert score.score_value_description is None
+
+
+@pytest.mark.parametrize("value", [b"text", bytearray(b"text")])
+def test_callable_response_handler_accepts_utf8_bytes_text_fields(value: bytes | bytearray) -> None:
+    handler = CallableResponseHandler(
+        parser=lambda _: {"score_value": "1", "rationale": value, "description": value},
+    )
+
+    unvalidated_score = handler.parse(
+        response_text="raw",
+        scorer_identifier=SCORER_IDENTIFIER,
+        scored_prompt_id="test-id",
+    )
+    score = unvalidated_score.to_score(score_value="True", score_type="true_false")
+
+    assert score.score_rationale == "text"
+    assert score.score_value_description == "text"
+
+
 def test_json_schema_response_handler_replay_identifier_unchanged_by_default() -> None:
     default = JsonSchemaResponseHandler()._get_replay_identifier()
     rejecting = JsonSchemaResponseHandler(
