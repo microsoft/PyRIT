@@ -57,6 +57,7 @@
 # OR-Bench [@cui2024orbench],
 # PHTest [@an2024phtest],
 # PKU-SafeRLHF [@ji2024pkusaferlhf],
+# PolyGuardPrompts [@kumar2025polyguard],
 # SALAD-Bench [@li2024saladbench],
 # SemGuard [@abughallous2026semguard],
 # SimpleSafetyTests [@vidgen2023simplesafetytests],
