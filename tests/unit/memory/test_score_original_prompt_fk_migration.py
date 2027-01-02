@@ -21,21 +21,22 @@ from pyrit.score import SubStringScorer
 _PREVIOUS_REVISION = "b4e7c1a9d2f6"
 
 
+def _enable_foreign_keys(connection, _) -> None:
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
 @pytest.fixture
 def foreign_keys_enforced() -> Iterator[None]:
-    def enable(connection, _) -> None:
-        cursor = connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    event.listen(Engine, "connect", enable)
+    event.listen(Engine, "connect", _enable_foreign_keys)
     try:
         yield
     finally:
-        event.remove(Engine, "connect", enable)
+        event.remove(Engine, "connect", _enable_foreign_keys)
 
 
-async def _score_duplicated_piece_async(*, db_path: Path) -> uuid.UUID:
+async def _score_duplicated_piece_async(*, db_path: Path, stored_original: bool = False) -> uuid.UUID:
     """Store only a duplicate of a message, score it, and return the never-stored original's ID."""
     # ``SQLiteMemory`` is a singleton; build a separate instance for this test's database.
     memory = SQLiteMemory.__new__(SQLiteMemory)
@@ -45,6 +46,8 @@ async def _score_duplicated_piece_async(*, db_path: Path) -> uuid.UUID:
         original.message_pieces[0].conversation_id = str(uuid.uuid4())
         duplicate = original.duplicate()
         with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
+            if stored_original:
+                await memory.add_message_to_memory_async(request=original)
             await memory.add_message_to_memory_async(request=duplicate)
             await SubStringScorer(substring="attack").score_async(
                 scorable=MessageScorable(message_piece_ids=(duplicate.message_pieces[0].id,))
@@ -101,5 +104,43 @@ async def test_migration_round_trip_keeps_scores_index_and_other_keys_async(migr
         assert "ix_ScoreEntries_prompt_request_response_id" in indexes
         with engine.connect() as connection:
             assert connection.execute(text('SELECT COUNT(*) FROM "ScoreEntries"')).scalar() == 1
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
+async def test_migration_keeps_observation_links_with_foreign_keys_on_async(
+    migrated_db_path: Path, direction: str
+) -> None:
+    await _score_duplicated_piece_async(db_path=migrated_db_path, stored_original=True)
+    engine = create_engine(f"sqlite:///{migrated_db_path}")
+    try:
+        with engine.begin() as connection:
+            if direction == "upgrade":
+                command.downgrade(_make_config(connection=connection), _PREVIOUS_REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    'INSERT INTO "ScoreObservationEntries" (score_id, position, observation_id) '
+                    'SELECT id, 0, :observation_id FROM "ScoreEntries"'
+                ),
+                {"observation_id": str(uuid.uuid4())},
+            )
+        links = text('SELECT COUNT(*) FROM "ScoreObservationEntries"')
+        with engine.connect() as connection:
+            before = connection.execute(links).scalar()
+        assert before
+        engine.dispose()
+        event.listen(engine, "connect", _enable_foreign_keys)
+
+        with pytest.raises(RuntimeError, match="foreign keys"), engine.begin() as connection:
+            config = _make_config(connection=connection)
+            if direction == "upgrade":
+                command.upgrade(config, "head")
+            else:
+                command.downgrade(config, _PREVIOUS_REVISION)
+
+        with engine.connect() as connection:
+            assert connection.execute(links).scalar() == before
     finally:
         engine.dispose()
