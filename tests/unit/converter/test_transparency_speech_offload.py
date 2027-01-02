@@ -27,10 +27,12 @@ async def test_transparency_attack_converter_offloads_optimization_off_event_loo
     converter = TransparencyAttackConverter(benign_image_path=Path(benign_path), size=(24, 24), steps=4)
     loop_thread_id = threading.get_ident()
     worker_threads: list[int] = []
+    barrier = threading.Barrier(2, timeout=TEST_WATCHDOG_SECONDS)
     original_optimize = converter._optimize_and_encode
 
     def _spy_optimize(*, prompt: str) -> str:
         worker_threads.append(threading.get_ident())
+        barrier.wait()
         return original_optimize(prompt=prompt)
 
     with patch.object(converter, "_optimize_and_encode", side_effect=_spy_optimize):
@@ -40,6 +42,7 @@ async def test_transparency_attack_converter_offloads_optimization_off_event_loo
         )
 
     assert len(worker_threads) == 2
+    assert len(set(worker_threads)) == 2
     assert all(tid != loop_thread_id for tid in worker_threads)
     assert all(isinstance(result, ConverterResult) and Path(result.output_text).is_file() for result in results)
     for result in results:
