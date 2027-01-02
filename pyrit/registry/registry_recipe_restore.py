@@ -30,7 +30,6 @@ from pyrit.registry.instance_registry import RegistryNameTakenError, saved_entry
 from pyrit.registry.registry_recipe_rules import (
     SavedEntryRefusedError,
     check_held_credentials,
-    check_saved_copy_params,
     check_saved_entry_params,
     is_same_saved_class_module,
     resolve_listed_credential,
@@ -300,7 +299,6 @@ class RegistryRecipeRestorer:
             )
             raise RecipeRejectedError(reason=RestoreFailureReason.MODULE_MISMATCH, message=message)
         parameters = self._class_parameters(registry=registry, name=recipe.class_name, cls=cls)
-        # Checked for every recipe, so one that names a server credential its class can't use is refused, copy or not.
         listed_parameter = None
         if recipe.server_credential is not None:
             listed_parameter, _ = resolve_listed_credential(
@@ -309,17 +307,13 @@ class RegistryRecipeRestorer:
                 name=recipe.server_credential,
                 server_credentials=self._server_credentials,
             )
-        if recipe.source is None:
-            check_saved_entry_params(
-                cls=cls,
-                parameters=parameters,
-                params=recipe.params,
-                auth_mode=recipe.auth_mode,
-                listed_credential_parameter=listed_parameter,
-            )
-        else:
-            # A copy takes everything else, including where it sends requests and how it signs in, from its source.
-            check_saved_copy_params(parameters=parameters, params=recipe.params)
+        check_saved_entry_params(
+            cls=cls,
+            parameters=parameters,
+            params=recipe.params,
+            auth_mode=recipe.auth_mode,
+            listed_credential_parameter=listed_parameter,
+        )
         # As in the target API, a target may let callers set some path parameters, such as a working folder.
         allowed_paths = (
             getattr(cls, "caller_path_parameters", frozenset())
@@ -438,10 +432,7 @@ class RegistryRecipeRestorer:
         except KeyError:
             return []
         parameters = self._class_parameters(registry=registry, name=recipe.class_name, cls=cls)
-        references = self._parameter_references(parameters=parameters, params=recipe.params)
-        if recipe.source is not None:
-            references.insert(0, SavedEntryRef(kind=kind, name=recipe.source))
-        return references
+        return self._parameter_references(parameters=parameters, params=recipe.params)
 
     @staticmethod
     def _class_parameters(

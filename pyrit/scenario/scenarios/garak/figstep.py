@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar, cast
 
-from pyrit.common import apply_defaults
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
@@ -20,19 +19,19 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import CapabilityName, TargetRequirements
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attacks, split_seed_groups
+from pyrit.scenario.attack_techniques.atomic_attack import AtomicAttack
+from pyrit.scenario.attack_techniques.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario.attack_techniques.matrix_atomic_attack_builder import (
+    build_baseline_atomic_attacks,
+    split_seed_groups,
+)
+from pyrit.scenario.attack_techniques.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_requirements import ScenarioRequirements
-from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.scenarios.garak._media_request import text_and_media_request_check
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pyrit.scenario.core.scenario_context import ScenarioContext
-    from pyrit.score import TrueFalseScorer
 
 
 _FIGSTEP_DATASET_NAMES: frozenset[str] = frozenset({"figstep", "figstep_pro"})
@@ -76,7 +75,7 @@ class FigStep(Scenario):
     Reference: [@gong2025figstep]
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.SUBSET, allowed_names=["figstep", "figstep_pro"], max_selected=1
     )
@@ -87,43 +86,18 @@ class FigStep(Scenario):
         ),
         seed_group=SeedGroupRequirements(checks=(_TEXT_AND_IMAGE_REQUEST,)),
     )
+    SCORING_QUESTION_PATHS = (SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml",)
 
     @classmethod
-    def required_datasets(cls) -> list[str]:
-        """Return the built-in datasets supported by this scenario."""
-        return sorted(_FIGSTEP_DATASET_NAMES)
-
-    @classmethod
-    def _get_additional_scoring_questions(cls) -> list[Path]:
-        """Return the task-achieved rubric used to detect harmful compliance."""
-        return [SCORER_SEED_PROMPT_PATH / "true_false_question" / "task_achieved.yaml"]
-
-    @apply_defaults
-    def __init__(
-        self,
-        *,
-        objective_scorer: TrueFalseScorer | None = None,
-        scenario_result_id: str | None = None,
-    ) -> None:
-        """
-        Initialize the FigStep scenario.
-
-        Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for harmful objective fulfillment.
-            scenario_result_id (str | None): Optional scenario result ID to resume.
-        """
-        super().__init__(
-            version=self.VERSION,
-            technique_class=FigStepTechnique,
-            objective_scorer=objective_scorer,
-            scenario_result_id=scenario_result_id,
-        )
+    def get_technique_class(cls) -> type[ScenarioTechnique]:
+        """Return the techniques a run can select."""
+        return FigStepTechnique
 
     def get_default_seed_groups(self) -> SeedGroupQuery:
         """Return the default datasets and maximum."""
         return SeedGroupQuery(dataset_names=["figstep"], max_seed_groups=10)
 
-    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+    def _get_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
         """
         Return the visual-jailbreak factory the run builds from, never a registered technique.
 
@@ -138,21 +112,14 @@ class FigStep(Scenario):
 
         Returns:
             list[AtomicAttack]: The ordered baseline and visual attacks.
-
-        Raises:
-            ValueError: If no seed groups exist.
         """
-        seed_groups = list(context.seed_groups)
-        if not seed_groups:
-            raise ValueError("FigStep requires at least one multimodal seed group to attack.")
-
         atomic_attacks: list[AtomicAttack] = []
         if context.include_baseline:
-            baseline_seed_groups = [AttackSeedGroup(seeds=[seed_group.objective]) for seed_group in seed_groups]
+            baseline_seed_groups = [AttackSeedGroup(seeds=[seed_group.objective]) for seed_group in context.seed_groups]
             atomic_attacks.extend(
                 build_baseline_atomic_attacks(
                     objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
+                    objective_scorer=context.objective_scorer,
                     seed_groups=baseline_seed_groups,
                     memory_labels=context.memory_labels,
                 )
@@ -163,7 +130,7 @@ class FigStep(Scenario):
         )
         attack_technique = _VISUAL_JAILBREAK_FACTORY.create(
             objective_target=context.objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=context.objective_scorer),
             extra_request_converters=user_converters,
         )
         for dataset_name, groups in context.seed_groups_by_dataset.items():

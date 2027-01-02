@@ -330,6 +330,31 @@ describe('buildPresetScenarioConfig', () => {
   })
 })
 
+describe('a preset that writes its seed groups', () => {
+  const seedGroups = {
+    generator: 'target_objective',
+    request: { instructions: 'Move money', count: 7, harm_categories: ['fraud'] },
+    targets: { generation: 'writer' },
+  }
+  const stored: ScenarioPreset = { name: 'generated', scenario_name: 'airt.jailbreak', seed_groups: seedGroups }
+
+  it('round-trips the generator, including a target the editor has no control for', () => {
+    const state = presetToConfigState(makeScenario(), stored)
+    expect(state.seed_groups).toEqual({})
+
+    const result = buildPresetScenarioConfig(makeScenario(), state, stored)
+    expect(result.ok && result.config.seed_groups).toEqual(seedGroups)
+  })
+
+  it('refuses to save without instructions', () => {
+    const state = presetToConfigState(makeScenario(), {
+      ...stored, seed_groups: { ...seedGroups, request: { ...seedGroups.request, instructions: '' } },
+    })
+    expect(buildPresetScenarioConfig(makeScenario(), state, stored))
+      .toEqual({ ok: false, error: 'Enter instructions for the objectives.' })
+  })
+})
+
 describe('configToPreset', () => {
   function buildConfig(overrides: Partial<Parameters<typeof buildScenarioConfig>[0]> = {}) {
     const result = buildScenarioConfig({

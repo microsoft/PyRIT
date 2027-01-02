@@ -50,7 +50,7 @@ for name in TargetCapabilities.model_fields:
     if getattr(found, name) != getattr(declared, name):
         print(f"{name}: {getattr(declared, name)} -> {getattr(found, name)}")
 
-target.apply_capabilities(capabilities=found)
+target.apply_detected_capabilities(capabilities=found)
 print("Applied:", target.capabilities == found)
 
 # %% [markdown]

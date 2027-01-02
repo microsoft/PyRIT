@@ -5,6 +5,7 @@
 
 import json
 import re
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -87,11 +88,22 @@ def test_the_requests_the_replaced_fields_suggest_are_valid(model: type) -> None
 
 @pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
 @pytest.mark.parametrize(
-    "seed_groups", [[], [_REFERENCE] * 101, {"dataset_names": []}, {"filters": {}}, "airt_hate"], ids=str
+    "seed_groups",
+    [[], {"dataset_names": []}, {"filters": {}}, "airt_hate"],
+    ids=["empty", "no_datasets", "filters", "name"],
 )
 def test_invalid_seed_groups_fail(*, model: type, seed_groups: object) -> None:
     with pytest.raises(ValidationError):
         model.model_validate(_body(model, seed_groups=seed_groups))
+
+
+@pytest.mark.parametrize("model", [RunScenarioRequest, ScenarioRunSizeEstimateRequest])
+def test_a_list_holds_up_to_a_thousand_seed_groups(model: type) -> None:
+    listed = [{**_REFERENCE, "group_id": str(uuid4())} for _ in range(1_001)]
+
+    assert len(model.model_validate(_body(model, seed_groups=listed[:1_000])).seed_groups) == 1_000
+    with pytest.raises(ValidationError, match="at most 1000 items"):
+        model.model_validate(_body(model, seed_groups=listed))
 
 
 @pytest.mark.parametrize(

@@ -394,7 +394,7 @@ describe('ScenarioHistory', () => {
     await screen.findByRole('table', { name: 'Scanner history' })
 
     const preparing = screen.getByTestId('scenario-history-row-preparing')
-    expect(within(preparing).getByText('Preparing datasets')).toBeInTheDocument()
+    expect(within(preparing).getByText('Preparing seed groups')).toBeInTheDocument()
     const stopped = screen.getByTestId('scenario-history-row-stopped')
     expect(within(stopped).getByText('Failed')).toBeInTheDocument()
     expect(within(stopped).getByText('Stopped before execution')).toBeInTheDocument()

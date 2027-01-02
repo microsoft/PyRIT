@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import uuid
 import warnings
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -17,8 +18,9 @@ from pyrit.analytics import (
 from pyrit.analytics.result_analysis import (
     _objective_target_eval_hash_for,
 )
-from pyrit.memory import MemoryInterface
+from pyrit.memory import AttackResultEntry, MemoryInterface
 from pyrit.models import (
+    AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
@@ -248,7 +250,8 @@ def _make_attack_with_target(
     return AttackResult(
         conversation_id="conv-1",
         objective="test objective",
-        atomic_attack_identifier=atomic,
+        # Memory stamps the technique hash on the results it loads.
+        atomic_attack_identifier=AtomicAttackIdentifier.from_component_identifier(atomic.with_eval_hash("tech-hash")),
         outcome=outcome,
         timestamp=timestamp or datetime.now(UTC),
         attribution_data={"seed_group_id": attributed_seed_group_id} if attributed_seed_group_id else None,
@@ -340,6 +343,53 @@ async def test_get_cached_results_for_technique_returns_every_seed_group_by_defa
     )
 
     assert {id(result) for result in results} == {id(candidate) for candidate in candidates}
+
+
+async def test_get_cached_results_for_technique_skips_a_result_saved_under_older_hash_rules(
+    sqlite_instance: MemoryInterface,
+):
+    """An older version stored a high-effort chat's result under the hash of the same chat with no effort."""
+    objective_target = _make_target_component()
+
+    def technique(**params: str) -> AtomicAttackIdentifier:
+        chat = ComponentIdentifier(
+            class_name="OpenAIResponseTarget",
+            class_module="pyrit.prompt_target.openai.openai_response_target",
+            params={"model_name": "gpt-5", **params},
+        )
+        return AtomicAttackIdentifier.build(
+            attack_identifier=ComponentIdentifier(
+                class_name="RedTeamingAttack",
+                class_module="pyrit.executor.attack.multi_turn.red_teaming",
+                children={"objective_target": objective_target, "adversarial_chat": chat},
+            )
+        )
+
+    def saved(identifier: AtomicAttackIdentifier) -> AttackResult:
+        return AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective="test objective",
+            atomic_attack_identifier=identifier,
+            outcome=AttackOutcome.SUCCESS,
+        )
+
+    no_effort_hash = AtomicAttackEvaluationIdentifier(technique()).eval_hash
+    no_effort, high_effort = saved(technique()), saved(technique(reasoning_effort="high"))
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[no_effort, high_effort])
+    async with sqlite_instance._get_async_engine().begin() as connection:
+        await connection.execute(
+            AttackResultEntry.__table__.update()
+            .where(AttackResultEntry.id == uuid.UUID(high_effort.attack_result_id))
+            .values(atomic_attack_eval_hash=no_effort_hash)
+        )
+
+    results = await get_cached_results_for_technique_async(
+        sqlite_instance,
+        technique_eval_hash=no_effort_hash,
+        objective_target_eval_hash=ObjectiveTargetEvaluationIdentifier(objective_target).eval_hash,
+    )
+
+    assert [result.conversation_id for result in results] == [no_effort.conversation_id]
 
 
 async def test_get_cached_results_for_technique_returns_empty_when_no_candidates():
