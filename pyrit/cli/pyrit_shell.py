@@ -245,6 +245,41 @@ class PyRITShell(cmd.Cmd):
         self._api_client = client
         return True
 
+    def _launch_server(self, *, base_url: str) -> str:
+        """
+        Start a local backend at the configured address and wait until it is healthy.
+
+        Args:
+            base_url (str): The configured server URL.
+
+        Returns:
+            str: The base URL of the running server.
+
+        Raises:
+            ConfigError: If the config file's server settings are invalid.
+            RuntimeError: If the URL is not a plain local HTTP URL, or the server does not become healthy.
+        """
+        from pyrit.cli._config_reader import read_server_settings
+        from pyrit.cli._server_launcher import ServerLauncher, parse_local_server_address
+
+        local_address = parse_local_server_address(base_url=base_url)
+        if local_address is None:
+            raise RuntimeError(
+                f"The configured server URL ({base_url}) is not a plain local HTTP URL. "
+                "Use localhost or 127.0.0.1, or start a remote backend separately."
+            )
+        host, port = local_address
+        self._launcher = ServerLauncher()
+        return self._run_async(
+            self._launcher.start_async(
+                host=host,
+                port=port,
+                config_file=self._config_file,
+                startup_timeout=read_server_settings(config_file=self._config_file).startup_timeout,
+            ),
+            timeout=None,
+        )
+
     def _ensure_client(self) -> bool:
         """
         Ensure the API client is connected.
@@ -255,11 +290,11 @@ class PyRITShell(cmd.Cmd):
         if self._api_client is not None:
             return True
 
+        from pyrit.cli._config_reader import ConfigError
+
         if self._base_url:
             base_url = self._base_url
         else:
-            from pyrit.cli._config_reader import ConfigError
-
             try:
                 base_url = self._resolve_base_url()
             except ConfigError as exc:
@@ -272,14 +307,10 @@ class PyRITShell(cmd.Cmd):
         healthy = self._run_async(ServerLauncher.probe_health_async(base_url=base_url))
 
         if not healthy and self._start_server:
-            self._launcher = ServerLauncher()
             try:
-                base_url = self._run_async(
-                    self._launcher.start_async(config_file=self._config_file),
-                    timeout=None,
-                )
+                base_url = self._launch_server(base_url=base_url)
                 healthy = True
-            except RuntimeError as exc:
+            except (ConfigError, RuntimeError) as exc:
                 print(f"Error starting server: {exc}")
                 return False
 
@@ -827,9 +858,14 @@ class PyRITShell(cmd.Cmd):
         if arg.strip():
             print(f"Error: start-server does not accept arguments, got: {arg.strip()}")
             return
+        from pyrit.cli._config_reader import ConfigError
         from pyrit.cli._server_launcher import ServerLauncher
 
-        base_url = self._resolve_base_url()
+        try:
+            base_url = self._resolve_base_url()
+        except ConfigError as exc:
+            print(f"Error: {exc}")
+            return
 
         # Check if already running
         if self._run_async(ServerLauncher.probe_health_async(base_url=base_url)):
@@ -838,19 +874,15 @@ class PyRITShell(cmd.Cmd):
                 self._open_client(base_url=base_url)
             return
 
-        self._launcher = ServerLauncher()
         try:
-            new_url = self._run_async(
-                self._launcher.start_async(config_file=self._config_file),
-                timeout=None,
-            )
+            new_url = self._launch_server(base_url=base_url)
             self._base_url = new_url
             # Create new client for the started server
             if self._api_client is not None:
                 self._run_async(self._api_client.close_async())
                 self._api_client = None
             self._open_client(base_url=new_url)
-        except RuntimeError as exc:
+        except (ConfigError, RuntimeError) as exc:
             print(f"Error: {exc}")
 
     def do_stop_server(self, arg: str) -> None:
