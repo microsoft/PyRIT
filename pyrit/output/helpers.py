@@ -50,6 +50,7 @@ from pyrit.output.scenario_suite_result.markdown import MarkdownScenarioSuiteRes
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
 from pyrit.output.score.pretty import PrettyScorePrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
+from pyrit.output.scorer_selection.html import HtmlScorerSelectionReportPrinter
 from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
 from pyrit.output.sink import OutputFormat, Sink, StdoutSink, get_default_sink
 
@@ -600,14 +601,19 @@ async def output_scorer_selection_report_async(
 
     Args:
         report (ScorerSelectionReport): The report, from ``ScenarioRunner.get_scorer_selection_report()``.
-        format (OutputFormat): Output format. Only "pretty" is supported, so it is the default.
+        format (OutputFormat): Output format — "pretty" or "html". Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
 
     Raises:
-        ValueError: If ``format`` is not "pretty".
+        ValueError: If ``format`` is not a supported value.
     """
+    if format == "html":
+        await HtmlScorerSelectionReportPrinter(sink=sink or StdoutSink()).write_async(report)
+        return
     if format != "pretty":
-        raise ValueError(f"Unsupported format for scorer selection reports: {format!r}. Only 'pretty' is available.")
+        raise ValueError(
+            f"Unsupported format for scorer selection reports: {format!r}. Only 'pretty' and 'html' are available."
+        )
 
     printer = PrettyScorerSelectionReportPrinter(sink=sink or get_default_sink(StdoutSink))
     await printer.write_async(report)
