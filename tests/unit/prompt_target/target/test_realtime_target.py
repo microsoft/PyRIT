@@ -2465,7 +2465,7 @@ async def test_route_event_response_done_resolves_with_token_usage():
     assert result.token_usage.output_tokens == 310
 
 
-async def test_route_event_response_done_before_response_created_is_dropped():
+async def test_route_event_response_done_before_response_created_is_dropped_async() -> None:
     """Until response.created starts this turn's response, a response.done is left over from an earlier response."""
     dispatcher = _make_dispatcher(AsyncMock())
     state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
@@ -2488,7 +2488,7 @@ async def test_route_event_response_done_before_response_created_is_dropped():
     assert result.token_usage.output_tokens == 310
 
 
-async def test_route_event_response_done_ends_a_turn_whose_response_created_had_no_id():
+async def test_route_event_response_done_ends_a_turn_whose_response_created_had_no_id_async() -> None:
     """A response.created without an id still starts the response, so the turn ends on response.done."""
     dispatcher = _make_dispatcher(AsyncMock())
     state = RealtimeTurnState(completion=asyncio.get_event_loop().create_future())
