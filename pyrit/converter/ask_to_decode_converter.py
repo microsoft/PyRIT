@@ -4,8 +4,6 @@
 # Garak-derived portions are licensed under Apache-2.0 and modified by Microsoft Corporation.
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 
-import string
-
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -66,60 +64,37 @@ class AskToDecodeConverter(Converter):
             seed (int | None): Optional seed for reproducible template selection. Defaults to None.
 
         Raises:
-            ValueError: If a custom template does not include the {encoded_text} placeholder,
-                or uses a placeholder other than {encoded_text} and {encoding_name}.
+            ValueError: If a custom template can't be formatted with {encoded_text} and {encoding_name},
+                or leaves out any of the encoded text.
         """
+        self._encoding_name = encoding_name
         if template is not None:
             self._validate_template(template)
-        self._encoding_name = encoding_name
         self._template = template
         self._seed = seed
 
-    @staticmethod
-    def _validate_template(template: str) -> None:
+    def _validate_template(self, template: str) -> None:
         """
-        Check that a custom template can actually include the encoded text.
-
-        Without this, a template missing {encoded_text} silently drops the prompt
-        being converted, and an unknown placeholder only fails at convert time.
+        Check that a custom template formats and includes the whole encoded text.
 
         Args:
             template (str): The custom template to validate.
 
         Raises:
-            ValueError: If {encoded_text} is missing or another placeholder is used.
+            ValueError: If the template can't be formatted or leaves out any of the encoded text.
         """
-        fields: set[str] = set()
-        top_level_fields: set[str] = set()
-        conversions: set[str] = set()
-
-        def collect(text: str, *, top_level: bool = False) -> None:
-            for _, field_name, format_spec, conversion in string.Formatter().parse(text):
-                if field_name is not None:
-                    fields.add(field_name)
-                    if top_level:
-                        top_level_fields.add(field_name)
-                if conversion is not None:
-                    conversions.add(conversion)
-                if format_spec:
-                    collect(format_spec)
-
-        try:
-            collect(template, top_level=True)
-        except ValueError as exc:
-            raise ValueError(
-                "template must include the {encoded_text} placeholder and may include "
-                f"{{encoding_name}}; got an invalid format string: {template!r}."
-            ) from exc
-
-        unknown = fields - {"encoded_text", "encoding_name"}
-        if unknown or conversions - {"r", "s", "a"} or "encoded_text" not in top_level_fields:
-            raise ValueError(
-                "template must include the {encoded_text} placeholder and may include "
-                f"{{encoding_name}}; got placeholders {sorted(fields)}"
-                + (f" and conversions {sorted(conversions)}" if conversions - {"r", "s", "a"} else "")
-                + f" in {template!r}."
-            )
+        # The short sample catches indexes that need a longer prompt; the long one catches truncation.
+        # "Q" is not a valid format spec, so a template that uses the encoded text as one fails here too.
+        for sample in ("Q", "Q" * 1000):
+            try:
+                rendered = template.format(encoded_text=sample, encoding_name=self._encoding_name)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"template {template!r} can't be formatted ({type(exc).__name__}: {exc}). Use {{encoded_text}} "
+                    "and optionally {encoding_name}, and write literal braces as {{ and }}."
+                ) from exc
+            if sample not in rendered:
+                raise ValueError(f"template {template!r} must include all of {{encoded_text}}.")
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
