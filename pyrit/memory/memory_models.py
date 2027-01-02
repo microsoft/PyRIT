@@ -864,6 +864,7 @@ class PromptMemoryEntry(Base):
     all_scores: Mapped[list["ScoreEntry"]] = relationship(
         "ScoreEntry",
         back_populates="prompt_request_piece",
+        primaryjoin="ScoreEntry.prompt_request_response_id == PromptMemoryEntry.id",
         foreign_keys="ScoreEntry.prompt_request_response_id",
     )
     converter_identifier_links: Mapped[list["PromptConverterIdentifierEntry"]] = relationship(
@@ -1937,9 +1938,8 @@ class ScoreEntry(Base):
     #: Eval hash under the rules of the PyRIT version that wrote this score. Kept per score, because
     #: one identifier row serves scores that versions with different evaluation rules wrote.
     scorer_eval_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    prompt_request_response_id = mapped_column(
-        CustomUUID, ForeignKey(f"{PromptMemoryEntry.__tablename__}.id"), index=True
-    )
+    # No foreign key: this holds ``original_prompt_id``, which may name a piece that was never stored.
+    prompt_request_response_id = mapped_column(CustomUUID, index=True)
     timestamp = mapped_column(UTCDateTime, nullable=False)
     # The full, versioned expectation this score was judged against (objective + conditions).
     # Supersedes the legacy ``objective`` column.
@@ -1947,7 +1947,12 @@ class ScoreEntry(Base):
     # Version of PyRIT used when this score was created
     # Nullable for backwards compatibility with existing databases
     pyrit_version = mapped_column(String, nullable=True)
-    prompt_request_piece: Mapped["PromptMemoryEntry"] = relationship("PromptMemoryEntry", back_populates="all_scores")
+    prompt_request_piece: Mapped["PromptMemoryEntry"] = relationship(
+        "PromptMemoryEntry",
+        back_populates="all_scores",
+        primaryjoin="ScoreEntry.prompt_request_response_id == PromptMemoryEntry.id",
+        foreign_keys="ScoreEntry.prompt_request_response_id",
+    )
     scorer_identifier_entry: Mapped["ScorerIdentifierEntry | None"] = relationship(
         "ScorerIdentifierEntry",
         foreign_keys=[scorer_identifier_hash],
