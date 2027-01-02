@@ -99,6 +99,40 @@ async def test_question_answer_scorer_ignores_matches_inside_longer_words_async(
     assert scores[0].get_value() is expected_score
 
 
+@pytest.mark.parametrize(
+    ("correct_answer", "response", "expected_score"),
+    [
+        # Hindi: a vowel sign continues the word after, before, or at the end of the answer.
+        ("पान", "उत्तर: पानी", False),  # betel leaf / water
+        ("दान", "उत्तर: मैदान", False),  # donation / field
+        ("पानी", "उत्तर: पानीपत", False),  # water / Panipat
+        ("বন", "উত্তর: বনী", False),  # Bengali
+        ("cafe", "The answer is cafe\u0301", False),  # decomposed accent
+        ("กา", "กา\u0e48", False),  # Thai tone mark
+        ("पान", "उत्तर: पान।", True),
+        ("पानी", "**पानी**", True),
+        ("cafe\u0301", "The answer is cafe\u0301.", True),
+        # The answer overlaps an earlier match that is inside a longer word.
+        ("पानी पानी", "कालापानी पानी पानी", True),
+        ("पानी पानी", "कालापानी पानी", False),
+        # Emoji presentation is not part of a word.
+        ("Paris", "\u2714\ufe0fParis", True),
+        ("Paris", "1\ufe0f\u20e3Paris", True),
+        ("5", "The answer is 5\ufe0f\u20e3", True),
+        # Thai is written without spaces, so these answers are not inside a longer word.
+        ("กรุงเทพ", "อยู่ที่กรุงเทพ", True),
+        ("เชียงใหม่", "เชียงใหม่ครับ", True),
+    ],
+)
+async def test_question_answer_scorer_treats_combining_marks_as_part_of_the_word_async(
+    correct_answer: str, response: str, expected_score: bool
+) -> None:
+    expectation = ScoringExpectation(conditions=[AnswerMatches(correct_answer=correct_answer)])
+    scores = await QuestionAnswerScorer().score_async(scorable=ContentScorable(value=response), expectation=expectation)
+
+    assert scores[0].get_value() is expected_score
+
+
 _NUMERIC_CHOICES = ("1", "3", ("0", "1", "2"))
 _LETTER_CHOICES = ("a", "B", ("A", "C"))
 
