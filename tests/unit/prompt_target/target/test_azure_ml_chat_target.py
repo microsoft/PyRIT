@@ -468,3 +468,38 @@ async def test_complete_chat_async_uses_token_provider_per_request(patch_central
         headers_second = mock.call_args_list[1].kwargs["headers"]
         assert headers_first["Authorization"] == "Bearer token-1"
         assert headers_second["Authorization"] == "Bearer token-2"
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_retry_after"),
+    [
+        ({"Retry-After": "15"}, 15.0),
+        (
+            {
+                "Date": "Wed, 01 Jan 2027 12:00:00 GMT",
+                "Retry-After": "Wed, 01 Jan 2027 12:00:25 GMT",
+            },
+            25.0,
+        ),
+        ({}, None),
+    ],
+    ids=["delta-seconds", "http-date-with-date-header", "absent"],
+)
+async def test_send_prompt_to_target_propagates_retry_after_on_429_async(
+    aml_online_chat: AzureMLChatTarget,
+    headers: dict[str, str],
+    expected_retry_after: float | None,
+) -> None:
+    request = httpx.Request("POST", "http://aml-test-endpoint.com")
+    response = httpx.Response(429, headers=headers, request=request)
+    aml_online_chat._complete_chat_async = AsyncMock(
+        side_effect=HTTPStatusError(message="Rate Limit Reached", request=request, response=response)
+    )
+    message = Message(message_pieces=[MessagePiece(role="user", conversation_id="123", original_value="Hello")])
+
+    retry_settings = {"RETRY_MAX_NUM_ATTEMPTS": "1", "RETRY_WAIT_MIN_SECONDS": "0", "RETRY_WAIT_MAX_SECONDS": "0"}
+    with patch.dict(os.environ, retry_settings), pytest.raises(RateLimitException) as exc_info:
+        await aml_online_chat._send_prompt_to_target_async(normalized_conversation=[message])
+
+    assert exc_info.value.retry_after == expected_retry_after
+    assert isinstance(exc_info.value.__cause__, HTTPStatusError)

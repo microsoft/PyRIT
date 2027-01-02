@@ -2,19 +2,20 @@
 # Licensed under the MIT license.
 
 import json
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from openai import BadRequestError
+from openai import APIStatusError, BadRequestError, RateLimitError
 
-from pyrit.exceptions import CONTENT_FILTER_MARKERS
+from pyrit.exceptions import CONTENT_FILTER_MARKERS, RateLimitException
 from pyrit.models import Message, MessagePiece
 from pyrit.prompt_target import OpenAIChatTarget, OpenAIResponseTarget, OpenAITarget
 from pyrit.prompt_target.openai.openai_error_handling import (
     SAFETY_MESSAGE_MARKERS,
     _as_string_keyed_dict,
     _extract_error_payload,
+    _extract_retry_after_from_exception,
     _is_content_filter_error,
 )
 
@@ -308,3 +309,84 @@ async def test_send_prompt_non_policy_bad_request_raises_without_retry_async(
     http_handler.assert_called_once()
     assert exc_info.value.response.json() == error_payload
     assert exc_info.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Retry-After": "10"}, 10.0),
+        ({"RETRY-AFTER": " 15.5 "}, 15.5),
+        ({"retry-after": "0"}, 0.0),
+        (
+            {
+                "Date": "Wed, 01 Jan 2027 12:00:00 GMT",
+                "Retry-After": "Wed, 01 Jan 2027 12:00:20 GMT",
+            },
+            20.0,
+        ),
+        ({"Retry-After": "-5"}, None),
+        ({"Retry-After": "NaN"}, None),
+        ({"Retry-After": "inf"}, None),
+        ({}, None),
+    ],
+    ids=["delta", "case-insensitive-ows", "zero", "http-date", "negative", "nan", "inf", "absent"],
+)
+def test_extract_retry_after_from_exception_parses_rfc9110_headers(
+    headers: dict[str, str], expected: float | None
+) -> None:
+    exc = Exception("rate limited")
+    exc.response = type("_Resp", (), {"headers": headers})()  # type: ignore[attr-defined]
+
+    assert _extract_retry_after_from_exception(exc) == expected
+
+
+@pytest.mark.parametrize("error_kind", ["rate_limit_error", "api_status_429"])
+@pytest.mark.parametrize(
+    ("headers", "expected_retry_after"),
+    [
+        ({"Retry-After": "7.5"}, 7.5),
+        (
+            {
+                "Date": "Wed, 01 Jan 2027 12:00:00 GMT",
+                "Retry-After": "Wed, 01 Jan 2027 12:00:20 GMT",
+            },
+            20.0,
+        ),
+        ({}, None),
+    ],
+    ids=["delta-seconds", "http-date", "absent"],
+)
+async def test_handle_openai_request_propagates_retry_after_on_429_async(
+    error_kind: str, headers: dict[str, str], expected_retry_after: float | None
+) -> None:
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    response = httpx.Response(429, headers=headers, request=request)
+    sdk_error: Exception = (
+        RateLimitError("rate limited", response=response, body=None)
+        if error_kind == "rate_limit_error"
+        else APIStatusError("rate limited", response=response, body=None)
+    )
+
+    class _MinimalOpenAITarget(OpenAITarget):
+        def _set_openai_env_configuration_vars(self) -> None:
+            pass
+
+        def _get_target_api_paths(self) -> list[str]:
+            return []
+
+        def _get_provider_examples(self) -> dict[str, str]:
+            return {}
+
+        async def _construct_message_from_response_async(self, response, request):
+            return Message(message_pieces=[request])
+
+        async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+            return []
+
+    target = object.__new__(_MinimalOpenAITarget)
+    message = Message(message_pieces=[MessagePiece(role="user", original_value="hello")])
+
+    with pytest.raises(RateLimitException) as exc_info:
+        await target._handle_openai_request_async(api_call=AsyncMock(side_effect=sdk_error), request=message)
+
+    assert exc_info.value.retry_after == expected_retry_after

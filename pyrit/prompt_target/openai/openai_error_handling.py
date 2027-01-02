@@ -11,7 +11,7 @@ hint extraction for consistent error handling across OpenAI-based prompt targets
 import json
 import logging
 
-from pyrit.exceptions import CONTENT_FILTER_MARKERS
+from pyrit.exceptions import CONTENT_FILTER_MARKERS, extract_retry_after
 
 logger = logging.getLogger(__name__)
 
@@ -58,27 +58,15 @@ def _extract_request_id_from_exception(exc: Exception) -> str | None:
 
 def _extract_retry_after_from_exception(exc: Exception) -> float | None:
     """
-    Extract the Retry-After header from a rate-limit exception for intelligent backoff.
+    Extract the Retry-After delay from a rate-limit exception for intelligent backoff.
 
     Args:
         exc: A rate-limit exception from the OpenAI SDK.
 
     Returns:
-        The retry-after value in seconds as a float, or None if not present.
+        The retry-after value in seconds as a float, or None if not present or invalid.
     """
-    try:
-        resp = getattr(exc, "response", None)
-        if resp is not None:
-            ra = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
-            if ra is not None:
-                try:
-                    return float(ra)
-                except ValueError:
-                    # Retry-After can be an HTTP date string; ignore for now
-                    return None
-    except Exception:
-        pass
-    return None
+    return extract_retry_after(error=exc)
 
 
 def _is_content_filter_error(data: dict[str, object] | str) -> bool:

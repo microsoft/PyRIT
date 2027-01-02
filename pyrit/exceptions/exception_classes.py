@@ -3,12 +3,17 @@
 
 import json
 import logging
+import math
 import os
+import re
 import uuid
 from abc import ABC
+from collections import deque
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, ParamSpec, TypeVar
 
 from openai import RateLimitError
@@ -137,6 +142,202 @@ class _DynamicStopAfterAttempt(stop_base):
         return retry_state.attempt_number >= _limit_retry_attempts(self._max_attempts_getter())
 
 
+_RETRY_AFTER_DELTA_SECONDS_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?\Z")
+_HTTP_DATE_DOW = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
+_HTTP_DATE_LONG_DOW = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+_HTTP_DATE_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+_HTTP_DATE_TIME = r"[0-9]{2}:[0-9]{2}:[0-9]{2}"
+_HTTP_DATE_RE = re.compile(
+    rf"^(?:{_HTTP_DATE_DOW}, [0-9]{{2}} {_HTTP_DATE_MONTH} [1-9][0-9]{{3}} {_HTTP_DATE_TIME} GMT"
+    rf"|{_HTTP_DATE_LONG_DOW}, [0-9]{{2}}-{_HTTP_DATE_MONTH}-[0-9]{{2}} {_HTTP_DATE_TIME} GMT"
+    rf"|{_HTTP_DATE_DOW} {_HTTP_DATE_MONTH} (?: [0-9]|[0-9]{{2}}) {_HTTP_DATE_TIME} [1-9][0-9]{{3}})\Z"
+)
+
+
+def _strip_http_ows(*, value: str) -> str | None:
+    """
+    Strip RFC 9110 optional whitespace (SP / HTAB) and reject non-ASCII or control characters.
+
+    Args:
+        value (str): Raw HTTP header value string.
+
+    Returns:
+        str | None: Trimmed ASCII header value if non-empty and valid, otherwise None.
+    """
+    if not value.isascii():
+        return None
+    if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in value):
+        return None
+    stripped = value.strip(" \t")
+    return stripped or None
+
+
+def _get_header_case_insensitive(*, headers: object, name: str) -> object:
+    """
+    Look up an HTTP header value by case-insensitive name.
+
+    Args:
+        headers (object): Header mapping or object exposing ``items()`` or ``get()``.
+        name (str): Canonical HTTP header name to search for.
+
+    Returns:
+        object: Matching header value if present, otherwise None.
+    """
+    target = name.lower()
+    items_fn = getattr(headers, "items", None)
+    if callable(items_fn):
+        for entry in items_fn():
+            if isinstance(entry, tuple) and len(entry) == 2:
+                key, value = entry
+                if isinstance(key, str) and key.lower() == target and value is not None:
+                    return value
+
+    get_fn = getattr(headers, "get", None)
+    if callable(get_fn):
+        for candidate in (name, target):
+            value = get_fn(candidate)
+            if value is not None:
+                return value
+
+    return None
+
+
+def _parse_http_date(*, value: object) -> datetime | None:
+    """
+    Parse an RFC 9110 HTTP-date string into a UTC-aware datetime.
+
+    Args:
+        value (object): Candidate HTTP-date string.
+
+    Returns:
+        datetime | None: UTC-aware datetime if valid, otherwise None.
+    """
+    if not isinstance(value, str):
+        return None
+    raw = _strip_http_ows(value=value)
+    if raw is None or not _HTTP_DATE_RE.match(raw):
+        return None
+    try:
+        parsed = parsedate_to_datetime(raw)
+    except (IndexError, OverflowError, TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def parse_retry_after(*, retry_after: object, response_date: object = None) -> float | None:
+    """
+    Parse an RFC 9110 Retry-After value into a non-negative delay in seconds.
+
+    Supports non-negative integer and fractional delta-seconds as well as
+    IMF-fixdate, RFC 850, and asctime HTTP-date formats. HTTP-dates are computed
+    relative to ``response_date`` when valid (avoiding client/server clock skew)
+    and otherwise relative to the current UTC time, clamping past dates to ``0.0``.
+    Booleans, negative values, NaN, infinities, and malformed strings return ``None``.
+
+    Args:
+        retry_after (object): Raw Retry-After header value or numeric delay in seconds.
+        response_date (object): Optional HTTP Date header value or datetime from the
+            same response used to anchor HTTP-date delta calculations.
+
+    Returns:
+        float | None: Non-negative delay in seconds, or None if unparseable.
+    """
+    if retry_after is None:
+        return None
+    if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
+        try:
+            value = float(retry_after)
+        except OverflowError:
+            return None
+        if not math.isfinite(value) or value < 0.0:
+            return None
+        return 0.0 if value == 0.0 else value
+    if not isinstance(retry_after, str):
+        return None
+
+    raw = _strip_http_ows(value=retry_after)
+    if raw is None:
+        return None
+
+    if _RETRY_AFTER_DELTA_SECONDS_RE.match(raw):
+        seconds = float(raw)
+        if not math.isfinite(seconds):
+            return None
+        return 0.0 if seconds == 0.0 else seconds
+
+    retry_at = _parse_http_date(value=raw)
+    if retry_at is None:
+        return None
+
+    reference_time: datetime | None
+    if isinstance(response_date, datetime):
+        if response_date.tzinfo is None or response_date.utcoffset() is None:
+            reference_time = response_date.replace(tzinfo=UTC)
+        else:
+            try:
+                reference_time = response_date.astimezone(UTC)
+            except OverflowError:
+                reference_time = None
+    else:
+        reference_time = _parse_http_date(value=response_date)
+
+    if reference_time is None:
+        reference_time = datetime.now(UTC)
+
+    delay = (retry_at - reference_time).total_seconds()
+    return max(0.0, delay)
+
+
+def extract_retry_after(*, error: BaseException) -> float | None:
+    """
+    Extract a parsed Retry-After delay from an exception or its cause/context chain.
+
+    Inspects each exception in breadth-first order without revisiting cycles, checking
+    an explicit ``retry_after`` attribute first and then case-insensitive
+    ``Retry-After`` and ``Date`` headers on ``error.response``.
+
+    Args:
+        error (BaseException): Exception instance to inspect.
+
+    Returns:
+        float | None: Non-negative Retry-After delay in seconds, or None if unavailable.
+    """
+    visited: set[int] = {id(error)}
+    pending: deque[BaseException] = deque([error])
+
+    while pending:
+        current = pending.popleft()
+
+        try:
+            direct = parse_retry_after(retry_after=getattr(current, "retry_after", None))
+            if direct is not None:
+                return direct
+        except Exception:
+            pass
+
+        try:
+            response = getattr(current, "response", None)
+            headers = getattr(response, "headers", None) if response is not None else None
+            if headers is not None:
+                raw_retry_after = _get_header_case_insensitive(headers=headers, name="Retry-After")
+                if raw_retry_after is not None:
+                    raw_date = _get_header_case_insensitive(headers=headers, name="Date")
+                    parsed = parse_retry_after(retry_after=raw_retry_after, response_date=raw_date)
+                    if parsed is not None:
+                        return parsed
+        except Exception:
+            pass
+
+        for chained in (current.__cause__, current.__context__):
+            if isinstance(chained, BaseException) and id(chained) not in visited:
+                visited.add(id(chained))
+                pending.append(chained)
+
+    return None
+
+
 class _DynamicWaitRandomExponential(wait_base):
     """
     A wait strategy that reads min/max wait times from environment at runtime.
@@ -144,25 +345,38 @@ class _DynamicWaitRandomExponential(wait_base):
     Unlike wait_random_exponential which reads values once at decoration time,
     this class reads environment variables on each wait calculation, allowing
     values to be set after module import (e.g., via initialize_pyrit_async).
+    When the failed outcome carries a positive Retry-After hint, that delay is
+    honored up to the configured maximum wait.
     """
 
     def __init__(
         self,
         *,
-        min_seconds_getter: Callable[[], int],
-        max_seconds_getter: Callable[[], int],
+        min_seconds_getter: Callable[[], float],
+        max_seconds_getter: Callable[[], float],
     ) -> None:
         self._min_seconds_getter = min_seconds_getter
         self._max_seconds_getter = max_seconds_getter
 
     def __call__(self, retry_state: RetryCallState) -> float:
+        min_wait = max(0.0, float(self._min_seconds_getter()))
+        max_wait = max(0.0, float(self._max_seconds_getter()))
+
+        outcome = retry_state.outcome
+        if outcome is not None and outcome.failed:
+            exc = outcome.exception()
+            if exc is not None:
+                retry_after = extract_retry_after(error=exc)
+                if retry_after is not None and retry_after > 0.0:
+                    return min(retry_after, max_wait)
+
         # Create a new wait_random_exponential instance with current env values
         # This ensures we always use the latest configuration
         wait_strategy = wait_random_exponential(
-            min=self._min_seconds_getter(),
-            max=self._max_seconds_getter(),
+            min=min(min_wait, max_wait),
+            max=max_wait,
         )
-        return wait_strategy(retry_state)
+        return min(float(wait_strategy(retry_state)), max_wait)
 
 
 class PyritException(Exception, ABC):  # noqa: N818
@@ -211,18 +425,26 @@ class BadRequestException(PyritException):
 
 
 class RateLimitException(PyritException):
-    """Exception class for authentication errors."""
+    """Exception class for rate limit errors."""
 
-    def __init__(self, *, status_code: int = 429, message: str = "Rate Limit Exception") -> None:
+    def __init__(
+        self,
+        *,
+        status_code: int = 429,
+        message: str = "Rate Limit Exception",
+        retry_after: float | None = None,
+    ) -> None:
         """
         Initialize a rate limit exception.
 
         Args:
             status_code (int): Status code for the error.
             message (str): Error message.
+            retry_after (float | None): Optional server-indicated retry delay in seconds.
 
         """
         super().__init__(status_code=status_code, message=message)
+        self.retry_after = parse_retry_after(retry_after=retry_after)
 
 
 class ServerErrorException(PyritException):
