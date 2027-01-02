@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, 
 from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, NoReturn, ParamSpec, Self, TypeVar, cast
 from urllib.parse import urlparse
@@ -2804,7 +2804,7 @@ class MemoryInterface(abc.ABC):
             message_key = (entry.conversation_id, entry.sequence)
             latest_timestamp = latest_timestamp_by_message.get(message_key)
             if latest_timestamp is not None and entry.timestamp <= latest_timestamp:
-                entry.timestamp = latest_timestamp + timedelta(microseconds=1)
+                entry.order_after(previous=latest_timestamp)
             latest_timestamp_by_message[message_key] = entry.timestamp
         converters = {converter.hash: converter for piece in pieces for converter in piece.converter_identifiers}
         for converter in converters.values():
@@ -5297,10 +5297,8 @@ class MemoryInterface(abc.ABC):
                 conditions.extend(self._get_message_pieces_memory_label_conditions(memory_labels=labels))
             if prompt_metadata:
                 conditions.extend(self._get_message_pieces_prompt_metadata_conditions(prompt_metadata=prompt_metadata))
-            if sent_after:
-                conditions.append(PromptMemoryEntry.timestamp >= sent_after)
-            if sent_before:
-                conditions.append(PromptMemoryEntry.timestamp <= sent_before)
+            if sent_after is not None or sent_before is not None:
+                conditions.append(PromptMemoryEntry.sent_time_filter(sent_after=sent_after, sent_before=sent_before))
             if data_type:
                 conditions.append(PromptMemoryEntry.converted_value_data_type == data_type)
             if not_data_type:
@@ -5337,8 +5335,8 @@ class MemoryInterface(abc.ABC):
                 list_params=list_params,
                 join_scores=True,
             )
-            message_pieces = [memory_entry.get_message_piece() for memory_entry in memory_entries]
-            return sort_message_pieces(message_pieces=message_pieces)
+            # Sort by the stored ordering key before restoring original sent times.
+            return [entry.get_message_piece() for entry in sort_message_pieces(message_pieces=memory_entries)]
         except Exception as e:
             logger.exception(f"Failed to retrieve prompts with error {e}")
             raise
@@ -10958,7 +10956,7 @@ class MemoryInterface(abc.ABC):
             last_piece = pieces[-1]
             next_cursor = MessagePieceKeysetCursor(
                 sequence=last_piece.sequence,
-                timestamp=last_piece.timestamp,
+                timestamp=rows[limit - 1].timestamp,
                 message_piece_id=str(last_piece.id),
             )
             if rows[limit].sequence == last_piece.sequence:
@@ -10981,7 +10979,7 @@ class MemoryInterface(abc.ABC):
         entries = self._query_entries(
             PromptMemoryEntry, conditions=and_(*conditions, PromptMemoryEntry.sequence == latest)
         )
-        pieces = sort_message_pieces(message_pieces=[entry.get_message_piece() for entry in entries])
+        pieces = [entry.get_message_piece() for entry in sort_message_pieces(message_pieces=entries)]
         return Message(message_pieces=pieces) if pieces else None
 
     def _execute_get_attack_conversation_page(

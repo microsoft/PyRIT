@@ -8,7 +8,7 @@ import uuid
 from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Generic, Literal, Self, TypeVar, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
@@ -17,6 +17,7 @@ from sqlalchemy import (
     INTEGER,
     JSON,
     Boolean,
+    ColumnElement,
     DateTime,
     Float,
     ForeignKey,
@@ -25,6 +26,8 @@ from sqlalchemy import (
     TypeDecorator,
     Unicode,
     UniqueConstraint,
+    and_,
+    or_,
 )
 from sqlalchemy.dialects.mssql import DATETIME2
 from sqlalchemy.dialects.sqlite import CHAR
@@ -819,6 +822,9 @@ class PromptMemoryEntry(Base):
         __str__(): Returns a string representation of the memory entry.
     """
 
+    # The indexed timestamp is also the keyset pagination key within a turn.
+    _SENT_AT: ClassVar[str] = "_pyrit_source_sent_at"
+
     __tablename__ = "PromptMemoryEntries"
     __table_args__ = (
         Index(
@@ -887,7 +893,8 @@ class PromptMemoryEntry(Base):
         self.conversation_id = entry.conversation_id
         self.sequence = entry.sequence
         self.timestamp = entry.timestamp
-        self.prompt_metadata = entry.prompt_metadata
+        self.prompt_metadata = entry.prompt_metadata.copy()
+        self.prompt_metadata.pop(self._SENT_AT, None)
         # Each converter is stored once in ConverterIdentifiers as its typed projection, whose hash can
         # differ from the plain identifier's; the piece links those rows in the order applied.
         self.converter_identifier_links = [
@@ -911,6 +918,46 @@ class PromptMemoryEntry(Base):
         self.original_prompt_id = entry.original_prompt_id
         self.pyrit_version = pyrit.__version__
 
+    @staticmethod
+    def _sent_at_iso(value: datetime) -> str:
+        """
+        Normalize sent times and filter bounds the same way as UTCDateTime.
+
+        Returns:
+            A fixed-width UTC string so JSON values compare chronologically on both backends.
+        """
+        utc = value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return utc.isoformat(timespec="microseconds")
+
+    @classmethod
+    def sent_time_filter(cls, *, sent_after: datetime | None, sent_before: datetime | None) -> ColumnElement[bool]:
+        """
+        Filter by the original sent time when the stored timestamp was advanced for ordering.
+
+        Args:
+            sent_after: Inclusive lower bound, if supplied.
+            sent_before: Inclusive upper bound, if supplied.
+
+        Returns:
+            A SQL condition matching the timestamp returned by ``get_message_piece``.
+        """
+        original = cls.prompt_metadata[cls._SENT_AT].as_string()
+        stored = [original.is_(None)]
+        copied = [original.is_not(None)]
+        if sent_after is not None:
+            stored.append(cls.timestamp >= sent_after)
+            copied.append(original >= cls._sent_at_iso(sent_after))
+        if sent_before is not None:
+            stored.append(cls.timestamp <= sent_before)
+            copied.append(original <= cls._sent_at_iso(sent_before))
+        return or_(and_(*stored), and_(*copied))
+
+    def order_after(self, *, previous: datetime) -> None:
+        """Preserve a copied piece's sent time when its storage key must advance."""
+        if self.prompt_metadata.get("source_piece_id"):
+            self.prompt_metadata[self._SENT_AT] = self._sent_at_iso(self.timestamp)
+        self.timestamp = previous + timedelta(microseconds=1)
+
     def get_message_piece(self) -> MessagePiece:
         """
         Convert this database entry back into a MessagePiece object.
@@ -918,6 +965,8 @@ class PromptMemoryEntry(Base):
         Returns:
             MessagePiece: The reconstructed message piece with all its data.
         """
+        metadata = dict(self.prompt_metadata or {})
+        sent_at = metadata.pop(self._SENT_AT, None)
         return MessagePiece(
             role=self.role,
             original_value=self.original_value,
@@ -927,13 +976,13 @@ class PromptMemoryEntry(Base):
             id=self.id,
             conversation_id=self.conversation_id,
             sequence=self.sequence,
-            prompt_metadata=self.prompt_metadata,
+            prompt_metadata=metadata,
             converter_identifiers=self._load_converter_identifiers(),
             original_value_data_type=self.original_value_data_type,
             converted_value_data_type=self.converted_value_data_type,
             response_error=self.response_error or "none",
             original_prompt_id=self.original_prompt_id,
-            timestamp=self.timestamp,
+            timestamp=datetime.fromisoformat(sent_at) if isinstance(sent_at, str) else self.timestamp,
         )
 
     def _load_converter_identifiers(self) -> list[ComponentIdentifier]:
