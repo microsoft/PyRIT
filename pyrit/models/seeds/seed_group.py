@@ -40,10 +40,17 @@ SeedUnion = Annotated[
     Field(discriminator="seed_type"),
 ]
 
-# Fields that only exist on prompt-type seeds. They are stripped from non-prompt seed dicts so
-# dataset/group-level defaults (e.g. ``data_type: image_path``) don't bleed in and trip
-# ``extra="forbid"`` on the leaf class. Shared with SeedDataset, which imports it from here.
+# Keys stripped from non-prompt seed dicts because those classes forbid them or, for ``data_type``,
+# accept only the default. A ``sequence`` set on a simulated conversation is the one exception.
 PROMPT_ONLY_SEED_KEYS = ("data_type", "role", "sequence", "parameters")
+
+
+def strip_prompt_only_keys(seed: dict[str, Any]) -> None:
+    """Drop prompt-only keys from a non-prompt seed dict in place."""
+    for key in PROMPT_ONLY_SEED_KEYS:
+        if key == "sequence" and seed["seed_type"] == "simulated_conversation" and seed.get(key) is not None:
+            continue
+        seed.pop(key, None)
 
 
 class SeedGroup(BaseModel):
@@ -103,11 +110,7 @@ class SeedGroup(BaseModel):
             if seed["seed_type"] == "prompt":
                 seed.setdefault("role", "user")
             else:
-                # Non-prompt seeds narrow data_type to Literal["text"] and don't have
-                # role/sequence/parameters fields. Drop them so dataset/group-level
-                # defaults don't bleed in and trip extra="forbid".
-                for prompt_only in PROMPT_ONLY_SEED_KEYS:
-                    seed.pop(prompt_only, None)
+                strip_prompt_only_keys(seed)
             normalized.append(seed)
 
         data["seeds"] = normalized

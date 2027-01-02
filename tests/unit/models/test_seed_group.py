@@ -3,6 +3,7 @@
 
 """Tests for the SeedGroup and AttackSeedGroup classes."""
 
+import copy
 import uuid
 from typing import Any
 
@@ -13,6 +14,7 @@ from pyrit.models import (
     AttackTechniqueSeedGroup,
     MessagePiece,
     RequestTraceContext,
+    SeedDataset,
     SeedGroup,
     SeedObjective,
     SeedPrompt,
@@ -1150,3 +1152,110 @@ class TestSeedGroupMetadataIsolation:
         assert first.get_piece().prompt_metadata is not second.get_piece().prompt_metadata
         assert second.get_piece().prompt_metadata == {}
         assert seed.metadata == metadata
+
+
+class TestSimulatedConversationSequenceDictPath:
+    """Regression: sequence must survive dict/YAML construction (issue #5689)."""
+
+    @staticmethod
+    def _sim_dict(sequence: int = 5) -> dict[str, Any]:
+        return {
+            "seed_type": "simulated_conversation",
+            "num_turns": 2,
+            "sequence": sequence,
+            "adversarial_chat_system_prompt": {"data_type": "text", "value": "a"},
+            "simulated_target_system_prompt": {"data_type": "text", "value": "b"},
+        }
+
+    def test_seed_group_dict_keeps_sequence(self) -> None:
+        group = SeedGroup(seeds=[self._sim_dict()])
+        assert group.simulated_conversation_config is not None
+        assert group.simulated_conversation_config.sequence == 5
+        assert group.simulated_conversation_config.sequence_range == range(5, 9)
+
+    def test_attack_seed_group_no_false_overlap(self) -> None:
+        raw = {
+            "seeds": [
+                {"seed_type": "objective", "value": "goal"},
+                {"seed_type": "prompt", "value": "intro", "role": "user", "sequence": 0},
+                self._sim_dict(),
+            ]
+        }
+        group = AttackSeedGroup.model_validate(raw)
+        assert group.simulated_conversation_config is not None
+        assert group.simulated_conversation_config.sequence == 5
+
+    def test_objective_sequence_and_role_still_stripped(self) -> None:
+        group = SeedGroup(
+            seeds=[{"seed_type": "objective", "value": "goal", "sequence": 3, "role": "user", "parameters": {}}]
+        )
+        assert group.objective is not None
+        assert not hasattr(group.objective, "sequence")
+
+    def test_non_text_data_type_stripped(self) -> None:
+        sim = self._sim_dict()
+        sim["data_type"] = "image_path"
+        group = SeedGroup(seeds=[sim])
+        assert group.simulated_conversation_config is not None
+        assert group.simulated_conversation_config.data_type == "text"
+
+    def test_input_dicts_not_mutated(self) -> None:
+        objective = {"seed_type": "objective", "value": "goal", "sequence": 3, "role": "user"}
+        sim = self._sim_dict()
+        sim.update({"data_type": "image_path", "role": "user", "parameters": ["x"]})
+        prompt = {"value": "intro", "sequence": 0}
+        originals = copy.deepcopy([objective, sim, prompt])
+
+        SeedGroup(seeds=[objective, sim, prompt])
+        SeedDataset(seeds=[objective, sim, prompt])
+
+        assert [objective, sim, prompt] == originals
+
+    def test_prompt_inside_simulated_range_still_rejected(self) -> None:
+        raw = {
+            "seeds": [
+                {"seed_type": "objective", "value": "goal"},
+                {"seed_type": "prompt", "value": "inside", "role": "user", "sequence": 6},
+                self._sim_dict(),
+            ]
+        }
+        with pytest.raises(ValueError, match="overlap"):
+            AttackSeedGroup.model_validate(raw)
+
+    def test_yaml_dataset_keeps_sequence(self, tmp_path: Any) -> None:
+        yaml_file = tmp_path / "dataset.yaml"
+        yaml_file.write_text(
+            "seeds:\n"
+            "  - seed_type: simulated_conversation\n"
+            "    num_turns: 2\n"
+            "    sequence: 5\n"
+            "    adversarial_chat_system_prompt: {data_type: text, value: a}\n"
+            "    simulated_target_system_prompt: {data_type: text, value: b}\n",
+            encoding="utf-8",
+        )
+        dataset = SeedDataset.from_yaml_file(yaml_file)
+        assert dataset.seeds[0].sequence == 5  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize("container", [SeedGroup, SeedDataset])
+    @pytest.mark.parametrize("seed_type", ["objective", "simulated_conversation"])
+    def test_null_fields_on_non_prompt_seed_use_defaults(
+        self, seed_type: str, container: type[SeedGroup] | type[SeedDataset]
+    ) -> None:
+        seed = {"seed_type": "objective", "value": "goal"} if seed_type == "objective" else self._sim_dict()
+        seed.update({"sequence": None, "data_type": None, "role": None, "parameters": None})
+
+        built = container(seeds=[seed]).seeds[0]
+
+        assert built.data_type == "text"
+        assert getattr(built, "sequence", 0) == 0
+
+    @pytest.mark.parametrize("container", [SeedGroup, SeedDataset])
+    def test_null_prompt_role_inherits_role_of_its_turn(self, container: type[SeedGroup] | type[SeedDataset]) -> None:
+        seeds = container(
+            seeds=[
+                {"value": "first", "role": "assistant", "sequence": 0},
+                {"value": "second", "role": None, "sequence": 0},
+            ]
+        ).seeds
+
+        assert [seed.role for seed in SeedGroup(seeds=seeds).prompts] == ["assistant", "assistant"]
