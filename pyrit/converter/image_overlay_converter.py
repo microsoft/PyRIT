@@ -85,9 +85,9 @@ class ImageOverlayConverter(Converter):
                 "base_image": self._base_image,
                 "position": self._position,
                 "overlay_size": self._overlay_size,
-                "opacity": self._opacity,
                 # Version 1 applies transparency before resizing; earlier results record no version.
                 **({"overlay_resize_version": 1} if self._overlay_size is not None else {}),
+                "opacity": self._opacity,
             }
         )
 
