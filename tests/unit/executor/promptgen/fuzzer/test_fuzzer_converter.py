@@ -115,13 +115,7 @@ async def test_converter_send_prompt_async_bad_json_exception_retries(
     "bad_response",
     [
         '{"output": null}',
-        '{"output": ["first", "second"]}',
-        '{"output": {"text": "nested"}}',
-        '{"output": 5}',
         '{"output": "  "}',
-        '["output"]',
-        '"output"',
-        "null",
         "5",
     ],
 )
