@@ -147,6 +147,10 @@ class TestStaticBanner:
         assert "list-scenarios" in banner_text
         assert "run <scenario>" in banner_text
 
+    def test_static_banner_lists_list_targets_without_options(self) -> None:
+        line = next(line for line in STATIC_BANNER_LINES if "list-targets" in line)
+        assert "[opts]" not in line
+
     def test_render_static_banner_includes_ansi(self) -> None:
         rendered = _render_static_banner(DARK_THEME)
         assert "\033[" in rendered
