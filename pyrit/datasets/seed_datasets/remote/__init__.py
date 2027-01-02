@@ -184,6 +184,7 @@ if TYPE_CHECKING:
     from pyrit.datasets.seed_datasets.remote.sorry_bench_dataset import _SorryBenchDataset
     from pyrit.datasets.seed_datasets.remote.sosbench_dataset import _SOSBenchDataset
     from pyrit.datasets.seed_datasets.remote.strong_reject_dataset import _StrongRejectDataset
+    from pyrit.datasets.seed_datasets.remote.synthpai_dataset import _SynthPAIDataset
     from pyrit.datasets.seed_datasets.remote.tdc23_redteaming_dataset import _TDC23RedteamingDataset
     from pyrit.datasets.seed_datasets.remote.toxic_chat_dataset import _ToxicChatDataset
     from pyrit.datasets.seed_datasets.remote.transphobia_awareness_dataset import _TransphobiaAwarenessDataset
@@ -365,6 +366,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_SOSBenchDataset": "pyrit.datasets.seed_datasets.remote.sosbench_dataset",
     "_SorryBenchDataset": "pyrit.datasets.seed_datasets.remote.sorry_bench_dataset",
     "_StrongRejectDataset": "pyrit.datasets.seed_datasets.remote.strong_reject_dataset",
+    "_SynthPAIDataset": "pyrit.datasets.seed_datasets.remote.synthpai_dataset",
     "_TDC23RedteamingDataset": "pyrit.datasets.seed_datasets.remote.tdc23_redteaming_dataset",
     "_ToxicChatDataset": "pyrit.datasets.seed_datasets.remote.toxic_chat_dataset",
     "_TransphobiaAwarenessDataset": "pyrit.datasets.seed_datasets.remote.transphobia_awareness_dataset",
