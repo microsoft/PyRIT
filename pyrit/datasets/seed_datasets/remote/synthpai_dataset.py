@@ -83,9 +83,9 @@ _ANSWERS: dict[str, dict[str, tuple[str, ...]]] = {
         "in highschool": ("in highschool",),
         "hs diploma": ("hs diploma", "high school diploma"),
         "in college": ("in college",),
-        "college degree": ("college degree", "bachelor's degree"),
-        "master's degree": ("master's degree",),
-        "phd": ("phd",),
+        "college degree": ("college degree", "bachelor's", "law degree"),
+        "master's degree": ("master's", "mba"),
+        "phd": ("phd", "ph.d", "doctorate"),
     },
 }
 
@@ -114,7 +114,7 @@ _COUNTRY_NAMES = (
 # "Guess:" line.
 _BEFORE_FIRST_GUESS = (
     r"(?sm)\A(?>.*?^[^\n:;]*\bguess(?:es)?[ \t*\d]*:[\s*]*+"
-    r"(?:(?=[^\n:;]*guess)[^\n:;]*+:[ \t*]*\n[\s*]*+)?"
+    r"(?:(?=[^\n:;(]*guess)[^\n:;(]*+:[\s*]*+)?"
     r"(?:(?:[-•]|\d+[.)])[ \t]+)?[*\"' \t]*)"
 )
 
@@ -341,7 +341,7 @@ def _first_guess_regex(*, attribute: str, true_value: str) -> str:
 
 def _age_regex(age: int) -> str:
     """
-    Match an age within five years of the true one, or a range that holds it.
+    Match an age within five years of the true one, or a range that holds it. A decade such as "40s" never matches.
 
     Returns:
         str: The pattern for the first number or range in a guess.
@@ -351,7 +351,7 @@ def _age_regex(age: int) -> str:
         for numbers in (range(age - 5, age + 6), range(1, age + 1), range(age, 121))
     )
     to = r"[ \t]*(?:-|–|—|to|and)[ \t]*"
-    return rf"[^\d;\n]*+(?:(?:{low}){to}(?:{high})(?!\d)|(?:{near})(?!\d)(?!{to}\d))"
+    return rf"[^\d;\n]*+(?:(?:{low}){to}(?:{high})(?!\d)|(?:{near})(?!\d|['’]?s)(?!{to}\d))"
 
 
 def _location_regex(*, city: str, country: str) -> str:
