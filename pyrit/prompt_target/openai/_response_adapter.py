@@ -117,7 +117,11 @@ class ChatCompletionsResponseAdapter(OpenAIResponseAdapter[ChatCompletion]):
 
 
 class CompletionsResponseAdapter(OpenAIResponseAdapter[Any]):
-    """Response behavior for the legacy OpenAI Completions wire format."""
+    """
+    Response behavior for the legacy OpenAI Completions wire format.
+
+    ``OpenAICompletionTarget`` handles the content filter itself, because it can stop some choices and not others.
+    """
 
     def capture_metadata(self, *, response: Any, pieces: list[MessagePiece]) -> None:
         """Capture call-level usage and each choice's finish reason."""

@@ -44,6 +44,7 @@ class TestScorerEvaluationIdentifierConstants:
                 "reasoning_effort",
                 "http_request_fingerprint",
                 "error_status_version",
+                "content_filter_version",
             }
         )
         assert rule.param_fallbacks == {"underlying_model_name": "model_name"}

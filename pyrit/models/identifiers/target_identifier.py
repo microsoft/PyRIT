@@ -66,6 +66,10 @@ class TargetIdentifier(ComponentIdentifier):
     #: How an HTTP target handles error statuses. Results saved without it can be error pages that were
     #: scored as answers, so it is part of evaluation. It is set by the target, never a constructor argument.
     error_status_version: Annotated[int | None, Evaluate.Include(), Param.Exclude()] = None
+    #: How a completion target stores output that the service's content filter stopped. Results saved without
+    #: it can be filtered completions that were scored as answers, so it is part of evaluation. It is set by
+    #: the target, never a constructor argument.
+    content_filter_version: Annotated[int | None, Evaluate.Include(), Param.Exclude()] = None
     #: Inner targets of a multi-target (e.g., ``RoundRobinTarget``), typed
     #: recursively. An included constructor parameter (the ctor arg is also
     #: ``targets``, a list) resolved by name from the target registry.

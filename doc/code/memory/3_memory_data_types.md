@@ -260,4 +260,4 @@ A target's identifiers leave out its [`TargetConfiguration`](../targets/6_1_targ
 For now, PyRIT doesn't follow these rules in two places:
 
 - **A target's identifier records some limits on calls,** such as `max_requests_per_minute`.
-- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, and an HTTP target's request and error-status version.
+- **A target's evaluation hash ignores some settings that can matter,** such as `extra_body_parameters`. It counts only the model, `temperature`, `top_p`, `reasoning_effort`, an HTTP target's request and error-status version, and a completion target's content-filter version.
