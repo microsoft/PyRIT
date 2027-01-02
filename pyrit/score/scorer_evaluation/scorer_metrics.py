@@ -144,7 +144,7 @@ class ScorerMetrics:
             FileNotFoundError: If the specified file does not exist.
         """
         file_path = verify_and_resolve_path(file_path)
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8") as f:
             data = json.load(f)
 
         # Extract metrics from nested structure (always under "metrics" key in evaluation result files)
