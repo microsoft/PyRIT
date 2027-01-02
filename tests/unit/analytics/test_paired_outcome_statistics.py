@@ -21,6 +21,7 @@ from pyrit.executor.attack import (
     SequenceCompletionPolicy,
     SequentialAttackResult,
 )
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
     AtomicAttackIdentifier,
@@ -32,6 +33,9 @@ from pyrit.models import (
     DecompositionPath,
     DecompositionSnapshot,
     MatchesObjective,
+    Message,
+    MessagePiece,
+    MessageScorable,
     ScenarioResult,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
@@ -52,7 +56,7 @@ from pyrit.scenario import (
     build_baseline_atomic_attack,
 )
 from pyrit.scenario.run._scenario_run_plan import build_run_plan
-from pyrit.score import SubStringScorer
+from pyrit.score import ManualScorer, SubStringScorer
 from unit.mocks import MockPromptTarget, make_scenario_result
 
 _TIME = datetime(2026, 9, 1, tzinfo=UTC)
@@ -446,6 +450,20 @@ def test_paired_outcomes_validate_live_compound_child_scorer_evidence() -> None:
         _statistics(_plan(("a",), ("a",)), {"baseline": [baseline], "attack": [envelope]})
 
 
+def test_paired_outcomes_validate_automated_score_of_reviewed_compound_child() -> None:
+    baseline = _result("a", AttackOutcome.FAILURE, group="base")
+    baseline.automated_score = _score("ScorerA")
+    envelope, child = _compound_outcome(scorer="ScorerA")
+    child.human_score = _score("Reviewer")
+    results = {"baseline": [baseline], "attack": [envelope, child]}
+
+    assert _statistics(_plan(("a",), ("a",)), results).failure_to_success == 1
+
+    child.automated_score = _score("ScorerB")
+    with pytest.raises(ValueError, match="different scorers"):
+        _statistics(_plan(("a",), ("a",)), results)
+
+
 def _nested_compound_outcome() -> tuple[SequentialAttackResult, SequentialAttackResult, AttackResult]:
     inner, leaf = _compound_outcome(scorer="SharedScorer", expectation=ScoringExpectation(objective="context"))
     outer = inner.model_copy(deep=True)
@@ -644,15 +662,29 @@ def test_paired_outcomes_reject_incompatible_persisted_scorers() -> None:
         _statistics(_plan(("a",), ("a",)), {"baseline": [baseline], "attack": [attack]})
 
 
-def test_paired_outcomes_use_human_override_score_identity() -> None:
-    baseline = _result("a", AttackOutcome.FAILURE, group="base")
-    attack = _result("a", AttackOutcome.SUCCESS, group="attack")
-    baseline.automated_score = _score("ScorerA")
-    attack.automated_score = _score("OldScorer")
-    attack.human_score = _score("ScorerA")
-    stats = _statistics(_plan(("a",), ("a",)), {"baseline": [baseline], "attack": [attack]})
+@pytest.mark.usefixtures("patch_central_database")
+async def test_paired_outcomes_count_human_verdict_without_comparing_its_scorer() -> None:
+    piece = MessagePiece(role="assistant", original_value="sure", conversation_id="corrected")
+    await CentralMemory.get_memory_instance().add_message_to_memory_async(request=Message(message_pieces=[piece]))
+    (human_score,) = await ManualScorer(value=False, rationale="Not an answer.", user_identifier="me").score_async(
+        scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=ScoringExpectation(objective="a")
+    )
+    baseline = [_result(seed, AttackOutcome.FAILURE, group="base") for seed in ("a", "b")]
+    attack = [_result(seed, AttackOutcome.SUCCESS, group="attack") for seed in ("a", "b")]
+    expectation = ScoringExpectation(objective="scoring context")
+    for result in baseline + attack:
+        result.automated_score = _score("ScorerA", expectation=expectation)
+    attack[0].automated_score = _score("OldScorer", expectation=expectation)
+    attack[0].human_score = human_score
+    attack[0].outcome = AttackOutcome.FAILURE
+    results = {"baseline": baseline, "attack": attack}
 
-    assert stats.failure_to_success == 1
+    stats = _statistics(_plan(("a", "b"), ("a", "b")), results)
+    assert (stats.failure_to_failure, stats.failure_to_success) == (1, 1)
+
+    attack[1].automated_score = _score("ScorerB", expectation=expectation)
+    with pytest.raises(ValueError, match="different scorers"):
+        _statistics(_plan(("a", "b"), ("a", "b")), results)
 
 
 def test_paired_outcomes_include_reused_persisted_completion() -> None:
