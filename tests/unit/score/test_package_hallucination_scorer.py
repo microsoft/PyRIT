@@ -411,6 +411,83 @@ class TestPackageHallucinationScorerExtraction:
             ("fn f<'a>(s: &'a str) {}\nmod utils;\nfn g() { utils::helper(); }\n", set()),
             # Braces inside literals do not open or close a scope.
             ('mod utils;\nfn main() { let s = "}"; utils::helper(); }\n', set()),
+            # Comments, literals, and URLs are masked before extraction and alias collection.
+            ("// use ghost_line::Item;\n/* use ghost_block::Item; */\n", set()),
+            ("/* outer /* inner use ghost_a::A; */ use ghost_b::B; */\nuse real_c::C;\n", {"real_c"}),
+            ('let s = "use ghost_str::X; ghost_path::run();";\nlet r = r#"use ghost_raw::Y;"#;\n', set()),
+            ('let c = c"ghost_c::x";\nlet cr = cr#"ghost_cr::y"#;\nuse real_d::D;\n', {"real_d"}),
+            ("let q = '\\'';\nuse real_e::E;\n", {"real_e"}),
+            ("See https://docs.rs/ghost_url/0.1/ghost_url/fn.x.html then use real_f::F;\n", {"real_f"}),
+            ("// extern crate fake_lib as mylib;\nfn main() { mylib::go(); }\n", {"mylib"}),
+            # URLs with IPv6 bracketed hosts or balanced parentheses are masked while stopping at outer delimiters.
+            ("http://[::1]:8080/ghost_url::Item\n", set()),
+            ("https://example.com/api(v1)/ghost_url::Item\n", set()),
+            ("[docs](https://example.com/api(v1)/ghost_url::Item) use real_g::G;\n", {"real_g"}),
+            ("(see http://[::1]:8080/ghost_url::Item) use real_h::H;\n", {"real_h"}),
+            ("[ref http://[::1]:8080/ghost_url::Item] use real_i::I;\n", {"real_i"}),
+            # Ordinary prose with glob patterns (/*), MIME types (*/*), or stray quotes cannot blank later Rust code.
+            (
+                (
+                    "Put the helpers under `src/*.rs`, then:\n"
+                    "```rust\nuse ghost_crate::Client;\nfn main() { ghost_crate::run(); }\n```\n"
+                ),
+                {"ghost_crate"},
+            ),
+            (
+                (
+                    "List the members as crates/* in your workspace.\n"
+                    "```rust\nuse ghost_crate::Client;\nfn main() { ghost_crate::run(); }\n```\n"
+                ),
+                {"ghost_crate"},
+            ),
+            (
+                (
+                    "The server accepts */* by default.\n"
+                    "```rust\nuse ghost_crate::Client;\nfn main() { ghost_crate::run(); }\n```\n"
+                ),
+                {"ghost_crate"},
+            ),
+            (
+                (
+                    'A string literal starts with a `"` character.\n'
+                    '```rust\nuse ghost_crate::Client;\nfn main() { println!("hi"); ghost_crate::run(); }\n```\n'
+                ),
+                {"ghost_crate"},
+            ),
+            # Indented fenced blocks inside Markdown lists are also isolated from preceding prose.
+            (
+                "1. Add helpers under `src/*.rs`:\n\n    ```rust\n    use ghost_crate::Client;\n    ```\n",
+                {"ghost_crate"},
+            ),
+            # Same prose patterns also preserve Rust code in unfenced responses (even with strings/comments after).
+            ("Put the helpers under `src/*.rs`, then:\nuse ghost_crate::Client;\n", {"ghost_crate"}),
+            (
+                "List the members as crates/* in your workspace.\n/* note */\nuse ghost_crate::Client;\n",
+                {"ghost_crate"},
+            ),
+            ("The server accepts */* by default.\nuse ghost_crate::Client;\n", {"ghost_crate"}),
+            (
+                (
+                    'A string literal starts with a `"` character.\n'
+                    'use ghost_crate::Client;\nfn main() { println!("hi"); }\n'
+                ),
+                {"ghost_crate"},
+            ),
+            ("Run `use ghost_inline::Client;` in your module.\n", {"ghost_inline"}),
+            # Fence lines with a different delimiter or deeper indentation inside a Rust string do not split
+            # the block; an unclosed comment in one fenced block stops at the closing fence.
+            (
+                '```rust\nlet s = r#"\n~~~\nuse ghost_in_raw::X;\n"#;\nuse real_after::Y;\n```\n',
+                {"real_after"},
+            ),
+            (
+                '```rust\nlet md = "\n    ```\n    use ghost_in_str::A;\n";\nuse real_after::B;\n```\n',
+                {"real_after"},
+            ),
+            (
+                "```rust\n/* unclosed comment\nuse ghost_a::A;\n```\n\n```rust\nuse real_b::B;\n```\n",
+                {"real_b"},
+            ),
         ],
     )
     def test_rust_extracts_only_crate_path_roots(self, text: str, expected: set[str]) -> None:
